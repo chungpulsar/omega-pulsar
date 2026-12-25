@@ -51,6 +51,13 @@ global g_cv_pan_y int 1
 global g_cv_pan_drag uint 1
 global g_cv_pan_mx int 1
 global g_cv_pan_my int 1
+global g_sp_space uint 1
+global g_msk_hist uchar *
+global g_msk_hn ulong 1
+global g_msk_hu uint 1
+global g_msk_hr uint 1
+global g_msk_hs uint 1
+global g_msk_hp uint 1
 
 global g_gal_dir uchar 1024
 global g_gal_dlen ulong 1
@@ -630,6 +637,7 @@ end
 put g_msk_rad 0 brad
 put g_img_ok 0 1
 put g_msk_cnt 0 0
+msk_hist_reset
 ed_set_sel_path a off plen
 cv_fit lw lh
 put g_cv_mlen 0 0
@@ -1243,9 +1251,133 @@ i = add i 1
 end
 end
 
+note Mask undo history: slot g_msk_hu + g_msk_hr is scratch; <= 20 levels and <= 128 MiB total
+fn msk_hist_copy dst ulong src ulong to void
+i = ulong 0
+while lt i get g_msk_hn 0 bound 16777216
+if eq src 18446744073709551615
+put g_msk_hist add dst i get g_mask i
+else
+if eq dst 18446744073709551615
+put g_mask i get g_msk_hist add src i
+else
+put g_msk_hist add dst i get g_msk_hist add src i
+end
+end
+i = add i 1
+end
+end
+
+fn msk_hist_reset to void
+put g_msk_hu 0 0
+put g_msk_hr 0 0
+put g_msk_hp 0 0
+end
+
+fn msk_hist_save to void
+n = mul ulong get g_img_w 0 ulong get g_img_h 0
+if or eq get g_img_ok 0 0 eq n 0
+ret
+end
+if ne n get g_msk_hn 0
+msk_hist_reset
+end
+put g_msk_hn 0 n
+lv = ulong 20
+while and gt lv 1 gt mul add lv 1 n 134217728 bound 20
+lv = sub lv 1
+end
+rc_h = enlarge g_msk_hist mul add lv 1 n
+if lt rc_h 0
+msk_hist_reset
+ret
+end
+put g_msk_hs 0 uint lv
+msk_hist_copy mul lv n 18446744073709551615
+put g_msk_hp 0 1
+end
+
+fn msk_hist_begin to void
+msk_hist_end
+msk_hist_save
+end
+
+fn msk_hist_end to void
+if eq get g_msk_hp 0 0
+ret
+end
+put g_msk_hp 0 0
+n = get g_msk_hn 0
+lv = ulong get g_msk_hs 0
+sc = mul lv n
+same = uint 1
+i = ulong 0
+while and ne same 0 lt i n bound 16777216
+if ne get g_mask i get g_msk_hist add sc i
+same = uint 0
+end
+i = add i 1
+end
+if ne same 0
+ret
+end
+put g_msk_hr 0 0
+if ge ulong get g_msk_hu 0 lv
+put g_msk_hu 0 sub get g_msk_hu 0 1
+i = ulong 0
+while lt i mul ulong get g_msk_hu 0 n bound 268435456
+put g_msk_hist i get g_msk_hist add i n
+i = add i 1
+end
+end
+msk_hist_copy mul ulong get g_msk_hu 0 n sc
+put g_msk_hu 0 add get g_msk_hu 0 1
+end
+
+fn msk_hist_step rd uint to void
+msk_hist_end
+if eq rd 0
+if eq get g_msk_hu 0 0
+ret
+end
+else
+if eq get g_msk_hr 0 0
+ret
+end
+end
+n = get g_msk_hn 0
+sc = mul ulong get g_msk_hs 0 n
+top = mul ulong get g_msk_hu 0 n
+msk_hist_copy sc 18446744073709551615
+if eq rd 0
+msk_hist_copy 18446744073709551615 sub top n
+msk_hist_copy sub top n sc
+put g_msk_hu 0 sub get g_msk_hu 0 1
+put g_msk_hr 0 add get g_msk_hr 0 1
+else
+msk_hist_copy 18446744073709551615 top
+msk_hist_copy top sc
+put g_msk_hu 0 add get g_msk_hu 0 1
+put g_msk_hr 0 sub get g_msk_hr 0 1
+end
+cnt = ulong 0
+i = ulong 0
+while lt i n bound 16777216
+if ne get g_mask i 0
+cnt = add cnt 1
+end
+i = add i 1
+end
+put g_msk_cnt 0 cnt
+end
+
 fn msk_clear to void
 if eq get g_img_ok 0 0
 ret
+end
+if gt get g_msk_cnt 0 0
+msk_hist_end
+msk_hist_save
 end
 npix = mul ulong get g_img_w 0 ulong get g_img_h 0
 i = ulong 0

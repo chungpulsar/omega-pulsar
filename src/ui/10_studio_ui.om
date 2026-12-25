@@ -1730,8 +1730,8 @@ note Top-level Layer A frame emitter (100% draw commands, zero fb_* calls)
 text t_tip_seed_lk "Seed locked - click to unlock"
 text t_tip_seed_un "Click to lock seed"
 text t_tip_zoom "Reset zoom"
-text t_tip_brush "Paint mask (right-click or Shift erases)"
-text t_tip_box "Drag box to mask (right-click or Shift erases)"
+text t_tip_brush "Paint mask (right-click or Shift erases, Space+drag pans)"
+text t_tip_box "Drag box to mask (right-click or Shift erases, Space+drag pans)"
 text t_tip_bsz "Brush size (Ctrl+scroll on canvas)"
 text t_tip_str "How strongly to rewrite masked area"
 text t_tip_hue "Drag to change mask color"
@@ -2478,6 +2478,7 @@ if eq ui_inrc mx my px iy pw 28 1
 if or or ne get g_msk_on 0 0 gt get g_msk_cnt 0 0 ne get g_sp_maskbar_on 0 0
 put g_msk_on 0 0
 msk_clear
+msk_hist_reset
 else
 put g_msk_on 0 1
 end
@@ -2872,6 +2873,20 @@ end
 ret 0
 end
 
+note Space pans only while no text field (prompt, Options text/number, dial edit) is focused
+fn sp_space_pan to uint
+if eq get g_sp_space 0 0
+ret 0
+end
+if and eq get g_sp_focus 0 FOC_PROMPT ne get g_ed_foc 0 0
+ret 0
+end
+if or ne sp_opt_foc_any 0 ne sp_num_focused 0
+ret 0
+end
+ret 1
+end
+
 fn sp_handle_btn btn uint bst uint mx uint my uint lw uint lh uint mods uint to uint
 put g_sp_mx 0 mx
 put g_sp_my 0 my
@@ -2915,11 +2930,14 @@ ret 1
 end
 if ne get g_msk_boxing 0 0
 put g_msk_boxing 0 0
+msk_hist_begin
 msk_stamp_rect get g_msk_bx0 0 get g_msk_by0 0 get g_msk_bx1 0 get g_msk_by1 0 get g_msk_val 0
+msk_hist_end
 ret 1
 end
 was_d = or get g_msk_drag 0 get g_cv_pan_drag 0
 put g_msk_drag 0 0
+msk_hist_end
 put g_cv_pan_drag 0 0
 if ne was_d 0
 ret 1
@@ -3046,6 +3064,7 @@ ret 1
 end
 if and gt get g_hb_mb_cls_x 0 0 eq ui_inrc mx my get g_hb_mb_cls_x 0 by 68 28 1
 put g_msk_on 0 0
+msk_hist_reset
 ret 1
 end
 ret 1
@@ -3131,6 +3150,12 @@ if eq ui_inrc mx my cv_x cv_y cv_w lw cv_h lh 1
 if eq get g_img_ok 0 0
 ret 0
 end
+if and eq btn 272 ne sp_space_pan 0
+put g_cv_pan_drag 0 1
+put g_cv_pan_mx 0 int mx
+put g_cv_pan_my 0 int my
+ret 2
+end
 if and ne get g_msk_on 0 0 or eq btn 272 eq btn 273
 val = uchar 255
 if or eq btn 273 ne and mods 1 0
@@ -3150,6 +3175,7 @@ put g_msk_by1 0 iy
 ret 2
 else
 put g_msk_drag 0 1
+msk_hist_begin
 put g_msk_val 0 val
 put g_msk_lx 0 ix
 put g_msk_ly 0 iy
@@ -3554,6 +3580,29 @@ end
 ign = sd_submit_job is_ed
 ret 1
 end
+note Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo (Mask mode, no text field focused)
+if and ne ctrl 0 and ne get g_msk_on 0 0 or eq code 44 eq code 21
+tfk = uint 0
+if or ne sp_opt_foc_any 0 ne sp_num_focused 0
+tfk = uint 1
+end
+if and eq get g_sp_focus 0 FOC_PROMPT ne get g_ed_foc 0 0
+tfk = uint 1
+end
+if ne get g_fp_open 0 0
+tfk = uint 1
+end
+if eq tfk 0
+if and eq code 44 eq and mods 1 0
+msk_hist_step 0
+ret 1
+end
+if or eq code 21 ne and mods 1 0
+msk_hist_step 1
+ret 1
+end
+end
+end
 note Ctrl+L -> focus prompt
 if and ne ctrl 0 eq code 38
 put g_sp_full 0 0
@@ -3614,6 +3663,7 @@ ret 1
 end
 if ne get g_msk_on 0 0
 put g_msk_on 0 0
+msk_hist_reset
 ret 1
 end
 if ne get g_sp_tuning 0 0
@@ -3665,6 +3715,7 @@ if eq get g_msk_on 0 0
 put g_msk_on 0 1
 else
 put g_msk_on 0 0
+msk_hist_reset
 end
 ret 1
 end
