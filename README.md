@@ -1,14 +1,30 @@
 # SigmaPulsar
 
-Local AI image & video generation studio powered by [Omega `2.0.3` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler). Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, containers, or web server needed. Open source (MIT), self-contained, zero telemetry, zero ads.
+[sigmapulsar.com](https://sigmapulsar.com) · [X (@sigmapulsar)](https://x.com/sigmapulsar)
+
+Local AI image & video generation studio powered by [Omega `2.0.3` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler). Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
 
 ![SigmaPulsar desktop UI — Mask Editing & Options](docs/ui-main.png)
 
 ![SigmaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
 
-- **Pure-Omega Linux x86-64 CLI, native Wayland desktop UI, zero-`make` `build.om`, and Pure-Omega `.mp4` codec** (`src/*.om`, `src/img/`, `src/ui/` via [`omega-mv` v2.0.3](https://github.com/drakestapleton/omega-mv/tree/v2.0.3)) — zero SDL3, Dear ImGui, OpenGL, or `ffmpeg` runtime dependencies, no `.sh` scripts or dotfiles.
+- **Pure-Omega Linux x86-64 CLI, native Wayland desktop UI, zero-`make` `build.om`, and Pure-Omega `.mp4` codec** (`src/*.om`, `src/img/`, `src/ui/` via [`omega-mv` v2.0.3](https://github.com/drakestapleton/omega-mv/tree/v2.0.3)) — zero SDL3, Dear ImGui, OpenGL, or `ffmpeg` runtime dependencies, no `.sh` scripts.
 - **Warm-VRAM [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp/tree/d47b15f) GPU worker** (or optional Pure-Omega CPU worker) over plain stdin/stdout pipes — zero HTTP ports, zero daemons, instant VRAM release on exit.
 - **Self-contained** — models, outputs, and `recipes.tsv` stay together with no dotfiles or scattered state.
+
+## Image → Mask Edit → Video (`0.5.0` Showcase)
+
+End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → masked afterburner ignition → 24 fps straight-runway launch video**, saved directly as a verified Pure-Omega `.mp4` (100% `sigmapulsar`, zero external editing):
+
+| 1. Base Image (`flux3-klein` · `1280×704` · `5.9 s`) | 2. Masked Edit (`Edit Masked` · `6.0 s`) |
+| :---: | :---: |
+| ![Mojave dawn stealth jet base image](docs/demo-05-step1-base.webp) | ![Masked incandescent afterburner ignition edit](docs/demo-05-step2-masked.webp) |
+
+![3. Animated runway launch from LTX-2.5 22B (832x480, 73 frames @ 24 fps, 36.2 s)](docs/demo-05-launch.webp)
+
+> **1. Base (`#0224`):** `flux3-klein` · `1280×704` · `20 steps` · `cfg 1.0` · `seed 957248504` (`5.9 s` warm)<br>
+> **2. Mask Edit (`#0237`):** `--init out/0224.png --region 0,385,385,205 --strength 0.95` · `seed 1520138549` (`6.0 s` warm)<br>
+> **3. Animate (`#0238`):** `ltx25-22b` · `832×480` · `73 frames @ 24 fps` · `8 steps` · `cfg 3.0` · `seed 42420231` (`36.2 s` warm, Pure-Omega `bin/spv2mp4` `VERIFY PASS`)
 
 ## Download (Linux x86-64)
 
@@ -25,7 +41,7 @@ Requires any Linux x86-64 system (100% Pure-Omega static binaries — zero glibc
 
 | | Tested |
 |---|---|
-| Distros | Arch Linux (live Vulkan GPU, UI, masked editing, and video); Rocky Linux 9 and Debian 12 (clean-container CLI and offscreen UI) |
+| Distros | Linux x86-64 (live Vulkan GPU, UI, masked editing, and video); Rocky Linux 9 and Debian 12 (clean-container CLI and offscreen UI) |
 | Models | `flux3-klein` (txt2img, `--ref`, masked edits, up to `3072×3072` / `3840×2176`); `sdxl-turbo` (txt2img, fast 4-step); `ltx25-22b` (video + 48 kHz stereo audio, T2V & I2V); `wan22-ti2v-5b` (video, T2V & I2V) |
 
 ## Quick Start
@@ -38,20 +54,6 @@ Run from the studio folder, after [downloading](#download-linux-x86-64) or [buil
 ./sigmapulsar --model flux3-klein --size 1024x576          # interactive session
 :edit out/0001.png make the sky purple                    # inside the interactive session
 ```
-
-## Image → Mask Edit → Video (`0.5.0` Showcase)
-
-End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → masked afterburner ignition → 24 fps straight-runway launch video**, saved directly as a verified Pure-Omega `.mp4` (100% `sigmapulsar`, zero external editing):
-
-| 1. Base Image (`flux3-klein` · `1280×704` · `5.9 s`) | 2. Masked Edit (`Edit Masked` · `6.0 s`) |
-| :---: | :---: |
-| ![Mojave dawn stealth jet base image](docs/demo-05-step1-base.webp) | ![Masked incandescent afterburner ignition edit](docs/demo-05-step2-masked.webp) |
-
-![3. Animated runway launch from LTX-2.5 22B (832x480, 73 frames @ 24 fps, 36.2 s)](docs/demo-05-launch.webp)
-
-> **1. Base (`#0224`):** `flux3-klein` · `1280×704` · `20 steps` · `cfg 1.0` · `seed 957248504` (`5.9 s` warm)
-> **2. Mask Edit (`#0237`):** `--init out/0224.png --region 0,385,385,205 --strength 0.95` · `seed 1520138549` (`6.0 s` warm)
-> **3. Animate (`#0238`):** `ltx25-22b` · `832×480` · `73 frames @ 24 fps` · `8 steps` · `cfg 3.0` · `seed 42420231` (`36.2 s` warm, Pure-Omega `bin/spv2mp4` `VERIFY PASS`)
 
 ## Samples
 
@@ -263,3 +265,8 @@ make cpu-worker OMC=./omc-x86_64
 SigmaPulsar is licensed under the MIT License. See [LICENSE](LICENSE).
 
 `stable-diffusion.cpp` is MIT licensed. Vendored media modules from [`drakestapleton/omega-mv`](https://github.com/drakestapleton/omega-mv/tree/v2.0.3) (`src/img/{08_sha256,09_wav,10_mp4_av}.om`) and the optional `omega-sd-worker` remain under `LicenseRef-SRCL-1.3`. Model weights are governed by each model's own license.
+
+## Contact
+
+- X: [@sigmapulsar](https://x.com/sigmapulsar)
+- Website: [sigmapulsar.com](https://sigmapulsar.com)
