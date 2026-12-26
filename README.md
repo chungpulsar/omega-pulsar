@@ -2,15 +2,17 @@
 
 [sigmapulsar.com](https://sigmapulsar.com) · [X (@sigmapulsar)](https://x.com/sigmapulsar)
 
-Local AI image & video generation studio powered by [Omega `2.0.3` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler). Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
+**Local AI image & video generation studio powered by [Omega `2.0.3` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler).**
+
+Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
 
 ![SigmaPulsar desktop UI — Mask Editing & Options](docs/ui-main.png)
 
 ![SigmaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
 
-- **Pure-Omega Linux x86-64 CLI, native Wayland desktop UI, zero-`make` `build.om`, and Pure-Omega `.mp4` codec** (`src/*.om`, `src/img/`, `src/ui/` via [`omega-mv` v2.0.3](https://github.com/drakestapleton/omega-mv/tree/v2.0.3)) — zero SDL3, Dear ImGui, OpenGL, or `ffmpeg` runtime dependencies, no `.sh` scripts.
-- **Warm-VRAM [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp/tree/d47b15f) GPU worker** (or optional Pure-Omega CPU worker) over plain stdin/stdout pipes — zero HTTP ports, zero daemons, instant VRAM release on exit.
-- **Self-contained** — models, outputs, and `recipes.tsv` stay together with no dotfiles or scattered state.
+- **100% Pure-Omega studio** — static CLI, native Wayland UI, `build.om`, and Pure-Omega `.mp4` codec ([`omega-mv` v2.0.3](https://github.com/drakestapleton/omega-mv/tree/v2.0.3)); zero glibc, SDL3, ImGui, OpenGL, or `ffmpeg` runtime deps.
+- **Warm-VRAM worker over pipes** — [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp/tree/d47b15f) Vulkan GPU (or Pure-Omega CPU) worker over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
+- **Self-contained** — models, outputs, and `recipes.tsv` live in one folder with no dotfiles or scattered state.
 
 ## Image → Mask Edit → Video (`0.5.0` Showcase)
 
@@ -61,27 +63,39 @@ Generated locally with `flux3-klein` (exact prompts and parameters below):
 
 ![GT endurance race car in pouring rain (1600x896, flux3-klein)](docs/sample-0113.webp)
 
-> `flux3-klein` · `1600×896` · `24 steps` · `cfg 1.0` · `seed 720368322`
->
-> `dramatic low-angle motorsport photography of a carbon-black and silver GT endurance race car tearing through pouring rain on a wet circuit at twilight, massive rooster-tail water spray exploding off slick tires, blazing yellow LED headlights cutting through rain mist, glowing red-hot brake discs, drenched asphalt reflecting trackside floodlights, crisp panning motion blur, 70mm telephoto lens, no text`
+`flux3-klein` · `1600×896` · `24 steps` · `cfg 1.0` · `seed 720368322`
+<details>
+<summary>Prompt</summary>
+
+`dramatic low-angle motorsport photography of a carbon-black and silver GT endurance race car tearing through pouring rain on a wet circuit at twilight, massive rooster-tail water spray exploding off slick tires, blazing yellow LED headlights cutting through rain mist, glowing red-hot brake discs, drenched asphalt reflecting trackside floodlights, crisp panning motion blur, 70mm telephoto lens, no text`
+</details>
 
 ![Rocket booster descending at golden sunrise (1600x896, flux3-klein)](docs/sample-0119.webp)
 
-> `flux3-klein` · `1600×896` · `24 steps` · `cfg 1.0` · `seed 298426078`
->
-> `dramatic aerospace photography of a tall scorched stainless-steel rocket booster descending vertically on a bright orange-blue hover-slam engine flame through coastal morning fog toward a towering steel catch tower at golden sunrise, warm low sunlight piercing misty air, crisp metallic soot texture and grid fins, 200mm telephoto compression, authentic documentary clarity, no text or logos`
+`flux3-klein` · `1600×896` · `24 steps` · `cfg 1.0` · `seed 298426078`
+<details>
+<summary>Prompt</summary>
+
+`dramatic aerospace photography of a tall scorched stainless-steel rocket booster descending vertically on a bright orange-blue hover-slam engine flame through coastal morning fog toward a towering steel catch tower at golden sunrise, warm low sunlight piercing misty air, crisp metallic soot texture and grid fins, 200mm telephoto compression, authentic documentary clarity, no text or logos`
+</details>
 
 ![Christmas Eve watercolor storybook illustration (1024x576, flux3-klein)](docs/sample-0089.webp)
 
-> `flux3-klein` · `1024×576` · `16 steps` · `cfg 1.0` · `seed 566351697`
->
-> `minimal watercolor and delicate ink storybook illustration of Christmas Eve in Bethlehem, loose velvety washes of deep midnight blue and subtle cyan-violet starlight across a vast quiet sky, a radiant Star of Bethlehem glowing brightly at top center with a gentle beam falling onto a tiny humble stone stable and glowing manger on a curved olive hillside, two simple sheep resting nearby, soft textured watercolor paper, light minimal linework, poetic and serene, no text`
+`flux3-klein` · `1024×576` · `16 steps` · `cfg 1.0` · `seed 566351697`
+<details>
+<summary>Prompt</summary>
+
+`minimal watercolor and delicate ink storybook illustration of Christmas Eve in Bethlehem, loose velvety washes of deep midnight blue and subtle cyan-violet starlight across a vast quiet sky, a radiant Star of Bethlehem glowing brightly at top center with a gentle beam falling onto a tiny humble stone stable and glowing manger on a curved olive hillside, two simple sheep resting nearby, soft textured watercolor paper, light minimal linework, poetic and serene, no text`
+</details>
 
 ![Futuristic sunlit megacity promenade with humanoid companion robot (1920x1088, flux3-klein)](docs/sample-0127.webp)
 
-> `flux3-klein` · `1920×1088` · `28 steps` · `cfg 1.0` · `seed 319845656`
->
-> `35mm Leica candid documentary street photography on a sunlit multi-level futuristic megacity promenade in bright golden-morning light, a smiling young woman in structured sand-and-graphite futuristic street fashion walking casually beside a sleek articulated white-ceramic and brushed-titanium humanoid companion robot with warm amber optical sensors, other stylish pedestrians strolling past cantilevered glass skywalks, colossal terraced megastructures rising into a pale blue sky, and silent streamlined maglev pods gliding overhead, crisp natural sunlight reflecting off brushed metal and glass, real skin pores and fabric weave, shallow depth of field, authentic 35mm film grain, no text or floating holograms`
+`flux3-klein` · `1920×1088` · `28 steps` · `cfg 1.0` · `seed 319845656`
+<details>
+<summary>Prompt</summary>
+
+`35mm Leica candid documentary street photography on a sunlit multi-level futuristic megacity promenade in bright golden-morning light, a smiling young woman in structured sand-and-graphite futuristic street fashion walking casually beside a sleek articulated white-ceramic and brushed-titanium humanoid companion robot with warm amber optical sensors, other stylish pedestrians strolling past cantilevered glass skywalks, colossal terraced megastructures rising into a pale blue sky, and silent streamlined maglev pods gliding overhead, crisp natural sunlight reflecting off brushed metal and glass, real skin pores and fabric weave, shallow depth of field, authentic 35mm film grain, no text or floating holograms`
+</details>
 
 <details>
 <summary>Build from source (Linux)</summary>
