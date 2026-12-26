@@ -3,7 +3,13 @@ name: Release (Pure-Omega Linux x86-64)
 on:
   push:
     tags:
-      - "[0-9]+.[0-9]+.[0-9]+"
+      - "[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach (e.g. 0.5.0)"
+        required: true
+        default: "0.5.0"
 
 permissions:
   contents: write
@@ -30,7 +36,7 @@ jobs:
 
       - name: Package zero-metadata reproducible tarball
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           STAGE="stage/sigmapulsar"
           mkdir -p "$STAGE/bin" "$STAGE/models" "$STAGE/src/ui"
@@ -50,12 +56,16 @@ jobs:
           tar -tvzf "$OUT"
           cat "${OUT}.sha256"
 
-      - name: Publish GitHub Release
+      - name: Publish or attach to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           OUT="sigmapulsar-${TAG}-linux-x86_64.tar.gz"
-          gh release create "$TAG" "$OUT" "${OUT}.sha256" \
-            --title "SigmaPulsar ${TAG}" \
-            --generate-notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT" "${OUT}.sha256" --clobber
+          else
+            gh release create "$TAG" "$OUT" "${OUT}.sha256" \
+              --title "SigmaPulsar ${TAG}" \
+              --generate-notes
+          fi
