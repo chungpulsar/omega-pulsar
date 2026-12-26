@@ -110,6 +110,33 @@ global g_note_buf uchar 8192
 global g_note_n ulong 1
 global g_note_path uchar 1024
 
+note Pure-Omega SPV1 canvas video player & companion .wav audio pipe
+global g_vid_active uint 1
+global g_vid_playing uint 1
+global g_vid_frame uint 1
+global g_vid_loop uint 1
+global g_vid_mute uint 1
+global g_vid_has_wav uint 1
+global g_vid_wav_path uchar 1024
+global g_vid_wav_len ulong 1
+global g_vid_t0 long 1
+global g_vid_f0 uint 1
+global g_vid_scrub uint 1
+global g_aud_pid long 1
+global g_aud_pkt uchar 2048
+global g_aud_pkt_n ulong 1
+global g_aud_pkt_c ulong 1
+global g_aud_env uchar 4096
+global g_aud_env_n ulong 1
+global g_aud_env_c ulong 1
+global g_aud_eone uchar 1024
+global g_aud_wst uchar 4
+
+text t_aud_pw "/usr/bin/pw-play"
+text t_aud_ap "/usr/bin/aplay"
+text t_aud_q "-q"
+text t_aud_null "/dev/null"
+
 text t_cv_out "/out"
 text t_cv_mclr "Mask cleared"
 text t_cv_dot "."
@@ -217,6 +244,15 @@ put g_gal_cnt 0 0
 put g_gal_sel 0 -1
 put g_gal_scrl 0 0
 put g_gal_hov 0 -1
+put g_vid_active 0 0
+put g_vid_playing 0 0
+put g_vid_frame 0 0
+put g_vid_loop 0 1
+put g_vid_mute 0 0
+put g_vid_has_wav 0 0
+put g_vid_wav_len 0 0
+put g_vid_scrub 0 0
+put g_aud_pid 0 -1
 put g_rec_len 0 0
 put g_cur_has 0 0
 put g_cv_mlen 0 0
@@ -603,7 +639,327 @@ end
 end
 end
 
+
+fn aud_pkt_reset to void
+put g_aud_pkt_n 0 2
+put g_aud_pkt_c 0 0
+end
+
+fn aud_pkt_add a view uchar * off ulong n ulong to void
+p = get g_aud_pkt_n 0
+if gt add add p 2 n 2040
+ret
+end
+put g_aud_pkt p uchar and n 255
+put g_aud_pkt add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_aud_pkt add add p 2 i get a add off i
+i = add i 1
+end
+put g_aud_pkt_n 0 add add p 2 n
+put g_aud_pkt_c 0 add get g_aud_pkt_c 0 1
+end
+
+fn aud_pkt_fin to ulong
+c = get g_aud_pkt_c 0
+put g_aud_pkt 0 uchar and c 255
+put g_aud_pkt 1 uchar and shr c 8 255
+ret get g_aud_pkt_n 0
+end
+
+fn aud_env_build to ulong
+put g_aud_env_n 0 2
+put g_aud_env_c 0 0
+ec = envcnt
+i = ulong 0
+while lt long i ec bound 128
+n = envread i g_aud_eone 0 1020
+if gt n 0
+un = ulong n
+p = get g_aud_env_n 0
+if le add add p 2 un 4088
+put g_aud_env p uchar and un 255
+put g_aud_env add p 1 uchar and shr un 8 255
+k = ulong 0
+while lt k un bound 1024
+put g_aud_env add add p 2 k get g_aud_eone k
+k = add k 1
+end
+put g_aud_env_n 0 add add p 2 un
+put g_aud_env_c 0 add get g_aud_env_c 0 1
+end
+end
+i = add i 1
+end
+c = get g_aud_env_c 0
+put g_aud_env 0 uchar and c 255
+put g_aud_env 1 uchar and shr c 8 255
+ret get g_aud_env_n 0
+end
+
+fn aud_stop to void
+pid = get g_aud_pid 0
+if gt pid 0
+ign_k = killpid int pid 9
+wr = waitpid int pid g_aud_wst 0 4 0
+while eq wr -4 bound 32
+wr = waitpid int pid g_aud_wst 0 4 0
+end
+put g_aud_pid 0 -1
+end
+end
+
+fn aud_reap to void
+pid = get g_aud_pid 0
+if gt pid 0
+w = waitpid int pid g_aud_wst 0 4 1
+if gt w 0
+put g_aud_pid 0 -1
+end
+end
+end
+
+fn aud_start to void
+aud_stop
+if or eq get g_vid_has_wav 0 0 or ne get g_vid_mute 0 0 eq get g_vid_wav_len 0 0
+ret
+end
+use_pw = uint 0
+use_ap = uint 0
+f1 = fopen t_aud_pw 0 len t_aud_pw O_RDONLY 0
+if ge f1 0
+ign1 = fclose int f1
+use_pw = uint 1
+else
+f2 = fopen t_aud_ap 0 len t_aud_ap O_RDONLY 0
+if ge f2 0
+ign2 = fclose int f2
+use_ap = uint 1
+end
+end
+if and eq use_pw 0 eq use_ap 0
+ret
+end
+aud_pkt_reset
+if ne use_pw 0
+aud_pkt_add t_aud_pw 0 len t_aud_pw
+else
+aud_pkt_add t_aud_ap 0 len t_aud_ap
+aud_pkt_add t_aud_q 0 len t_aud_q
+end
+aud_pkt_add g_vid_wav_path 0 get g_vid_wav_len 0
+plen = aud_pkt_fin
+elen = aud_env_build
+pid = fork
+if lt pid 0
+ret
+end
+if eq pid 0
+dn = fopen t_aud_null 0 len t_aud_null 2 0
+if ge dn 0
+dfd = int dn
+ign0 = dupfd dfd 0 0
+ign1 = dupfd dfd 1 0
+ign2 = dupfd dfd 2 0
+if gt dfd 2
+ignc = fclose dfd
+end
+end
+if eq get g_aud_env_c 0 0
+ign_e = execprog g_aud_pkt 0 plen
+else
+ign_e = execenv g_aud_pkt 0 plen g_aud_env 0 elen
+end
+exit 127
+end
+put g_aud_pid 0 pid
+end
+
+fn vid_check_wav a view uchar * off ulong plen ulong to void
+put g_vid_has_wav 0 0
+put g_vid_wav_len 0 0
+if or lt plen 5 gt plen 1020
+ret
+end
+i = ulong 0
+while lt i sub plen 4 bound 1024
+put g_vid_wav_path i get a add off i
+i = add i 1
+end
+put g_vid_wav_path sub plen 4 uchar 46
+put g_vid_wav_path sub plen 3 uchar 119
+put g_vid_wav_path sub plen 2 uchar 97
+put g_vid_wav_path sub plen 1 uchar 118
+f = fopen g_vid_wav_path 0 plen O_RDONLY 0
+if ge f 0
+ign = fclose int f
+put g_vid_has_wav 0 1
+put g_vid_wav_len 0 plen
+end
+end
+
+fn vid_copy_rgba to void
+w = ulong get g_spv_w 0
+h = ulong get g_spv_h 0
+nbytes = mul mul w h 4
+k = ulong 0
+while lt k nbytes bound 67108864
+put g_img_rgba k get g_rgba k
+k = add k 1
+end
+end
+
+fn vid_seek_frame idx uint to int
+if eq get g_vid_active 0 0
+ret 0
+end
+nf = get g_spv_nframes 0
+if eq nf 0
+ret 0
+end
+t = idx
+if ge t nf
+t = sub nf 1
+end
+if lt spv_decode_frame t 0
+ret 0
+end
+vid_copy_rgba
+put g_vid_frame 0 t
+ret 1
+end
+
+fn vid_pause to void
+put g_vid_playing 0 0
+aud_stop
+end
+
+fn vid_play to void
+if eq get g_vid_active 0 0
+ret
+end
+nf = get g_spv_nframes 0
+if eq nf 0
+ret
+end
+if and eq get g_vid_loop 0 0 ge add get g_vid_frame 0 1 nf
+ign = vid_seek_frame 0
+end
+put g_vid_playing 0 1
+put g_vid_t0 0 monons
+put g_vid_f0 0 get g_vid_frame 0
+aud_start
+end
+
+fn vid_toggle_play to void
+if ne get g_vid_playing 0 0
+vid_pause
+else
+vid_play
+end
+end
+
+fn vid_step dir int to void
+if eq get g_vid_active 0 0
+ret
+end
+nf = get g_spv_nframes 0
+if eq nf 0
+ret
+end
+vid_pause
+cur = int get g_vid_frame 0
+nx = add cur dir
+if lt nx 0
+if ne get g_vid_loop 0 0
+nx = sub int nf 1
+else
+nx = int 0
+end
+else
+if ge nx int nf
+if ne get g_vid_loop 0 0
+nx = int 0
+else
+nx = sub int nf 1
+end
+end
+end
+ign = vid_seek_frame uint nx
+end
+
+fn vid_tick to uint
+aud_reap
+if or eq get g_vid_active 0 0 eq get g_vid_playing 0 0
+ret 0
+end
+nf = get g_spv_nframes 0
+if le nf 1
+ret 0
+end
+now = monons
+dt = sub now get g_vid_t0 0
+if lt dt 0
+dt = long 0
+end
+fps_n = ulong get g_spv_fps_n 0
+fps_d = ulong get g_spv_fps_d 0
+denom = mul fps_d 1000000000
+adv = div mul ulong dt fps_n denom
+tgt = add ulong get g_vid_f0 0 adv
+if ge tgt ulong nf
+if ne get g_vid_loop 0 0
+nfu = ulong nf
+tgt = rem tgt nfu
+put g_vid_t0 0 now
+put g_vid_f0 0 uint tgt
+aud_start
+else
+tgt = sub ulong nf 1
+ign = vid_seek_frame uint tgt
+vid_pause
+ret 1
+end
+end
+if ne uint tgt get g_vid_frame 0
+ign = vid_seek_frame uint tgt
+ret 1
+end
+ret 0
+end
+
+fn gal_item_is_spv idx ulong to uint
+nl = get g_gal_nlen idx
+if lt nl 5
+ret 0
+end
+no = get g_gal_noff idx
+c0 = get g_gal_names add no sub nl 4
+c1 = get g_gal_names add no sub nl 3
+c2 = get g_gal_names add no sub nl 2
+c3 = get g_gal_names add no sub nl 1
+if ne c0 46
+ret 0
+end
+if and ne c1 115 ne c1 83
+ret 0
+end
+if and ne c2 112 ne c2 80
+ret 0
+end
+if and ne c3 118 ne c3 86
+ret 0
+end
+ret 1
+end
+
 fn cv_load_image a view uchar * off ulong plen ulong lw uint lh uint to int
+vid_pause
+spv_close
+put g_vid_active 0 0
+put g_vid_has_wav 0 0
+put g_vid_wav_len 0 0
 if or eq plen 0 gt plen 1020
 ret -1
 end
@@ -620,9 +976,23 @@ if lt file_read_all 1 0
 cv_set_msg t_cv_err_dec
 ret -1
 end
+is_spv = uint 0
+if eq spv_check_sig 1
+if lt spv_open 0
+cv_set_msg t_cv_err_dec
+ret -1
+end
+if lt spv_decode_frame 0 0
+spv_close
+cv_set_msg t_cv_err_dec
+ret -1
+end
+is_spv = uint 1
+else
 if lt cv_detect_and_decode 0
 cv_set_msg t_cv_err_dec
 ret -1
+end
 end
 w = get g_w 0
 h = get g_h 0
@@ -666,6 +1036,13 @@ end
 put g_msk_rad 0 brad
 put g_img_ok 0 1
 put g_msk_cnt 0 0
+if ne is_spv 0
+put g_vid_active 0 1
+put g_vid_frame 0 0
+put g_vid_playing 0 0
+put g_msk_on 0 0
+vid_check_wav a off plen
+end
 msk_hist_reset
 ed_set_sel_path a off plen
 cv_fit lw lh
@@ -683,6 +1060,9 @@ c2 = get a add off sub n 2
 c3 = get a add off sub n 1
 if ne c0 46
 ret 0
+end
+if and or eq c1 115 eq c1 83 and or eq c2 112 eq c2 80 or eq c3 118 eq c3 86
+ret 1
 end
 if and ne c1 112 ne c1 80
 ret 0
@@ -1119,8 +1499,14 @@ put g_path1_n 0 plen
 if lt file_read_all 1 0
 ret
 end
+if eq spv_check_sig 1
+if lt spv_decode_in_frame 0 0
+ret
+end
+else
 if lt png_decode 0
 ret
+end
 end
 sw = get g_w 0
 sh = get g_h 0
@@ -2237,6 +2623,81 @@ py = add py 1
 end
 end
 
+note Anti-aliased filled shape via 4x4 supersampling: kind 0 rounded rect (radius rad), 1 right / 2 left triangle
+fn fb_aa_shape lx uint ly uint lw uint lh uint rad uint kind uint col uint to void
+x0 = sc_px lx
+y0 = sc_px ly
+w = int sub sc_px add lx lw x0
+h = int sub sc_px add ly lh y0
+r = int sc_px rad
+if gt mul r 2 w
+r = shr w 1
+end
+if gt mul r 2 h
+r = shr h 1
+end
+w16 = mul w 16
+h16 = mul h 16
+py = int 0
+while lt py h bound 512
+yy = add int y0 py
+px = int 0
+while lt px w bound 4096
+cov = int 0
+sy0 = int 0
+while lt sy0 4 bound 4
+sy = add mul py 16 add mul sy0 4 2
+sx0 = int 0
+while lt sx0 4 bound 4
+sx = add mul px 16 add mul sx0 4 2
+hit = uint 1
+if eq kind 0
+cx = sx
+if lt cx mul r 16
+cx = mul r 16
+end
+if gt cx sub w16 mul r 16
+cx = sub w16 mul r 16
+end
+cy = sy
+if lt cy mul r 16
+cy = mul r 16
+end
+if gt cy sub h16 mul r 16
+cy = sub h16 mul r 16
+end
+dx = sub sx cx
+dy = sub sy cy
+if gt add mul dx dx mul dy dy mul mul r 16 mul r 16
+hit = uint 0
+end
+else
+tx = sx
+if eq kind 2
+tx = sub w16 sx
+end
+hh = shr h16 1
+if or lt mul w16 sy mul hh tx lt add mul w16 sub hh sy mul hh sub w16 tx 0
+hit = uint 0
+end
+end
+cov = add cov int hit
+sx0 = add sx0 1
+end
+sy0 = add sy0 1
+end
+if and gt cov 0 and ge yy 0 lt yy int get g_fb_h 0
+xx = add int x0 px
+if and ge xx 0 lt xx int get g_fb_w 0
+fb_cov_px uint xx uint yy col uint div mul cov 255 16
+end
+end
+px = add px 1
+end
+py = add py 1
+end
+end
+
 note Layer C bridge: replay shared draw-command list (01_ui_core.om) onto wl_shm framebuffer
 fn dl_replay_fb lw uint lh uint pw uint ph uint scale120 uint to int
 if lt fb_ensure pw ph 0
@@ -2272,6 +2733,12 @@ fb_line x y w h col
 end
 if eq op CMD_CHECK
 fb_check x y col
+end
+if eq op CMD_AARR
+fb_aa_shape x y w h p1 0 col
+end
+if eq op CMD_TRI
+fb_aa_shape x y w h 0 add 1 p1 col
 end
 if eq op CMD_BRUSH
 fb_set_clip cv_x cv_y cv_w lw cv_h lh

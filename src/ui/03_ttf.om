@@ -1,4 +1,4 @@
-note om-ui 03_ttf.om: pure-Omega TrueType (.ttf) parser + 4x4 anti-aliased rasterizer + glyph cache.
+note om-ui 03_ttf.om: pure-Omega TrueType (.ttf) parser + 8x64 analytical anti-aliased rasterizer + glyph cache.
 
 const GC_SLOTS ulong 512
 const GC_ARENA ulong 524288
@@ -842,8 +842,8 @@ put g_row_cov ulong x 0
 x = add x 1
 end
 sub_i = int 0
-while lt sub_i 4 bound 4
-ysub = add add mul add by0 int py 64 8 mul sub_i 16
+while lt sub_i 8 bound 8
+ysub = add add mul add by0 int py 64 4 mul sub_i 8
 ncr = uint 0
 si = uint 0
 while lt si sn bound 4096
@@ -861,8 +861,15 @@ if and ne hit 0 lt ncr 256
 x0 = get g_sx0 ulong si
 x1 = get g_sx1 ulong si
 xc64 = add x0 div mul sub ysub y0 sub x1 x0 sub y1 y0
-xc4 = ttf_div_floor sub xc64 mul bx0 64 16
-put g_cx ulong ncr xc4
+rel = sub xc64 mul bx0 64
+if lt rel 0
+rel = int 0
+end
+lim64 = mul bw 64
+if gt rel lim64
+rel = lim64
+end
+put g_cx ulong ncr rel
 put g_cd ulong ncr hit
 ncr = add ncr 1
 end
@@ -894,18 +901,23 @@ wind = add wind get g_cd ulong ci
 if and ne wind 0 lt add ci 1 ncr
 xa = get g_cx ulong ci
 xb = get g_cx ulong add ci 1
-if lt xa 0
-xa = int 0
+if lt xa xb
+p0 = div xa 64
+p1 = div sub xb 1 64
+pxi = p0
+while le pxi p1 bound 96
+pl = mul pxi 64
+lo = xa
+if gt pl lo
+lo = pl
 end
-lim4 = mul bw 4
-if gt xb lim4
-xb = lim4
+hi = xb
+if lt add pl 64 hi
+hi = add pl 64
 end
-s4 = xa
-while lt s4 xb bound 512
-pxi = ulong div s4 4
-put g_row_cov pxi add get g_row_cov pxi 1
-s4 = add s4 1
+put g_row_cov ulong pxi add get g_row_cov ulong pxi uint sub hi lo
+pxi = add pxi 1
+end
 end
 end
 ci = add ci 1
@@ -916,7 +928,8 @@ end
 x = uint 0
 while lt x ubw bound 96
 cov = get g_row_cov ulong x
-al = div add mul cov 255 8 16
+d512 = uint 512
+al = div add mul cov 255 256 d512
 if gt al 255
 al = uint 255
 end

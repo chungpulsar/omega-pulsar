@@ -29,6 +29,8 @@ text t_sp_editm "Edit Masked"
 text t_sp_cancel "Cancel"
 text t_sp_load_m "Loading model..."
 text t_sp_load_p "Loading · "
+text t_sp_decode "Decoding..."
+text t_sp_loading "Loading..."
 text t_sp_def_m "default"
 text t_sp_caret "v"
 text t_sp_x "×"
@@ -80,6 +82,22 @@ text t_in_neg_ph "Things to avoid (optional)"
 text t_in_pr_s " Prompt"
 text t_in_copied "Prompt copied"
 text t_sp_sl "/"
+text t_sp_img "Image"
+text t_sp_vid "Video"
+text t_sp_anim "Animate"
+text t_sp_init_p "Init: "
+text t_in_fr "Frames"
+text t_in_fps "FPS"
+text t_in_aud "Audio"
+text t_in_on "On"
+text t_in_off "Off"
+text t_vb_play ">"
+text t_vb_pause "||"
+text t_vb_prev "<"
+text t_vb_next ">"
+text t_vb_loop "Loop"
+text t_vb_aud "Audio"
+text t_vb_mute "Muted"
 
 note Dynamic hit-box cache for variable-width pills
 global g_hb_id_x uint 1
@@ -128,6 +146,27 @@ global g_hb_ch_mk_w uint 1
 global g_hb_err_x uint 1
 global g_hb_err_y uint 1
 global g_hb_err_w uint 1
+global g_hb_mimg_x uint 1
+global g_hb_mimg_w uint 1
+global g_hb_mvid_x uint 1
+global g_hb_mvid_w uint 1
+global g_hb_anim_x uint 1
+global g_hb_anim_w uint 1
+global g_hb_ch_init_x uint 1
+global g_hb_ch_init_w uint 1
+global g_hb_in_fr_y uint 1
+global g_hb_in_fps_y uint 1
+global g_hb_in_aud_y uint 1
+global g_hb_vb_y uint 1
+global g_hb_vb_play_x uint 1
+global g_hb_vb_prev_x uint 1
+global g_hb_vb_next_x uint 1
+global g_hb_vb_sc_x uint 1
+global g_hb_vb_sc_w uint 1
+global g_hb_vb_loop_x uint 1
+global g_hb_vb_loop_w uint 1
+global g_hb_vb_mute_x uint 1
+global g_hb_vb_mute_w uint 1
 global g_hb_err_h uint 1
 global g_hb_in_pr_y uint 1
 global g_hb_in_adv_y uint 1
@@ -154,6 +193,9 @@ if gt get g_sd_batch 0 1
 ch = uint 1
 end
 if gt get g_msk_cnt 0 0
+ch = uint 1
+end
+if and ne get g_sd_mode 0 0 gt get g_sd_vid_init_len 0 0
 ch = uint 1
 end
 put g_sp_chips_on 0 ch
@@ -229,6 +271,7 @@ end
 dl_line 0 th cw th COL_DIV
 put g_hb_seed_w 0 0
 put g_hb_zoom_w 0 0
+put g_hb_anim_w 0 0
 mx = get g_sp_mx 0
 my = get g_sp_my 0
 
@@ -316,6 +359,24 @@ dl_text add x 9 18 15 COL_TEXT g_tbuf 0 sn
 put g_hb_seed_x 0 x
 put g_hb_seed_w 0 sw
 x = add add x sw 10
+end
+
+note Animate chip when viewing a still image
+if and ne get g_img_ok 0 0 eq get g_vid_active 0 0
+aw = add fb_measure_s t_sp_anim 15 18
+if lt add add x aw 16 cw
+ahov = ui_inrc mx my x 14 aw 24
+abg = COL_CHIP
+if ne ahov 0
+abg = COL_CHIPHI
+end
+dl_rrect x 14 aw 24 12 abg
+dl_rstr x 14 aw 24 12 1 COL_BORDER
+dl_text_s add x 9 18 15 COL_TEXT t_sp_anim
+put g_hb_anim_x 0 x
+put g_hb_anim_w 0 aw
+x = add add x aw 10
+end
 end
 
 note Right-aligned timestamp
@@ -601,6 +662,7 @@ note Optional active chips row
 put g_hb_ch_ref_w 0 0
 put g_hb_ch_sd_w 0 0
 put g_hb_ch_mk_w 0 0
+put g_hb_ch_init_w 0 0
 if ne get g_sp_chips_on 0 0
 chx = add cx 14
 chy = sp_chips_y lh
@@ -645,6 +707,27 @@ mw = sp_pill or ulong chx shl ulong chy 32 or 26 shl uint 13 16 or ulong COL_CHI
 put g_hb_ch_mk_w 0 mw
 chx = add add chx mw 6
 end
+if and ne get g_sd_mode 0 0 gt get g_sd_vid_init_len 0 0
+in_n = get g_sd_vid_init_len 0
+ibs = ulong 0
+ik = ulong 0
+while lt ik in_n bound 1024
+if eq get g_sd_vid_init ik 47
+ibs = add ik 1
+end
+ik = add ik 1
+end
+tb_reset
+tb_app t_sp_init_p
+tb_app_slice g_sd_vid_init ibs sub in_n ibs
+tb_app t_sp_dot
+tb_app t_sp_x
+put g_hb_ch_init_x 0 chx
+iw_c = sp_pill or ulong chx shl ulong chy 32 or 26 shl uint 13 16 or ulong COL_CHIP shl ulong COL_MUTED 32 g_tbuf 0 tb_len
+put g_hb_ch_init_w 0 iw_c
+chx = add add chx iw_c 6
+end
+
 if gt get g_sd_neg_len 0 0
 dl_text_s chx add chy 6 13 COL_MUTED t_sp_neg_c
 chx = add chx 34
@@ -684,6 +767,11 @@ else
 dl_text_s add x 12 add tby 6 15 COL_TEXT t_sp_def_m
 end
 sp_tri_down add x 121 add tby 13 COL_MUTED
+dot = COL_DIM
+if and eq get g_sd_unloaded 0 0 and ne get g_sd_warm 0 0 eq get g_sd_warm_pr 0 int get g_sd_pr_sel 0
+dot = COL_WHITE
+end
+dl_rrect add x 108 add tby 12 6 6 3 dot
 x = add x 148
 
 note Edit pill
@@ -714,6 +802,27 @@ ofg = COL_WHITE
 end
 ow = sp_pill or ulong x shl ulong tby 32 or tbh shl uint 15 16 or ulong obg shl ulong ofg 32 t_sp_opts 0 len t_sp_opts
 put g_hb_opt_w 0 ow
+x = add add x ow 8
+
+note Compact Image / Video mode toggle pill
+im_bg = COL_CHIP
+im_fg = COL_MUTED
+vd_bg = COL_CHIP
+vd_fg = COL_MUTED
+if eq get g_sd_mode 0 0
+im_bg = COL_CHIPHI
+im_fg = COL_WHITE
+else
+vd_bg = COL_CHIPHI
+vd_fg = COL_WHITE
+end
+put g_hb_mimg_x 0 x
+imw = sp_pill or ulong x shl ulong tby 32 or tbh shl uint 14 16 or ulong im_bg shl ulong im_fg 32 t_sp_img 0 len t_sp_img
+put g_hb_mimg_w 0 imw
+x = add add x imw 4
+put g_hb_mvid_x 0 x
+vdw = sp_pill or ulong x shl ulong tby 32 or tbh shl uint 14 16 or ulong vd_bg shl ulong vd_fg 32 t_sp_vid 0 len t_sp_vid
+put g_hb_mvid_w 0 vdw
 
 note Right-aligned Generate / Edit Masked / Progress + Cancel pills
 tb_reset
@@ -721,6 +830,9 @@ if ne busy 0
 el_ms = div ulong sub monons get g_sd_t0 0 1000000
 pcur = get g_sd_prog_cur 0
 ptot = get g_sd_prog_tot 0
+if and gt ptot 0 ge pcur ptot
+tb_app t_sp_decode
+else
 if gt pcur 0
 tb_app_u32 pcur
 tb_app t_sp_sl
@@ -729,9 +841,8 @@ tb_app t_sp_dot
 tb_app_f10 uint div add el_ms 50 100
 tb_app t_sp_sec_u
 else
-tb_app t_sp_load_p
-tb_app_f10 uint div add el_ms 50 100
-tb_app t_sp_sec_u
+tb_app t_sp_loading
+end
 end
 else
 if and gt get g_msk_cnt 0 0 ne get g_img_ok 0 0
@@ -773,6 +884,189 @@ cbg = COL_CANCELHI
 end
 sp_pill_w or ulong canx shl ulong tby 32 or ulong canw or shl ulong tbh 32 shl ulong 15 48 or ulong cbg shl ulong COL_RED 32 t_sp_cancel 0 len t_sp_cancel
 end
+end
+
+
+
+fn vb_tri_r x uint y uint col uint to void
+dl_tri x y 12 12 0 col
+end
+
+fn vb_tri_l x uint y uint col uint to void
+dl_tri x y 12 12 1 col
+end
+
+fn sp_emit_vidbar lw uint lh uint to void
+put g_hb_vb_y 0 0
+put g_hb_vb_sc_w 0 0
+put g_hb_vb_mute_w 0 0
+if or ne get g_sp_full 0 0 eq get g_vid_active 0 0
+ret
+end
+cx = sp_card_x lw
+cw = sp_card_w lw
+cy = sp_card_y lh
+if lt cy 52
+ret
+end
+vby = sub cy 46
+vbh = uint 38
+put g_hb_vb_y 0 vby
+mx = get g_sp_mx 0
+my = get g_sp_my 0
+dl_rrect cx vby cw vbh 12 COL_MASKBAR
+dl_rstr cx vby cw vbh 12 1 COL_BORDER
+
+by = add vby 6
+bh = uint 26
+x = add cx 10
+
+note Play/Pause button
+put g_hb_vb_play_x 0 x
+pbg = COL_CHIP
+pfg = COL_WHITE
+if ne ui_inrc mx my x by 30 bh 0
+pbg = COL_CHIPHI
+end
+if ne get g_vid_playing 0 0
+pbg = COL_WHITE
+pfg = COL_BG
+if ne ui_inrc mx my x by 30 bh 0
+pbg = COL_WHITEHI
+end
+end
+dl_rrect x by 30 bh 13 pbg
+if ne get g_vid_playing 0 0
+dl_aarrect add x 10 add by 7 3 12 1 pfg
+dl_aarrect add x 17 add by 7 3 12 1 pfg
+else
+vb_tri_r add x 10 add by 7 pfg
+end
+x = add x 36
+
+note Frame step prev / next
+put g_hb_vb_prev_x 0 x
+pbg = COL_CHIP
+if ne ui_inrc mx my x by 24 bh 0
+pbg = COL_CHIPHI
+end
+dl_rrect x by 24 bh 13 pbg
+dl_aarrect add x 5 add by 8 2 10 1 COL_TEXT
+vb_tri_l add x 8 add by 7 COL_TEXT
+x = add x 28
+put g_hb_vb_next_x 0 x
+pbg = COL_CHIP
+if ne ui_inrc mx my x by 24 bh 0
+pbg = COL_CHIPHI
+end
+dl_rrect x by 24 bh 13 pbg
+vb_tri_r add x 4 add by 7 COL_TEXT
+dl_aarrect add x 17 add by 8 2 10 1 COL_TEXT
+x = add x 32
+
+note Right-side controls: Mute (if wav), Loop, Frame counter
+rx = sub add cx cw 10
+if ne get g_vid_has_wav 0 0
+mw = uint 54
+rx = sub rx mw
+put g_hb_vb_mute_x 0 rx
+put g_hb_vb_mute_w 0 mw
+mbg = COL_CHIPHI
+mfg = COL_WHITE
+if ne get g_vid_mute 0 0
+mbg = COL_CHIP
+mfg = COL_MUTED
+sp_pill_w or ulong rx shl ulong by 32 or ulong mw or shl ulong bh 32 shl ulong 13 48 or ulong mbg shl ulong mfg 32 t_vb_mute 0 len t_vb_mute
+else
+sp_pill_w or ulong rx shl ulong by 32 or ulong mw or shl ulong bh 32 shl ulong 13 48 or ulong mbg shl ulong mfg 32 t_vb_aud 0 len t_vb_aud
+end
+rx = sub rx 6
+end
+
+lw_b = uint 48
+rx = sub rx lw_b
+put g_hb_vb_loop_x 0 rx
+put g_hb_vb_loop_w 0 lw_b
+lbg = COL_CHIP
+lfg = COL_MUTED
+if ne get g_vid_loop 0 0
+lbg = COL_CHIPHI
+lfg = COL_WHITE
+end
+sp_pill_w or ulong rx shl ulong by 32 or ulong lw_b or shl ulong bh 32 shl ulong 13 48 or ulong lbg shl ulong lfg 32 t_vb_loop 0 len t_vb_loop
+rx = sub rx 8
+
+note Frame counter (1-based cur/total)
+tb_reset
+tb_app_u32 add get g_vid_frame 0 1
+tb_app t_sp_sl
+tb_app_u32 get g_spv_nframes 0
+fcn = tb_len
+fcw = fb_measure_utf8 g_tbuf 0 fcn 13
+rx = sub rx add fcw 8
+dl_text rx add by 6 13 COL_META g_tbuf 0 fcn
+rx = sub rx 8
+
+note Scrub bar in [x .. rx]
+if gt rx add x 32
+scw = sub rx x
+put g_hb_vb_sc_x 0 x
+put g_hb_vb_sc_w 0 scw
+scy = add vby 17
+dl_aarrect x scy scw 4 2 COL_CHIP
+nf = get g_spv_nframes 0
+cf = get g_vid_frame 0
+fw = uint 0
+if gt nf 1
+nf_m1 = sub nf 1
+fw = div mul scw cf nf_m1
+else
+fw = scw
+end
+if gt fw scw
+fw = scw
+end
+if gt fw 0
+dl_aarrect x scy fw 4 2 COL_WHITE
+end
+kd = uint 8
+if or ne get g_vid_scrub 0 0 ne ui_inrc mx my x vby scw 38 0
+kd = uint 10
+end
+kx = add x fw
+if gt kx div kd 2
+kx = sub kx div kd 2
+end
+if gt kx add x scw
+kx = sub add x scw kd
+end
+if lt kx x
+kx = x
+end
+dl_aarrect kx sub scy div sub kd 4 2 kd kd div kd 2 COL_WHITE
+end
+end
+
+fn vid_scrub_at mx uint to void
+scx = get g_hb_vb_sc_x 0
+scw = get g_hb_vb_sc_w 0
+nf = get g_spv_nframes 0
+if or eq scw 0 eq nf 0
+ret
+end
+dx = uint 0
+if gt mx scx
+dx = sub mx scx
+end
+if ge dx scw
+dx = sub scw 1
+end
+idx = div mul dx nf scw
+if ge idx nf
+idx = sub nf 1
+end
+vid_pause
+ign = vid_seek_frame idx
 end
 
 fn sp_emit_toast lw uint lh uint to void
@@ -877,6 +1171,10 @@ dim = uint 255
 end
 if ge tx 0
 dl_img uint tx ty TH_DISP TH_DISP 6 dim add i 1
+if ne gal_item_is_spv ulong i 0
+dl_rrect add uint tx 38 add ty 38 16 16 8 COL_CARD
+sp_tri_right add uint tx 44 add ty 42 COL_WHITE
+end
 if eq int i sel
 if ge tx 2
 dl_rstr sub uint tx 2 sub ty 2 62 62 8 2 COL_WHITE
@@ -923,6 +1221,12 @@ end
 if eq foc FOC_STR
 v = int get g_sd_str100 0
 end
+if eq foc FOC_FRAMES
+v = int get g_sd_frames 0
+end
+if eq foc FOC_FPS
+v = int get g_sd_fps 0
+end
 put g_sp_scrub_v0 0 v
 end
 
@@ -953,6 +1257,26 @@ put g_sd_w 0 uint v
 else
 put g_sd_h 0 uint v
 end
+ret
+end
+if eq foc FOC_FRAMES
+if lt v 1
+v = int 1
+end
+if gt v 256
+v = int 256
+end
+put g_sd_frames 0 uint v
+ret
+end
+if eq foc FOC_FPS
+if lt v 1
+v = int 1
+end
+if gt v 60
+v = int 60
+end
+put g_sd_fps 0 uint v
 ret
 end
 if eq foc FOC_STEPS
@@ -1024,7 +1348,7 @@ end
 
 fn sp_num_focused to uint
 f = get g_sp_focus 0
-if and ge f FOC_W le f FOC_STR
+if or and ge f FOC_W le f FOC_STR or eq f FOC_FRAMES eq f FOC_FPS
 ret 1
 end
 ret 0
@@ -1052,6 +1376,12 @@ tb_app_u32 get g_msk_rad 0
 end
 if eq foc FOC_STR
 tb_app_f100 get g_sd_str100 0
+end
+if eq foc FOC_FRAMES
+tb_app_u32 get g_sd_frames 0
+end
+if eq foc FOC_FPS
+tb_app_u32 get g_sd_fps 0
 end
 n = tb_len
 i = ulong 0
@@ -1129,6 +1459,24 @@ if gt v 16
 v = ulong 16
 end
 put g_sd_batch 0 uint v
+end
+if eq foc FOC_FRAMES
+if lt v 1
+v = ulong 1
+end
+if gt v 256
+v = ulong 256
+end
+put g_sd_frames 0 uint v
+end
+if eq foc FOC_FPS
+if lt v 1
+v = ulong 1
+end
+if gt v 60
+v = ulong 60
+end
+put g_sd_fps 0 uint v
 end
 if eq foc FOC_CFG
 if eq fdig 2
@@ -1477,6 +1825,37 @@ y = add y 36
 sp_emit_insp_txt or ulong x shl ulong y 32 w FOC_SEED t_in_sd
 y = add y 44
 
+put g_hb_in_fr_y 0 0
+put g_hb_in_fps_y 0 0
+put g_hb_in_aud_y 0 0
+if ne get g_sd_mode 0 0
+put g_hb_in_fr_y 0 y
+tb_reset
+tb_app_u32 get g_sd_frames 0
+sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_fr tb_len FOC_FRAMES
+y = add y 36
+
+put g_hb_in_fps_y 0 y
+tb_reset
+tb_app_u32 get g_sd_fps 0
+sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_fps tb_len FOC_FPS
+y = add y 36
+
+put g_hb_in_aud_y 0 y
+dl_text_s x add y 6 14 COL_MUTED t_in_aud
+vx_a = add x 86
+abg_i = COL_CHIP
+afg_i = COL_MUTED
+if ne get g_sd_audio 0 0
+abg_i = COL_CHIPHI
+afg_i = COL_WHITE
+sp_pill_w or ulong vx_a shl ulong y 32 or ulong 56 or shl ulong 28 32 shl ulong 14 48 or ulong abg_i shl ulong afg_i 32 t_in_on 0 len t_in_on
+else
+sp_pill_w or ulong vx_a shl ulong y 32 or ulong 56 or shl ulong 28 32 shl ulong 14 48 or ulong abg_i shl ulong afg_i 32 t_in_off 0 len t_in_off
+end
+y = add y 36
+end
+
 note Divider + Advanced collapsible
 dl_line x y add x w y COL_DIV
 y = add y 12
@@ -1621,8 +2000,16 @@ py = get g_sp_pop_y 0
 
 if eq pop POP_MODEL
 cnt = get g_sd_pr_cnt 0
+vis = uint 0
+i = uint 0
+while lt i cnt bound 16
+if eq uint get g_sd_pr_kind ulong i get g_sd_mode 0
+vis = add vis 1
+end
+i = add i 1
+end
 pw = uint 180
-ph = add mul add cnt 1 28 20
+ph = add mul add vis 1 28 20
 if lt py ph
 py = ph
 end
@@ -1632,6 +2019,7 @@ dl_rstr px by pw ph 12 1 COL_BORDER
 iy = add by 8
 i = uint 0
 while lt i cnt bound 16
+if eq uint get g_sd_pr_kind ulong i get g_sd_mode 0
 bg = COL_CARD
 if or eq i get g_sd_pr_sel 0 ne ui_inrc mx my add px 6 iy sub pw 12 26 0
 bg = COL_CHIPHI
@@ -1639,6 +2027,7 @@ end
 dl_rrect add px 6 iy sub pw 12 26 6 bg
 dl_text add px 14 add iy 5 14 COL_TEXT g_sd_pr_names get g_sd_pr_noff ulong i get g_sd_pr_nlen ulong i
 iy = add iy 28
+end
 i = add i 1
 end
 dl_line add px 8 add iy 2 sub add px pw 8 add iy 2 COL_DIV
@@ -1755,6 +2144,9 @@ text t_tip_neg "Things to keep out of the image"
 text t_tip_use "Load this image's prompt and settings"
 text t_tip_copy "Copy prompt"
 text t_tip_loaded "loaded"
+text t_tip_img "Image"
+text t_tip_vid "Video"
+text t_tip_vida "Video + audio"
 text t_tip_loading "loading"
 text t_tip_unloaded "unloaded"
 text t_tip_sep " · "
@@ -1998,24 +2390,18 @@ tip_set t_tip_zoom
 ret
 end
 if eq id 5
+if gt get g_sd_note_n 0 0
+tip_cat g_sd_note 0 get g_sd_note_n 0
+else
 sel = ulong get g_sd_pr_sel 0
-tip_cat g_sd_pr_names get g_sd_pr_noff sel get g_sd_pr_nlen sel
-tip_cats t_tip_sep
-tip_u32 get g_sd_steps 0
-tip_cats t_tip_steps_u
-tip_cats t_tip_sep
-tip_cats t_tip_cfg_p
-tb_reset
-tb_app_f10 get g_sd_cfg10 0
-tip_cat g_tbuf 0 tb_len
-tip_cats t_tip_sep
-if ne get g_sd_unloaded 0 0
-tip_cats t_tip_unloaded
+if eq uint get g_sd_pr_kind sel 1
+if ne get g_sd_sl_set 9 0
+tip_set t_tip_vida
 else
-if ne get g_sd_warm 0 0
-tip_cats t_tip_loaded
+tip_set t_tip_vid
+end
 else
-tip_cats t_tip_loading
+tip_set t_tip_img
 end
 end
 ret
@@ -2297,6 +2683,7 @@ dl_img 0 cv_y cw cv_h lh 8 255 0
 note Chrome (hidden in Tab full-canvas mode)
 sp_emit_topbar cw
 sp_emit_maskbar lw lh
+sp_emit_vidbar lw lh
 sp_emit_composer lw lh
 sp_emit_toast lw lh
 sp_emit_filmstrip cw lh
@@ -2440,8 +2827,16 @@ py = get g_sp_pop_y 0
 
 if eq pop POP_MODEL
 cnt = get g_sd_pr_cnt 0
+vis = uint 0
+i = uint 0
+while lt i cnt bound 16
+if eq uint get g_sd_pr_kind ulong i get g_sd_mode 0
+vis = add vis 1
+end
+i = add i 1
+end
 pw = uint 180
-ph = add mul add cnt 1 28 20
+ph = add mul add vis 1 28 20
 if lt py ph
 py = ph
 end
@@ -2450,12 +2845,14 @@ if eq ui_inrc mx my px by pw ph 1
 iy = add by 8
 i = uint 0
 while lt i cnt bound 16
+if eq uint get g_sd_pr_kind ulong i get g_sd_mode 0
 if eq ui_inrc mx my add px 6 iy sub pw 12 26 1
 sd_switch_model i
 put g_sp_pop 0 POP_NONE
 ret 1
 end
 iy = add iy 28
+end
 i = add i 1
 end
 iy = add iy 6
@@ -2720,6 +3117,49 @@ end
 ret 1
 end
 
+note Video mode inspector rows: Frames, FPS, Audio
+if ne get g_sd_mode 0 0
+fry = get g_hb_in_fr_y 0
+if and gt fry 0 eq ui_inrc mx my vx fry vw 28 1
+if lt mx add vx 30
+sp_dial_step FOC_FRAMES -1
+sp_dial_refocus FOC_FRAMES get g_dial_prev 0
+else
+if ge mx sub add vx vw 30
+sp_dial_step FOC_FRAMES 1
+sp_dial_refocus FOC_FRAMES get g_dial_prev 0
+else
+sp_scrub_arm FOC_FRAMES mx
+end
+end
+ret 1
+end
+fpsy = get g_hb_in_fps_y 0
+if and gt fpsy 0 eq ui_inrc mx my vx fpsy vw 28 1
+if lt mx add vx 30
+sp_dial_step FOC_FPS -1
+sp_dial_refocus FOC_FPS get g_dial_prev 0
+else
+if ge mx sub add vx vw 30
+sp_dial_step FOC_FPS 1
+sp_dial_refocus FOC_FPS get g_dial_prev 0
+else
+sp_scrub_arm FOC_FPS mx
+end
+end
+ret 1
+end
+audy = get g_hb_in_aud_y 0
+if and gt audy 0 eq ui_inrc mx my vx audy 56 28 1
+if eq get g_sd_audio 0 0
+put g_sd_audio 0 1
+else
+put g_sd_audio 0 0
+end
+ret 1
+end
+end
+
 note Advanced toggle
 advy = get g_hb_in_adv_y 0
 if and gt advy 0 and ge my advy lt my add advy 24
@@ -2808,6 +3248,10 @@ sp_scrub_move mx
 if ne sp_opt_is_num get g_sp_scrub_foc 0 0
 ret sp_insp_dirty c0
 end
+ret 1
+end
+if ne get g_vid_scrub 0 0
+vid_scrub_at mx
 ret 1
 end
 if ne get g_sp_drag_hue 0 0
@@ -2928,6 +3372,10 @@ ret sp_insp_dirty c0
 end
 ret 1
 end
+if ne get g_vid_scrub 0 0
+put g_vid_scrub 0 0
+ret 1
+end
 if ne get g_sp_drag_hue 0 0
 put g_sp_drag_hue 0 0
 ret 1
@@ -2999,6 +3447,10 @@ i = add i 1
 end
 put g_sd_seed_len 0 cn
 end
+ret 1
+end
+if and gt get g_hb_anim_w 0 0 eq ui_inrc mx my get g_hb_anim_x 0 14 get g_hb_anim_w 0 24 1
+sd_animate_current
 ret 1
 end
 if and gt get g_hb_zoom_w 0 0 eq ui_inrc mx my get g_hb_zoom_x 0 14 get g_hb_zoom_w 0 24 1
@@ -3075,6 +3527,54 @@ ret 1
 end
 end
 
+note Video transport bar clicks
+if and gt get g_hb_vb_y 0 0 ne get g_vid_active 0 0
+cx_v = sp_card_x lw
+cw_v = sp_card_w lw
+vby = get g_hb_vb_y 0
+if eq ui_inrc mx my cx_v vby cw_v 38 1
+by_v = add vby 6
+if eq ui_inrc mx my get g_hb_vb_play_x 0 by_v 30 26 1
+vid_toggle_play
+ret 1
+end
+if eq ui_inrc mx my get g_hb_vb_prev_x 0 by_v 24 26 1
+vid_step -1
+ret 1
+end
+if eq ui_inrc mx my get g_hb_vb_next_x 0 by_v 24 26 1
+vid_step 1
+ret 1
+end
+if and gt get g_hb_vb_sc_w 0 0 eq ui_inrc mx my get g_hb_vb_sc_x 0 vby get g_hb_vb_sc_w 0 38 1
+put g_vid_scrub 0 1
+vid_scrub_at mx
+ret 1
+end
+if and gt get g_hb_vb_loop_w 0 0 eq ui_inrc mx my get g_hb_vb_loop_x 0 by_v get g_hb_vb_loop_w 0 26 1
+if eq get g_vid_loop 0 0
+put g_vid_loop 0 1
+else
+put g_vid_loop 0 0
+end
+ret 1
+end
+if and gt get g_hb_vb_mute_w 0 0 eq ui_inrc mx my get g_hb_vb_mute_x 0 by_v get g_hb_vb_mute_w 0 26 1
+if eq get g_vid_mute 0 0
+put g_vid_mute 0 1
+aud_stop
+else
+put g_vid_mute 0 0
+if ne get g_vid_playing 0 0
+aud_start
+end
+end
+ret 1
+end
+ret 1
+end
+end
+
 note Composer card clicks
 if eq get g_sp_full 0 0
 cx = sp_card_x lw
@@ -3098,6 +3598,10 @@ if and gt get g_hb_ch_mk_w 0 0 eq ui_inrc mx my get g_hb_ch_mk_x 0 chy get g_hb_
 msk_clear
 ret 1
 end
+if and gt get g_hb_ch_init_w 0 0 eq ui_inrc mx my get g_hb_ch_init_x 0 chy get g_hb_ch_init_w 0 26 1
+put g_sd_vid_init_len 0 0
+ret 1
+end
 end
 note Toolbar buttons
 if eq ui_inrc mx my get g_hb_mod_x 0 tby get g_hb_mod_w 0 30 1
@@ -3110,6 +3614,14 @@ if eq ui_inrc mx my get g_hb_ed_x 0 tby get g_hb_ed_w 0 30 1
 put g_sp_pop 0 POP_EDIT
 put g_sp_pop_x 0 get g_hb_ed_x 0
 put g_sp_pop_y 0 sub tby 8
+ret 1
+end
+if and gt get g_hb_mimg_w 0 0 eq ui_inrc mx my get g_hb_mimg_x 0 tby get g_hb_mimg_w 0 30 1
+sd_set_mode 0
+ret 1
+end
+if and gt get g_hb_mvid_w 0 0 eq ui_inrc mx my get g_hb_mvid_x 0 tby get g_hb_mvid_w 0 30 1
+sd_set_mode 1
 ret 1
 end
 if eq ui_inrc mx my get g_hb_opt_x 0 tby get g_hb_opt_w 0 30 1
@@ -3270,6 +3782,28 @@ put g_msk_rad 0 sub get g_msk_rad 0 2
 end
 end
 end
+if eq foc FOC_FRAMES
+if gt dir 0
+if lt get g_sd_frames 0 256
+put g_sd_frames 0 add get g_sd_frames 0 1
+end
+else
+if gt get g_sd_frames 0 1
+put g_sd_frames 0 sub get g_sd_frames 0 1
+end
+end
+end
+if eq foc FOC_FPS
+if gt dir 0
+if lt get g_sd_fps 0 60
+put g_sd_fps 0 add get g_sd_fps 0 1
+end
+else
+if gt get g_sd_fps 0 1
+put g_sd_fps 0 sub get g_sd_fps 0 1
+end
+end
+end
 if eq foc FOC_STR
 if gt dir 0
 if le get g_sd_str100 0 95
@@ -3320,6 +3854,12 @@ ry = uint 126
 end
 if eq foc FOC_STEPS
 ry = uint 162
+end
+if eq foc FOC_FRAMES
+ry = get g_hb_in_fr_y 0
+end
+if eq foc FOC_FPS
+ry = get g_hb_in_fps_y 0
 end
 advy = get g_hb_in_adv_y 0
 if and ne get g_sp_adv 0 0 gt advy 0
@@ -3475,11 +4015,14 @@ end
 if or or eq f FOC_CFG eq f FOC_BATCH or eq f FOC_LORA eq f FOC_NEG
 ret 1
 end
+if or eq f FOC_FRAMES eq f FOC_FPS
+ret 1
+end
 ret 0
 end
 
 fn sp_opt_is_num f uint to uint
-if or or or eq f FOC_W eq f FOC_H eq f FOC_STEPS or eq f FOC_CFG eq f FOC_BATCH
+if or or or eq f FOC_W eq f FOC_H eq f FOC_STEPS or or eq f FOC_CFG eq f FOC_BATCH or eq f FOC_FRAMES eq f FOC_FPS
 ret 1
 end
 ret 0
@@ -3714,6 +4257,20 @@ cv_fit lw lh
 ret 1
 end
 if eq get g_ed_foc 0 0
+if ne get g_vid_active 0 0
+if eq code 57
+vid_toggle_play
+ret 1
+end
+if eq code 51
+vid_step -1
+ret 1
+end
+if eq code 52
+vid_step 1
+ret 1
+end
+end
 if eq code 35
 if eq get g_msk_on 0 0
 put g_msk_on 0 1

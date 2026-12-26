@@ -1,0 +1,332 @@
+
+note omimg 07_spv.om: SPV1 pure-Omega QOI-frame video clip format (read, validate, random-access decode, write).
+
+const SPV_HDR_SZ ulong 32
+const SPV_FT_ENT ulong 12
+const SPV_MAX_DIM ulong 8192
+const SPV_MAX_FRAMES ulong 65536
+const SPV_MIN_QOI ulong 22
+const SPV_FLAG_WAV uint 1
+
+global g_spv_data uchar *
+global g_spv_len ulong 1
+global g_spv_w uint 1
+global g_spv_h uint 1
+global g_spv_fps_n uint 1
+global g_spv_fps_d uint 1
+global g_spv_nframes uint 1
+global g_spv_flags uint 1
+global g_spv_open uint 1
+global g_spv_ft_off ulong *
+global g_spv_ft_len uint *
+
+global g_spv_wbuf uchar *
+global g_spv_wlen ulong 1
+global g_spv_wcap ulong 1
+global g_spv_wnf uint 1
+
+fn spv_rd_u64_in off ulong to ulong
+lo = rd_u32_le off
+hi = rd_u32_le add off 4
+ret or lo shl hi 32
+end
+
+fn spv_put_u32 pos ulong v ulong to void
+put g_spv_wbuf pos uchar and v 255
+put g_spv_wbuf add pos 1 uchar and shr v 8 255
+put g_spv_wbuf add pos 2 uchar and shr v 16 255
+put g_spv_wbuf add pos 3 uchar and shr v 24 255
+end
+
+fn spv_put_u64 pos ulong v ulong to void
+spv_put_u32 pos and v 4294967295
+spv_put_u32 add pos 4 shr v 32
+end
+
+fn spv_check_sig to int
+if lt get g_in_len 0 SPV_HDR_SZ
+ret 0
+end
+if ne get g_in 0 83
+ret 0
+end
+if ne get g_in 1 80
+ret 0
+end
+if ne get g_in 2 86
+ret 0
+end
+if ne get g_in 3 49
+ret 0
+end
+ret 1
+end
+
+fn spv_validate_header to int
+n = get g_in_len 0
+if eq spv_check_sig 0
+ret -1
+end
+w = rd_u32_le 4
+h = rd_u32_le 8
+fn_ = rd_u32_le 12
+fd_ = rd_u32_le 16
+nf = rd_u32_le 20
+rsv = rd_u32_le 28
+if or eq w 0 gt w SPV_MAX_DIM
+ret -1
+end
+if or eq h 0 gt h SPV_MAX_DIM
+ret -1
+end
+if gt mul w h 67108864
+ret -1
+end
+if or eq fn_ 0 eq fd_ 0
+ret -1
+end
+if or eq nf 0 gt nf SPV_MAX_FRAMES
+ret -1
+end
+if ne rsv 0
+ret -1
+end
+hdr_end = add SPV_HDR_SZ mul nf SPV_FT_ENT
+if gt hdr_end n
+ret -1
+end
+i = ulong 0
+while lt i nf bound 65536
+ep = add SPV_HDR_SZ mul i SPV_FT_ENT
+fo = spv_rd_u64_in ep
+fl = rd_u32_le add ep 8
+if lt fo hdr_end
+ret -1
+end
+if lt fl SPV_MIN_QOI
+ret -1
+end
+if gt fo n
+ret -1
+end
+if gt fl sub n fo
+ret -1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn spv_close to void
+put g_spv_open 0 0
+put g_spv_nframes 0 0
+put g_spv_len 0 0
+end
+
+fn spv_open to int
+spv_close
+if lt spv_validate_header 0
+ret -1
+end
+n = get g_in_len 0
+w = rd_u32_le 4
+h = rd_u32_le 8
+fn_ = rd_u32_le 12
+fd_ = rd_u32_le 16
+nf = rd_u32_le 20
+fl = rd_u32_le 24
+rc = enlarge g_spv_data n
+if lt rc 0
+ret -1
+end
+rc = enlarge g_spv_ft_off nf
+if lt rc 0
+ret -1
+end
+rc = enlarge g_spv_ft_len nf
+if lt rc 0
+ret -1
+end
+k = ulong 0
+while lt k n bound 536870912
+put g_spv_data k get g_in k
+k = add k 1
+end
+i = ulong 0
+while lt i nf bound 65536
+ep = add SPV_HDR_SZ mul i SPV_FT_ENT
+put g_spv_ft_off i spv_rd_u64_in ep
+put g_spv_ft_len i uint rd_u32_le add ep 8
+i = add i 1
+end
+put g_spv_len 0 n
+put g_spv_w 0 uint w
+put g_spv_h 0 uint h
+put g_spv_fps_n 0 uint fn_
+put g_spv_fps_d 0 uint fd_
+put g_spv_nframes 0 uint nf
+put g_spv_flags 0 uint fl
+put g_spv_open 0 1
+ret 0
+end
+
+note Decode frame idx from currently open clip into g_rgba (and g_w/g_h).
+fn spv_decode_frame idx uint to int
+if eq get g_spv_open 0 0
+ret -1
+end
+if ge idx get g_spv_nframes 0
+ret -1
+end
+fo = get g_spv_ft_off ulong idx
+fl = ulong get g_spv_ft_len ulong idx
+rc = enlarge g_in fl
+if lt rc 0
+ret -1
+end
+k = ulong 0
+while lt k fl bound 134217728
+put g_in k get g_spv_data add fo k
+k = add k 1
+end
+put g_in_len 0 fl
+if lt qoi_decode 0
+ret -1
+end
+if or ne get g_w 0 ulong get g_spv_w 0 ne get g_h 0 ulong get g_spv_h 0
+ret -1
+end
+ret 0
+end
+
+note Decode frame idx from g_in (in-place) without disturbing g_spv_open (used for thumbnails).
+fn spv_decode_in_frame idx uint to int
+if lt spv_validate_header 0
+ret -1
+end
+w = rd_u32_le 4
+h = rd_u32_le 8
+nf = rd_u32_le 20
+if ge ulong idx nf
+ret -1
+end
+ep = add SPV_HDR_SZ mul ulong idx SPV_FT_ENT
+fo = spv_rd_u64_in ep
+fl = rd_u32_le add ep 8
+k = ulong 0
+while lt k fl bound 134217728
+put g_in k get g_in add fo k
+k = add k 1
+end
+put g_in_len 0 fl
+if lt qoi_decode 0
+ret -1
+end
+if or ne get g_w 0 w ne get g_h 0 h
+ret -1
+end
+ret 0
+end
+
+fn spv_wreserve need ulong to int
+if le need get g_spv_wcap 0
+ret 0
+end
+cap = get g_spv_wcap 0
+if lt cap 65536
+cap = ulong 65536
+end
+while lt cap need bound 64
+cap = mul cap 2
+end
+rc = enlarge g_spv_wbuf cap
+if lt rc 0
+ret -1
+end
+put g_spv_wcap 0 cap
+ret 0
+end
+
+fn spv_write_begin w uint h uint fps_n uint fps_d uint nframes uint flags uint to int
+if or eq w 0 gt ulong w SPV_MAX_DIM
+ret -1
+end
+if or eq h 0 gt ulong h SPV_MAX_DIM
+ret -1
+end
+if or eq fps_n 0 eq fps_d 0
+ret -1
+end
+if or eq nframes 0 gt ulong nframes SPV_MAX_FRAMES
+ret -1
+end
+hdr_end = add SPV_HDR_SZ mul ulong nframes SPV_FT_ENT
+if lt spv_wreserve hdr_end 0
+ret -1
+end
+put g_spv_wbuf 0 uchar 83
+put g_spv_wbuf 1 uchar 80
+put g_spv_wbuf 2 uchar 86
+put g_spv_wbuf 3 uchar 49
+spv_put_u32 4 ulong w
+spv_put_u32 8 ulong h
+spv_put_u32 12 ulong fps_n
+spv_put_u32 16 ulong fps_d
+spv_put_u32 20 ulong nframes
+spv_put_u32 24 ulong flags
+spv_put_u32 28 0
+i = SPV_HDR_SZ
+while lt i hdr_end bound 1048576
+put g_spv_wbuf i uchar 0
+i = add i 1
+end
+put g_spv_wlen 0 hdr_end
+put g_spv_wnf 0 nframes
+ret 0
+end
+
+note Encode current g_rgba as QOI and append as frame idx.
+fn spv_write_frame idx uint to int
+if ge idx get g_spv_wnf 0
+ret -1
+end
+if lt qoi_encode 0
+ret -1
+end
+fl = get g_out_len 0
+fo = get g_spv_wlen 0
+if lt spv_wreserve add fo fl 0
+ret -1
+end
+ep = add SPV_HDR_SZ mul ulong idx SPV_FT_ENT
+spv_put_u64 ep fo
+spv_put_u32 add ep 8 fl
+k = ulong 0
+while lt k fl bound 134217728
+put g_spv_wbuf add fo k get g_out k
+k = add k 1
+end
+put g_spv_wlen 0 add fo fl
+ret 0
+end
+
+fn spv_write_file path view uchar * off ulong plen ulong to int
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdl = fopen path off plen fl MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+tot = get g_spv_wlen 0
+p = ulong 0
+while lt p tot bound 10000000
+w = write fd g_spv_wbuf p sub tot p
+if le w 0
+ign = fclose fd
+ret -1
+end
+p = add p ulong w
+end
+ign = fclose fd
+ret 0
+end
