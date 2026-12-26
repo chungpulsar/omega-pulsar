@@ -359,6 +359,89 @@ buf_putc 0 uchar add 48 rem rem sod 60 10
 buf_putc 0 90
 end
 
+note Studio-relative path rule for recipes.tsv: a path stored in or read from recipes.tsv must
+note not start with '/' and must not contain a ".." segment. An absolute path inside the studio
+note directory (base b[0, bn)) is rewritten relative to it; anything else unsafe is dropped.
+fn rel_dots a view uchar * off ulong n ulong to int
+ss = ulong 0
+i = ulong 0
+while le i n bound 8192
+if or eq i n eq get a add off i 47
+if eq sub i ss 2
+if and eq get a add off ss 46 eq get a add off add ss 1 46
+ret 1
+end
+end
+ss = add i 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn rel_skip a view uchar * off ulong n ulong b view uchar * boff ulong bn ulong to ulong
+if eq n 0
+ret 0
+end
+if ne get a off 47
+if eq rel_dots a off n 1
+ret add n 1
+end
+ret 0
+end
+if eq bn 0
+ret add n 1
+end
+bl = bn
+if and gt bl 1 eq get b add boff sub bl 1 47
+bl = sub bl 1
+end
+if le n bl
+ret add n 1
+end
+i = ulong 0
+while lt i bl bound 4096
+if ne get a add off i get b add boff i
+ret add n 1
+end
+i = add i 1
+end
+if ne get a add off bl 47
+ret add n 1
+end
+s = add bl 1
+while and lt s n eq get a add off s 47
+s = add s 1
+end
+if eq s n
+ret add n 1
+end
+if eq rel_dots a add off s sub n s 1
+ret add n 1
+end
+ret s
+end
+
+fn buf_relpath a view uchar * off ulong n ulong to void
+if eq n 0
+ret
+end
+cr = cwd g_m M_PWD 4096
+bn = ulong 0
+if gt cr 1
+bn = sub ulong cr 1
+end
+s = rel_skip a off n g_m M_PWD bn
+if gt s n
+ret
+end
+i = s
+while lt i n bound 8192
+buf_putc 0 get a add off i
+i = add i 1
+end
+end
+
 fn build_irow to void
 buf_setlen 0 0
 buf_add 0 M_ID 4
@@ -381,7 +464,7 @@ buf_add 0 M_DURTXT get g_durn 0
 buf_text 0 t_tab
 buf_add 0 M_PROMPT get g_plen 0
 buf_text 0 t_tab
-buf_add 0 M_REF get g_refn 0
+buf_relpath g_m M_REF get g_refn 0
 buf_text 0 t_tab
 buf_add 0 M_SAMP get g_sampn 0
 buf_text 0 t_tab
@@ -392,18 +475,14 @@ buf_putc 0 get g_neg ni
 ni = add ni 1
 end
 buf_text 0 t_tab
-ni = 0
-while lt ni get g_loran 0 bound 4096
-buf_putc 0 get g_lora ni
-ni = add ni 1
-end
+buf_relpath g_lora 0 get g_loran 0
 buf_text 0 t_tab
 buf_utc
 if gt get g_initn 0 0
 buf_text 0 t_tab
-buf_add 0 M_INIT get g_initn 0
+buf_relpath g_m M_INIT get g_initn 0
 buf_text 0 t_tab
-buf_add 0 M_MASK get g_maskn 0
+buf_relpath g_m M_MASK get g_maskn 0
 buf_text 0 t_tab
 if gt get g_strn 0 0
 buf_add 0 M_STR get g_strn 0

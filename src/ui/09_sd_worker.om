@@ -255,6 +255,7 @@ put g_sd_cfgn 0 n
 end
 
 fn sd_init to void
+sd_no_core
 put g_sd_dlen 0 0
 put g_sd_pr_cnt 0 0
 put g_sd_pr_sel 0 0
@@ -741,7 +742,167 @@ put g_sd_prog_cur 0 0
 put g_sd_prog_tot 0 0
 end
 
+note Worker spawn boundary hardening (backend-agnostic): model weights must be .gguf or
+note .safetensors by extension and magic bytes, and core dumps are disabled for this process
+note and every child it starts.
+global g_sd_fmt uchar 16
+global g_sd_lim uchar 32
+global g_sd_fmtbad uint 1
+text t_sd_gg ".gguf"
+text t_sd_st ".safetensors"
+text t_sd_err_fmt "Unsupported or unsafe model format (only .gguf and .safetensors allowed)"
+
+fn sd_no_core to void
+i = ulong 0
+while lt i 32 bound 32
+put g_sd_lim i uchar 0
+i = add i 1
+end
+ign = prlimit 0 4 g_sd_lim 0 32
+end
+
+fn sd_fmt_suffix a view uchar * off ulong n ulong t view uchar * to uint
+tl = len t
+if le n tl
+ret uint 0
+end
+i = ulong 0
+while lt i tl bound 16
+if ne get a add off add sub n tl i get t i
+ret uint 0
+end
+i = add i 1
+end
+ret uint 1
+end
+
+fn sd_fmt_le off ulong n ulong to ulong
+v = ulong 0
+i = ulong 0
+while lt i n bound 8
+v = or v shl ulong get g_sd_fmt add off i mul i 8
+i = add i 1
+end
+ret v
+end
+
+fn sd_fmt_ok a view uchar * off ulong n ulong to uint
+kind = uint 0
+if eq sd_fmt_suffix a off n t_sd_gg 1
+kind = uint 1
+end
+if eq sd_fmt_suffix a off n t_sd_st 1
+kind = uint 2
+end
+if eq kind 0
+ret uint 0
+end
+f = fopen a off n O_RDONLY 0
+if lt f 0
+ret uint 0
+end
+fd = int f
+sz = fseek fd long 0 int 2
+igns = fseek fd long 0 int 0
+got = ulong 0
+while lt got 9 bound 16
+k = read fd g_sd_fmt got sub 9 got
+if eq k -4
+continue
+end
+if le k 0
+break
+end
+got = add got ulong k
+end
+ign = fclose fd
+if lt sz 9
+ret uint 0
+end
+if lt got 9
+ret uint 0
+end
+if eq kind 1
+if lt sz 24
+ret uint 0
+end
+mg = uint 1
+if ne get g_sd_fmt 0 71
+mg = uint 0
+end
+if ne get g_sd_fmt 1 71
+mg = uint 0
+end
+if ne get g_sd_fmt 2 85
+mg = uint 0
+end
+if ne get g_sd_fmt 3 70
+mg = uint 0
+end
+if eq mg 0
+ret uint 0
+end
+ver = sd_fmt_le 4 4
+if and ne ver 2 ne ver 3
+ret uint 0
+end
+ret uint 1
+end
+hl = sd_fmt_le 0 8
+if or lt hl 2 gt hl 104857600
+ret uint 0
+end
+if ge add hl 8 ulong sz
+ret uint 0
+end
+if ne get g_sd_fmt 8 123
+ret uint 0
+end
+ret uint 1
+end
+
+fn sd_models_ok to uint
+k = ulong 0
+while lt k SD_MAX_SLOTS bound 16
+if ne get g_sd_sl_set k 0
+if eq sd_fmt_ok g_sd_sl_buf mul k 512 get g_sd_sl_len k 0
+ret uint 0
+end
+end
+k = add k 1
+end
+ln = get g_sd_lora_len 0
+if gt ln 0
+lora_split_len = ln
+i = ln
+while gt i 0 bound 128
+i = sub i 1
+if eq get g_sd_lora_buf i 58
+lora_split_len = i
+break
+end
+end
+if eq lora_split_len 0
+lora_split_len = ln
+end
+f = fopen g_sd_lora_buf 0 lora_split_len O_RDONLY 0
+if ge f 0
+ign = fclose int f
+if eq sd_fmt_ok g_sd_lora_buf 0 lora_split_len 0
+ret uint 0
+end
+end
+end
+ret uint 1
+end
+
 fn sd_spawn_worker to int
+put g_sd_fmtbad 0 0
+if eq sd_models_ok 0
+put g_sd_fmtbad 0 1
+sp_set_err t_sd_err_fmt
+ret -1
+end
 dl = get g_sd_dlen 0
 if eq dl 0
 ret -1
@@ -1193,7 +1354,9 @@ end
 if lt sd_spawn_worker 0
 put g_sd_req_pend 0 0
 put g_sd_pending_jobs 0 0
+if eq get g_sd_fmtbad 0 0
 sp_set_err t_sd_err_spawn
+end
 ret -1
 end
 ret 0
@@ -1360,6 +1523,80 @@ end
 end
 
 
+note Studio-relative path rule for recipes.tsv: a path stored in or read from recipes.tsv must
+note not start with '/' and must not contain a ".." segment. An absolute path inside the studio
+note directory (base b[0, bn)) is rewritten relative to it; anything else unsafe is dropped.
+fn sd_rel_dots a view uchar * off ulong n ulong to int
+ss = ulong 0
+i = ulong 0
+while le i n bound 8192
+if or eq i n eq get a add off i 47
+if eq sub i ss 2
+if and eq get a add off ss 46 eq get a add off add ss 1 46
+ret 1
+end
+end
+ss = add i 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn sd_rel_skip a view uchar * off ulong n ulong b view uchar * boff ulong bn ulong to ulong
+if eq n 0
+ret 0
+end
+if ne get a off 47
+if eq sd_rel_dots a off n 1
+ret add n 1
+end
+ret 0
+end
+if eq bn 0
+ret add n 1
+end
+bl = bn
+if and gt bl 1 eq get b add boff sub bl 1 47
+bl = sub bl 1
+end
+if le n bl
+ret add n 1
+end
+i = ulong 0
+while lt i bl bound 4096
+if ne get a add off i get b add boff i
+ret add n 1
+end
+i = add i 1
+end
+if ne get a add off bl 47
+ret add n 1
+end
+s = add bl 1
+while and lt s n eq get a add off s 47
+s = add s 1
+end
+if eq s n
+ret add n 1
+end
+if eq sd_rel_dots a add off s sub n s 1
+ret add n 1
+end
+ret s
+end
+
+fn sd_row_relpath a view uchar * off ulong n ulong to void
+if eq n 0
+ret
+end
+s = sd_rel_skip a off n g_sd_dir 0 get g_sd_dlen 0
+if gt s n
+ret
+end
+sd_row_slice a add off s sub n s
+end
+
 fn sd_append_recipe dur_ms ulong to void
 dl = get g_sd_dlen 0
 if eq dl 0
@@ -1396,7 +1633,7 @@ sd_row_byte b
 ep = add ep 1
 end
 sd_row_byte 9
-sd_row_slice g_sd_ref_path 0 get g_sd_ref_len 0
+sd_row_relpath g_sd_ref_path 0 get g_sd_ref_len 0
 sd_row_byte 9
 sd_row_slice g_sd_samp 0 get g_sd_sampn 0
 sd_row_byte 9
@@ -1411,7 +1648,7 @@ sd_row_byte nb
 ni = add ni 1
 end
 sd_row_byte 9
-sd_row_slice g_sd_lora_buf 0 get g_sd_lora_len 0
+sd_row_relpath g_sd_lora_buf 0 get g_sd_lora_len 0
 sd_row_byte 9
 sd_row_slice t_sd_utc0 0 len t_sd_utc0
 sd_row_byte 10
