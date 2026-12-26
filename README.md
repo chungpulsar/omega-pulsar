@@ -1,10 +1,10 @@
 # SigmaPulsar
 
-Local AI image & video generation studio. Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, containers, or web server needed. Open source, self-contained, zero telemetry, zero ads. Licensed under SRCL-1.3.
+Local AI image & video generation studio powered by [Omega `2.0.3` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler). Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, containers, or web server needed. Open source (MIT), self-contained, zero telemetry, zero ads.
 
-![SigmaPulsar desktop UI — Image generation & Options](docs/ui-main.png)
+![SigmaPulsar desktop UI — Mask Editing & Options](docs/ui-main.png)
 
-![SigmaPulsar desktop UI — Video player & Options](docs/ui-options.png)
+![SigmaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
 
 - **Pure-Omega Linux x86-64 CLI, native Wayland desktop UI, zero-`make` `build.om`, and Pure-Omega `.mp4` codec** (`src/*.om`, `src/img/`, `src/ui/` via [`omega-mv` v2.0.3](https://github.com/drakestapleton/omega-mv/tree/v2.0.3)) — zero SDL3, Dear ImGui, OpenGL, or `ffmpeg` runtime dependencies, no `.sh` scripts or dotfiles.
 - **Warm-VRAM [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp/tree/d47b15f) GPU worker** (or optional Pure-Omega CPU worker) over plain stdin/stdout pipes — zero HTTP ports, zero daemons, instant VRAM release on exit.
@@ -41,17 +41,17 @@ Run from the studio folder, after [downloading](#download-linux-x86-64) or [buil
 
 ## Image → Mask Edit → Video (`0.5.0` Showcase)
 
-End-to-end offline workflow on a single 24 GB Vulkan GPU (RTX 4090) — **base still → masked afterburner ignition → 24 fps straight-runway launch video with 48 kHz stereo audio**, saved directly as a verified Pure-Omega `.mp4` (100% `sigmapulsar`, zero external editing):
+End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → masked afterburner ignition → 24 fps straight-runway launch video**, saved directly as a verified Pure-Omega `.mp4` (100% `sigmapulsar`, zero external editing):
 
 | 1. Base Image (`flux3-klein` · `1280×704` · `5.9 s`) | 2. Masked Edit (`Edit Masked` · `6.0 s`) |
 | :---: | :---: |
 | ![Mojave dawn stealth jet base image](docs/demo-05-step1-base.webp) | ![Masked incandescent afterburner ignition edit](docs/demo-05-step2-masked.webp) |
 
-![3. Animated runway launch frames from LTX-2.5 22B (832x480, 73 frames @ 24 fps + 48 kHz stereo audio, 36.2 s)](docs/demo-05-step3-video-strip.webp)
+![3. Animated runway launch from LTX-2.5 22B (832x480, 73 frames @ 24 fps, 36.2 s)](docs/demo-05-launch.webp)
 
 > **1. Base (`#0224`):** `flux3-klein` · `1280×704` · `20 steps` · `cfg 1.0` · `seed 957248504` (`5.9 s` warm)
 > **2. Mask Edit (`#0237`):** `--init out/0224.png --region 0,385,385,205 --strength 0.95` · `seed 1520138549` (`6.0 s` warm)
-> **3. Animate (`#0238`):** `ltx25-22b` · `832×480` · `73 frames @ 24 fps` · `8 steps` · `cfg 3.0` · `seed 42420231` · 48 kHz stereo audio (`36.2 s` warm, Pure-Omega `bin/spv2mp4` `VERIFY PASS`)
+> **3. Animate (`#0238`):** `ltx25-22b` · `832×480` · `73 frames @ 24 fps` · `8 steps` · `cfg 3.0` · `seed 42420231` (`36.2 s` warm, Pure-Omega `bin/spv2mp4` `VERIFY PASS`)
 
 ## Samples
 
@@ -80,18 +80,6 @@ Generated locally with `flux3-klein` (exact prompts and parameters below):
 > `flux3-klein` · `1920×1088` · `28 steps` · `cfg 1.0` · `seed 319845656`
 >
 > `35mm Leica candid documentary street photography on a sunlit multi-level futuristic megacity promenade in bright golden-morning light, a smiling young woman in structured sand-and-graphite futuristic street fashion walking casually beside a sleek articulated white-ceramic and brushed-titanium humanoid companion robot with warm amber optical sensors, other stylish pedestrians strolling past cantilevered glass skywalks, colossal terraced megastructures rising into a pale blue sky, and silent streamlined maglev pods gliding overhead, crisp natural sunlight reflecting off brushed metal and glass, real skin pores and fabric weave, shallow depth of field, authentic 35mm film grain, no text or floating holograms`
-
-## Benchmarks
-
-Measured on a 24 GB Vulkan GPU with `stable-diffusion.cpp` commit `d47b15f`. "Warm" is the time for an image after the model is loaded; "cold" includes starting the worker and loading the model.
-
-| Model | Mode | Resolution | Steps | Time |
-|---|---|---|---:|---:|
-| SDXL Turbo fp16 | text-to-image | 512×512 | 4 | `0.44–0.47 s` warm / `2.45 s` cold |
-| FLUX.3 Image Klein Q8_0 | text-to-image | 512×512 | 16 | `1.55–1.65 s` warm |
-| FLUX.3 Image Klein Q8_0 | `:edit` | 1024×576 | 16 | `6.09 s` warm |
-| FLUX.3 Image Klein Q8_0 | one-shot `--ref` | 1024×576 | 16 | `8.66 s` |
-| FLUX.3 Image Klein Q8_0 | `:edit`, cold | 1024×576 | 16 | `32.90 s` (incl. `13.14 s` VAE upload) |
 
 <details>
 <summary>Build from source (Linux)</summary>
@@ -272,6 +260,6 @@ make cpu-worker OMC=./omc-x86_64
 
 ## License
 
-SigmaPulsar is licensed under the Sovereign Resource Commons License 1.3 (`LicenseRef-SRCL-1.3`). See [LICENSE](LICENSE).
+SigmaPulsar is licensed under the MIT License. See [LICENSE](LICENSE).
 
-`stable-diffusion.cpp` is MIT licensed. The optional `omega-sd-worker` in `drakestapleton/omega-mv` is also `LicenseRef-SRCL-1.3`. Model weights are governed by each model's own license.
+`stable-diffusion.cpp` is MIT licensed. Vendored media modules from [`drakestapleton/omega-mv`](https://github.com/drakestapleton/omega-mv/tree/v2.0.3) (`src/img/{08_sha256,09_wav,10_mp4_av}.om`) and the optional `omega-sd-worker` remain under `LicenseRef-SRCL-1.3`. Model weights are governed by each model's own license.
