@@ -346,6 +346,316 @@ static int write_png(const char* path, const sd_tensor_t* image) {
     return ok;
 }
 
+static void put_u32_be(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);  p[3] = (uint8_t)v;
+}
+
+static void put_u32_le(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)v;         p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static void put_u64_le(uint8_t* p, uint64_t v) {
+    put_u32_le(p, (uint32_t)(v & 0xFFFFFFFFULL));
+    put_u32_le(p + 4, (uint32_t)(v >> 32));
+}
+
+// Spec-compliant QOI encoder for contiguous U8 [c, w, h] frames (c = 3 or 4).
+static int qoi_encode_frame(const uint8_t* src, int w, int h, int c, uint8_t** out_buf, size_t* out_len) {
+    if (!src || w < 1 || h < 1 || (c != 3 && c != 4)) return 0;
+    size_t tot = (size_t)w * (size_t)h;
+    size_t cap = 14 + tot * (size_t)(c + 1) + 8;
+    uint8_t* buf = (uint8_t*)malloc(cap);
+    if (!buf) return 0;
+    buf[0] = 'q'; buf[1] = 'o'; buf[2] = 'i'; buf[3] = 'f';
+    put_u32_be(buf + 4, (uint32_t)w);
+    put_u32_be(buf + 8, (uint32_t)h);
+    buf[12] = (uint8_t)c;
+    buf[13] = 0;
+    size_t p = 14;
+    uint8_t idx[64 * 4];
+    memset(idx, 0, sizeof(idx));
+    uint8_t pr = 0, pg = 0, pb = 0, pa = 255;
+    int run = 0;
+    for (size_t i = 0; i < tot; ++i) {
+        uint8_t r = src[i * (size_t)c + 0];
+        uint8_t g = src[i * (size_t)c + 1];
+        uint8_t b = src[i * (size_t)c + 2];
+        uint8_t a = c == 4 ? src[i * (size_t)c + 3] : 255;
+        if (r == pr && g == pg && b == pb && a == pa) {
+            ++run;
+            if (run == 62 || i + 1 == tot) {
+                buf[p++] = (uint8_t)(0xC0 | (run - 1));
+                run = 0;
+            }
+        } else {
+            if (run > 0) {
+                buf[p++] = (uint8_t)(0xC0 | (run - 1));
+                run = 0;
+            }
+            int hpos = ((int)r * 3 + (int)g * 5 + (int)b * 7 + (int)a * 11) & 63;
+            uint8_t* ip = idx + hpos * 4;
+            if (ip[0] == r && ip[1] == g && ip[2] == b && ip[3] == a) {
+                buf[p++] = (uint8_t)hpos;
+            } else {
+                ip[0] = r; ip[1] = g; ip[2] = b; ip[3] = a;
+                if (a == pa) {
+                    int8_t vr = (int8_t)(r - pr);
+                    int8_t vg = (int8_t)(g - pg);
+                    int8_t vb = (int8_t)(b - pb);
+                    int8_t vgr = (int8_t)(vr - vg);
+                    int8_t vgb = (int8_t)(vb - vg);
+                    if (vr > -3 && vr < 2 && vg > -3 && vg < 2 && vb > -3 && vb < 2) {
+                        buf[p++] = (uint8_t)(0x40 | ((vr + 2) << 4) | ((vg + 2) << 2) | (vb + 2));
+                    } else if (vgr > -9 && vgr < 8 && vg > -33 && vg < 32 && vgb > -9 && vgb < 8) {
+                        buf[p++] = (uint8_t)(0x80 | (vg + 32));
+                        buf[p++] = (uint8_t)(((vgr + 8) << 4) | (vgb + 8));
+                    } else {
+                        buf[p++] = 0xFE; buf[p++] = r; buf[p++] = g; buf[p++] = b;
+                    }
+                } else {
+                    buf[p++] = 0xFF; buf[p++] = r; buf[p++] = g; buf[p++] = b; buf[p++] = a;
+                }
+            }
+            pr = r; pg = g; pb = b; pa = a;
+        }
+    }
+    for (int k = 0; k < 7; ++k) buf[p++] = 0;
+    buf[p++] = 1;
+    *out_buf = buf;
+    *out_len = p;
+    return 1;
+}
+
+static int write_wav(const char* spv_path, const sd_audio_t* audio) {
+    if (!spv_path || !audio || !audio->data || audio->sample_rate == 0) return 0;
+    if (sd_tensor_type(audio->data) != SD_TENSOR_F32 || sd_tensor_rank(audio->data) != 2) return 0;
+    int64_t ch = sd_tensor_dim(audio->data, 0);
+    int64_t ns = sd_tensor_dim(audio->data, 1);
+    if (ch < 1 || ch > 8 || ns < 1) return 0;
+    const float* src = (const float*)sd_tensor_data(audio->data);
+    if (!src) return 0;
+    size_t plen = strlen(spv_path);
+    char* wpath = (char*)malloc(plen + 8);
+    if (!wpath) return 0;
+    memcpy(wpath, spv_path, plen + 1);
+    if (plen >= 4 && strcmp(wpath + plen - 4, ".spv") == 0) {
+        memcpy(wpath + plen - 4, ".wav", 5);
+    } else {
+        memcpy(wpath + plen, ".wav", 5);
+    }
+    uint64_t total_samples = (uint64_t)ch * (uint64_t)ns;
+    uint64_t data_bytes = total_samples * 2ULL;
+    if (data_bytes > 0x7FFFFFFFULL) { free(wpath); return 0; }
+    int16_t* pcm = (int16_t*)malloc((size_t)data_bytes);
+    if (!pcm) { free(wpath); return 0; }
+    for (uint64_t i = 0; i < total_samples; ++i) {
+        float v = src[i];
+        if (v > 1.0f) v = 1.0f;
+        else if (v < -1.0f) v = -1.0f;
+        int iv = (int)lrintf(v * 32767.0f);
+        if (iv > 32767) iv = 32767;
+        else if (iv < -32768) iv = -32768;
+        pcm[i] = (int16_t)iv;
+    }
+    uint8_t hdr[44];
+    memcpy(hdr + 0, "RIFF", 4);
+    put_u32_le(hdr + 4, (uint32_t)(36ULL + data_bytes));
+    memcpy(hdr + 8, "WAVEfmt ", 8);
+    put_u32_le(hdr + 16, 16);
+    hdr[20] = 1; hdr[21] = 0;
+    hdr[22] = (uint8_t)ch; hdr[23] = 0;
+    put_u32_le(hdr + 24, audio->sample_rate);
+    uint32_t block_align = (uint32_t)ch * 2u;
+    put_u32_le(hdr + 28, audio->sample_rate * block_align);
+    hdr[32] = (uint8_t)(block_align & 0xFF); hdr[33] = (uint8_t)(block_align >> 8);
+    hdr[34] = 16; hdr[35] = 0;
+    memcpy(hdr + 36, "data", 4);
+    put_u32_le(hdr + 40, (uint32_t)data_bytes);
+    FILE* f = fopen(wpath, "wb");
+    int ok = 0;
+    if (f) {
+        ok = fwrite(hdr, 1, 44, f) == 44 && fwrite(pcm, 1, (size_t)data_bytes, f) == (size_t)data_bytes;
+        if (fclose(f) != 0) ok = 0;
+    }
+    free(pcm);
+    free(wpath);
+    return ok;
+}
+
+// Writes SPV1 QOI-frame clip matching src/img/07_spv.om (+ optional companion .wav).
+static int write_spv(const char* path, const sd_result_t* result, int req_fps, int want_audio) {
+    size_t nf = sd_result_get_image_count(result);
+    if (nf < 1 || nf > 65536) return 0;
+    const sd_tensor_t* f0 = sd_result_get_image(result, 0);
+    if (!f0 || sd_tensor_type(f0) != SD_TENSOR_U8 || sd_tensor_rank(f0) != 3) return 0;
+    int64_t c = sd_tensor_dim(f0, 0), w = sd_tensor_dim(f0, 1), h = sd_tensor_dim(f0, 2);
+    if ((c != 3 && c != 4) || w < 1 || h < 1 || w > 8192 || h > 8192) return 0;
+    uint8_t** qbufs = (uint8_t**)calloc(nf, sizeof(uint8_t*));
+    size_t* qlens = (size_t*)calloc(nf, sizeof(size_t));
+    if (!qbufs || !qlens) { free(qbufs); free(qlens); return 0; }
+    int ok = 1;
+    for (size_t i = 0; i < nf && ok; ++i) {
+        const sd_tensor_t* ft = sd_result_get_image(result, i);
+        if (!ft || sd_tensor_type(ft) != SD_TENSOR_U8 || sd_tensor_rank(ft) != 3 ||
+            sd_tensor_dim(ft, 0) != c || sd_tensor_dim(ft, 1) != w || sd_tensor_dim(ft, 2) != h) {
+            ok = 0;
+            break;
+        }
+        const uint8_t* px = (const uint8_t*)sd_tensor_data(ft);
+        if (!px || !qoi_encode_frame(px, (int)w, (int)h, (int)c, &qbufs[i], &qlens[i])) {
+            ok = 0;
+            break;
+        }
+    }
+    uint32_t flags = 0;
+    if (ok && want_audio) {
+        const sd_audio_t* aud = sd_result_get_audio(result);
+        if (aud && write_wav(path, aud)) flags |= 1u;
+    }
+    if (ok) {
+        int rf = sd_result_get_fps(result);
+        uint32_t fps_n = (uint32_t)(rf > 0 ? rf : (req_fps > 0 ? req_fps : 16));
+        uint8_t hdr[32];
+        hdr[0] = 'S'; hdr[1] = 'P'; hdr[2] = 'V'; hdr[3] = '1';
+        put_u32_le(hdr + 4, (uint32_t)w);
+        put_u32_le(hdr + 8, (uint32_t)h);
+        put_u32_le(hdr + 12, fps_n);
+        put_u32_le(hdr + 16, 1u);
+        put_u32_le(hdr + 20, (uint32_t)nf);
+        put_u32_le(hdr + 24, flags);
+        put_u32_le(hdr + 28, 0u);
+        uint8_t* ftbl = (uint8_t*)malloc(nf * 12);
+        if (!ftbl) {
+            ok = 0;
+        } else {
+            uint64_t off = 32ULL + (uint64_t)nf * 12ULL;
+            for (size_t i = 0; i < nf; ++i) {
+                put_u64_le(ftbl + i * 12, off);
+                put_u32_le(ftbl + i * 12 + 8, (uint32_t)qlens[i]);
+                off += (uint64_t)qlens[i];
+            }
+            FILE* f = fopen(path, "wb");
+            if (!f) {
+                ok = 0;
+            } else {
+                if (fwrite(hdr, 1, 32, f) != 32 || fwrite(ftbl, 1, nf * 12, f) != nf * 12) ok = 0;
+                for (size_t i = 0; i < nf && ok; ++i) {
+                    if (fwrite(qbufs[i], 1, qlens[i], f) != qlens[i]) ok = 0;
+                }
+                if (fclose(f) != 0) ok = 0;
+            }
+            free(ftbl);
+        }
+    }
+    for (size_t i = 0; i < nf; ++i) free(qbufs[i]);
+    free(qbufs);
+    free(qlens);
+    return ok;
+}
+
+static int handle_video(sd_ctx_t* ctx, const char* out, const char* ws, const char* hs, const char* ss,
+                        const char* cs, const char* zs, const char* ms, const char* ref, const char* neg,
+                        const char* prompt, char* lora, int vframes, int vfps, int vaudio, const char* vinit) {
+    if (!sd_ctx_supports_video_generation(ctx)) {
+        reply("ERR model does not support video\n");
+        return 0;
+    }
+    sd_vid_gen_opt_t* opt = sd_vid_gen_opt_create();
+    sd_result_t* result = NULL;
+    sd_tensor_t* init_tensor = NULL;
+    sd_tensor_t* ref_tensor = NULL;
+    unsigned char* init_pixels = NULL;
+    unsigned char* ref_pixels = NULL;
+    if (vinit && vinit[0]) {
+        int iw = 0, ih = 0, ic = 0;
+        init_pixels = stbi_load(vinit, &iw, &ih, &ic, 3);
+        if (!init_pixels || iw < 1 || ih < 1) {
+            if (init_pixels) stbi_image_free(init_pixels);
+            reply("ERR cannot load init image\n");
+            sd_opt_free(opt);
+            return 0;
+        }
+        int64_t shape[3] = {3, iw, ih};
+        init_tensor = sd_tensor_create(SD_TENSOR_U8, 3, shape, init_pixels, (size_t)3 * (size_t)iw * (size_t)ih);
+        if (!init_tensor || sd_opt_set_tensor(opt, "init_image", init_tensor) != SD_STATUS_OK) {
+            reply("ERR cannot use init image\n");
+            sd_tensor_free(init_tensor);
+            stbi_image_free(init_pixels);
+            sd_opt_free(opt);
+            return 0;
+        }
+    }
+    if (ref && ref[0]) {
+        int rw = 0, rh = 0, rc = 0;
+        ref_pixels = stbi_load(ref, &rw, &rh, &rc, 3);
+        if (!ref_pixels || rw < 1 || rh < 1) {
+            if (ref_pixels) stbi_image_free(ref_pixels);
+            reply("ERR cannot load ref image\n");
+            sd_tensor_free(init_tensor);
+            if (init_pixels) stbi_image_free(init_pixels);
+            sd_opt_free(opt);
+            return 0;
+        }
+        int64_t shape[3] = {3, rw, rh};
+        ref_tensor = sd_tensor_create(SD_TENSOR_U8, 3, shape, ref_pixels, (size_t)3 * (size_t)rw * (size_t)rh);
+        const sd_tensor_t* refs[1] = {ref_tensor};
+        if (!ref_tensor || sd_opt_set_tensors(opt, "ref_images", refs, 1) != SD_STATUS_OK) {
+            reply("ERR cannot use ref image\n");
+            sd_tensor_free(ref_tensor);
+            stbi_image_free(ref_pixels);
+            sd_tensor_free(init_tensor);
+            if (init_pixels) stbi_image_free(init_pixels);
+            sd_opt_free(opt);
+            return 0;
+        }
+    }
+    sd_lora_t lora_item{false, 1.0f, lora};
+    if (lora && lora[0]) {
+        char* colon = strrchr(lora, ':');
+        char* end = NULL;
+        float lw = colon ? strtof(colon + 1, &end) : 0.0f;
+        if (colon && colon != lora && end != colon + 1 && !*end) {
+            *colon = 0;
+            lora_item.multiplier = lw;
+        }
+    }
+    int w = atoi(ws), h = atoi(hs);
+    int frames = vframes > 0 ? vframes : 16;
+    int fps = vfps > 0 ? vfps : 16;
+    bool tile = true;
+    if (!opt ||
+        (lora && lora[0] && sd_opt_set_loras(opt, "loras", &lora_item, 1) != SD_STATUS_OK) ||
+        sd_opt_set_string(opt, "prompt", prompt) != SD_STATUS_OK ||
+        (neg[0] && sd_opt_set_string(opt, "negative_prompt", neg) != SD_STATUS_OK) ||
+        sd_opt_set_int(opt, "width", w) != SD_STATUS_OK ||
+        sd_opt_set_int(opt, "height", h) != SD_STATUS_OK ||
+        sd_opt_set_int(opt, "video_frames", frames) != SD_STATUS_OK ||
+        sd_opt_set_int(opt, "fps", fps) != SD_STATUS_OK ||
+        (tile && sd_opt_set_bool(opt, "vae_tiling.enabled", true) != SD_STATUS_OK) ||
+        sd_opt_set_int(opt, "sample.steps", atoi(ss)) != SD_STATUS_OK ||
+        sd_opt_set_float(opt, "sample.guidance.txt_cfg", atof(cs)) != SD_STATUS_OK ||
+        sd_opt_set_int(opt, "seed", atoll(zs)) != SD_STATUS_OK ||
+        sd_opt_set_string(opt, "sample.method", ms) != SD_STATUS_OK ||
+        sd_generate_video(ctx, opt, &result) != SD_STATUS_OK) {
+        const char* err = sd_get_last_error();
+        fprintf(stdout, "ERR %s\n", err && err[0] ? err : "generate");
+        fflush(stdout);
+    } else if (!write_spv(out, result, fps, vaudio)) {
+        reply("ERR write\n");
+    } else {
+        reply("OK\n");
+    }
+    sd_result_free(result);
+    sd_opt_free(opt);
+    sd_tensor_free(ref_tensor);
+    sd_tensor_free(init_tensor);
+    if (ref_pixels) stbi_image_free(ref_pixels);
+    if (init_pixels) stbi_image_free(init_pixels);
+    return 0;
+}
+
 // Splits off the next tab-separated field. Unlike strtok_r, an empty field
 // (two tabs in a row) is kept, so an empty ref_path stays a field of its own.
 static char* next_field(char** cur) {
@@ -430,17 +740,37 @@ static int handle_line(sd_ctx_t* ctx, char* line) {
     char* ref = next_field(&cur);
     char* neg = ext > 8 && cur ? next_field(&cur) : (char*)"";
     char* prompt = next_field(&cur);
-    char* lora = ext == 13 && cur ? next_field(&cur) : cur;
-    char* initp = ext == 13 && cur ? next_field(&cur) : (char*)"";
-    char* maskp = ext == 13 && cur ? next_field(&cur) : (char*)"";
-    char* strp = ext == 13 && cur ? cur : (char*)"";
-    if (ext == 13 && !initp[0]) {
-        reply("ERR parse\n");
-        return 0;
+    char* lora = ext >= 10 && cur ? next_field(&cur) : (char*)"";
+    char* initp = (char*)"";
+    char* maskp = (char*)"";
+    char* strp = (char*)"";
+    int is_vid = 0, vframes = 16, vfps = 16, vaudio = 0;
+    const char* vinit = "";
+    if (ext == 13 && cur && strncmp(cur, "kind=", 5) != 0) {
+        initp = next_field(&cur);
+        maskp = cur ? next_field(&cur) : (char*)"";
+        strp = cur ? cur : (char*)"";
+        if (!initp || !initp[0]) {
+            reply("ERR parse\n");
+            return 0;
+        }
+    } else {
+        while (cur) {
+            char* kv = next_field(&cur);
+            if (!kv || !kv[0]) continue;
+            if (strcmp(kv, "kind=vid") == 0) is_vid = 1;
+            else if (strncmp(kv, "frames=", 7) == 0) vframes = atoi(kv + 7);
+            else if (strncmp(kv, "fps=", 4) == 0) vfps = atoi(kv + 4);
+            else if (strncmp(kv, "audio=", 6) == 0) vaudio = atoi(kv + 6);
+            else if (strncmp(kv, "init=", 5) == 0) vinit = kv + 5;
+        }
     }
     if (!out || !ws || !hs || !ss || !cs || !zs || !ms || !ms[0] || !ref || !neg || !prompt || !prompt[0]) {
         reply("ERR parse\n");
         return 0;
+    }
+    if (is_vid) {
+        return handle_video(ctx, out, ws, hs, ss, cs, zs, ms, ref, neg, prompt, lora, vframes, vfps, vaudio, vinit);
     }
     sd_img_gen_opt_t* opt = sd_img_gen_opt_create();
     sd_result_t* result = NULL;
@@ -650,9 +980,12 @@ int main(int argc, char** argv) {
     while (getline(&line, &cap, stdin) != -1) {
         size_t n = strlen(line);
         while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
-        if (n) handle_line(ctx, line);
+        if (!n) continue;
+        if (strcmp(line, "quit") == 0) break;
+        handle_line(ctx, line);
     }
     free(line);
-    sd_ctx_free(ctx);
-    return 0;
+    fflush(stdout);
+    fflush(stderr);
+    _exit(0);
 }

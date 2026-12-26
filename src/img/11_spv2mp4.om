@@ -1,0 +1,343 @@
+note sigmapulsar Pure-Omega SPV1 (+ optional WAV) -> ISO BMFF MP4 (H.264 + lossless FLAC) exporter.
+
+global g_s2m_wav uchar 4096
+global g_s2m_wav_n ulong 1
+global g_s2m_sr ulong 1
+global g_s2m_nsamp ulong 1
+
+text t_s2m_usage "Usage: spv2mp4 <input.spv> [output.mp4] | spv2mp4 --verify <file.mp4>\n"
+text t_s2m_vflag "--verify"
+text t_s2m_vok "VERIFY PASS\n"
+text t_s2m_vfail "VERIFY FAIL\n"
+text t_s2m_err_spv "spv2mp4: invalid or unreadable SPV1 input\n"
+text t_s2m_err_vid "spv2mp4: video frame encode failed\n"
+text t_s2m_err_wav "spv2mp4: invalid companion WAV audio\n"
+text t_s2m_err_aud "spv2mp4: audio FLAC encode failed\n"
+text t_s2m_err_out "spv2mp4: failed to write MP4 output\n"
+text t_s2m_nl "\n"
+
+fn s2m_arg_eq_vflag n ulong to int
+if ne n 8
+ret 0
+end
+i = ulong 0
+while lt i 8 bound 16
+if ne get g_path1 i get t_s2m_vflag i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn s2m_ends_spv n ulong to int
+if lt n 4
+ret 0
+end
+if ne get g_path1 sub n 4 46
+ret 0
+end
+if ne get g_path1 sub n 3 115
+ret 0
+end
+if ne get g_path1 sub n 2 112
+ret 0
+end
+if ne get g_path1 sub n 1 118
+ret 0
+end
+ret 1
+end
+
+fn s2m_make_out_mp4 to void
+n = get g_path1_n 0
+base = n
+if eq s2m_ends_spv n 1
+base = sub n 4
+end
+if gt base 4090
+base = ulong 4090
+end
+i = ulong 0
+while lt i base bound 4096
+put g_path2 i get g_path1 i
+i = add i 1
+end
+put g_path2 base uchar 46
+put g_path2 add base 1 uchar 109
+put g_path2 add base 2 uchar 112
+put g_path2 add base 3 uchar 52
+put g_path2_n 0 add base 4
+end
+
+fn s2m_make_wav_path to void
+n = get g_path1_n 0
+base = n
+if eq s2m_ends_spv n 1
+base = sub n 4
+end
+if gt base 4090
+base = ulong 4090
+end
+i = ulong 0
+while lt i base bound 4096
+put g_s2m_wav i get g_path1 i
+i = add i 1
+end
+put g_s2m_wav base uchar 46
+put g_s2m_wav add base 1 uchar 119
+put g_s2m_wav add base 2 uchar 97
+put g_s2m_wav add base 3 uchar 118
+put g_s2m_wav_n 0 add base 4
+end
+
+note Load companion 16-bit PCM WAV (mono or stereo) into wav_pcm.
+note Returns 0 if no file, 1 if loaded, -1 if malformed.
+fn s2m_load_wav to int
+put g_s2m_sr 0 0
+put g_s2m_nsamp 0 0
+wn = get g_s2m_wav_n 0
+if eq wn 0
+ret 0
+end
+fdl = fopen g_s2m_wav 0 wn O_RDONLY 0
+if lt fdl 0
+ret 0
+end
+fd = int fdl
+sz = fseek fd 0 SEEK_END
+if le sz 44
+ign = fclose fd
+ret -1
+end
+if gt sz 268435456
+ign = fclose fd
+ret -1
+end
+ign_s = fseek fd 0 SEEK_SET
+n = ulong sz
+rc = enlarge g_in n
+if lt rc 0
+ign = fclose fd
+ret -1
+end
+got = ulong 0
+while lt got n bound 1000000
+r = read fd g_in got sub n got
+if le r 0
+ign = fclose fd
+ret -1
+end
+got = add got ulong r
+end
+ign_c = fclose fd
+put g_in_len 0 n
+
+note Check RIFF....WAVE
+if or or ne get g_in 0 82 ne get g_in 1 73 or ne get g_in 2 70 ne get g_in 3 70
+ret -1
+end
+if or or ne get g_in 8 87 ne get g_in 9 65 or ne get g_in 10 86 ne get g_in 11 69
+ret -1
+end
+
+fmt_ok = ulong 0
+data_ok = ulong 0
+ch = ulong 0
+sr = ulong 0
+data_off = ulong 0
+data_sz = ulong 0
+off = ulong 12
+while le add off 8 n bound 64
+c0 = ulong get g_in off
+c1 = ulong get g_in add off 1
+c2 = ulong get g_in add off 2
+c3 = ulong get g_in add off 3
+csz = rd_u32_le add off 4
+if gt csz sub n add off 8
+ret -1
+end
+note "fmt " = 102 109 116 32
+if and and eq c0 102 eq c1 109 and eq c2 116 eq c3 32
+if lt csz 16
+ret -1
+end
+ftag = rd_u16_le add off 8
+ch = rd_u16_le add off 10
+sr = rd_u32_le add off 12
+bps = rd_u16_le add off 22
+if or ne ftag 1 ne bps 16
+ret -1
+end
+if or lt ch 1 gt ch 2
+ret -1
+end
+fmt_ok = ulong 1
+end
+note "data" = 100 97 116 97
+if and and eq c0 100 eq c1 97 and eq c2 116 eq c3 97
+data_off = add off 8
+data_sz = csz
+data_ok = ulong 1
+end
+nxt = add add off 8 csz
+if ne and csz 1 0
+nxt = add nxt 1
+end
+off = nxt
+end
+
+if or eq fmt_ok 0 eq data_ok 0
+ret -1
+end
+if or eq sr 0 lt data_sz mul ch 2
+ret -1
+end
+nsamp = div data_sz mul ch 2
+if eq nsamp 0
+ret 0
+end
+rc2 = enlarge wav_pcm mul nsamp 4
+if lt rc2 0
+ret -1
+end
+if eq ch 2
+nb = mul nsamp 4
+k = ulong 0
+while lt k nb bound 268435456
+put wav_pcm k get g_in add data_off k
+k = add k 1
+end
+else
+k = ulong 0
+while lt k nsamp bound 67108864
+so = add data_off mul k 2
+do = mul k 4
+b0 = get g_in so
+b1 = get g_in add so 1
+put wav_pcm do b0
+put wav_pcm add do 1 b1
+put wav_pcm add do 2 b0
+put wav_pcm add do 3 b1
+k = add k 1
+end
+end
+put g_s2m_sr 0 sr
+put g_s2m_nsamp 0 nsamp
+ret 1
+end
+
+fn main to int
+crc32_init
+ac = argcnt
+if or lt ac 2 gt ac 3
+put_t 2 t_s2m_usage
+ret 2
+end
+n1 = argread 1 g_path1 0 4096
+if le n1 0
+put_t 2 t_s2m_usage
+ret 2
+end
+put g_path1_n 0 ulong n1
+
+if and eq ac 3 eq s2m_arg_eq_vflag ulong n1 1
+n2 = argread 2 g_path2 0 4096
+if le n2 0
+put_t 2 t_s2m_usage
+ret 2
+end
+put g_path2_n 0 ulong n2
+if eq mp4_verify_omga g_path2 ulong n2 0
+put_t 1 t_s2m_vok
+ret 0
+end
+put_t 2 t_s2m_vfail
+ret 1
+end
+
+if eq ac 3
+n2 = argread 2 g_path2 0 4096
+if le n2 0
+put_t 2 t_s2m_usage
+ret 2
+end
+put g_path2_n 0 ulong n2
+else
+s2m_make_out_mp4
+end
+s2m_make_wav_path
+
+if lt file_read_all 1 0
+put_t 2 t_s2m_err_spv
+ret 1
+end
+if lt spv_open 0
+put_t 2 t_s2m_err_spv
+ret 1
+end
+
+w = ulong get g_spv_w 0
+h = ulong get g_spv_h 0
+nf = get g_spv_nframes 0
+fps_n = ulong get g_spv_fps_n 0
+fps_d = ulong get g_spv_fps_d 0
+fps = div fps_n fps_d
+if eq fps 0
+fps = ulong 1
+end
+
+npix = mul w h
+rc = enlarge mp4_rgb_in mul npix 3
+if lt rc 0
+put_t 2 t_s2m_err_vid
+ret 1
+end
+
+mp4_reset
+i = uint 0
+while lt i nf bound 65536
+if lt spv_decode_frame i 0
+put_t 2 t_s2m_err_vid
+ret 1
+end
+p = ulong 0
+while lt p npix bound 67108864
+so = mul p 4
+do = mul p 3
+put mp4_rgb_in do get g_rgba so
+put mp4_rgb_in add do 1 get g_rgba add so 1
+put mp4_rgb_in add do 2 get g_rgba add so 2
+p = add p 1
+end
+if ne mp4_push_video_frame_in w h 0
+put_t 2 t_s2m_err_vid
+ret 1
+end
+i = add i 1
+end
+
+wrc = s2m_load_wav
+if lt wrc 0
+put_t 2 t_s2m_err_wav
+ret 1
+end
+sr = ulong 0
+if eq wrc 1
+sr = get g_s2m_sr 0
+nsamp = get g_s2m_nsamp 0
+if ne mp4_push_audio_from_wav_pcm nsamp sr 0
+put_t 2 t_s2m_err_aud
+ret 1
+end
+end
+
+if ne mp4_finalize_write g_path2 get g_path2_n 0 w h fps sr 0
+put_t 2 t_s2m_err_out
+ret 1
+end
+
+ign = write 1 g_path2 0 get g_path2_n 0
+put_t 1 t_s2m_nl
+ret 0
+end

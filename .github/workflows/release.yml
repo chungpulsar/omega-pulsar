@@ -1,0 +1,61 @@
+name: Release (Pure-Omega Linux x86-64)
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download & verify Omega 2.0.3 compiler
+        run: |
+          curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.0.3/omc-x86_64
+          echo "cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819  omc-x86_64" | sha256sum -c
+          chmod +x omc-x86_64
+
+      - name: Build Pure-Omega binaries & run tests
+        run: |
+          ./omc-x86_64 --out build < build.om
+          OMC=./omc-x86_64 ./build all
+          OMC=./omc-x86_64 ./build cpu-worker
+          OMC=./omc-x86_64 ./build test
+
+      - name: Package zero-metadata reproducible tarball
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          STAGE="stage/sigmapulsar"
+          mkdir -p "$STAGE/bin" "$STAGE/models" "$STAGE/src/ui"
+          cp sigmapulsar sigmapulsar-ui README.md LICENSE AGENTS.md "$STAGE/"
+          cp bin/spv2mp4 bin/omega-sd-worker "$STAGE/bin/"
+          cp models/*.tsv "$STAGE/models/"
+          cp src/ui/icon.png "$STAGE/src/ui/"
+          chmod 0755 "$STAGE/sigmapulsar" "$STAGE/sigmapulsar-ui" "$STAGE/bin/spv2mp4" "$STAGE/bin/omega-sd-worker"
+          file "$STAGE/sigmapulsar" "$STAGE/sigmapulsar-ui" "$STAGE/bin/spv2mp4" "$STAGE/bin/omega-sd-worker"
+          if strings "$STAGE/sigmapulsar" "$STAGE/sigmapulsar-ui" "$STAGE/bin/spv2mp4" "$STAGE/bin/omega-sd-worker" | grep -q "/home/"; then
+            echo "ERROR: local /home/ path found in release binary" >&2
+            exit 1
+          fi
+          OUT="sigmapulsar-${TAG}-linux-x86_64.tar.gz"
+          tar -C stage --sort=name --owner=0 --group=0 --numeric-owner --mtime='UTC 2026-01-01' -cf - sigmapulsar | gzip -n -9 > "$OUT"
+          sha256sum "$OUT" > "${OUT}.sha256"
+          tar -tvzf "$OUT"
+          cat "${OUT}.sha256"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          OUT="sigmapulsar-${TAG}-linux-x86_64.tar.gz"
+          gh release create "$TAG" "$OUT" "${OUT}.sha256" \
+            --title "SigmaPulsar ${TAG}" \
+            --generate-notes

@@ -1,32 +1,32 @@
 # SigmaPulsar
 
-Local AI image generation studio. Fast, private, offline generation and editing on Linux. No node graphs, no config or UI maze — no runtime, containers, or web server needed. Open source, self-contained, zero telemetry, zero ads. Licensed under SRCL-1.3.
+Local AI image & video generation studio. Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, containers, or web server needed. Open source, self-contained, zero telemetry, zero ads. Licensed under SRCL-1.3.
 
-![SigmaPulsar desktop UI](docs/ui-main.png)
+![SigmaPulsar desktop UI — Image generation & Options](docs/ui-main.png)
 
-![SigmaPulsar Options panel](docs/ui-options.png)
+![SigmaPulsar desktop UI — Video player & Options](docs/ui-options.png)
 
-- **Pure-Omega Linux x86-64 CLI and native Wayland desktop UI** (`src/*.om`, `src/img/`, `src/ui/` via [`omega-mv` v1.7.2](https://github.com/drakestapleton/omega-mv/tree/v1.7.2)) — zero SDL3, Dear ImGui, or OpenGL runtime dependencies, no `.sh` scripts or dotfiles.
+- **Pure-Omega Linux x86-64 CLI, native Wayland desktop UI, zero-`make` `build.om`, and Pure-Omega `.mp4` codec** (`src/*.om`, `src/img/`, `src/ui/` via [`omega-mv` v2.0.3](https://github.com/drakestapleton/omega-mv/tree/v2.0.3)) — zero SDL3, Dear ImGui, OpenGL, or `ffmpeg` runtime dependencies, no `.sh` scripts or dotfiles.
 - **Warm-VRAM [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp/tree/d47b15f) GPU worker** (or optional Pure-Omega CPU worker) over plain stdin/stdout pipes — zero HTTP ports, zero daemons, instant VRAM release on exit.
 - **Self-contained** — models, outputs, and `recipes.tsv` stay together with no dotfiles or scattered state.
 
 ## Download (Linux x86-64)
 
-Get `sigmapulsar-0.4.0-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/sigmapulsar/sigmapulsar/releases/latest), then:
+Get `sigmapulsar-0.5.0-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/sigmapulsar/sigmapulsar/releases/latest), then:
 
 ```bash
-tar -xzf sigmapulsar-0.4.0-linux-x86_64.tar.gz
+tar -xzf sigmapulsar-0.5.0-linux-x86_64.tar.gz
 cd sigmapulsar
 ```
 
-Requires Linux x86-64, glibc 2.35+, an x86-64-v2+ CPU, a Vulkan driver, and `libgomp`; `./sigmapulsar-ui` also needs a Wayland session. No compiling needed; add [models](#models) and run.
+Requires any Linux x86-64 system (100% Pure-Omega static binaries — zero glibc, zero LLVM, zero runtime deps; `./sigmapulsar-ui` needs a Wayland session). Includes `./sigmapulsar`, `./sigmapulsar-ui`, `bin/spv2mp4`, `bin/omega-sd-worker` (CPU worker), and `models/*.tsv`. For Vulkan GPU acceleration (`flux3-klein`, `ltx25-22b`, `wan22-ti2v-5b`), build `bin/sd-worker` under [Build from source](#build-from-source) below.
 
 **Verified**
 
 | | Tested |
 |---|---|
-| Distros | Arch Linux (live Vulkan GPU, UI, and editing); Rocky Linux 9 and Debian 12 (clean-container CLI and offscreen UI) |
-| Models | `flux3-klein` (txt2img, `--ref`, masked edits, up to `3072×3072` / `3840×2176`); `sdxl-turbo` (txt2img, fast 4-step) |
+| Distros | Arch Linux (live Vulkan GPU, UI, masked editing, and video); Rocky Linux 9 and Debian 12 (clean-container CLI and offscreen UI) |
+| Models | `flux3-klein` (txt2img, `--ref`, masked edits, up to `3072×3072` / `3840×2176`); `sdxl-turbo` (txt2img, fast 4-step); `ltx25-22b` (video + 48 kHz stereo audio, T2V & I2V); `wan22-ti2v-5b` (video, T2V & I2V) |
 
 ## Quick Start
 
@@ -38,6 +38,20 @@ Run from the studio folder, after [downloading](#download-linux-x86-64) or [buil
 ./sigmapulsar --model flux3-klein --size 1024x576          # interactive session
 :edit out/0001.png make the sky purple                    # inside the interactive session
 ```
+
+## Image → Mask Edit → Video (`0.5.0` Showcase)
+
+End-to-end offline workflow on a single 24 GB Vulkan GPU (RTX 4090) — **base still → masked afterburner ignition → 24 fps straight-runway launch video with 48 kHz stereo audio**, saved directly as a verified Pure-Omega `.mp4` (100% `sigmapulsar`, zero external editing):
+
+| 1. Base Image (`flux3-klein` · `1280×704` · `5.9 s`) | 2. Masked Edit (`Edit Masked` · `6.0 s`) |
+| :---: | :---: |
+| ![Mojave dawn stealth jet base image](docs/demo-05-step1-base.webp) | ![Masked incandescent afterburner ignition edit](docs/demo-05-step2-masked.webp) |
+
+![3. Animated runway launch frames from LTX-2.5 22B (832x480, 73 frames @ 24 fps + 48 kHz stereo audio, 36.2 s)](docs/demo-05-step3-video-strip.webp)
+
+> **1. Base (`#0224`):** `flux3-klein` · `1280×704` · `20 steps` · `cfg 1.0` · `seed 957248504` (`5.9 s` warm)
+> **2. Mask Edit (`#0237`):** `--init out/0224.png --region 0,385,385,205 --strength 0.95` · `seed 1520138549` (`6.0 s` warm)
+> **3. Animate (`#0238`):** `ltx25-22b` · `832×480` · `73 frames @ 24 fps` · `8 steps` · `cfg 3.0` · `seed 42420231` · 48 kHz stereo audio (`36.2 s` warm, Pure-Omega `bin/spv2mp4` `VERIFY PASS`)
 
 ## Samples
 
@@ -88,10 +102,11 @@ Neither worker is needed to build `./sigmapulsar` or `./sigmapulsar-ui`; at runt
 
 ```bash
 git clone https://github.com/sigmapulsar/sigmapulsar.git && cd sigmapulsar
-curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v1.7.2/omc-x86_64
-echo "d9abdcb9d245702df554b9891edbf9ee2e499ba7ada171e67c4e0598546cb2db  omc-x86_64" | sha256sum -c
+curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.0.3/omc-x86_64
+echo "cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819  omc-x86_64" | sha256sum -c
 chmod +x omc-x86_64
-make OMC=./omc-x86_64
+./omc-x86_64 --out build < build.om && OMC=./omc-x86_64 ./build && OMC=./omc-x86_64 ./build test
+# Or via Makefile shim: make OMC=./omc-x86_64 && make test OMC=./omc-x86_64
 ```
 
 **GPU worker `bin/sd-worker`** (recommended; FLUX.3 Klein, SDXL Turbo, `--ref`/`:edit`, `--neg`, `--lora`):
@@ -107,7 +122,7 @@ cmake --build ../sd-worker-build -j
 mkdir -p bin && cp ../sd-worker-build/sd-worker bin/sd-worker
 ```
 
-**CPU worker `bin/omega-sd-worker`** (optional, Pure-Omega SDXL Turbo text-to-image from [`omega-mv` `apps/omega-diffusion`](https://github.com/drakestapleton/omega-mv/tree/main/apps/omega-diffusion); used when `bin/sd-worker` is absent or via `--worker`): build it from an `omega-mv` checkout (commands in [Reference](#reference)). It needs `models/clip_bpe.bin` (packed OpenAI CLIP BPE merge table).
+**CPU worker `bin/omega-sd-worker`** (optional, Pure-Omega SDXL + HyperLoRA CPU worker built directly from `omc` v2.0.3; used when `bin/sd-worker` is absent or via `--worker`): run `make cpu-worker OMC=./omc-x86_64` (see [Reference](#reference)). It needs `models/clip_bpe.bin` (packed OpenAI CLIP BPE merge table).
 
 **Desktop UI `./sigmapulsar-ui`** (native Wayland): built by the same `make OMC=./omc-x86_64` command above; no SDL3 or Dear ImGui needed.
 
@@ -121,6 +136,8 @@ Layout: `models/{diffusion,llm,vae,lora}` for split weights and LoRAs, plus `.ts
 |---|---|
 | `models/sdxl-turbo.tsv` | `models/sd_xl_turbo_1.0_fp16.safetensors` (steps 4, cfg 1.0, sampler `euler_a`) |
 | `models/flux3-klein.tsv` | [`flux3-image-klein-Q8_0.gguf`](https://huggingface.co/leejet/flux-3-image-klein-GGUF) → `models/diffusion/`, [`Qwen3VL-4B-Instruct-Q4_K_M.gguf`](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF) → `models/llm/`, [`flux2-vae.safetensors`](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B) → `models/vae/` (steps 16, cfg 1.0, sampler `euler`) |
+| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-dev-Q4_K_M.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs; 24 fps video + 48 kHz stereo audio, steps 8, cfg 3.0) |
+| `models/wan22-ti2v-5b.tsv` | `models/wan2.2/` (`Wan2.2-TI2V-5B-Q8_0.gguf`, `umt5-xxl-encoder-Q8_0.gguf`, `wan2.2_vae.safetensors`; 16 fps silent T2V & I2V, steps 16, cfg 5.0) |
 
 Model page: [Black Forest Labs FLUX.3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein).
 
@@ -218,6 +235,8 @@ sigmapulsar/
   worker/               sd_worker.cpp, CMakeLists.txt
   bin/sd-worker         static Vulkan worker (default when present)
   bin/omega-sd-worker   optional Pure-Omega CPU worker (fallback or via --worker)
+  bin/spv2mp4           Pure-Omega SPV1 (+ WAV) to MP4 (H.264 + FLAC) exporter
+  bin/omav-tool         optional Pure-Omega OMAV01 / 60 fps optical-flow tool (make omav-tool)
   models/               checkpoints, .tsv presets, diffusion/, llm/, vae/, lora/
   out/                  generated PNG files (out/0001.png, …)
   cache/                local Vulkan shader cache
@@ -230,16 +249,11 @@ sigmapulsar/
 <summary>CPU worker build (<code>bin/omega-sd-worker</code>)</summary>
 
 ```bash
-# Inside a checkout of drakestapleton/omega-mv (main, x86-64 Linux):
-{ printf 'target x86linux\nom2\n'; grep -hv '^om2$' \
-  apps/omega-diffusion/src/hot_bufs.om apps/omega-diffusion/src/png.om \
-  apps/omega-diffusion/src/safetensors.om apps/omega-diffusion/src/vae_math.om \
-  apps/omega-diffusion/src/bpe.om apps/omega-diffusion/src/clip.om \
-  apps/omega-diffusion/src/clip_simd_x86.om apps/omega-diffusion/src/unet.om \
-  apps/omega-diffusion/src/unet_simd_x86.om apps/omega-diffusion/src/vae.om \
-  apps/omega-diffusion/src/vae_simd_x86.om apps/omega-diffusion/src/sampler.om \
-  apps/omega-diffusion/src/worker.om; } > omega-sd-worker.om
-omc < omega-sd-worker.om > ../sigmapulsar/bin/omega-sd-worker && chmod +x ../sigmapulsar/bin/omega-sd-worker
+# Built directly from omc-x86_64 (v2.0.3+, no omega-mv checkout needed):
+mkdir -p bin
+./omc-x86_64 --build-app diffusion-cpu --target x86linux --out bin/omega-sd-worker && chmod +x bin/omega-sd-worker
+# Or via Makefile:
+make cpu-worker OMC=./omc-x86_64
 ```
 
 </details>
@@ -253,7 +267,8 @@ omc < omega-sd-worker.om > ../sigmapulsar/bin/omega-sd-worker && chmod +x ../sig
 - **`0.3.0`** — Masked editing (`--init`, `--mask`, `--region`, `--strength`, feathered blend, UI `Brush` / `Box` mask bar), agent-first plain-text block CLI (`--agent`, `--models`, `--recipe`, `--notes`, `AGENTS.md`), cancel + error banner, `4096` size cap, ratio frame preview, and UI polish.
 - **`0.3.1`** — Portable Linux x86-64 tarball, automatic VAE tiling above 4 MP, `9,437,184` pixel cap, default masked strength `0.95`, edit fields in `recipes.tsv`, `--help` exit `0`, UI zoom/pan, `Edit Masked` button, filmstrip delete, and `Unload VRAM`.
 - **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, hover-scroll/drag/type dials, area-preserving aspect presets, `Ctrl+B`/`Ctrl+E`/single-layer `Esc`, and crop-to-mask inpainting with seam color matching.
-- **Next** — Optional `Guide` drawer for SI + human collaboration.
+- **`0.5.0`** — Video + 48 kHz stereo audio generation (`ltx25-22b`, `wan22-ti2v-5b`, one-click `Animate` I2V), native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain + zero-`make` `build.om` coordinator & test suite, live gallery auto-refresh, and sharper TTF anti-aliased text.
+- **Next** — In-app `.mp4` audio playback, spatial video mask editing, and optional `Guide` drawer for SI + human collaboration.
 
 ## License
 

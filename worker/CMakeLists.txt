@@ -38,6 +38,9 @@ set(SD_STATIC_LIBS
   "${SD_CPP_BUILD}/thirdparty/libwebm/libwebm.a")
 
 add_executable(sd-worker sd_worker.cpp)
+target_compile_options(sd-worker PRIVATE
+  "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=worker"
+  "-ffile-prefix-map=${SD_CPP_ROOT}=stable-diffusion.cpp")
 target_include_directories(sd-worker PRIVATE "${SD_INCLUDE_DIR}" "${SD_STB_DIR}")
 target_link_libraries(sd-worker PRIVATE "${SD_LIB}" ${SD_STATIC_LIBS} gomp pthread dl vulkan m)
 set_target_properties(sd-worker PROPERTIES

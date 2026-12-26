@@ -80,3 +80,14 @@ Pipe commands (send with no argument to clear `ref`, `init`, `mask`, `strength`,
 2. For each `note <id>`, inspect `image`, `mask`, `region`, and `text` (and optionally `./sigmapulsar --recipe <id>` for original model/seed/prompt).
 3. Run a masked edit with `--init <image> --mask <mask>` (or via `--pipe`).
 4. Run `./sigmapulsar --note-done <id>` when finished.
+
+## Toolchain & Omega 2.0.3 libraries
+
+- Always list the exact files/directories and ask for user confirmation before deleting anything.
+- Privacy & release hygiene: always commit and tag with `TZ=UTC` (no local timezone offset) using the repo's noreply GitHub identity; pack release tarballs with Pure-Omega static binaries only (`--sort=name --owner=0 --group=0 --numeric-owner --mtime='UTC 2026-01-01' | gzip -n -9`) and verify zero `/home/` paths or local usernames in staged artifacts.
+- Always build with **Omega `2.0.3`** (`omc-x86_64`, `sha256 cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819`) via `./build` (`build.om`, or `make` shim) and verify changes with `./build test`.
+- Prefer `omega-mv` `v2.0.3` Pure-Omega libraries and embedded apps over external dependencies:
+  - `src/img/{08_sha256,09_wav,10_mp4_av}.om` (from `omega-mv` `v2.0.3`) power `bin/spv2mp4` (`./bin/spv2mp4 <clip.spv> [out.mp4]` and `--verify <file.mp4>`).
+  - `make cpu-worker` builds `bin/omega-sd-worker` via `omc --build-app diffusion-cpu --target x86linux`.
+  - `make omav-tool` builds `bin/omav-tool` via `omc --build-app omav-tool --target x86linux`.
+

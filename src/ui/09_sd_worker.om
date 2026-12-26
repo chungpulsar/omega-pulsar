@@ -100,6 +100,9 @@ global g_sd_rchunk uchar 512
 
 global g_sd_prog_cur uint 1
 global g_sd_prog_tot uint 1
+global g_sd_mp4_ok_ns long 1
+global g_sd_rec_sz long 1
+global g_sd_rec_chk long 1
 global g_sd_status uchar 128
 global g_sd_stlen ulong 1
 global g_sd_fbuf uchar 8192
@@ -163,6 +166,9 @@ text t_sd_err_mask "Paint a mask on the image first"
 text t_sd_err_spawn "Cannot start bin/sd-worker"
 text t_sd_err_dead "Worker exited unexpectedly"
 text t_sd_err_px "Size exceeds safe pixel limit (max 9437184 px)"
+text t_sd_err_vidmask "Masked edit is only available in Image mode"
+text t_sd_bin_mp4 "/bin/spv2mp4"
+text t_sd_err_mp4 "Export MP4 failed (check bin/spv2mp4)"
 text t_sd_loaded_p "Loaded #"
 text t_sd_def_samp "euler"
 text t_sd_ksteps "steps"
@@ -1312,6 +1318,10 @@ end
 
 fn sd_build_req is_edit uint to int
 if ne is_edit 0
+if ne get g_sd_mode 0 0
+sp_set_err t_sd_err_vidmask
+ret -1
+end
 if or eq get g_img_ok 0 0 eq get g_msk_cnt 0 0
 sp_set_err t_sd_err_mask
 ret -1
@@ -1525,6 +1535,9 @@ end
 
 fn sd_set_mode m uint to void
 put g_sd_mode 0 m
+if ne m 0
+put g_msk_on 0 0
+end
 cnt = get g_sd_pr_cnt 0
 if eq cnt 0
 ret
@@ -1549,6 +1562,128 @@ ret
 end
 i = add i 1
 end
+end
+
+fn sd_finalize_video_mp4 to void
+if or ne get g_sd_is_edit 0 0 eq get g_sd_mode 0 0
+ret
+end
+al = get g_sd_out_alen 0
+rl = get g_sd_out_rlen 0
+if or lt al 4 lt rl 4
+ret
+end
+dl = get g_sd_dlen 0
+p = ulong 0
+i = ulong 0
+while and lt i dl lt p 980 bound 1024
+put g_tmp_path p get g_sd_dir i
+p = add p 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_sd_bin_mp4 lt p 1000 bound 32
+put g_tmp_path p get t_sd_bin_mp4 j
+p = add p 1
+j = add j 1
+end
+sd_pkt_reset
+sd_pkt_add g_tmp_path 0 p
+sd_pkt_add g_sd_out_abs 0 al
+plen = sd_pkt_finish
+pid = fork
+if lt pid 0
+ret
+end
+if eq pid 0
+ex = execprog g_sd_pkt 0 plen
+exit 127
+end
+wr = waitpid int pid g_sd_wst 0 4 0
+if or ne wr pid or ne get g_sd_wst 0 0 ne get g_sd_wst 1 0
+ret
+end
+note Delete temp .spv and companion .wav, then switch out paths to .mp4
+ign_u1 = unlink g_sd_out_abs 0 al
+k = ulong 0
+while and lt k al lt k 1020 bound 1024
+put g_tmp_path k get g_sd_out_abs k
+k = add k 1
+end
+put g_tmp_path sub al 3 uchar 119
+put g_tmp_path sub al 2 uchar 97
+put g_tmp_path sub al 1 uchar 118
+ign_u2 = unlink g_tmp_path 0 al
+put g_sd_out_abs sub al 3 uchar 109
+put g_sd_out_abs sub al 2 uchar 112
+put g_sd_out_abs sub al 1 uchar 52
+put g_sd_out_rel sub rl 3 uchar 109
+put g_sd_out_rel sub rl 2 uchar 112
+put g_sd_out_rel sub rl 1 uchar 52
+end
+
+fn sd_export_mp4 to int
+if or eq get g_img_ok 0 0 eq get g_vid_active 0 0
+ret -1
+end
+il = get g_img_plen 0
+if eq il 0
+ret -1
+end
+dl = get g_sd_dlen 0
+p = ulong 0
+i = ulong 0
+while and lt i dl lt p 980 bound 1024
+put g_tmp_path p get g_sd_dir i
+p = add p 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_sd_bin_mp4 lt p 1000 bound 32
+put g_tmp_path p get t_sd_bin_mp4 j
+p = add p 1
+j = add j 1
+end
+sd_pkt_reset
+sd_pkt_add g_tmp_path 0 p
+if and gt dl 0 ne get g_img_path 0 47
+q = ulong 0
+k = ulong 0
+while and lt k dl lt q 980 bound 1024
+put g_tmp_path q get g_sd_dir k
+q = add q 1
+k = add k 1
+end
+put g_tmp_path q uchar 47
+q = add q 1
+m = ulong 0
+while and lt m il lt q 1020 bound 1024
+put g_tmp_path q get g_img_path m
+q = add q 1
+m = add m 1
+end
+sd_pkt_add g_tmp_path 0 q
+else
+sd_pkt_add g_img_path 0 il
+end
+plen = sd_pkt_finish
+pid = fork
+if lt pid 0
+sp_set_err t_sd_err_mp4
+ret -1
+end
+if eq pid 0
+ex = execprog g_sd_pkt 0 plen
+exit 127
+end
+wr = waitpid int pid g_sd_wst 0 4 0
+if or ne wr pid or ne get g_sd_wst 0 0 ne get g_sd_wst 1 0
+sp_set_err t_sd_err_mp4
+ret -1
+end
+sp_clear_err
+put g_sd_mp4_ok_ns 0 monons
+ret 0
 end
 
 fn sd_animate_current to void
@@ -1868,6 +2003,54 @@ end
 wp = add wp ulong w
 end
 ign = fclose fd
+put g_sd_rec_sz 0 0
+end
+
+fn sd_watch_recipes lw uint lh uint to uint
+if or ne get g_sd_state 0 SD_ST_IDLE eq get g_sd_dlen 0 0
+ret 0
+end
+now = monons
+last = get g_sd_rec_chk 0
+if and gt last 0 lt sub now last 1000000000
+ret 0
+end
+put g_sd_rec_chk 0 now
+dl = get g_sd_dlen 0
+p = ulong 0
+i = ulong 0
+while and lt i dl lt p 980 bound 1024
+put g_tmp_path p get g_sd_dir i
+p = add p 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_sd_rec_fn lt p 1010 bound 32
+put g_tmp_path p get t_sd_rec_fn j
+p = add p 1
+j = add j 1
+end
+fdr = fopen g_tmp_path 0 p O_RDONLY 0
+if lt fdr 0
+ret 0
+end
+fd = int fdr
+sz = fseek fd 0 SEEK_END
+ign = fclose fd
+if lt sz 0
+ret 0
+end
+prev = get g_sd_rec_sz 0
+if eq prev 0
+put g_sd_rec_sz 0 sz
+ret 0
+end
+if eq sz prev
+ret 0
+end
+put g_sd_rec_sz 0 sz
+ign_g = gal_scan_dir g_sd_dir 0 dl lw lh
+ret 1
 end
 
 fn sd_line_pfx a view uchar * n ulong t view uchar * to uint
@@ -1941,6 +2124,7 @@ ret 1
 end
 if eq sd_line_pfx g_sd_rbuf n t_sd_ok 1
 dur_ms = div ulong sub monons get g_sd_t0 0 1000000
+sd_finalize_video_mp4
 sd_append_recipe dur_ms
 ign_g = gal_scan_dir g_sd_dir 0 get g_sd_dlen 0 lw lh
 pj = get g_sd_pending_jobs 0

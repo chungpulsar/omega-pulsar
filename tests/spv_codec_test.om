@@ -1,0 +1,210 @@
+note sigmapulsar Phase-0 SPV1 + PNG + QOI codec regression test (positive + negative controls).
+
+text t_ok "SPV_CODEC_TEST PASS\n"
+
+fn fill_test_frame f uint to void
+y = ulong 0
+while lt y 16 bound 32
+x = ulong 0
+while lt x 16 bound 32
+p = mul add mul y 16 x 4
+r = and add x mul ulong f 37 255
+g = and add mul y 13 mul ulong f 19 255
+b = and add add mul x 7 mul y 11 mul ulong f 5 255
+put g_rgba p uchar r
+put g_rgba add p 1 uchar g
+put g_rgba add p 2 uchar b
+put g_rgba add p 3 uchar 255
+x = add x 1
+end
+y = add y 1
+end
+end
+
+fn check_test_frame f uint to int
+if or ne get g_w 0 16 ne get g_h 0 16
+ret -1
+end
+y = ulong 0
+while lt y 16 bound 32
+x = ulong 0
+while lt x 16 bound 32
+p = mul add mul y 16 x 4
+r = and add x mul ulong f 37 255
+g = and add mul y 13 mul ulong f 19 255
+b = and add add mul x 7 mul y 11 mul ulong f 5 255
+if ne ulong get g_rgba p r
+ret -2
+end
+if ne ulong get g_rgba add p 1 g
+ret -3
+end
+if ne ulong get g_rgba add p 2 b
+ret -4
+end
+if ne ulong get g_rgba add p 3 255
+ret -5
+end
+x = add x 1
+end
+y = add y 1
+end
+ret 0
+end
+
+fn main to int
+crc32_init
+ac = argcnt
+if lt ac 2
+ret 1
+end
+n1 = argread 1 g_path1 0 4096
+if le n1 0
+ret 2
+end
+put g_path1_n 0 ulong n1
+
+note 1. Write 3-frame 16x16 SPV1 clip
+if lt rgba_alloc 16 16 0
+ret 10
+end
+if lt spv_write_begin 16 16 24 1 3 0 0
+ret 11
+end
+f = uint 0
+while lt f 3 bound 8
+fill_test_frame f
+if lt spv_write_frame f 0
+ret 12
+end
+f = add f 1
+end
+if lt spv_write_file g_path1 0 get g_path1_n 0 0
+ret 13
+end
+
+note 2. Read back SPV1 clip and verify header + all 3 frames pixel-exact
+if lt file_read_all 1 0
+ret 14
+end
+if lt spv_open 0
+ret 15
+end
+if or ne get g_spv_w 0 16 ne get g_spv_h 0 16
+ret 16
+end
+if or ne get g_spv_fps_n 0 24 ne get g_spv_fps_d 0 1
+ret 17
+end
+if ne get g_spv_nframes 0 3
+ret 18
+end
+f = uint 0
+while lt f 3 bound 8
+if lt spv_decode_frame f 0
+ret 19
+end
+if lt check_test_frame f 0
+ret 20
+end
+f = add f 1
+end
+
+note 3. PNG encode + decode round-trip on frame 1
+if lt spv_decode_frame 1 0
+ret 21
+end
+if lt png_encode 0
+ret 22
+end
+olen = get g_out_len 0
+rc = enlarge g_in olen
+if lt rc 0
+ret 23
+end
+k = ulong 0
+while lt k olen bound 1048576
+put g_in k get g_out k
+k = add k 1
+end
+put g_in_len 0 olen
+if lt png_decode 0
+ret 24
+end
+if lt check_test_frame 1 0
+ret 25
+end
+
+note 4. Negative controls on spv_validate_header
+rc = enlarge g_in 64
+if lt rc 0
+ret 30
+end
+note NC1: truncated header (16 bytes)
+put g_in_len 0 16
+if ge spv_validate_header 0
+ret 31
+end
+note NC2: bad magic
+k = ulong 0
+while lt k 64 bound 128
+put g_in k uchar 0
+k = add k 1
+end
+put g_in 0 uchar 66
+put g_in 1 uchar 65
+put g_in 2 uchar 68
+put g_in 3 uchar 49
+put g_in_len 0 64
+if ge spv_validate_header 0
+ret 32
+end
+note NC3: valid magic, zero width
+put g_in 0 uchar 83
+put g_in 1 uchar 80
+put g_in 2 uchar 86
+put g_in 3 uchar 49
+put g_in 8 uchar 16
+put g_in 12 uchar 24
+put g_in 16 uchar 1
+put g_in 20 uchar 1
+if ge spv_validate_header 0
+ret 33
+end
+note NC4: frame offset past EOF
+put g_in 4 uchar 16
+put g_in 32 uchar 200
+put g_in 40 uchar 22
+if ge spv_validate_header 0
+ret 34
+end
+
+note 5. Optional real .spv clip check if argv[2] is provided
+if ge ac 3
+n2 = argread 2 g_path1 0 4096
+if le n2 0
+ret 40
+end
+put g_path1_n 0 ulong n2
+if lt file_read_all 1 0
+ret 41
+end
+if lt spv_open 0
+ret 42
+end
+nf = get g_spv_nframes 0
+if eq nf 0
+ret 43
+end
+if lt spv_decode_frame 0 0
+ret 44
+end
+mid = div nf 2
+if lt spv_decode_frame mid 0
+ret 45
+end
+end
+
+put_t 1 t_ok
+ret 0
+end

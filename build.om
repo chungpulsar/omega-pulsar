@@ -1,0 +1,1041 @@
+target x86linux
+om2
+
+note sigmapulsar/build.om: 100% Pure-Omega zero-make build & test coordinator (Omega 2.0.3+).
+note Bootstrap once:  omc --out build < build.om
+note Usage:           ./build [all|cli|ui|spv2mp4|cpu-worker|omav-tool|tools|test|clean]
+
+const O_RDONLY int 0
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_TRUNC int 512
+const MODE_0644 int 420
+const MODE_0755 int 493
+
+global g_omc uchar 1024
+global g_omc_n ulong 1
+global g_arg uchar 256
+global g_arg_n ulong 1
+global g_env uchar 4096
+global g_home uchar 1024
+global g_home_n ulong 1
+
+global g_av uchar 8192
+global g_av_n ulong 1
+global g_av_c ulong 1
+global g_st uchar 4
+global g_io uchar 65536
+global g_tmp_fd int 1
+
+text t_nl "\n"
+text t_sp " "
+text t_bin "bin"
+text t_tmp_src "/tmp/sp_build_src.om"
+text t_tmp_spv "/tmp/sp_build_test.spv"
+text t_tmp_mp4 "/tmp/sp_build_test.mp4"
+text t_tmp_tst "/tmp/sp_build_codec_test"
+text t_tmp_mrt "/tmp/sp_build_mp4_read_test"
+text t_tmp_uit "/tmp/sp_build_ui_test"
+text t_tmp_bad "/tmp/sp_build_bad.spv"
+text t_tmp_badm "/tmp/sp_build_bad.mp4"
+text t_devnull "/dev/null"
+text t_dot "."
+text t_t_mp4r "tests/mp4_read_test.om"
+text t_t_ui "tests/ui_offscreen_test.om"
+text t_fn_main "fn main to int"
+text t_fn_unused "fn wl_main_unused to int"
+text t_bad_hdr "BAD!"
+text t_nc_flag "--bogus-flag"
+text t_nc_size "--size"
+text t_nc_szv "13x13"
+text t_nc_steps "--steps"
+text t_nc_zero "0"
+text t_nc_rec "--recipe"
+text t_nc_recid "999999"
+text t_nc_agent "--agent"
+text t_nc_word "test"
+text t_sdxl_mdl "models/sd_xl_turbo_1.0_fp16.safetensors"
+text t_miss_mdl "models/does_not_exist.safetensors"
+
+text t_f_out "--out"
+text t_f_bapp "--build-app"
+text t_f_tgt "--target"
+text t_t_x86 "x86linux"
+text t_app_cpu "diffusion-cpu"
+text t_app_omav "omav-tool"
+text t_f_help "--help"
+text t_f_models "--models"
+text t_f_notes "--notes"
+text t_f_verify "--verify"
+
+text t_c_omc_local "./omc-x86_64"
+text t_c_omc_sfx "/.local/bin/omc"
+text t_c_omc_usr1 "/usr/local/bin/omc"
+text t_c_omc_usr2 "/usr/bin/omc"
+
+text t_env_omc "OMC="
+text t_env_home "HOME="
+
+text t_cmd_all "all"
+text t_cmd_cli "cli"
+text t_cmd_ui "ui"
+text t_cmd_mp4 "spv2mp4"
+text t_cmd_cpu "cpu-worker"
+text t_cmd_omav "omav-tool"
+text t_cmd_tools "tools"
+text t_cmd_test "test"
+text t_cmd_clean "clean"
+
+text t_out_cli "sigmapulsar"
+text t_out_ui "sigmapulsar-ui"
+text t_out_mp4 "bin/spv2mp4"
+text t_out_cpu "bin/omega-sd-worker"
+text t_out_omav "bin/omav-tool"
+
+text t_s_01 "src/01_rt.om"
+text t_s_02 "src/02_buf.om"
+text t_s_03 "src/03_config.om"
+text t_s_04 "src/04_recipes.om"
+text t_s_05 "src/05_worker.om"
+text t_s_06 "src/06_presets.om"
+text t_s_07 "src/07_repl.om"
+text t_s_08 "src/08_agent.om"
+
+text t_i_01 "src/img/01_io.om"
+text t_i_02 "src/img/02_deflate.om"
+text t_i_03 "src/img/03_png.om"
+text t_i_04 "src/img/04_qoi.om"
+text t_i_05 "src/img/05_raw.om"
+text t_i_07 "src/img/07_spv.om"
+text t_i_08 "src/img/08_sha256.om"
+text t_i_09 "src/img/09_wav.om"
+text t_i_10 "src/img/10_mp4_av.om"
+text t_i_11 "src/img/11_spv2mp4.om"
+text t_i_12 "src/img/12_mp4_read.om"
+
+text t_u_01 "src/ui/01_ui_core.om"
+text t_u_03 "src/ui/03_ttf.om"
+text t_u_02 "src/ui/02_font_raster.om"
+text t_u_04 "src/ui/04_editor_picker.om"
+text t_u_08 "src/ui/08_canvas_gallery.om"
+text t_u_09 "src/ui/09_sd_worker.om"
+text t_u_10 "src/ui/10_studio_ui.om"
+text t_u_05 "src/ui/05_plat_web.om"
+text t_u_06 "src/ui/06_plat_wayland.om"
+
+text t_t_spv "tests/spv_codec_test.om"
+
+text t_m_bld "BUILD "
+text t_m_ok "OK\n"
+text t_m_fail "FAIL\n"
+text t_m_noomc "build: cannot find omc (set OMC=/path/to/omc)\n"
+text t_m_usage "Usage: ./build [all|cli|ui|spv2mp4|cpu-worker|omav-tool|tools|test|clean]\n"
+text t_m_clean "CLEAN OK\n"
+text t_m_tpass "PURE_OMEGA_TEST PASS\n"
+
+fn put_s fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn str_eq_arg s view uchar * to int
+n = get g_arg_n 0
+if ne n len s
+ret 0
+end
+i = ulong 0
+while lt i n bound 256
+if ne get g_arg i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn env_starts_with k ulong pfx view uchar * to int
+pl = len pfx
+if lt k pl
+ret 0
+end
+i = ulong 0
+while lt i pl bound 64
+if ne get g_env i get pfx i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn file_exists buf view uchar * n ulong to int
+fd = fopen buf 0 n O_RDONLY 0
+if lt fd 0
+ret 0
+end
+ign = fclose int fd
+ret 1
+end
+
+fn set_omc_text s view uchar * to void
+n = len s
+i = ulong 0
+while lt i n bound 1024
+put g_omc i get s i
+i = add i 1
+end
+put g_omc_n 0 n
+end
+
+fn find_omc to int
+put g_omc_n 0 0
+put g_home_n 0 0
+ec = envcnt
+idx = ulong 0
+while lt long idx ec bound 512
+k = envread idx g_env 0 4095
+if lt k 0
+break
+end
+uk = ulong k
+if eq env_starts_with uk t_env_omc 1
+vl = sub uk 4
+if and gt vl 0 lt vl 1020
+i = ulong 0
+while lt i vl bound 1024
+put g_omc i get g_env add 4 i
+i = add i 1
+end
+put g_omc_n 0 vl
+end
+end
+if eq env_starts_with uk t_env_home 1
+vl = sub uk 5
+if and gt vl 0 lt vl 900
+i = ulong 0
+while lt i vl bound 1024
+put g_home i get g_env add 5 i
+i = add i 1
+end
+put g_home_n 0 vl
+end
+end
+idx = add idx 1
+end
+
+if gt get g_omc_n 0 0
+if eq file_exists g_omc get g_omc_n 0 1
+ret 0
+end
+end
+if eq file_exists t_c_omc_local len t_c_omc_local 1
+set_omc_text t_c_omc_local
+ret 0
+end
+if gt get g_home_n 0 0
+hn = get g_home_n 0
+sn = len t_c_omc_sfx
+i = ulong 0
+while lt i hn bound 1024
+put g_omc i get g_home i
+i = add i 1
+end
+j = ulong 0
+while lt j sn bound 64
+put g_omc add hn j get t_c_omc_sfx j
+j = add j 1
+end
+put g_omc_n 0 add hn sn
+if eq file_exists g_omc get g_omc_n 0 1
+ret 0
+end
+end
+if eq file_exists t_c_omc_usr1 len t_c_omc_usr1 1
+set_omc_text t_c_omc_usr1
+ret 0
+end
+if eq file_exists t_c_omc_usr2 len t_c_omc_usr2 1
+set_omc_text t_c_omc_usr2
+ret 0
+end
+ret -1
+end
+
+fn av_reset to void
+put g_av 0 uchar 0
+put g_av 1 uchar 0
+put g_av_n 0 2
+put g_av_c 0 0
+end
+
+fn av_push buf view uchar * n ulong to void
+p = get g_av_n 0
+put g_av p uchar and n 255
+put g_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 4096
+put g_av add add p 2 i get buf i
+i = add i 1
+end
+put g_av_n 0 add add p 2 n
+c = add get g_av_c 0 1
+put g_av_c 0 c
+put g_av 0 uchar and c 255
+put g_av 1 uchar and shr c 8 255
+end
+
+fn av_push_t s view uchar * to void
+av_push s len s
+end
+
+fn spawn_cmd fi int fo int to int
+pid = fork
+if lt pid 0
+if ge fi 0
+z0 = fclose fi
+end
+if ge fo 0
+z1 = fclose fo
+end
+ret -1
+end
+if eq pid 0
+if ge fi 0
+if ne dupfd fi 0 0 0
+exit 127
+end
+end
+if ge fo 0
+if ne dupfd fo 1 0 1
+exit 127
+end
+end
+r = execprog g_av 0 get g_av_n 0
+exit 127
+end
+if ge fi 0
+z2 = fclose fi
+end
+if ge fo 0
+z3 = fclose fo
+end
+w = waitpid int pid g_st 0 4 0
+if ne w pid
+ret -1
+end
+if ne get g_st 0 0
+ret -1
+end
+ret int get g_st 1
+end
+
+fn tmp_begin to int
+fd = fopen t_tmp_src 0 len t_tmp_src or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt fd 0
+ret -1
+end
+put g_tmp_fd 0 int fd
+ret 0
+end
+
+fn tmp_append path view uchar * to int
+ifd = fopen path 0 len path O_RDONLY 0
+if lt ifd 0
+ret -1
+end
+ofd = get g_tmp_fd 0
+while true bound 100000
+n = read int ifd g_io 0 65536
+if lt n 0
+z0 = fclose int ifd
+ret -1
+end
+if eq n 0
+break
+end
+p = ulong 0
+un = ulong n
+while lt p un bound 10000
+w = write ofd g_io p sub un p
+if le w 0
+z1 = fclose int ifd
+ret -1
+end
+p = add p ulong w
+end
+end
+z2 = fclose int ifd
+ret 0
+end
+
+fn tmp_append_headless_wl to int
+ifd = fopen t_u_06 0 len t_u_06 O_RDONLY 0
+if lt ifd 0
+ret -1
+end
+ofd = get g_tmp_fd 0
+lbuf = new uchar 4096 0
+llen = ulong 0
+while true bound 100000
+n = read int ifd g_io 0 65536
+if lt n 0
+z0 = fclose int ifd
+ret -1
+end
+if eq n 0
+break
+end
+i = ulong 0
+un = ulong n
+while lt i un bound 65536
+b = get g_io i
+if eq b 10
+is_m = ulong 0
+if eq llen len t_fn_main
+is_m = ulong 1
+k = ulong 0
+while lt k llen bound 32
+if ne get lbuf k get t_fn_main k
+is_m = ulong 0
+break
+end
+k = add k 1
+end
+end
+if eq is_m 1
+ign1 = write ofd t_fn_unused 0 len t_fn_unused
+else
+if gt llen 0
+ign2 = write ofd lbuf 0 llen
+end
+end
+ign3 = write ofd t_nl 0 1
+llen = ulong 0
+else
+if lt llen 4095
+put lbuf llen b
+llen = add llen 1
+end
+end
+i = add i 1
+end
+end
+if gt llen 0
+ign4 = write ofd lbuf 0 llen
+end
+z1 = fclose int ifd
+ret 0
+end
+
+fn tmp_compile dst view uchar * to int
+z0 = fclose get g_tmp_fd 0
+ifd = fopen t_tmp_src 0 len t_tmp_src O_RDONLY 0
+if lt ifd 0
+z1 = unlink t_tmp_src 0 len t_tmp_src
+ret -1
+end
+av_reset
+av_push g_omc get g_omc_n 0
+av_push_t t_f_out
+av_push_t dst
+rc = spawn_cmd int ifd -1
+z2 = unlink t_tmp_src 0 len t_tmp_src
+ret rc
+end
+
+fn ensure_bin to void
+ign = makedir t_bin 0 len t_bin MODE_0755
+end
+
+fn build_cli to int
+put_s 1 t_m_bld
+put_s 1 t_out_cli
+put_s 1 t_sp
+if lt tmp_begin 0
+put_s 2 t_m_fail
+ret -1
+end
+if lt tmp_append t_s_01 0
+ret -1
+end
+if lt tmp_append t_s_02 0
+ret -1
+end
+if lt tmp_append t_s_03 0
+ret -1
+end
+if lt tmp_append t_s_04 0
+ret -1
+end
+if lt tmp_append t_s_05 0
+ret -1
+end
+if lt tmp_append t_s_06 0
+ret -1
+end
+if lt tmp_append t_s_07 0
+ret -1
+end
+if lt tmp_append t_s_08 0
+ret -1
+end
+if ne tmp_compile t_out_cli 0
+put_s 2 t_m_fail
+ret -1
+end
+put_s 1 t_m_ok
+ret 0
+end
+
+fn build_ui to int
+put_s 1 t_m_bld
+put_s 1 t_out_ui
+put_s 1 t_sp
+if lt tmp_begin 0
+put_s 2 t_m_fail
+ret -1
+end
+if lt tmp_append t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_i_04 0
+ret -1
+end
+if lt tmp_append t_i_05 0
+ret -1
+end
+if lt tmp_append t_i_07 0
+ret -1
+end
+if lt tmp_append t_i_12 0
+ret -1
+end
+if lt tmp_append t_u_01 0
+ret -1
+end
+if lt tmp_append t_u_03 0
+ret -1
+end
+if lt tmp_append t_u_02 0
+ret -1
+end
+if lt tmp_append t_u_04 0
+ret -1
+end
+if lt tmp_append t_u_08 0
+ret -1
+end
+if lt tmp_append t_u_09 0
+ret -1
+end
+if lt tmp_append t_u_10 0
+ret -1
+end
+if lt tmp_append t_u_05 0
+ret -1
+end
+if lt tmp_append t_u_06 0
+ret -1
+end
+if ne tmp_compile t_out_ui 0
+put_s 2 t_m_fail
+ret -1
+end
+put_s 1 t_m_ok
+ret 0
+end
+
+fn build_spv2mp4 to int
+ensure_bin
+put_s 1 t_m_bld
+put_s 1 t_out_mp4
+put_s 1 t_sp
+if lt tmp_begin 0
+put_s 2 t_m_fail
+ret -1
+end
+if lt tmp_append t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_i_04 0
+ret -1
+end
+if lt tmp_append t_i_05 0
+ret -1
+end
+if lt tmp_append t_i_07 0
+ret -1
+end
+if lt tmp_append t_i_08 0
+ret -1
+end
+if lt tmp_append t_i_09 0
+ret -1
+end
+if lt tmp_append t_i_10 0
+ret -1
+end
+if lt tmp_append t_i_11 0
+ret -1
+end
+if ne tmp_compile t_out_mp4 0
+put_s 2 t_m_fail
+ret -1
+end
+put_s 1 t_m_ok
+ret 0
+end
+
+fn build_embedded app view uchar * dst view uchar * to int
+ensure_bin
+put_s 1 t_m_bld
+put_s 1 dst
+put_s 1 t_sp
+av_reset
+av_push g_omc get g_omc_n 0
+av_push_t t_f_bapp
+av_push_t app
+av_push_t t_f_tgt
+av_push_t t_t_x86
+av_push_t t_f_out
+av_push_t dst
+if ne spawn_cmd -1 -1 0
+put_s 2 t_m_fail
+ret -1
+end
+put_s 1 t_m_ok
+ret 0
+end
+
+fn run_tests to int
+if lt build_cli 0
+ret -1
+end
+if lt build_ui 0
+ret -1
+end
+if lt build_spv2mp4 0
+ret -1
+end
+
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if lt dn 0
+ret -1
+end
+
+note 1. CLI positive checks (--help, --models, --notes)
+av_reset
+av_push_t t_out_cli
+av_push_t t_f_help
+if ne spawn_cmd -1 int dn 0
+ret -1
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_out_cli
+av_push_t t_f_models
+if ne spawn_cmd -1 int dn 0
+ret -1
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_out_cli
+av_push_t t_f_notes
+if ne spawn_cmd -1 int dn 0
+ret -1
+end
+
+note 2. CLI negative controls (must exit nonzero)
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_out_cli
+av_push_t t_nc_flag
+if eq spawn_cmd -1 int dn 0
+ret -1
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_out_cli
+av_push_t t_nc_size
+av_push_t t_nc_szv
+av_push_t t_nc_word
+if eq spawn_cmd -1 int dn 0
+ret -1
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_out_cli
+av_push_t t_nc_steps
+av_push_t t_nc_zero
+av_push_t t_nc_word
+if eq spawn_cmd -1 int dn 0
+ret -1
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_out_cli
+av_push_t t_nc_rec
+av_push_t t_nc_recid
+if eq spawn_cmd -1 int dn 0
+ret -1
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_out_cli
+av_push_t t_nc_agent
+av_push_t t_nc_steps
+av_push_t t_nc_zero
+av_push_t t_nc_word
+if eq spawn_cmd -1 int dn 0
+ret -1
+end
+
+note 3. Compile and run SPV1/PNG/QOI codec test + 4 header NCs
+if lt tmp_begin 0
+ret -1
+end
+if lt tmp_append t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_i_04 0
+ret -1
+end
+if lt tmp_append t_i_05 0
+ret -1
+end
+if lt tmp_append t_i_07 0
+ret -1
+end
+if lt tmp_append t_t_spv 0
+ret -1
+end
+if ne tmp_compile t_tmp_tst 0
+ret -1
+end
+av_reset
+av_push_t t_tmp_tst
+av_push_t t_tmp_spv
+rc1 = spawn_cmd -1 -1
+z0 = unlink t_tmp_tst 0 len t_tmp_tst
+if ne rc1 0
+z1 = unlink t_tmp_spv 0 len t_tmp_spv
+ret -1
+end
+
+note 4. Export synthetic SPV -> MP4, verify oMGa, and test MP4 reader + NCs
+av_reset
+av_push_t t_out_mp4
+av_push_t t_tmp_spv
+av_push_t t_tmp_mp4
+rc2 = spawn_cmd -1 -1
+z2 = unlink t_tmp_spv 0 len t_tmp_spv
+if ne rc2 0
+z3 = unlink t_tmp_mp4 0 len t_tmp_mp4
+ret -1
+end
+av_reset
+av_push_t t_out_mp4
+av_push_t t_f_verify
+av_push_t t_tmp_mp4
+rc3 = spawn_cmd -1 -1
+if ne rc3 0
+z4 = unlink t_tmp_mp4 0 len t_tmp_mp4
+ret -1
+end
+
+note 4b. Verify Pure-Omega MP4 reader (12_mp4_read.om) decodes the emitted MP4
+if lt tmp_begin 0
+z5 = unlink t_tmp_mp4 0 len t_tmp_mp4
+ret -1
+end
+if lt tmp_append t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_i_04 0
+ret -1
+end
+if lt tmp_append t_i_05 0
+ret -1
+end
+if lt tmp_append t_i_07 0
+ret -1
+end
+if lt tmp_append t_i_12 0
+ret -1
+end
+if lt tmp_append t_t_mp4r 0
+ret -1
+end
+if ne tmp_compile t_tmp_mrt 0
+z6 = unlink t_tmp_mp4 0 len t_tmp_mp4
+ret -1
+end
+av_reset
+av_push_t t_tmp_mrt
+av_push_t t_tmp_mp4
+rc4 = spawn_cmd -1 -1
+z7 = unlink t_tmp_mrt 0 len t_tmp_mrt
+if ne rc4 0
+z8 = unlink t_tmp_mp4 0 len t_tmp_mp4
+ret -1
+end
+
+note 4c. spv2mp4 negative controls: corrupt SPV and 1-bit mdat tamper
+bfd = fopen t_tmp_bad 0 len t_tmp_bad or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt bfd 0
+z8b = unlink t_tmp_mp4 0 len t_tmp_mp4
+ret -1
+end
+ign_bw = write int bfd t_bad_hdr 0 len t_bad_hdr
+ign_bc = fclose int bfd
+av_reset
+av_push_t t_out_mp4
+av_push_t t_tmp_bad
+av_push_t t_tmp_badm
+rc_bad = spawn_cmd -1 -1
+z9 = unlink t_tmp_bad 0 len t_tmp_bad
+if eq rc_bad 0
+z9b = unlink t_tmp_badm 0 len t_tmp_badm
+z9c = unlink t_tmp_mp4 0 len t_tmp_mp4
+ret -1
+end
+if eq file_exists t_tmp_badm len t_tmp_badm 1
+z9d = unlink t_tmp_badm 0 len t_tmp_badm
+z9e = unlink t_tmp_mp4 0 len t_tmp_mp4
+ret -1
+end
+
+tfd = fopen t_tmp_mp4 0 len t_tmp_mp4 2 0
+if ge tfd 0
+tsz = fseek int tfd 0 2
+if gt tsz 32
+ign_sk1 = fseek int tfd sub tsz 32 0
+ign_tr = read int tfd g_io 0 1
+put g_io 0 uchar xor ulong get g_io 0 1
+ign_sk2 = fseek int tfd sub tsz 32 0
+ign_tw = write int tfd g_io 0 1
+end
+ign_tc = fclose int tfd
+av_reset
+av_push_t t_out_mp4
+av_push_t t_f_verify
+av_push_t t_tmp_mp4
+rc_tmp = spawn_cmd -1 -1
+z10 = unlink t_tmp_mp4 0 len t_tmp_mp4
+if eq rc_tmp 0
+ret -1
+end
+else
+z10b = unlink t_tmp_mp4 0 len t_tmp_mp4
+ret -1
+end
+
+note 5. Compile and run offscreen UI regression test (6 states, zero Wayland needed)
+if lt tmp_begin 0
+ret -1
+end
+if lt tmp_append t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_i_04 0
+ret -1
+end
+if lt tmp_append t_i_05 0
+ret -1
+end
+if lt tmp_append t_i_07 0
+ret -1
+end
+if lt tmp_append t_i_12 0
+ret -1
+end
+if lt tmp_append t_u_01 0
+ret -1
+end
+if lt tmp_append t_u_03 0
+ret -1
+end
+if lt tmp_append t_u_02 0
+ret -1
+end
+if lt tmp_append t_u_04 0
+ret -1
+end
+if lt tmp_append t_u_08 0
+ret -1
+end
+if lt tmp_append t_u_09 0
+ret -1
+end
+if lt tmp_append t_u_10 0
+ret -1
+end
+if lt tmp_append t_u_05 0
+ret -1
+end
+if lt tmp_append_headless_wl 0
+ret -1
+end
+if lt tmp_append t_t_ui 0
+ret -1
+end
+if ne tmp_compile t_tmp_uit 0
+ret -1
+end
+av_reset
+av_push_t t_tmp_uit
+av_push_t t_dot
+rc_ui = spawn_cmd -1 -1
+z11 = unlink t_tmp_uit 0 len t_tmp_uit
+if ne rc_ui 0
+ret -1
+end
+
+note 6. Optional Pure-Omega CPU worker handshake + missing-model NC
+if and eq file_exists t_out_cpu len t_out_cpu 1 eq file_exists t_sdxl_mdl len t_sdxl_mdl 1
+in_dn = fopen t_devnull 0 len t_devnull O_RDONLY 0
+out_dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_out_cpu
+av_push_t t_sdxl_mdl
+if ne spawn_cmd int in_dn int out_dn 0
+ret -1
+end
+in_dn2 = fopen t_devnull 0 len t_devnull O_RDONLY 0
+out_dn2 = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_out_cpu
+av_push_t t_miss_mdl
+if eq spawn_cmd int in_dn2 int out_dn2 0
+ret -1
+end
+end
+
+put_s 1 t_m_tpass
+ret 0
+end
+
+fn main to int
+if lt find_omc 0
+put_s 2 t_m_noomc
+ret 1
+end
+
+ac = argcnt
+if le ac 1
+if lt build_cli 0
+ret 1
+end
+if lt build_ui 0
+ret 1
+end
+if lt build_spv2mp4 0
+ret 1
+end
+ret 0
+end
+
+n = argread 1 g_arg 0 255
+if le n 0
+put_s 2 t_m_usage
+ret 2
+end
+put g_arg_n 0 ulong n
+
+if eq str_eq_arg t_cmd_all 1
+if lt build_cli 0
+ret 1
+end
+if lt build_ui 0
+ret 1
+end
+if lt build_spv2mp4 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_cli 1
+if lt build_cli 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_ui 1
+if lt build_ui 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_mp4 1
+if lt build_spv2mp4 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_cpu 1
+if lt build_embedded t_app_cpu t_out_cpu 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_omav 1
+if lt build_embedded t_app_omav t_out_omav 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_tools 1
+if lt build_embedded t_app_cpu t_out_cpu 0
+ret 1
+end
+if lt build_embedded t_app_omav t_out_omav 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_test 1
+if lt run_tests 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_clean 1
+z0 = unlink t_out_cli 0 len t_out_cli
+z1 = unlink t_out_ui 0 len t_out_ui
+z2 = unlink t_out_mp4 0 len t_out_mp4
+put_s 1 t_m_clean
+ret 0
+end
+
+put_s 2 t_m_usage
+ret 2
+end

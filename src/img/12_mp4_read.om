@@ -1,0 +1,665 @@
+note omimg 12_mp4_read.om: 100% Pure-Omega ISO BMFF (.mp4) Baseline H.264 I_PCM video reader.
+note Decodes MP4 files emitted by 10_mp4_av.om / bin/spv2mp4 in O(1) random-access into g_rgba.
+
+const MP4R_FTYP ulong 1718909296
+const MP4R_MOOV ulong 1836019574
+const MP4R_TRAK ulong 1953653099
+const MP4R_MDIA ulong 1835297121
+const MP4R_MDHD ulong 1835296868
+const MP4R_HDLR ulong 1751411826
+const MP4R_VIDE ulong 1986618469
+const MP4R_MINF ulong 1835626086
+const MP4R_STBL ulong 1937007212
+const MP4R_STSD ulong 1937011556
+const MP4R_STTS ulong 1937011827
+const MP4R_STSZ ulong 1937011578
+const MP4R_STCO ulong 1937007471
+const MP4R_CO64 ulong 1668232756
+
+global g_mp4r_rbsp uchar *
+global g_mp4r_rbsp_len ulong 1
+global g_mp4r_bpos ulong 1
+global g_mp4r_bit ulong 1
+global g_mp4r_y uchar *
+global g_mp4r_u uchar *
+global g_mp4r_v uchar *
+
+global g_mp4r_w ulong 1
+global g_mp4r_h ulong 1
+global g_mp4r_fps ulong 1
+global g_mp4r_nf ulong 1
+global g_mp4r_stsz_off ulong 1
+global g_mp4r_stco_off ulong 1
+global g_mp4r_co64 ulong 1
+
+fn mp4r_rd_u64_be off ulong to ulong
+hi = rd_u32_be off
+lo = rd_u32_be add off 4
+ret or shl hi 32 lo
+end
+
+fn mp4r_check_sig to int
+if lt get g_in_len 0 24
+ret 0
+end
+if eq rd_u32_be 4 MP4R_FTYP
+ret 1
+end
+ret 0
+end
+
+fn mp4r_parse_stbl p ulong lim ulong to int
+w = ulong 0
+h = ulong 0
+fps_d = ulong 1
+nf = ulong 0
+stsz_o = ulong 0
+stco_o = ulong 0
+is_co64 = ulong 0
+cur = p
+while le add cur 8 lim bound 64
+sz = rd_u32_be cur
+tag = rd_u32_be add cur 4
+hdr = ulong 8
+if eq sz 1
+if gt add cur 16 lim
+ret -1
+end
+sz = mp4r_rd_u64_be add cur 8
+hdr = ulong 16
+end
+if or lt sz hdr gt sz sub lim cur
+ret -1
+end
+body = add cur hdr
+blen = sub sz hdr
+if eq tag MP4R_STSD
+if ge blen 44
+w = rd_u16_be add body 40
+h = rd_u16_be add body 42
+end
+end
+if eq tag MP4R_STTS
+if ge blen 16
+cnt = rd_u32_be add body 4
+if ge cnt 1
+d = rd_u32_be add body 12
+if gt d 0
+fps_d = d
+end
+end
+end
+end
+if eq tag MP4R_STSZ
+if ge blen 12
+def_sz = rd_u32_be add body 4
+sc = rd_u32_be add body 8
+if and eq def_sz 0 and gt sc 0 le sc SPV_MAX_FRAMES
+if ge blen add 12 mul sc 4
+nf = sc
+stsz_o = add body 12
+end
+end
+end
+end
+if eq tag MP4R_STCO
+if ge blen 8
+ec = rd_u32_be add body 4
+if ge blen add 8 mul ec 4
+stco_o = add body 8
+is_co64 = ulong 0
+end
+end
+end
+if eq tag MP4R_CO64
+if ge blen 8
+ec = rd_u32_be add body 4
+if ge blen add 8 mul ec 8
+stco_o = add body 8
+is_co64 = ulong 1
+end
+end
+end
+cur = add cur sz
+end
+if or eq w 0 or eq h 0 or eq nf 0 or eq stsz_o 0 eq stco_o 0
+ret -1
+end
+if or gt w SPV_MAX_DIM gt h SPV_MAX_DIM
+ret -1
+end
+if gt mul w h 67108864
+ret -1
+end
+put g_mp4r_w 0 w
+put g_mp4r_h 0 h
+put g_mp4r_fps 0 fps_d
+put g_mp4r_nf 0 nf
+put g_mp4r_stsz_off 0 stsz_o
+put g_mp4r_stco_off 0 stco_o
+put g_mp4r_co64 0 is_co64
+ret 0
+end
+
+fn mp4r_parse_mdia p ulong lim ulong to int
+is_vid = ulong 0
+ts = ulong 24
+stbl_p = ulong 0
+stbl_lim = ulong 0
+cur = p
+while le add cur 8 lim bound 64
+sz = rd_u32_be cur
+tag = rd_u32_be add cur 4
+hdr = ulong 8
+if eq sz 1
+if gt add cur 16 lim
+ret -1
+end
+sz = mp4r_rd_u64_be add cur 8
+hdr = ulong 16
+end
+if or lt sz hdr gt sz sub lim cur
+ret -1
+end
+body = add cur hdr
+blen = sub sz hdr
+if eq tag MP4R_MDHD
+if ge blen 16
+ver = ulong get g_in body
+if eq ver 0
+t0 = rd_u32_be add body 12
+if gt t0 0
+ts = t0
+end
+else
+if ge blen 24
+t1 = rd_u32_be add body 20
+if gt t1 0
+ts = t1
+end
+end
+end
+end
+end
+if eq tag MP4R_HDLR
+if ge blen 12
+if eq rd_u32_be add body 8 MP4R_VIDE
+is_vid = ulong 1
+end
+end
+end
+if eq tag MP4R_MINF
+mp = body
+mlim = add cur sz
+while le add mp 8 mlim bound 64
+msz = rd_u32_be mp
+mtag = rd_u32_be add mp 4
+mhdr = ulong 8
+if eq msz 1
+if gt add mp 16 mlim
+ret -1
+end
+msz = mp4r_rd_u64_be add mp 8
+mhdr = ulong 16
+end
+if or lt msz mhdr gt msz sub mlim mp
+ret -1
+end
+if eq mtag MP4R_STBL
+stbl_p = add mp mhdr
+stbl_lim = add mp msz
+end
+mp = add mp msz
+end
+end
+cur = add cur sz
+end
+if or eq is_vid 0 eq stbl_p 0
+ret -1
+end
+if lt mp4r_parse_stbl stbl_p stbl_lim 0
+ret -1
+end
+d = get g_mp4r_fps 0
+fps = div ts d
+if eq fps 0
+fps = ulong 24
+end
+put g_mp4r_fps 0 fps
+ret 0
+end
+
+fn mp4r_parse_moov to int
+n = get g_in_len 0
+if eq mp4r_check_sig 0
+ret -1
+end
+cur = ulong 0
+while le add cur 8 n bound 64
+sz = rd_u32_be cur
+tag = rd_u32_be add cur 4
+hdr = ulong 8
+if eq sz 1
+if gt add cur 16 n
+ret -1
+end
+sz = mp4r_rd_u64_be add cur 8
+hdr = ulong 16
+end
+if or lt sz hdr gt sz sub n cur
+ret -1
+end
+if eq tag MP4R_MOOV
+mp = add cur hdr
+mlim = add cur sz
+while le add mp 8 mlim bound 64
+msz = rd_u32_be mp
+mtag = rd_u32_be add mp 4
+mhdr = ulong 8
+if eq msz 1
+if gt add mp 16 mlim
+ret -1
+end
+msz = mp4r_rd_u64_be add mp 8
+mhdr = ulong 16
+end
+if or lt msz mhdr gt msz sub mlim mp
+ret -1
+end
+if eq mtag MP4R_TRAK
+tp = add mp mhdr
+tlim = add mp msz
+while le add tp 8 tlim bound 64
+tsz = rd_u32_be tp
+ttag = rd_u32_be add tp 4
+thdr = ulong 8
+if eq tsz 1
+if gt add tp 16 tlim
+ret -1
+end
+tsz = mp4r_rd_u64_be add tp 8
+thdr = ulong 16
+end
+if or lt tsz thdr gt tsz sub tlim tp
+ret -1
+end
+if eq ttag MP4R_MDIA
+if eq mp4r_parse_mdia add tp thdr add tp tsz 0
+ret 0
+end
+end
+tp = add tp tsz
+end
+end
+mp = add mp msz
+end
+end
+cur = add cur sz
+end
+ret -1
+end
+
+fn mp4r_validate_frames to int
+n = get g_in_len 0
+nf = get g_mp4r_nf 0
+stsz_o = get g_mp4r_stsz_off 0
+stco_o = get g_mp4r_stco_off 0
+is_co64 = get g_mp4r_co64 0
+i = ulong 0
+while lt i nf bound 65536
+fl = rd_u32_be add stsz_o mul i 4
+fo = ulong 0
+if ne is_co64 0
+fo = mp4r_rd_u64_be add stco_o mul i 8
+else
+fo = rd_u32_be add stco_o mul i 4
+end
+if or lt fl 8 or gt fo n gt fl sub n fo
+ret -1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn mp4r_open to int
+if lt mp4r_parse_moov 0
+ret -1
+end
+if lt mp4r_validate_frames 0
+ret -1
+end
+n = get g_in_len 0
+nf = get g_mp4r_nf 0
+stsz_o = get g_mp4r_stsz_off 0
+stco_o = get g_mp4r_stco_off 0
+is_co64 = get g_mp4r_co64 0
+rc = enlarge g_spv_data n
+if lt rc 0
+ret -1
+end
+rc = enlarge g_spv_ft_off nf
+if lt rc 0
+ret -1
+end
+rc = enlarge g_spv_ft_len nf
+if lt rc 0
+ret -1
+end
+k = ulong 0
+while lt k n bound 536870912
+put g_spv_data k get g_in k
+k = add k 1
+end
+i = ulong 0
+while lt i nf bound 65536
+fl = rd_u32_be add stsz_o mul i 4
+fo = ulong 0
+if ne is_co64 0
+fo = mp4r_rd_u64_be add stco_o mul i 8
+else
+fo = rd_u32_be add stco_o mul i 4
+end
+put g_spv_ft_off i fo
+put g_spv_ft_len i uint fl
+i = add i 1
+end
+put g_spv_len 0 n
+put g_spv_w 0 uint get g_mp4r_w 0
+put g_spv_h 0 uint get g_mp4r_h 0
+put g_spv_fps_n 0 uint get g_mp4r_fps 0
+put g_spv_fps_d 0 1
+put g_spv_nframes 0 uint nf
+put g_spv_flags 0 0
+put g_spv_fmt 0 1
+put g_spv_open 0 1
+ret 0
+end
+
+fn mp4r_get_bit to ulong
+bp = get g_mp4r_bpos 0
+if ge bp get g_mp4r_rbsp_len 0
+ret 0
+end
+bt = get g_mp4r_bit 0
+v = and shr ulong get g_mp4r_rbsp bp sub 7 bt 1
+bt = add bt 1
+if eq bt 8
+put g_mp4r_bit 0 0
+put g_mp4r_bpos 0 add bp 1
+else
+put g_mp4r_bit 0 bt
+end
+ret v
+end
+
+fn mp4r_get_bits nb ulong to ulong
+v = ulong 0
+i = ulong 0
+while lt i nb bound 32
+v = or shl v 1 mp4r_get_bit
+i = add i 1
+end
+ret v
+end
+
+fn mp4r_get_ue to ulong
+lz = ulong 0
+while lt lz 31 bound 32
+if ne mp4r_get_bit 0
+break
+end
+lz = add lz 1
+end
+if eq lz 0
+ret 0
+end
+suf = mp4r_get_bits lz
+ret sub add shl ulong 1 lz suf 1
+end
+
+fn mp4r_align_byte to void
+if ne get g_mp4r_bit 0 0
+put g_mp4r_bit 0 0
+put g_mp4r_bpos 0 add get g_mp4r_bpos 0 1
+end
+end
+
+fn mp4r_clamp_u8 v long to uchar
+if lt v 0
+ret uchar 0
+end
+if gt v 255
+ret uchar 255
+end
+ret uchar v
+end
+
+note Decode one I_PCM H.264 NAL unit from g_in[0..g_in_len) into g_rgba (w x h).
+fn mp4r_decode_nal_in w ulong h ulong to int
+fl = get g_in_len 0
+if lt fl 8
+ret -1
+end
+nal_sz = rd_u32_be 0
+if or lt nal_sz 4 gt add nal_sz 4 fl
+ret -1
+end
+nal_hdr = and ulong get g_in 4 31
+if ne nal_hdr 5
+ret -1
+end
+
+note Unescape EBSP -> RBSP
+rc = enlarge g_mp4r_rbsp nal_sz
+if lt rc 0
+ret -1
+end
+rn = ulong 0
+zcnt = ulong 0
+i = ulong 5
+end_p = add nal_sz 4
+while lt i end_p bound 67108864
+b = get g_in i
+if and eq zcnt 2 eq b 3
+zcnt = ulong 0
+i = add i 1
+continue
+end
+put g_mp4r_rbsp rn b
+rn = add rn 1
+if eq b 0
+zcnt = add zcnt 1
+else
+zcnt = ulong 0
+end
+i = add i 1
+end
+put g_mp4r_rbsp_len 0 rn
+put g_mp4r_bpos 0 0
+put g_mp4r_bit 0 0
+
+note Parse IDR I-slice header emitted by 10_mp4_av.om
+ign0 = mp4r_get_ue
+st = mp4r_get_ue
+if and ne st 2 ne st 7
+ret -1
+end
+ign1 = mp4r_get_ue
+ign2 = mp4r_get_bits 4
+ign3 = mp4r_get_ue
+ign4 = mp4r_get_bits 2
+ign5 = mp4r_get_ue
+ign6 = mp4r_get_ue
+
+mb_w = div add w 15 16
+mb_h = div add h 15 16
+pw = mul mb_w 16
+ph = mul mb_h 16
+cw = div pw 2
+ch = div ph 2
+
+rc = enlarge g_mp4r_y mul pw ph
+if lt rc 0
+ret -1
+end
+rc = enlarge g_mp4r_u mul cw ch
+if lt rc 0
+ret -1
+end
+rc = enlarge g_mp4r_v mul cw ch
+if lt rc 0
+ret -1
+end
+
+mby = ulong 0
+while lt mby mb_h bound 256
+mbx = ulong 0
+while lt mbx mb_w bound 256
+mbt = mp4r_get_ue
+if ne mbt 25
+ret -1
+end
+mp4r_align_byte
+bp = get g_mp4r_bpos 0
+if gt add bp 384 rn
+ret -1
+end
+y0 = mul mby 16
+x0 = mul mbx 16
+for ry ulong 16
+row_o = add mul add y0 ry pw x0
+for rx ulong 16
+put g_mp4r_y add row_o rx get g_mp4r_rbsp bp
+bp = add bp 1
+end
+end
+cy0 = mul mby 8
+cx0 = mul mbx 8
+for ry ulong 8
+row_o = add mul add cy0 ry cw cx0
+for rx ulong 8
+put g_mp4r_u add row_o rx get g_mp4r_rbsp bp
+bp = add bp 1
+end
+end
+for ry ulong 8
+row_o = add mul add cy0 ry cw cx0
+for rx ulong 8
+put g_mp4r_v add row_o rx get g_mp4r_rbsp bp
+bp = add bp 1
+end
+end
+put g_mp4r_bpos 0 bp
+mbx = add mbx 1
+end
+mby = add mby 1
+end
+
+if lt rgba_alloc w h 0
+ret -1
+end
+y = ulong 0
+while lt y h bound 4096
+cy = shr y 1
+yrow = mul y pw
+crow = mul cy cw
+drow = mul mul y w 4
+x = ulong 0
+while lt x w bound 4096
+cx = shr x 1
+yv = long get g_mp4r_y add yrow x
+uv = sub long get g_mp4r_u add crow cx 128
+vv = sub long get g_mp4r_v add crow cx 128
+rv = add yv shr add mul 103206 vv 32768 16
+gv = sub yv shr add add mul 12277 uv mul 30679 vv 32768 16
+bv = add yv shr add mul 121609 uv 32768 16
+do = add drow mul x 4
+put g_rgba do mp4r_clamp_u8 rv
+put g_rgba add do 1 mp4r_clamp_u8 gv
+put g_rgba add do 2 mp4r_clamp_u8 bv
+put g_rgba add do 3 uchar 255
+x = add x 1
+end
+y = add y 1
+end
+ret 0
+end
+
+fn mp4r_decode_in_frame idx uint to int
+if lt mp4r_parse_moov 0
+ret -1
+end
+if lt mp4r_validate_frames 0
+ret -1
+end
+nf = get g_mp4r_nf 0
+if ge ulong idx nf
+ret -1
+end
+stsz_o = get g_mp4r_stsz_off 0
+stco_o = get g_mp4r_stco_off 0
+is_co64 = get g_mp4r_co64 0
+fl = rd_u32_be add stsz_o mul ulong idx 4
+fo = ulong 0
+if ne is_co64 0
+fo = mp4r_rd_u64_be add stco_o mul ulong idx 8
+else
+fo = rd_u32_be add stco_o mul ulong idx 4
+end
+k = ulong 0
+while lt k fl bound 67108864
+put g_in k get g_in add fo k
+k = add k 1
+end
+put g_in_len 0 fl
+ret mp4r_decode_nal_in get g_mp4r_w 0 get g_mp4r_h 0
+end
+
+note Unified video container dispatch (MP4 I_PCM + legacy SPV1).
+fn vid_check_sig to int
+if eq mp4r_check_sig 1
+ret 1
+end
+ret spv_check_sig
+end
+
+fn vid_open to int
+spv_close
+if eq mp4r_check_sig 1
+ret mp4r_open
+end
+ret spv_open
+end
+
+fn vid_decode_frame idx uint to int
+if eq get g_spv_open 0 0
+ret -1
+end
+if eq get g_spv_fmt 0 0
+ret spv_decode_frame idx
+end
+if ge idx get g_spv_nframes 0
+ret -1
+end
+fo = get g_spv_ft_off ulong idx
+fl = ulong get g_spv_ft_len ulong idx
+rc = enlarge g_in fl
+if lt rc 0
+ret -1
+end
+k = ulong 0
+while lt k fl bound 67108864
+put g_in k get g_spv_data add fo k
+k = add k 1
+end
+put g_in_len 0 fl
+ret mp4r_decode_nal_in ulong get g_spv_w 0 ulong get g_spv_h 0
+end
+
+fn vid_decode_in_frame idx uint to int
+if eq mp4r_check_sig 1
+ret mp4r_decode_in_frame idx
+end
+ret spv_decode_in_frame idx
+end

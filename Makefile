@@ -1,19 +1,34 @@
+# Thin compatibility shim delegating to Pure-Omega build.om (Omega 2.0.3+).
 OMC ?= omc
-SRC := $(sort $(wildcard src/[0-9]*.om))
-UI_SRC := src/img/01_io.om src/img/02_deflate.om src/img/03_png.om src/img/04_qoi.om src/img/05_raw.om src/img/07_spv.om \
-	src/ui/01_ui_core.om src/ui/03_ttf.om src/ui/02_font_raster.om src/ui/04_editor_picker.om \
-	src/ui/08_canvas_gallery.om src/ui/09_sd_worker.om src/ui/10_studio_ui.om \
-	src/ui/05_plat_web.om src/ui/06_plat_wayland.om
 
-.PHONY: all clean
+.PHONY: all cli ui spv2mp4 cpu-worker omav-tool tools test clean
 
-all: sigmapulsar sigmapulsar-ui
+build: build.om
+	$(OMC) --out build < build.om
 
-sigmapulsar: $(SRC)
-	cat $(SRC) | $(OMC) > $@ && chmod +x $@
+all: build
+	OMC=$(OMC) ./build all
 
-sigmapulsar-ui: $(UI_SRC)
-	cat $(UI_SRC) | $(OMC) > $@ && chmod +x $@
+cli: build
+	OMC=$(OMC) ./build cli
 
-clean:
-	rm -f sigmapulsar sigmapulsar-ui
+ui: build
+	OMC=$(OMC) ./build ui
+
+spv2mp4: build
+	OMC=$(OMC) ./build spv2mp4
+
+cpu-worker: build
+	OMC=$(OMC) ./build cpu-worker
+
+omav-tool: build
+	OMC=$(OMC) ./build omav-tool
+
+tools: build
+	OMC=$(OMC) ./build tools
+
+test: build
+	OMC=$(OMC) ./build test
+
+clean: build
+	OMC=$(OMC) ./build clean
