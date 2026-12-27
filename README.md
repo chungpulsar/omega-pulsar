@@ -12,9 +12,10 @@ Fast, private, offline generation, masked editing, and image-to-video on Linux. 
 
 - **100% Pure-Omega MIT studio** — static CLI, native Wayland UI, Vulkan 1.1 + SPIR-V 1.3 GPU workers (`src/gpu/`), `build.om`, and clean-room `.mp4` / H.264 + FLAC codec (`src/img/`).
 - **Warm-VRAM workers over pipes** — Pure-Omega Vulkan GPU workers (`omega-vk-worker`, `omega-flux3-worker`, `omega-wan22-worker`, `omega-ltx25-worker`) and CPU fallback (`omega-sd-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
+- **Studio editing & agent collaboration** — masked inpainting with Hold-`C` / `Compare` Before/After swap, filmstrip edit-lineage badges, 1-click `Upscale 2×`, scrub-synced video audio, opt-in `--pull <preset>` setup, and a built-in left Agent chat panel (`bin/agent-worker` or `agent.txt`) + plain-text `--agent` / `--pipe` CLI.
 - **Self-contained** — models, outputs, and `recipes.tsv` live in one folder with no dotfiles or scattered state.
 
-## Image → Mask Edit → Video (`0.5.0` Showcase)
+## Image → Mask Edit → Video Showcase
 
 End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → masked afterburner ignition → 24 fps straight-runway launch video**, saved directly as a verified Pure-Omega `.mp4` (100% `sigmapulsar`, zero external editing):
 
@@ -43,7 +44,7 @@ Requires any Linux x86-64 system (`./sigmapulsar-ui` needs a Wayland session; Vu
 
 | | Tested |
 |---|---|
-| Distros | Linux x86-64 (live Vulkan GPU, UI, masked editing, and video); Rocky Linux 9 and Debian 12 (clean-container CLI and offscreen UI) |
+| Distros | Linux x86-64 (live Vulkan GPU, UI, masked editing, and video); CI-verified across `Ubuntu 24.04`, `Debian 12`, `Rocky Linux 9`, and `Alpine 3.20` (musl) |
 | Models | `flux3-klein` (txt2img, `--ref`, masked edits, up to `3072×3072` / `3840×2176`); `sdxl-turbo` (txt2img, fast 4-step); `ltx25-22b` (video + 48 kHz stereo audio, T2V & I2V); `wan22-ti2v-5b` (video, T2V & I2V) |
 
 ## Quick Start
@@ -147,6 +148,8 @@ Model page: [Black Forest Labs FLUX.3 Image Klein](https://huggingface.co/black-
 - **Mask only** (leave **Image Ref** empty): Select an image in the filmstrip, turn on mask mode with **Edit** (`Ctrl+E`) → **Mask area** or `H`, paint with **Brush** or **Box**, and prompt what should go inside the mask. Pixels outside the mask stay untouched, size locks to the selected image, default strength is `0.95`, and the mask clears when done. To remove an object, mask slightly past its edges and describe the replacement background (not *"remove X"*).
 - **Image Ref only** (no mask): Set a reference from **Edit** (`Ctrl+E`) with **Use current as reference** or **Choose reference image...**, or drop an image onto the window, to guide a new generation's subject, character, or style — or run whole-image instruction edits on models that support them (such as FLUX.3 Klein). Uses your current Options `Width` and `Height`.
 - **Both (Mask + Image Ref)**: Edit only the masked region using the reference image for what goes inside the mask.
+- **Before/After & Lineage**: Hold **`C`** (or click **`Compare`**) on any masked edit to flash between the original `init` image and the edited result. Edited and animated thumbnails carry a cyan lineage dot in the filmstrip so you can branch from any step.
+- **Video & Scrub-Synced Audio**: Click **`Animate`** to run I2V (`ltx25-22b` with 48 kHz stereo audio or `wan22-ti2v-5b`), scrub frame-by-frame with synced `.wav` playback, and export verified `.mp4` (H.264 + FLAC) with 1 click.
 - **Options persistence**: All Options (`steps`, `cfg`, `seed`, `batch`, `neg`, `lora`, `Image Ref`) apply to every run until you change or clear them. Zoom with the mouse wheel (`1x–8x`), pan with left-drag (or middle-drag while masking), and reset with `0` or double-click.
 
 ## Reference
@@ -230,7 +233,7 @@ out/<NNNN>.png	<width>	<height>	<steps>	<cfg>	<seed>	<sampler>	<ref_path>	<neg>	
 ```
 ```
 sigmapulsar/
-  Makefile              builds ./sigmapulsar and ./sigmapulsar-ui from src/
+  build.om              Pure-Omega build, test, and release coordinator (Makefile shim included)
   AGENTS.md             agent-first CLI and masked-edit workflow
   src/*.om              Pure-Omega CLI source modules
   src/gpu/              Pure-Omega Vulkan 1.1 + SPIR-V 1.3 GPU engine & workers
