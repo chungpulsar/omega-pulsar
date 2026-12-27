@@ -1,0 +1,388 @@
+note SigmaPulsar 11_agent_worker.om: Pure-Omega non-blocking stdin/stdout pipe worker for the right-panel Agent chat.
+note Protocol (tab-separated plain text, zero JSON/HTTP):
+note   UI -> Agent: CTX\tid=<id>\tmodel=<m>\tmode=<img|vid>\tmask=<0|1>
+note                USER\t<text>
+note   Agent -> UI: TEXT\t<reply>
+note                ACT\t<gen|edit|animate>\t<prompt>
+note                DONE
+
+const AG_MAX_MSG uint 64
+const AG_POOL_CAP ulong 32768
+
+global g_ag_in_buf uchar 1024
+global g_ag_in_len ulong 1
+
+global g_ag_msg_buf uchar 32768
+global g_ag_msg_used ulong 1
+global g_ag_msg_cnt uint 1
+global g_ag_msg_off ulong 64
+global g_ag_msg_len ulong 64
+global g_ag_msg_role uchar 64
+
+global g_ag_act_kind uchar 1
+global g_ag_act_buf uchar 2048
+global g_ag_act_len ulong 1
+
+global g_ag_pid int 1
+global g_ag_rfd int 1
+global g_ag_wfd int 1
+global g_ag_busy uint 1
+global g_ag_scroll int 1
+
+global g_ag_rbuf uchar 8192
+global g_ag_rlen ulong 1
+global g_ag_tmp uchar 4096
+global g_ag_av uchar 4096
+global g_ag_av_n ulong 1
+global g_ag_av_c ulong 1
+global g_ag_pin uchar 8
+global g_ag_pout uchar 8
+global g_ag_wbuf uchar 4096
+
+text t_ag_welcome "Ask agent to draft, edit, or    animate via bin/agent-worker."
+text t_ag_nocfg "No agent worker found. Place an executable at bin/agent-worker or a command in agent.txt."
+text t_ag_bin "/bin/agent-worker"
+text t_ag_cfg "/agent.txt"
+text t_ag_sh "/bin/sh"
+text t_ag_shc "-c"
+text t_ag_ctx "CTX\tmode="
+text t_ag_mimg "img"
+text t_ag_mvid "vid"
+text t_ag_tmask "\tmask="
+text t_ag_tuser "\nUSER\t"
+text t_ag_nl "\n"
+
+fn ag_push_msg role uchar buf view uchar * off ulong n ulong to void
+if eq n 0
+ret
+end
+if gt n 2048
+n = ulong 2048
+end
+used = get g_ag_msg_used 0
+cnt = get g_ag_msg_cnt 0
+if or ge cnt AG_MAX_MSG gt add used n AG_POOL_CAP
+put g_ag_msg_used 0 0
+put g_ag_msg_cnt 0 0
+used = ulong 0
+cnt = uint 0
+end
+i = ulong 0
+while lt i n bound 2048
+put g_ag_msg_buf add used i get buf add off i
+i = add i 1
+end
+put g_ag_msg_off ulong cnt used
+put g_ag_msg_len ulong cnt n
+put g_ag_msg_role ulong cnt role
+put g_ag_msg_used 0 add used n
+put g_ag_msg_cnt 0 add cnt 1
+put g_ag_scroll 0 0
+end
+
+fn ag_init to void
+put g_ag_in_len 0 0
+put g_ag_msg_used 0 0
+put g_ag_msg_cnt 0 0
+put g_ag_act_kind 0 0
+put g_ag_act_len 0 0
+put g_ag_pid 0 -1
+put g_ag_rfd 0 -1
+put g_ag_wfd 0 -1
+put g_ag_busy 0 0
+put g_ag_scroll 0 0
+put g_ag_rlen 0 0
+ag_push_msg 2 t_ag_welcome 0 len t_ag_welcome
+end
+
+fn ag_av_reset to void
+put g_ag_av_n 0 2
+put g_ag_av_c 0 0
+end
+
+fn ag_av_push buf view uchar * off ulong n ulong to void
+p = get g_ag_av_n 0
+if gt add add p 2 n 4090
+ret
+end
+put g_ag_av p uchar and n 255
+put g_ag_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 2048
+put g_ag_av add add p 2 i get buf add off i
+i = add i 1
+end
+put g_ag_av_n 0 add add p 2 n
+c = add get g_ag_av_c 0 1
+put g_ag_av_c 0 c
+put g_ag_av 0 uchar and c 255
+put g_ag_av 1 uchar and shr c 8 255
+end
+
+fn ag_build_path sfx view uchar * to ulong
+dn = get g_sd_dlen 0
+if eq dn 0
+ret 0
+end
+sn = len sfx
+if gt add dn sn 4090
+ret 0
+end
+i = ulong 0
+while lt i dn bound 4096
+put g_ag_tmp i get g_sd_dir i
+i = add i 1
+end
+j = ulong 0
+while lt j sn bound 256
+put g_ag_tmp add dn j get sfx j
+j = add j 1
+end
+ret add dn sn
+end
+
+fn ag_try_spawn to int
+if gt get g_ag_pid 0 0
+ret 0
+end
+use_sh = uint 0
+cmd_len = ulong 0
+pn = ag_build_path t_ag_bin
+if gt pn 0
+fd_chk = fopen g_ag_tmp 0 pn O_RDONLY 0
+if ge fd_chk 0
+ign = fclose int fd_chk
+ag_av_reset
+ag_av_push g_ag_tmp 0 pn
+cmd_len = pn
+end
+end
+if eq cmd_len 0
+pn2 = ag_build_path t_ag_cfg
+if gt pn2 0
+fd_cfg = fopen g_ag_tmp 0 pn2 O_RDONLY 0
+if ge fd_cfg 0
+r = read int fd_cfg g_ag_wbuf 0 4090
+ign = fclose int fd_cfg
+if gt r 0
+cl = ulong r
+while and gt cl 0 or eq get g_ag_wbuf sub cl 1 10 or eq get g_ag_wbuf sub cl 1 13 eq get g_ag_wbuf sub cl 1 32 bound 4096
+cl = sub cl 1
+end
+if gt cl 0
+ag_av_reset
+ag_av_push t_ag_sh 0 len t_ag_sh
+ag_av_push t_ag_shc 0 len t_ag_shc
+ag_av_push g_ag_wbuf 0 cl
+cmd_len = cl
+use_sh = uint 1
+end
+end
+end
+end
+end
+if eq cmd_len 0
+ret -1
+end
+if lt pipefds g_ag_pin 0 8 0 0
+ret -2
+end
+if lt pipefds g_ag_pout 0 8 0 0
+ign0 = fclose sd_fd_le g_ag_pin 0
+ign1 = fclose sd_fd_le g_ag_pin 4
+ret -2
+end
+in_r = sd_fd_le g_ag_pin 0
+in_w = sd_fd_le g_ag_pin 4
+out_r = sd_fd_le g_ag_pout 0
+out_w = sd_fd_le g_ag_pout 4
+pid = fork
+if lt pid 0
+f0 = fclose in_r
+f1 = fclose in_w
+f2 = fclose out_r
+f3 = fclose out_w
+ret -3
+end
+if eq pid 0
+if ne in_r 0
+if lt dupfd in_r 0 0 0
+exit 127
+end
+end
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+c2 = fclose in_w
+c3 = fclose out_r
+ex0 = execprog g_ag_av 0 get g_ag_av_n 0
+exit 127
+end
+p0 = fclose in_r
+p1 = fclose out_w
+put g_ag_pid 0 int pid
+put g_ag_rfd 0 out_r
+put g_ag_wfd 0 in_w
+put g_ag_rlen 0 0
+ret 0
+end
+
+fn ag_w_slice p ulong buf view uchar * off ulong n ulong to ulong
+i = ulong 0
+while lt i n bound 2048
+if ge add p i 4090
+break
+end
+put g_ag_wbuf add p i get buf add off i
+i = add i 1
+end
+ret add p i
+end
+
+fn ag_send_input to int
+n = get g_ag_in_len 0
+if eq n 0
+ret 0
+end
+ag_push_msg 1 g_ag_in_buf 0 n
+if lt ag_try_spawn 0
+put g_ag_in_len 0 0
+ag_push_msg 2 t_ag_nocfg 0 len t_ag_nocfg
+ret 1
+end
+p = ulong 0
+p = ag_w_slice p t_ag_ctx 0 len t_ag_ctx
+if ne get g_sd_mode 0 0
+p = ag_w_slice p t_ag_mvid 0 len t_ag_mvid
+else
+p = ag_w_slice p t_ag_mimg 0 len t_ag_mimg
+end
+p = ag_w_slice p t_ag_tmask 0 len t_ag_tmask
+if gt get g_msk_cnt 0 0
+put g_ag_wbuf p 49
+else
+put g_ag_wbuf p 48
+end
+p = add p 1
+p = ag_w_slice p t_ag_tuser 0 len t_ag_tuser
+p = ag_w_slice p g_ag_in_buf 0 n
+p = ag_w_slice p t_ag_nl 0 len t_ag_nl
+wfd = get g_ag_wfd 0
+ign = write wfd g_ag_wbuf 0 p
+put g_ag_in_len 0 0
+put g_ag_busy 0 1
+ret 1
+end
+
+fn ag_handle_line off ulong n ulong to void
+if eq n 0
+ret
+end
+if and ge n 4 and eq get g_ag_rbuf off 68 and eq get g_ag_rbuf add off 1 79 and eq get g_ag_rbuf add off 2 78 eq get g_ag_rbuf add off 3 69
+put g_ag_busy 0 0
+ret
+end
+if and ge n 5 and eq get g_ag_rbuf off 84 and eq get g_ag_rbuf add off 1 69 and eq get g_ag_rbuf add off 2 88 and eq get g_ag_rbuf add off 3 84 eq get g_ag_rbuf add off 4 9
+ag_push_msg 0 g_ag_rbuf add off 5 sub n 5
+ret
+end
+if and ge n 6 and eq get g_ag_rbuf off 65 and eq get g_ag_rbuf add off 1 67 and eq get g_ag_rbuf add off 2 84 eq get g_ag_rbuf add off 3 9
+t1 = ulong 4
+while and lt t1 n ne get g_ag_rbuf add off t1 9 bound 32
+t1 = add t1 1
+end
+if lt add t1 1 n
+kind = uchar 1
+c0 = get g_ag_rbuf add off 4
+if eq c0 101
+kind = uchar 2
+end
+if eq c0 97
+kind = uchar 3
+end
+plen = sub n add t1 1
+if gt plen 2040
+plen = ulong 2040
+end
+i = ulong 0
+while lt i plen bound 2048
+put g_ag_act_buf i get g_ag_rbuf add add off add t1 1 i
+i = add i 1
+end
+put g_ag_act_len 0 plen
+put g_ag_act_kind 0 kind
+end
+ret
+end
+ag_push_msg 0 g_ag_rbuf off n
+end
+
+fn ag_poll to uint
+rfd = get g_ag_rfd 0
+if lt rfd 0
+ret 0
+end
+wr = waitio rfd 1 0
+if le wr 0
+ret 0
+end
+rl = get g_ag_rlen 0
+if ge rl 8180
+rl = ulong 0
+put g_ag_rlen 0 0
+end
+r = read rfd g_ag_rbuf rl sub 8180 rl
+if le r 0
+ret 0
+end
+tot = add rl ulong r
+start = ulong 0
+i = ulong 0
+while lt i tot bound 8192
+if eq get g_ag_rbuf i 10
+ln = sub i start
+if and gt ln 0 eq get g_ag_rbuf sub i 1 13
+ln = sub ln 1
+end
+ag_handle_line start ln
+start = add i 1
+end
+i = add i 1
+end
+rem_n = sub tot start
+k = ulong 0
+while lt k rem_n bound 8192
+put g_ag_rbuf k get g_ag_rbuf add start k
+k = add k 1
+end
+put g_ag_rlen 0 rem_n
+ret 1
+end
+
+fn ag_run_action to uint
+ak = get g_ag_act_kind 0
+al = get g_ag_act_len 0
+if or eq ak 0 eq al 0
+ret 0
+end
+i = ulong 0
+while lt i al bound 2048
+put g_ed_buf i get g_ag_act_buf i
+i = add i 1
+end
+put g_ed_len 0 al
+is_ed = uint 0
+if eq ak 3
+sd_set_mode 1
+else
+sd_set_mode 0
+if eq ak 2
+is_ed = uint 1
+end
+end
+put g_ag_act_kind 0 0
+ign = sd_submit_job is_ed
+ret 1
+end

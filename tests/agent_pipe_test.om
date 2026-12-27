@@ -1,0 +1,99 @@
+target x86linux
+om2
+
+note Pure-Omega regression test for the right-panel Agent pipe protocol (CTX / USER -> TEXT / ACT / DONE).
+
+const O_RDONLY int 0
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_TRUNC int 512
+const MODE_0644 int 420
+
+global g_buf uchar 4096
+global g_av uchar 1024
+global g_av_n ulong 1
+global g_av_c ulong 1
+global g_st uchar 4
+
+text t_bin "/tmp/sp_agent_echo_test"
+text t_in "/tmp/sp_agent_in.txt"
+text t_out "/tmp/sp_agent_out.txt"
+text t_req "CTX\tmode=img\tmask=1\nUSER\tgolden sunrise sky\n"
+text t_exp "TEXT\tReady to run: golden sunrise sky\nACT\tedit\tgolden sunrise sky\nDONE\n"
+text t_ok "AGENT_PIPE_TEST PASS\n"
+text t_fail "AGENT_PIPE_TEST FAIL\n"
+
+fn main to int
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdi = fopen t_in 0 len t_in fl MODE_0644
+if lt fdi 0
+ret 1
+end
+ign1 = write int fdi t_req 0 len t_req
+ign2 = fclose int fdi
+
+fdir = fopen t_in 0 len t_in O_RDONLY 0
+fdo = fopen t_out 0 len t_out fl MODE_0644
+if or lt fdir 0 lt fdo 0
+ret 2
+end
+
+note Build execprog argv for /tmp/sp_agent_echo_test
+n = len t_bin
+put g_av 0 1
+put g_av 1 0
+put g_av 2 uchar and n 255
+put g_av 3 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 256
+put g_av add 4 i get t_bin i
+i = add i 1
+end
+put g_av_n 0 add 4 n
+
+pid = fork
+if lt pid 0
+ret 3
+end
+if eq pid 0
+if ne dupfd int fdir 0 0 0
+exit 127
+end
+if ne dupfd int fdo 1 0 1
+exit 127
+end
+r = execprog g_av 0 get g_av_n 0
+exit 127
+end
+ign3 = fclose int fdir
+ign4 = fclose int fdo
+w = waitpid int pid g_st 0 4 0
+if or ne w pid ne get g_st 1 0
+ret 4
+end
+
+fdor = fopen t_out 0 len t_out O_RDONLY 0
+if lt fdor 0
+ret 5
+end
+rd = read int fdor g_buf 0 4090
+ign5 = fclose int fdor
+z1 = unlink t_in 0 len t_in
+z2 = unlink t_out 0 len t_out
+
+if ne ulong rd len t_exp
+ign6 = write 2 t_fail 0 len t_fail
+ret 6
+end
+j = ulong 0
+while lt j len t_exp bound 256
+if ne get g_buf j get t_exp j
+ign7 = write 2 t_fail 0 len t_fail
+ret 7
+end
+j = add j 1
+end
+
+ign8 = write 1 t_ok 0 len t_ok
+ret 0
+end

@@ -450,8 +450,18 @@ static int write_wav(const char* spv_path, const sd_audio_t* audio) {
     if (data_bytes > 0x7FFFFFFFULL) { free(wpath); return 0; }
     int16_t* pcm = (int16_t*)malloc((size_t)data_bytes);
     if (!pcm) { free(wpath); return 0; }
+    float peak = 0.0f;
     for (uint64_t i = 0; i < total_samples; ++i) {
         float v = src[i];
+        if (!isfinite(v)) continue;
+        float av = fabsf(v);
+        if (av > peak) peak = av;
+    }
+    // Leave -3 dB headroom (~0.7079) when audio exceeds safe peak to prevent harsh 0 dBFS clipping.
+    const float target_peak = 0.70794578f;
+    float gain = (peak > target_peak) ? (target_peak / peak) : 1.0f;
+    for (uint64_t i = 0; i < total_samples; ++i) {
+        float v = isfinite(src[i]) ? (src[i] * gain) : 0.0f;
         if (v > 1.0f) v = 1.0f;
         else if (v < -1.0f) v = -1.0f;
         int iv = (int)lrintf(v * 32767.0f);

@@ -61,6 +61,13 @@ text t_pc_usep "Use prompt"
 text t_pc_del "Delete"
 
 text t_in_opts_h "Options"
+text t_in_ag_h "Agent"
+text t_ag_send "Send"
+text t_ag_run "Run Action"
+text t_ag_ph "Ask agent..."
+text t_ag_think "Thinking..."
+text t_ag_you "You"
+text t_ag_bot "Agent"
 text t_in_reset "Reset"
 text t_in_r0 "9:16"
 text t_in_r1 "3:4"
@@ -85,6 +92,9 @@ text t_sp_sl "/"
 text t_sp_img "Image"
 text t_sp_vid "Video"
 text t_sp_anim "Animate"
+text t_sp_up2x "2×"
+text t_sp_cmp "Compare"
+text t_sp_orig "Before"
 text t_sp_mp4 "Export MP4"
 text t_sp_mp4_ok "MP4 saved"
 text t_sp_init_p "Init: "
@@ -154,6 +164,10 @@ global g_hb_mvid_x uint 1
 global g_hb_mvid_w uint 1
 global g_hb_anim_x uint 1
 global g_hb_anim_w uint 1
+global g_hb_up_x uint 1
+global g_hb_up_w uint 1
+global g_hb_cmp_x uint 1
+global g_hb_cmp_w uint 1
 global g_hb_mp4_x uint 1
 global g_hb_mp4_w uint 1
 global g_hb_ch_init_x uint 1
@@ -272,20 +286,23 @@ th = sp_top_h
 if eq th 0
 ret
 end
-dl_line 0 th cw th COL_DIV
+ax = sp_ag_w get g_ui_lw 0
+dl_line ax th add ax cw th COL_DIV
 put g_hb_seed_w 0 0
 put g_hb_zoom_w 0 0
 put g_hb_anim_w 0 0
+put g_hb_up_w 0 0
+put g_hb_cmp_w 0 0
 put g_hb_mp4_w 0 0
 mx = get g_sp_mx 0
 my = get g_sp_my 0
 
 if eq get g_img_ok 0 0
-dl_text_s 16 18 15 COL_MUTED t_sp_empty
+dl_text_s add ax 16 18 15 COL_MUTED t_sp_empty
 ret
 end
 
-x = uint 16
+x = add ax 16
 note #id
 tb_reset
 tb_app t_sp_hash
@@ -381,6 +398,44 @@ dl_text_s add x 9 18 15 COL_TEXT t_sp_anim
 put g_hb_anim_x 0 x
 put g_hb_anim_w 0 aw
 x = add add x aw 10
+end
+note 2x Upscale chip when image fits 4096 / 9.4MP cap
+iw2 = mul get g_img_w 0 2
+ih2 = mul get g_img_h 0 2
+if and le iw2 4096 and le ih2 4096 le mul ulong iw2 ulong ih2 9437184
+uw2 = add fb_measure_s t_sp_up2x 15 18
+if lt add add x uw2 16 cw
+uhov = ui_inrc mx my x 14 uw2 24
+ubg = COL_CHIP
+if ne uhov 0
+ubg = COL_CHIPHI
+end
+dl_rrect x 14 uw2 24 12 ubg
+dl_rstr x 14 uw2 24 12 1 COL_BORDER
+dl_text_s add x 9 18 15 COL_TEXT t_sp_up2x
+put g_hb_up_x 0 x
+put g_hb_up_w 0 uw2
+x = add add x uw2 10
+end
+end
+note Compare (Before/After) chip
+cw2 = add fb_measure_s t_sp_cmp 15 18
+if lt add add x cw2 16 cw
+chov = ui_inrc mx my x 14 cw2 24
+cbg = COL_CHIP
+if or ne chov 0 ne get g_cmp_on 0 0
+cbg = COL_CHIPHI
+end
+dl_rrect x 14 cw2 24 12 cbg
+dl_rstr x 14 cw2 24 12 1 COL_BORDER
+if ne get g_cmp_on 0 0
+dl_text_s add x 9 18 15 COL_WHITE t_sp_orig
+else
+dl_text_s add x 9 18 15 COL_TEXT t_sp_cmp
+end
+put g_hb_cmp_x 0 x
+put g_hb_cmp_w 0 cw2
+x = add add x cw2 10
 end
 end
 
@@ -1195,14 +1250,15 @@ end
 sh = sp_strip_h
 sy = sub lh sh
 ty = add sy 8
-dl_clip 0 sy cw sh
+ax = sp_ag_w get g_sp_lw 0
+dl_clip ax sy cw sh
 scrl = get g_gal_scrl 0
 sel = get g_gal_sel 0
 hov = get g_gal_hov 0
 i = uint 0
 while lt i cnt bound 1024
-tx = sub add 16 mul int i int TH_STEP scrl
-if and gt add tx int TH_DISP 0 lt tx int cw
+tx = add int ax sub add 16 mul int i int TH_STEP scrl
+if and gt add tx int TH_DISP int ax lt tx int add ax cw
 dim = uint 184
 if or eq int i sel eq int i hov
 dim = uint 255
@@ -1792,6 +1848,8 @@ if eq iw 0
 ret
 end
 ix = sp_cw lw
+note Right Options drawer (independent of Left Agent panel)
+ix = sp_insp_x lw
 dl_rect ix 0 iw lh COL_INSP
 dl_line ix 0 ix lh COL_DIV
 
@@ -2708,17 +2766,96 @@ sp_emit_brush lw lh
 ign = dl_replay_fb lw lh get g_fb_w 0 get g_fb_h 0 get g_scale 0
 end
 
+fn sp_emit_agent_left lw uint lh uint to void
+aw = sp_ag_w lw
+if eq aw 0
+ret
+end
+dl_rect 0 0 aw lh COL_INSP
+dl_line aw 0 aw lh COL_DIV
+pad = uint 16
+x = pad
+w = sub aw mul pad 2
+y = uint 16
+dl_text_s x add y 3 16 COL_TEXT t_in_ag_h
+dl_text_s sub add x w 14 add y 3 15 COL_MUTED t_sp_x
+y = add y 36
+in_y = sub lh 54
+if lt in_y add y 60
+in_y = add y 60
+end
+cy = y
+mc = get g_ag_msg_cnt 0
+mi = uint 0
+while lt mi mc bound 64
+if ge add cy 56 in_y
+break
+end
+mrole = get g_ag_msg_role ulong mi
+moff = get g_ag_msg_off ulong mi
+mlen = get g_ag_msg_len ulong mi
+bbg = COL_CARD
+if eq mrole 1
+bbg = COL_CHIPHI
+end
+dl_rrect x cy w 54 8 bbg
+dl_rstr x cy w 54 8 1 COL_BORDER
+if eq mrole 1
+dl_text_s add x 10 add cy 6 12 COL_WHITE t_ag_you
+else
+dl_text_s add x 10 add cy 6 12 COL_MUTED t_ag_bot
+end
+l0 = mlen
+if gt l0 30
+l0 = ulong 30
+end
+dl_text add x 10 add cy 22 13 COL_TEXT g_ag_msg_buf moff l0
+if gt mlen 30
+l1 = sub mlen 30
+if gt l1 30
+l1 = ulong 30
+end
+dl_text add x 10 add cy 38 13 COL_TEXT g_ag_msg_buf add moff 30 l1
+end
+cy = add cy 62
+mi = add mi 1
+end
+if ne get g_ag_busy 0 0
+dl_text_s x cy 13 COL_WHITE t_ag_think
+cy = add cy 22
+end
+if and ne get g_ag_act_kind 0 0 lt add cy 32 in_y
+sp_pill_w or ulong x shl ulong cy 32 or ulong w or shl ulong 28 32 shl ulong 13 48 or ulong COL_WHITE shl ulong COL_BG 32 t_ag_run 0 len t_ag_run
+end
+ib_w = sub w 64
+ib_b = COL_BORDER
+if eq get g_sp_focus 0 FOC_AGENT
+ib_b = COL_WHITE
+end
+dl_rrect x in_y ib_w 34 8 COL_CARD
+dl_rstr x in_y ib_w 34 8 1 ib_b
+al = get g_ag_in_len 0
+if gt al 0
+dl_text add x 10 add in_y 9 14 COL_TEXT g_ag_in_buf 0 al
+else
+dl_text_s add x 10 add in_y 9 14 COL_MUTED t_ag_ph
+end
+sp_pill_w or ulong add add x ib_w 6 shl ulong in_y 32 or ulong 58 or shl ulong 34 32 shl ulong 13 48 or ulong COL_CHIPHI shl ulong COL_WHITE 32 t_ag_send 0 len t_ag_send
+end
+
 fn sp_emit_frame lw uint lh uint to void
 put g_ui_lw 0 lw
+put g_sp_lw 0 lw
 sp_sync_flags
 dl_reset
 dl_clear COL_BG
 cw = sp_cw lw
 
 note Center image canvas
-dl_img 0 cv_y cw cv_h lh 8 255 0
+dl_img cv_x cv_y cw cv_h lh 8 255 0
 
 note Chrome (hidden in Tab full-canvas mode)
+sp_emit_agent_left lw lh
 sp_emit_topbar cw
 sp_emit_maskbar lw lh
 sp_emit_vidbar lw lh
@@ -2755,6 +2892,14 @@ if eq foc FOC_NEG
 n = get g_sd_neg_len 0
 cap = ulong 1023
 end
+if eq foc FOC_AGENT
+n = get g_ag_in_len 0
+cap = ulong 1020
+if eq code 28
+ign = ag_send_input
+ret 1
+end
+end
 if eq code 14
 if ne get g_sp_fld_fresh 0 0
 put g_sp_fld_fresh 0 0
@@ -2767,6 +2912,9 @@ end
 if eq foc FOC_NEG
 put g_sd_neg_len 0 0
 end
+if eq foc FOC_AGENT
+put g_ag_in_len 0 0
+end
 ret 1
 end
 if gt n 0
@@ -2778,6 +2926,9 @@ put g_sd_lora_len 0 sub n 1
 end
 if eq foc FOC_NEG
 put g_sd_neg_len 0 sub n 1
+end
+if eq foc FOC_AGENT
+put g_ag_in_len 0 sub n 1
 end
 ret 1
 end
@@ -2796,6 +2947,9 @@ put g_sd_lora_len 0 0
 end
 if eq foc FOC_NEG
 put g_sd_neg_len 0 0
+end
+if eq foc FOC_AGENT
+put g_ag_in_len 0 0
 end
 ret 1
 end
@@ -2834,6 +2988,10 @@ end
 if eq foc FOC_NEG
 put g_sd_neg_buf n ch
 put g_sd_neg_len 0 add n 1
+end
+if eq foc FOC_AGENT
+put g_ag_in_buf n ch
+put g_ag_in_len 0 add n 1
 end
 ret 1
 end
@@ -3048,7 +3206,7 @@ iw = sp_insp_w lw
 if eq iw 0
 ret 0
 end
-ix = sp_cw lw
+ix = sp_insp_x lw
 if lt mx ix
 ret 0
 end
@@ -3440,6 +3598,39 @@ if ne get g_sp_pop 0 POP_NONE
 ret sp_handle_popup_click mx my lw lh
 end
 
+note Left Agent panel click handling
+aw_c = sp_ag_w lw
+if and gt aw_c 0 lt mx aw_c
+pad_a = uint 16
+w_a = sub aw_c mul pad_a 2
+if and ge my 12 lt my 44
+if ge mx sub add pad_a w_a 26
+put g_sp_tab 0 0
+put g_sp_focus 0 FOC_PROMPT
+ret 1
+end
+ret 1
+end
+in_ya = sub lh 54
+if lt in_ya 112
+in_ya = uint 112
+end
+ib_wa = sub w_a 64
+if and ge my in_ya lt my add in_ya 36
+if ge mx add add pad_a ib_wa 4
+ign = ag_send_input
+ret 1
+end
+put g_sp_focus 0 FOC_AGENT
+ret 1
+end
+if ne get g_ag_act_kind 0 0
+ign = ag_run_action
+ret 1
+end
+ret 1
+end
+
 note Right-click on filmstrip opens context menu
 if eq btn 273
 si = cv_strip_hit mx my lw lh
@@ -3489,6 +3680,18 @@ ret 1
 end
 if and gt get g_hb_anim_w 0 0 eq ui_inrc mx my get g_hb_anim_x 0 14 get g_hb_anim_w 0 24 1
 sd_animate_current
+ret 1
+end
+if and gt get g_hb_up_w 0 0 eq ui_inrc mx my get g_hb_up_x 0 14 get g_hb_up_w 0 24 1
+sd_upscale_current
+ret 1
+end
+if and gt get g_hb_cmp_w 0 0 eq ui_inrc mx my get g_hb_cmp_x 0 14 get g_hb_cmp_w 0 24 1
+if eq get g_cmp_on 0 0
+put g_cmp_on 0 1
+else
+put g_cmp_on 0 0
+end
 ret 1
 end
 if and gt get g_hb_mp4_w 0 0 eq ui_inrc mx my get g_hb_mp4_x 0 14 get g_hb_mp4_w 0 24 1
@@ -4199,13 +4402,25 @@ put g_sp_focus 0 FOC_PROMPT
 put g_ed_foc 0 1
 ret 1
 end
-note Ctrl+B -> toggle Options
+note Ctrl+B -> toggle Right Options drawer (independent of Left Agent)
 if and ne ctrl 0 eq code 48
 put g_sp_full 0 0
 if eq get g_sp_tuning 0 0
 put g_sp_tuning 0 1
 else
 put g_sp_tuning 0 0
+end
+ret 1
+end
+note Ctrl+G -> toggle Left Agent chat panel (independent of Right Options)
+if and ne ctrl 0 eq code 34
+put g_sp_full 0 0
+if eq get g_sp_tab 0 0
+put g_sp_tab 0 1
+put g_sp_focus 0 FOC_AGENT
+else
+put g_sp_tab 0 0
+put g_sp_focus 0 FOC_PROMPT
 end
 ret 1
 end
