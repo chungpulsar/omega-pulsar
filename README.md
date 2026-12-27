@@ -1,6 +1,6 @@
 # SigmaPulsar
 
-[sigmapulsar.com](https://sigmapulsar.com) · [X (@sigmapulsar)](https://x.com/sigmapulsar)
+[sigmapulsar.com](https://sigmapulsar.com) · [X (@chungpulsar)](https://x.com/chungpulsar)
 
 **Local AI image & video generation studio powered by [Omega `2.0.3` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler).**
 
@@ -285,5 +285,5 @@ The only build dependency is the `omc` (`2.0.3+`) compiler binary. Optional CPU 
 
 ## Contact
 
-- X: [@sigmapulsar](https://x.com/sigmapulsar)
+- X: [@chungpulsar](https://x.com/chungpulsar)
 - Website: [sigmapulsar.com](https://sigmapulsar.com)
