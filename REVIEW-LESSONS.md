@@ -1,0 +1,17 @@
+# Review Lessons
+
+Before tagging or pushing a release, run `./build test`, `./build release-gate`, and (for GPU changes) `./build test-gpu` + visual inspection. Never claim a visual feature works from `RC=0` or file size alone.
+
+## 1.0.0 Rollback & 4-Model Visual Gate Corrective Actions (`82c4fd6 → 17238f5`)
+
+| Round | Finding kind | Why author or checks missed it | Corrective action |
+|---|---|---|---|
+| 1 | Plain `txt2img` ran on an empty prompt (`""`) on `sdxl-turbo`, `wan22`, and `ltx25`. | `05_worker.om` put `prompt` in col 8 when `ext_f == 0`, while `worker_io.om` only read col 9; workers returned `RC=0` on `""`. | Fixed col 8/9 parsing in `worker_io.om`; added composed-binary 9-col/10-col positive + empty-prompt negative control in `./build test`. |
+| 1 | `Upscale 2×` failed in UI with *"Paint a mask on the image first"*. | Overloaded boolean `is_edit` (`1`) for both masked edit and unmasked upscale; no offscreen UI test clicked `Upscale 2×` with 0 mask strokes. | Split `is_edit` into 3-state enum (`0/1/2`); added permanent positive (`Upscale 2×` with 0 strokes) + negative (`Masked Edit` with 0 strokes) assertions in `UI_OFFSCREEN_TEST`. |
+| 1 | `2×` Upscale looked ghosted, then darkened with checkerboard stripes. | Old path alpha-blended 35% of an unrelated random-noise gen; `me_catmull` had a prefix `add`/`sub` sign slip; no pixel-fidelity check existed. | Replaced with Catmull-Rom bicubic + 3×3 unsharp mask up to 9.4 MP; added exact pixel invariants in `MASK_EDIT_TEST` + GPU receipt downsample-MSE check. |
+| 1 | Flux2 VAE Encoder inverted green to purple. | Paired-BF16 `im2col3x3` assumed even `Cin` (`Cin >> 1`), silently truncating `Cin = 3` to 2 channels and dropping Blue. | Padded `encoder.conv_in` `Cin: 3 → 4` with zero 4th channel; added RGB channel-balance check to GPU receipts. |
+| 1 | FLUX.3 Klein `--ref` copied the reference literally with a grey border. | Clean reference tokens were modulated with noisy `t = sCur` instead of `t = 0`. | Added zero-timestep `F3_M_EIMG0`/`SIMG0` and 3-segment AdaLN (`target`, `ref`, `txt`). |
+| 1 | `sdxl-turbo` produced harsh cartoon outlines and off-prompt output. | Hand-typed sigmas were 40–62% too high; CLIP-G padded with `49407` instead of `0`, skipped layer 31 and `text_projection`, and missed VAE `mid.attn_1`. | Derived exact `scaled_linear` trailing sigmas; wired CLIP-G `<pad>=0`, layer 31, `text_projection`, BPE punctuation, and VAE `mid.attn_1`. |
+| 1 | LTX-2.5 3D VAE produced a 4×4 RGB rainbow checkerboard & overflowed 512 MiB WORK. | Used nearest-neighbor `upsample2x` instead of 3D/2D/1D Depth-to-Space (`4096 → 512`), transposed `unpatchify`, causal padding on non-causal decoder, and full-volume `im2col`. | Implemented `emit_vid_depth_to_space`, non-causal symmetric replicate padding, single-frame chunked `im2col`, `px*4+py` unpatchify, and `per_channel_statistics` denorm. |
+| 1 | Minimal Linux containers crashed UI with `exit 103`. | Fallback bitmap font `t_font` had 89 glyphs while `fb_char8` indexed up to 90 when `g_ttf_ok == 0`. | Added bounds guard in `02_font_raster.om` and 4-distro container CI (`ubuntu`, `debian`, `rockylinux`, `alpine`). |
+| 1 | `1.0.0` reached `public` before visual verification. | No blocking release governance gate, no commit-bound GPU receipt, and no negative-control mutants proving tests could fail. | Rolled `public` back to `0.5.0`; added `release/CURRENT.tsv`, `./build release-gate` (with mutants), `./build test-gpu` receipts (`evidence/`), and `./build report`. |

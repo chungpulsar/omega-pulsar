@@ -100,6 +100,8 @@ text t_cmd_omav "omav-tool"
 text t_cmd_tools "tools"
 text t_cmd_test "test"
 text t_cmd_tgpu "test-gpu"
+text t_cmd_rgate "release-gate"
+text t_cmd_rep "report"
 text t_cmd_rel "release"
 text t_cmd_clean "clean"
 text t_sh "/bin/sh"
@@ -126,7 +128,9 @@ text t_tmp_vkr "/tmp/sp_vk_gemm_raw"
 text t_tmp_vkg "/tmp/sp_vk_gemm"
 text t_m_relok "RELEASE OK dist/sigmapulsar-linux-x86_64.tar.gz\n"
 text t_m_tgpuok "GPU_FEATURE_MATRIX_TEST PASS\n"
-text t_tgpu_cmd "set -e; D=/tmp/sp_visual_gate; rm -rf \"$D\" && mkdir -p \"$D\"; F3B=$(./sigmapulsar --agent --model flux3-klein --size 512x512 --steps 12 --seed 42 'a red fox sitting in fresh white snow, natural daylight, sharp wildlife photography' | awk '/^path /{print $2}'); cp \"$F3B\" \"$D/01_f3_base.png\"; F3R=$(./sigmapulsar --agent --model flux3-klein --size 512x512 --ref \"$F3B\" --steps 12 --seed 43 'the same red fox wearing a blue scarf on a sunny beach' | awk '/^path /{print $2}'); cp \"$F3R\" \"$D/02_f3_ref.png\"; F3M=$(./sigmapulsar --agent --model flux3-klein --init \"$F3B\" --region 140,40,232,160 --strength 0.95 --steps 12 --seed 44 'wearing a bright green wool beanie hat' | awk '/^path /{print $2}'); cp \"$F3M\" \"$D/03_f3_mask.png\"; F3MR=$(./sigmapulsar --agent --model flux3-klein --init \"$F3B\" --region 140,40,232,160 --ref \"$F3R\" --strength 0.90 --steps 12 --seed 45 'blue scarf wrapped on head' | awk '/^path /{print $2}'); cp \"$F3MR\" \"$D/04_f3_mask_ref.png\"; F3U=$(./sigmapulsar --agent --model flux3-klein --init \"$F3B\" --size 1024x1024 --strength 0.35 --steps 4 --seed 46 'crisp details' | awk '/^path /{print $2}'); cp \"$F3U\" \"$D/05_f3_up2x.png\"; SXB=$(./sigmapulsar --agent --model sdxl-turbo --size 512x512 --steps 4 --seed 42 'a red fox sitting in fresh white snow, sharp photo' | awk '/^path /{print $2}'); cp \"$SXB\" \"$D/06_sdxl_base.png\"; SXM=$(./sigmapulsar --agent --model sdxl-turbo --init \"$SXB\" --region 128,128,256,256 --strength 0.95 --steps 4 --seed 43 'a blue lake' | awk '/^path /{print $2}'); cp \"$SXM\" \"$D/07_sdxl_mask.png\"; SXU=$(./sigmapulsar --agent --model sdxl-turbo --init \"$SXB\" --size 1024x1024 --strength 0.35 --steps 4 --seed 44 'sharp' | awk '/^path /{print $2}'); cp \"$SXU\" \"$D/08_sdxl_up2x.png\"; if [ -f models/wan2.2/Wan2.2-TI2V-5B-Q8_0.gguf ]; then W1=$(./sigmapulsar --agent --model wan22-ti2v-5b --size 384x256 --steps 4 --seed 47 'red fox walking in snow' | awk '/^path /{print $2}'); ./bin/spv2mp4 \"$W1\" \"$D/09_wan_t2v.mp4\" && ./bin/spv2mp4 --verify \"$D/09_wan_t2v.mp4\"; W2=$(./sigmapulsar --agent --model wan22-ti2v-5b --init \"$F3B\" --size 384x256 --steps 4 --seed 48 'gentle falling snow' | awk '/^path /{print $2}'); ./bin/spv2mp4 \"$W2\" \"$D/10_wan_i2v.mp4\" && ./bin/spv2mp4 --verify \"$D/10_wan_i2v.mp4\"; fi; if [ -f models/ltx2.5/ltx-2.5-22b-dev-Q4_K_M.gguf ]; then L1=$(./sigmapulsar --agent --model ltx25-22b --size 384x256 --steps 4 --audio --seed 49 'red fox in winter wind' | awk '/^path /{print $2}'); ./bin/spv2mp4 \"$L1\" \"$D/11_ltx_t2v.mp4\" && ./bin/spv2mp4 --verify \"$D/11_ltx_t2v.mp4\"; L2=$(./sigmapulsar --agent --model ltx25-22b --init \"$F3B\" --size 384x256 --steps 4 --audio --seed 50 'fox looking around in wind' | awk '/^path /{print $2}'); ./bin/spv2mp4 \"$L2\" \"$D/12_ltx_i2v.mp4\" && ./bin/spv2mp4 --verify \"$D/12_ltx_i2v.mp4\"; fi; ls -lh \"$D\""
+text t_tgpu_cmd "sh tests/gpu_receipt.sh"
+text t_rgate_cmd "OMC=\"$1\" sh tests/test_release_gate.sh"
+text t_rep_cmd "sh tools/report.sh"
 
 text t_out_cli "sigmapulsar"
 text t_out_ui "sigmapulsar-ui"
@@ -1361,7 +1365,38 @@ end
 put_s 1 t_m_tgpuok
 ret 0
 end
+if eq str_eq_arg t_cmd_rgate 1
+av_reset
+av_push_t t_sh
+av_push_t t_sh_c
+av_push_t t_rgate_cmd
+av_push_t t_sh
+av_push g_omc get g_omc_n 0
+if ne spawn_cmd -1 -1 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_rep 1
+av_reset
+av_push_t t_sh
+av_push_t t_sh_c
+av_push_t t_rep_cmd
+if ne spawn_cmd -1 -1 0
+ret 1
+end
+ret 0
+end
 if eq str_eq_arg t_cmd_rel 1
+av_reset
+av_push_t t_sh
+av_push_t t_sh_c
+av_push_t t_rgate_cmd
+av_push_t t_sh
+av_push g_omc get g_omc_n 0
+if ne spawn_cmd -1 -1 0
+ret 1
+end
 if lt build_cli 0
 ret 1
 end

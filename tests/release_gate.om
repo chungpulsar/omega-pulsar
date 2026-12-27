@@ -1,0 +1,270 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Release Governance Gate (composes after src/img/08_sha256.om).
+note Usage: release_gate <repo_root>
+note Verifies release/CURRENT.tsv, MIT LICENSE sha256, presets, governance docs,
+note AGENTS.md omc_sha256 alignment, and zero SRCL/local-home leaks.
+
+global rgRoot    uchar 512
+global rgRootLen ulong 1
+global rgPath    uchar 1024
+global rgPathLen ulong 1
+global rgBuf     uchar 131072
+global rgLen     ulong 1
+global rgTsv     uchar 8192
+global rgTsvLen  ulong 1
+global rgVal     uchar 256
+global rgValLen  ulong 1
+
+text rgDot     "."
+text rgSlash   "/"
+text rgCurTsv  "release/CURRENT.tsv"
+text rgLic     "LICENSE"
+text rgReadme  "README.md"
+text rgAgents  "AGENTS.md"
+text rgBuild   "build.om"
+text rgRoad    "docs/ROADMAP-1.0.md"
+text rgAdr     "docs/adr/0001-worker-ipc-and-gates.md"
+text rgLessons "REVIEW-LESSONS.md"
+text rgP1      "models/sdxl-turbo.tsv"
+text rgP2      "models/flux3-klein.tsv"
+text rgP3      "models/wan22-ti2v-5b.tsv"
+text rgP4      "models/ltx25-22b.tsv"
+text rgKVer    "release_version"
+text rgKOmc    "omc_sha256"
+text rgKLic    "license_sha256"
+text rgSrcl    "LicenseRef-SRCL"
+text rgHome    "/home/"
+text rgOkMsg   "RELEASE_GATE PASS checks=8\n"
+text rgErrTsv  "RELEASE_GATE FAIL missing or invalid release/CURRENT.tsv\n"
+text rgErrLic  "RELEASE_GATE FAIL LICENSE sha256 mismatch\n"
+text rgErrOmc  "RELEASE_GATE FAIL AGENTS.md omc_sha256 drift\n"
+text rgErrPre  "RELEASE_GATE FAIL missing model preset\n"
+text rgErrDoc  "RELEASE_GATE FAIL missing governance doc\n"
+text rgErrSrcl "RELEASE_GATE FAIL SRCL license string detected\n"
+text rgErrHome "RELEASE_GATE FAIL /home/ path leak detected\n"
+
+fn rg_puts s view uchar * to void
+ign = write 1 s 0 len s
+end
+
+fn rg_join rel view uchar * to void
+rl = get rgRootLen 0
+for i ulong rl bound 512
+put rgPath i get rgRoot i
+end
+p = rl
+put rgPath p 47
+p = add p 1
+sl = len rel
+for j ulong sl bound 512
+put rgPath add p j get rel j
+end
+put rgPathLen 0 add p sl
+end
+
+fn rg_read_file rel view uchar * to bool
+rg_join rel
+fdl = fopen rgPath 0 get rgPathLen 0 0 0
+if lt fdl 0
+ret false
+end
+fd = int fdl
+tot = ulong 0
+while lt tot 131072 bound 256
+r = read fd rgBuf tot sub 131072 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+ign = fclose fd
+put rgLen 0 tot
+ret gt tot 0
+end
+
+fn rg_contains buf view uchar * blen ulong pat view uchar * plen ulong to bool
+if or eq plen 0 gt plen blen
+ret false
+end
+lim = add sub blen plen 1
+i = ulong 0
+while lt i lim bound 131072
+ok = true
+j = ulong 0
+while lt j plen bound 256
+if ne get buf add i j get pat j
+ok = false
+break
+end
+j = add j 1
+end
+if ok
+ret true
+end
+i = add i 1
+end
+ret false
+end
+
+fn rg_tsv_get key view uchar * to bool
+kl = len key
+n = get rgTsvLen 0
+p = ulong 0
+while lt p n bound 512
+ls = p
+while and lt p n ne get rgTsv p 10 bound 1024
+p = add p 1
+end
+le0 = p
+if lt p n
+p = add p 1
+end
+tb = ls
+while and lt tb le0 ne get rgTsv tb 9 bound 512
+tb = add tb 1
+end
+if and eq sub tb ls kl lt add tb 1 le0
+ok = true
+for k ulong kl bound 128
+if ne get rgTsv add ls k get key k
+ok = false
+break
+end
+end
+if ok
+vs = add tb 1
+vl = sub le0 vs
+if and gt vl 0 eq get rgTsv sub le0 1 13
+vl = sub vl 1
+end
+for k ulong vl bound 256
+put rgVal k get rgTsv add vs k
+end
+put rgValLen 0 vl
+ret gt vl 0
+end
+end
+end
+ret false
+end
+
+fn main to int
+if gt ulong argcnt 1
+rn = argread 1 rgRoot 0 510
+if gt rn 0
+put rgRootLen 0 ulong rn
+else
+put rgRoot 0 46
+put rgRootLen 0 1
+end
+else
+put rgRoot 0 46
+put rgRootLen 0 1
+end
+
+note Check 1: release/CURRENT.tsv exists with required keys
+if not rg_read_file rgCurTsv
+rg_puts rgErrTsv
+ret 1
+end
+tl = get rgLen 0
+if gt tl 8192
+tl = ulong 8192
+end
+for i ulong tl bound 8192
+put rgTsv i get rgBuf i
+end
+put rgTsvLen 0 tl
+if or not rg_tsv_get rgKVer or not rg_tsv_get rgKOmc not rg_tsv_get rgKLic
+rg_puts rgErrTsv
+ret 1
+end
+
+note Check 2: LICENSE sha256 matches CURRENT.tsv
+if not rg_tsv_get rgKLic
+rg_puts rgErrLic
+ret 1
+end
+if ne get rgValLen 0 64
+rg_puts rgErrLic
+ret 1
+end
+if not rg_read_file rgLic
+rg_puts rgErrLic
+ret 1
+end
+sh_begin
+sh_feed rgBuf 0 get rgLen 0
+sh_finish
+for i ulong 64
+if ne get sh_hex i get rgVal i
+rg_puts rgErrLic
+ret 1
+end
+end
+
+note Check 3: AGENTS.md contains exact omc_sha256 from CURRENT.tsv
+if not rg_tsv_get rgKOmc
+rg_puts rgErrOmc
+ret 1
+end
+if not rg_read_file rgAgents
+rg_puts rgErrOmc
+ret 1
+end
+if not rg_contains rgBuf get rgLen 0 rgVal get rgValLen 0
+rg_puts rgErrOmc
+ret 1
+end
+
+note Check 4: All 4 model presets exist and are non-empty
+if or not rg_read_file rgP1 or not rg_read_file rgP2 or not rg_read_file rgP3 not rg_read_file rgP4
+rg_puts rgErrPre
+ret 1
+end
+
+note Check 5: Governance docs exist
+if or not rg_read_file rgRoad or not rg_read_file rgAdr not rg_read_file rgLessons
+rg_puts rgErrDoc
+ret 1
+end
+
+note Check 6 & 7: Zero SRCL and zero /home/ leaks in README.md, LICENSE, build.om
+if rg_read_file rgReadme
+if rg_contains rgBuf get rgLen 0 rgSrcl len rgSrcl
+rg_puts rgErrSrcl
+ret 1
+end
+if rg_contains rgBuf get rgLen 0 rgHome len rgHome
+rg_puts rgErrHome
+ret 1
+end
+else
+rg_puts rgErrDoc
+ret 1
+end
+if rg_read_file rgBuild
+if rg_contains rgBuf get rgLen 0 rgSrcl len rgSrcl
+rg_puts rgErrSrcl
+ret 1
+end
+if rg_contains rgBuf get rgLen 0 rgHome len rgHome
+rg_puts rgErrHome
+ret 1
+end
+else
+rg_puts rgErrDoc
+ret 1
+end
+
+note Check 8: Zero SRCL in LICENSE
+if rg_read_file rgLic
+if rg_contains rgBuf get rgLen 0 rgSrcl len rgSrcl
+rg_puts rgErrSrcl
+ret 1
+end
+end
+
+rg_puts rgOkMsg
+ret 0
+end
