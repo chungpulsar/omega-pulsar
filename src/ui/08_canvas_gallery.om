@@ -73,6 +73,7 @@ global g_gal_scrl int 1
 global g_gal_hov int 1
 global g_gal_thumbs uchar *
 global g_gal_th_ok uchar 1024
+global g_gal_init uchar 1024
 
 global g_rec_buf uchar *
 global g_rec_len ulong 1
@@ -101,6 +102,13 @@ global g_cur_lora uchar 128
 global g_cur_lora_n ulong 1
 global g_cur_ts uchar 32
 global g_cur_ts_n ulong 1
+global g_cur_init uchar 512
+global g_cur_init_n ulong 1
+global g_cmp_swapped uint 1
+global g_cmp_loaded uint 1
+global g_cmp_rgba uchar *
+global g_cmp_nbytes ulong 1
+global g_aud_seek_buf uchar 4096
 
 global g_cv_msg uchar 128
 global g_cv_mlen ulong 1
@@ -136,6 +144,7 @@ text t_aud_pw "/usr/bin/pw-play"
 text t_aud_ap "/usr/bin/aplay"
 text t_aud_q "-q"
 text t_aud_null "/dev/null"
+text t_aud_seek "/tmp/sp_aud_seek.wav"
 
 text t_cv_out "/out"
 text t_cv_mclr "Mask cleared"
@@ -462,6 +471,9 @@ end
 if eq which 8
 put g_cur_prompt i b
 end
+if eq which 9
+put g_cur_init i b
+end
 i = add i 1
 end
 ret cn
@@ -482,6 +494,10 @@ put g_cur_ref_n 0 0
 put g_cur_neg_n 0 0
 put g_cur_lora_n 0 0
 put g_cur_ts_n 0 0
+put g_cur_init_n 0 0
+put g_cmp_on 0 0
+put g_cmp_swapped 0 0
+put g_cmp_loaded 0 0
 rlen = get g_rec_len 0
 stem_len = fname_len
 if gt stem_len 4
@@ -600,6 +616,9 @@ put g_cur_lora_n 0 rec_copy_to 6 127 f_start flen
 end
 if eq f_idx 14
 put g_cur_ts_n 0 rec_copy_to 7 31 f_start flen
+end
+if eq f_idx 15
+put g_cur_init_n 0 rec_copy_to 9 511 f_start flen
 end
 f_idx = add f_idx 1
 nf = f_idx
@@ -720,9 +739,91 @@ end
 end
 end
 
+fn aud_w32_le off ulong v uint to void
+put g_aud_seek_buf off uchar and v 255
+put g_aud_seek_buf add off 1 uchar and shr v 8 255
+put g_aud_seek_buf add off 2 uchar and shr v 16 255
+put g_aud_seek_buf add off 3 uchar and shr v 24 255
+end
+
+fn aud_r32_le off ulong to uint
+b0 = uint get g_aud_seek_buf off
+b1 = shl uint get g_aud_seek_buf add off 1 8
+b2 = shl uint get g_aud_seek_buf add off 2 16
+b3 = shl uint get g_aud_seek_buf add off 3 24
+ret or or b0 b1 or b2 b3
+end
+
+note Trim companion WAV from g_vid_f0 into /tmp/sp_aud_seek.wav for frame-accurate scrub sync.
+note Returns 0=use original (frame 0), 1=use trimmed seek wav, 2=past end (mute).
+fn aud_make_seek_wav to uint
+f0 = ulong get g_vid_f0 0
+if eq f0 0
+ret 0
+end
+fd_in = fopen g_vid_wav_path 0 get g_vid_wav_len 0 O_RDONLY 0
+if lt fd_in 0
+ret 0
+end
+fi = int fd_in
+rh = read fi g_aud_seek_buf 0 44
+if ne rh 44
+ignc1 = fclose fi
+ret 0
+end
+sr = ulong aud_r32_le 24
+al0 = ulong get g_aud_seek_buf 32
+al1 = shl ulong get g_aud_seek_buf 33 8
+align = or al0 al1
+dsz = ulong aud_r32_le 40
+fps_n = ulong get g_spv_fps_n 0
+fps_d = ulong get g_spv_fps_d 0
+if or eq sr 0 or eq align 0 eq fps_n 0
+ignc2 = fclose fi
+ret 0
+end
+skip_samp = div mul mul f0 sr fps_d fps_n
+skip_b = mul skip_samp align
+if ge skip_b dsz
+ignc3 = fclose fi
+ret 2
+end
+rem_b = sub dsz skip_b
+aud_w32_le 4 uint add 36 rem_b
+aud_w32_le 40 uint rem_b
+fd_out = fopen t_aud_seek 0 len t_aud_seek 577 420
+if lt fd_out 0
+ignc4 = fclose fi
+ret 0
+end
+fo = int fd_out
+ignw0 = write fo g_aud_seek_buf 0 44
+igns = fseek fi long add 44 skip_b SEEK_SET
+left = rem_b
+while gt left 0 bound 65536
+ch = left
+if gt ch 4096
+ch = ulong 4096
+end
+rd = read fi g_aud_seek_buf 0 ch
+if le rd 0
+break
+end
+ignw = write fo g_aud_seek_buf 0 ulong rd
+left = sub left ulong rd
+end
+ignc5 = fclose fi
+ignc6 = fclose fo
+ret 1
+end
+
 fn aud_start to void
 aud_stop
 if or eq get g_vid_has_wav 0 0 or ne get g_vid_mute 0 0 eq get g_vid_wav_len 0 0
+ret
+end
+seek_st = aud_make_seek_wav
+if eq seek_st 2
 ret
 end
 use_pw = uint 0
@@ -748,7 +849,11 @@ else
 aud_pkt_add t_aud_ap 0 len t_aud_ap
 aud_pkt_add t_aud_q 0 len t_aud_q
 end
+if eq seek_st 1
+aud_pkt_add t_aud_seek 0 len t_aud_seek
+else
 aud_pkt_add g_vid_wav_path 0 get g_vid_wav_len 0
+end
 plen = aud_pkt_fin
 elen = aud_env_build
 pid = fork
@@ -955,6 +1060,77 @@ if and ne c3 118 ne c3 86
 ret 0
 end
 ret 1
+end
+
+fn cv_cmp_swap to void
+nb = get g_cmp_nbytes 0
+k = ulong 0
+while lt k nb bound 67108864
+a = get g_img_rgba k
+b = get g_cmp_rgba k
+put g_img_rgba k b
+put g_cmp_rgba k a
+k = add k 1
+end
+end
+
+fn cv_cmp_load to uint
+in_n = get g_cur_init_n 0
+if or eq in_n 0 gt in_n 510
+ret 0
+end
+i = ulong 0
+while lt i in_n bound 512
+put g_path1 i get g_cur_init i
+i = add i 1
+end
+put g_path1_n 0 in_n
+if lt file_read_all 1 0
+ret 0
+end
+if lt cv_detect_and_decode 0
+ret 0
+end
+if or ne get g_w 0 ulong get g_img_w 0 ne get g_h 0 ulong get g_img_h 0
+ret 0
+end
+nb = mul mul get g_w 0 get g_h 0 4
+rc_c = enlarge g_cmp_rgba nb
+if lt rc_c 0
+ret 0
+end
+k = ulong 0
+while lt k nb bound 67108864
+put g_cmp_rgba k get g_rgba k
+k = add k 1
+end
+put g_cmp_nbytes 0 nb
+put g_cmp_loaded 0 1
+ret 1
+end
+
+note Hold-C or Compare button Before/After swap (swaps g_img_rgba with original init image)
+fn cv_cmp_set on uint to void
+if eq on get g_cmp_swapped 0
+ret
+end
+if eq on 0
+if ne get g_cmp_swapped 0 0
+cv_cmp_swap
+put g_cmp_swapped 0 0
+end
+ret
+end
+if or ne get g_vid_active 0 0 or eq get g_img_ok 0 0 eq get g_cur_init_n 0 0
+ret
+end
+if eq get g_cmp_loaded 0 0
+if eq cv_cmp_load 0
+ret
+end
+end
+cv_cmp_swap
+put g_cmp_swapped 0 1
 end
 
 fn cv_load_image a view uchar * off ulong plen ulong lw uint lh uint to int
@@ -1204,16 +1380,21 @@ f = uint 0
 p = ls
 ps = ls
 pl = ulong 0
-while and le p lend lt f 8 bound 8192
+has_init = uchar 0
+fs = ls
+while and le p lend lt f 16 bound 8192
 if or eq p lend eq get g_rec_buf p 9
 if eq f 7
-pl = sub p ps
-f = uint 8
+ps = fs
+pl = sub p fs
 end
-if lt f 8
+if eq f 15
+if gt sub p fs 0
+has_init = uchar 1
+end
+end
 f = add f 1
-ps = add p 1
-end
+fs = add p 1
 end
 p = add p 1
 end
@@ -1253,6 +1434,7 @@ if lt fdx 0
 gal_drop_last
 else
 ign_c = fclose int fdx
+put g_gal_init ulong sub get g_gal_cnt 0 1 has_init
 end
 end
 end
@@ -1272,12 +1454,15 @@ while lt i j bound 2048
 to_ = get g_gal_noff i
 tl_ = get g_gal_nlen i
 th_ = get g_gal_th_ok i
+ti_ = get g_gal_init i
 put g_gal_noff i get g_gal_noff j
 put g_gal_nlen i get g_gal_nlen j
 put g_gal_th_ok i get g_gal_th_ok j
+put g_gal_init i get g_gal_init j
 put g_gal_noff j to_
 put g_gal_nlen j tl_
 put g_gal_th_ok j th_
+put g_gal_init j ti_
 i = add i 1
 j = sub j 1
 end

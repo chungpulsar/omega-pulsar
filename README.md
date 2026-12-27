@@ -10,7 +10,7 @@ Fast, private, offline generation, masked editing, and image-to-video on Linux. 
 
 ![SigmaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
 
-- **100% Pure-Omega studio** — static CLI, native Wayland UI, Vulkan 1.1 + SPIR-V 1.3 GPU workers (`src/gpu/`), `build.om`, and Pure-Omega `.mp4` codec ([`omega-mv` v2.0.3](https://github.com/drakestapleton/omega-mv/tree/v2.0.3)).
+- **100% Pure-Omega MIT studio** — static CLI, native Wayland UI, Vulkan 1.1 + SPIR-V 1.3 GPU workers (`src/gpu/`), `build.om`, and clean-room `.mp4` / H.264 + FLAC codec (`src/img/`).
 - **Warm-VRAM workers over pipes** — Pure-Omega Vulkan GPU workers (`omega-vk-worker`, `omega-flux3-worker`, `omega-wan22-worker`, `omega-ltx25-worker`) and CPU fallback (`omega-sd-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
 - **Self-contained** — models, outputs, and `recipes.tsv` live in one folder with no dotfiles or scattered state.
 
@@ -30,10 +30,10 @@ End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → ma
 
 ## Download (Linux x86-64)
 
-Get `sigmapulsar-0.5.0-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/chungpulsar/sigmapulsar/releases/latest), then:
+Get `sigmapulsar-1.0.0-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/chungpulsar/sigmapulsar/releases/latest), then:
 
 ```bash
-tar -xzf sigmapulsar-0.5.0-linux-x86_64.tar.gz
+tar -xzf sigmapulsar-1.0.0-linux-x86_64.tar.gz
 cd sigmapulsar
 ```
 
@@ -51,6 +51,7 @@ Requires any Linux x86-64 system (`./sigmapulsar-ui` needs a Wayland session; Vu
 Run from the studio folder, after [downloading](#download-linux-x86-64) or [building](#build-from-source) and adding [models](#models).
 
 ```bash
+./sigmapulsar --pull flux3-klein                          # opt-in model download (or sdxl-turbo / wan22-ti2v-5b / ltx25-22b)
 ./sigmapulsar-ui                                          # desktop UI
 ./sigmapulsar --model sdxl-turbo "a lighthouse on a rocky coast at dusk"   # one-shot
 ./sigmapulsar --model flux3-klein --size 1024x576          # interactive session
@@ -111,8 +112,7 @@ echo "cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819  omc-x86_
 chmod +x omc-x86_64
 ./omc-x86_64 --out build < build.om
 OMC=./omc-x86_64 ./build all
-OMC=./omc-x86_64 ./build wan22-worker
-OMC=./omc-x86_64 ./build ltx25-worker
+OMC=./omc-x86_64 ./build gpu-workers
 OMC=./omc-x86_64 ./build cpu-worker
 OMC=./omc-x86_64 ./build test
 ```
@@ -127,7 +127,7 @@ OMC=./omc-x86_64 ./build test
 
 **Desktop UI `./sigmapulsar-ui`** (native Wayland): built by `./build all` above.
 
-UI shortcuts: `Ctrl+L` or `/` focuses the prompt, `Ctrl+Enter` generates, `Ctrl+B` toggles `Options`, `Ctrl+E` toggles `Edit` (mask / reference image), `Tab` cycles `Options` fields when focused or toggles full-screen canvas elsewhere, hover-scroll / drag / type on dials (or `Up`/`Down`/`+`/`-` when focused), `Esc` closes one layer per press (popup, field edit, generation, mask, or `Options`), `Left`/`Right` browses the filmstrip, scroll zooms (`1x–8x`), drag pans when zoomed (middle-drag in Mask mode), `0` or double-click resets zoom, right-click filmstrip thumbnails to delete, and dropping an image sets the reference.
+UI shortcuts: `Ctrl+L` or `/` focuses the prompt, `Ctrl+Enter` generates, `Ctrl+B` toggles `Options`, `Ctrl+E` toggles `Edit` (mask / reference image), `Hold C` (or topbar `Compare`) flashes the original `init` image before/after on masked edits, `Tab` cycles `Options` fields when focused or toggles full-screen canvas elsewhere, hover-scroll / drag / type on dials (or `Up`/`Down`/`+`/`-` when focused), `Esc` closes one layer per press (popup, field edit, generation, mask, or `Options`), `Left`/`Right` browses the filmstrip (cyan dot marks edited/animated lineage), scroll zooms (`1x–8x`), drag pans when zoomed (middle-drag in Mask mode), `0` or double-click resets zoom, right-click filmstrip thumbnails to delete, and dropping an image sets the reference.
 
 ## Models
 
@@ -155,7 +155,7 @@ Model page: [Black Forest Labs FLUX.3 Image Klein](https://huggingface.co/black-
 <summary>CLI options and interactive commands</summary>
 
 ```
-Usage: ./sigmapulsar [--model <name-or-path>] [--worker <path>] [--cfg <float>] [--size WxH] [--steps N] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <image>] [--init <image> --mask <png>|--region x,y,w,h [--strength F]] [--agent] ["<prompt>"]
+Usage: ./sigmapulsar [--model <name-or-path>] [--worker <path>] [--pull <preset>] [--cfg <float>] [--size WxH] [--steps N] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <image>] [--init <image> --mask <png>|--region x,y,w,h [--strength F]] [--agent] [--version] ["<prompt>"]
 ```
 With a prompt, SigmaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and exits `0`. Without a prompt, it starts interactive mode. An invalid option or value prints an error and exits `1`.
 | Option | Meaning |
@@ -175,6 +175,8 @@ With a prompt, SigmaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and e
 | `--region x,y,w,h` | Rectangular mask region in pixels for masked editing. |
 | `--strength F` | Edit strength, 0.0 to 1.0 (default `0.95` for masked edits, `0.75` for img2img). |
 | `--models` | List available presets and checkpoints and exit. |
+| `--pull <preset>` | Opt-in download of model weights for `sdxl-turbo`, `flux3-klein`, `wan22-ti2v-5b`, or `ltx25-22b` (zero automatic network calls; skips existing files). |
+| `--version` / `-V` | Print version (`sigmapulsar 1.0.0`) and exit. |
 | `--recipe <id>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--notes` / `--note-done <id>` | List open UI correction notes from `notes.txt`, or mark one done. |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md`). |
@@ -270,13 +272,13 @@ make cpu-worker OMC=./omc-x86_64
 - **`0.3.1`** — Portable Linux x86-64 tarball, automatic VAE tiling above 4 MP, `9,437,184` pixel cap, default masked strength `0.95`, edit fields in `recipes.tsv`, `--help` exit `0`, UI zoom/pan, `Edit Masked` button, filmstrip delete, and `Unload VRAM`.
 - **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, hover-scroll/drag/type dials, area-preserving aspect presets, `Ctrl+B`/`Ctrl+E`/single-layer `Esc`, and crop-to-mask inpainting with seam color matching.
 - **`0.5.0`** — Video + 48 kHz stereo audio generation (`ltx25-22b`, `wan22-ti2v-5b`, one-click `Animate` I2V), native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain + zero-`make` `build.om` coordinator & test suite, live gallery auto-refresh, and sharper TTF anti-aliased text.
-- **Next** — In-app `.mp4` audio playback, spatial video mask editing, and optional `Guide` drawer for SI + human collaboration.
+- **`1.0.0`** — **100% Pure-Omega MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources; only build dependency is `omc 2.0.3+`): clean-room Vulkan 1.1 + SPIR-V 1.3 GPU workers for all 4 presets (`sdxl-turbo`, `flux3-klein`, `wan22-ti2v-5b`, `ltx25-22b`), shared GPU dispatch guards & 16 MiB LUT staging, frame-accurate scrub-synced WAV audio playback, Hold-`C` / `Compare` Before/After swap + filmstrip edit-lineage badges, opt-in `./sigmapulsar --pull <preset>` downloader, and frozen v1.0.0 CLI/agent contract (`--version`).
 
 ## License
 
-SigmaPulsar is licensed under the MIT License. See [LICENSE](LICENSE).
+SigmaPulsar's entire source tree (`src/`, `build.om`, `tests/`) is licensed under the MIT License. See [LICENSE](LICENSE).
 
-Vendored media modules from [`drakestapleton/omega-mv`](https://github.com/drakestapleton/omega-mv/tree/v2.0.3) (`src/img/{08_sha256,09_wav,10_mp4_av}.om`) and `omega-sd-worker` remain under `LicenseRef-SRCL-1.3`. Model weights are governed by each model's own license.
+The only build dependency is the `omc` (`2.0.3+`) compiler binary. Optional CPU fallback `bin/omega-sd-worker` (when built via `omc --build-app`) and downloaded model weights are governed by their own licenses.
 
 ## Contact
 

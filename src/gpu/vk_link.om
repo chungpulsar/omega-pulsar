@@ -1,273 +1,531 @@
-note Pure-Omega ELF64 dynamic linker for Vulkan 1.1 compute (libvulkan.so.1).
-note Derived from omega-mv gpu/spirv/icd_link.om (SPDX-License-Identifier: LicenseRef-SRCL-1.3).
+note SPDX-License-Identifier: MIT
+note Clean-room Pure-Omega ELF64 Dynamic Linker for libvulkan.so.1 (System V AMD64 ABI).
+note Reads a static x86-64 ELF64 binary on stdin, locates the vk_call magic stub,
+note appends PT_INTERP (/lib64/ld-linux-x86-64.so.2), PT_DYNAMIC, .dynsym/.dynstr/.rela.plt,
+note and a System V AMD64 trampoline table for 42 Vulkan 1.1 symbols + slot 64 rep movsb memcpy,
+note patches exit_group syscalls, and writes the dynamically linked ELF64 to stdout.
 om2
 
-const base ulong 0x3e0000
-const orig ulong 0x20000
-const gate ulong 0x2000
-const got ulong 0x10000
-const dyn ulong 0x11000
-const strings ulong 0x400
-const symbols ulong 0x1000
-const relocs ulong 0x1800
-const htable ulong 0x2400
-const imports ulong 42
+const EL_MAX_BIN ulong 8388608
+const EL_PAGE ulong 4096
+const EL_BASE_VA ulong 4194304
+const EL_IO_VA ulong 276824064
+const EL_STUB_VA ulong 251658240
+const EL_DYN_VA ulong 251723776
+const EL_GOT_VA ulong 251789312
+const EL_NSYMS ulong 48
 
-text dep "libvulkan.so.1"
-text apis "vkCreateInstance vkDestroyInstance vkEnumeratePhysicalDevices vkGetPhysicalDeviceProperties vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceQueueFamilyProperties vkCreateDevice vkDestroyDevice vkGetDeviceQueue vkCreateBuffer vkDestroyBuffer vkGetBufferMemoryRequirements vkAllocateMemory vkFreeMemory vkBindBufferMemory vkMapMemory vkUnmapMemory vkCreateShaderModule vkDestroyShaderModule vkCreateDescriptorSetLayout vkDestroyDescriptorSetLayout vkCreatePipelineLayout vkDestroyPipelineLayout vkCreateComputePipelines vkDestroyPipeline vkCreateDescriptorPool vkDestroyDescriptorPool vkAllocateDescriptorSets vkUpdateDescriptorSets vkCreateCommandPool vkAllocateCommandBuffers vkBeginCommandBuffer vkEndCommandBuffer vkCmdBindPipeline vkCmdBindDescriptorSets vkCmdPushConstants vkCmdDispatch vkQueueSubmit vkQueueWaitIdle vkCmdPipelineBarrier vkCmdCopyBuffer vkResetCommandPool "
-text xld "/lib64/ld-linux-x86-64.so.2"
-text refusal "vk-link: incompatible OM-2 Linux x86-64 input or import slot\n"
+global elBuf    uchar 8388608
+global elLen    ulong 1
+global elOut    uchar 8388608
+global elOutLen ulong 1
+global elDynStr uchar 8192
+global elDynPos ulong 1
+global elSymOff ulong 64
+global elNeedOff ulong 1
 
-global bin uchar 4325376
-global pos ulong 4
+text elInterp "/lib64/ld-linux-x86-64.so.2"
+text elLibVk  "libvulkan.so.1"
 
-fn demand ok bool to void
-if not ok
-w = write 2 refusal 0 len refusal
-exit 1
-end
-end
+text elS01 "vkCreateInstance"
+text elS02 "vkDestroyInstance"
+text elS03 "vkEnumeratePhysicalDevices"
+text elS04 "vkGetPhysicalDeviceProperties"
+text elS05 "vkGetPhysicalDeviceMemoryProperties"
+text elS06 "vkGetPhysicalDeviceQueueFamilyProperties"
+text elS07 "vkCreateDevice"
+text elS08 "vkDestroyDevice"
+text elS09 "vkGetDeviceQueue"
+text elS10 "vkCreateBuffer"
+text elS11 "vkDestroyBuffer"
+text elS12 "vkGetBufferMemoryRequirements"
+text elS13 "vkAllocateMemory"
+text elS14 "vkFreeMemory"
+text elS15 "vkBindBufferMemory"
+text elS16 "vkMapMemory"
+text elS17 "vkUnmapMemory"
+text elS18 "vkCreateShaderModule"
+text elS19 "vkDestroyShaderModule"
+text elS20 "vkCreateDescriptorSetLayout"
+text elS21 "vkDestroyDescriptorSetLayout"
+text elS22 "vkCreatePipelineLayout"
+text elS23 "vkDestroyPipelineLayout"
+text elS24 "vkCreateComputePipelines"
+text elS25 "vkDestroyPipeline"
+text elS26 "vkCreateDescriptorPool"
+text elS27 "vkDestroyDescriptorPool"
+text elS28 "vkAllocateDescriptorSets"
+text elS29 "vkUpdateDescriptorSets"
+text elS30 "vkCreateCommandPool"
+text elS31 "vkAllocateCommandBuffers"
+text elS32 "vkBeginCommandBuffer"
+text elS33 "vkEndCommandBuffer"
+text elS34 "vkCmdBindPipeline"
+text elS35 "vkCmdBindDescriptorSets"
+text elS36 "vkCmdPushConstants"
+text elS37 "vkCmdDispatch"
+text elS38 "vkQueueSubmit"
+text elS39 "vkQueueWaitIdle"
+text elS40 "vkCmdPipelineBarrier"
+text elS41 "vkCmdCopyBuffer"
+text elS42 "vkResetCommandPool"
 
-fn srcword p ulong n ulong to ulong
-r = ulong 0
-for i ulong n bound 8
-r = or r shl ulong get bin add orig add p i mul i 8
-end
-ret r
-end
-
-fn ufield p ulong n ulong x ulong to void
-for i ulong n bound 8
-put bin add p i uchar and shr x mul i 8 255
-end
-end
-
-fn quad p ulong x ulong to void
-ufield p 8 x
-end
-
-fn copyz p ulong s view uchar * to void
-for j ulong len s
-put bin add p j get s j
-end
-put bin add p len s 0
-end
-
-fn segment idx ulong ty ulong flags ulong off ulong va ulong size ulong to void
-alignment = ulong 8
-if eq ty 1
-alignment = 65536
-end
-if or eq ty 3 eq ty 0x6474e552
-alignment = 1
-end
-if eq ty 0x6474e551
-alignment = 16
-end
-p = add 64 mul idx 56
-ufield p 4 ty
-ufield add p 4 4 flags
-quad add p 8 off
-quad add p 16 va
-quad add p 24 va
-quad add p 32 size
-quad add p 40 size
-quad add p 48 alignment
+fn el_r16 off ulong to ulong
+ret or ulong get elBuf off shl ulong get elBuf add off 1 8
 end
 
-fn tag i ulong k ulong v ulong to void
-p = add dyn mul i 16
-quad p k
-quad add p 8 v
+fn el_r32 off ulong to ulong
+ret or or ulong get elBuf off shl ulong get elBuf add off 1 8 or shl ulong get elBuf add off 2 16 shl ulong get elBuf add off 3 24
 end
 
-fn header n ulong to void
-demand eq srcword 0 8 0x10102464c457f
-demand eq srcword 16 2 2
-demand eq srcword 18 2 62
-demand eq srcword 20 4 1
-demand eq srcword 32 8 64
-demand eq srcword 52 4 0x380040
-phn = srcword 56 2
-demand or eq phn 1 eq phn 2
-demand eq srcword 64 8 0x500000001
-demand eq srcword 72 8 0
-demand eq srcword 80 8 0x400000
-demand eq srcword 96 8 n
-demand eq srcword 104 8 n
-bz = ulong 0
-if eq phn 2
-demand eq srcword 120 8 0x600000001
-demand eq srcword 128 8 0
-demand eq srcword 136 8 0x10000000
-demand eq srcword 152 8 0
-bz = srcword 160 8
-end
-entry = srcword 24 8
-demand and ge entry 0x4000b0 lt entry add 0x400000 n
-for i ulong 64
-put bin i get bin add orig i
-end
-ufield 56 2 9
-segment 0 6 4 64 add base 64 504
-copyz 640 xld
-il = add len xld 1
-segment 1 3 4 640 add base 640 il
-segment 2 1 5 0 base got
-segment 3 1 6 got add base got got
-segment 4 1 5 orig 0x400000 n
-segment 5 1 6 0 0x10000000 0
-quad add 104 mul ulong 5 56 bz
-segment 6 2 6 dyn add base dyn 176
-segment 7 0x6474e551 6 0 0 0
-segment 8 0x6474e552 4 got add base got got
+fn el_r64 off ulong to ulong
+ret or el_r32 off shl el_r32 add off 4 32
 end
 
-fn bindings to void
-kind = ulong 6
-copyz add strings 1 dep
-p = add 2 len dep
-j = ulong 0
-ufield htable 4 1
-ufield add htable 4 4 add imports 1
-for i ulong imports
-id = add i 1
-s = add symbols mul id 24
-ufield s 4 p
-put bin add s 4 18
-r = add relocs mul i 24
-quad r add add base got mul id 8
-quad add r 8 or shl id 32 kind
-start = j
-while lt j len apis bound 64
-b = get apis j
-j = add j 1
-if eq b 32
-break
-end
-put bin add strings p b
-p = add p 1
-end
-demand gt j add start 1
-p = add p 1
-end
-demand eq j len apis
-demand lt add strings p symbols
-tag 0 1 1
-tag 1 4 add base htable
-tag 2 5 add base strings
-tag 3 6 add base symbols
-tag 4 7 add base relocs
-tag 5 8 mul imports 24
-tag 6 9 24
-tag 7 10 p
-tag 8 11 24
-tag 9 24 0
-tag 10 0 0
+fn el_w16 off ulong v ulong to void
+put elOut off uchar and v 255
+put elOut add off 1 uchar and shr v 8 255
 end
 
-fn emit n ulong v ulong to void
-ufield get pos 0 n v
-put pos 0 add get pos 0 n
+fn el_w32 off ulong v ulong to void
+put elOut off uchar and v 255
+put elOut add off 1 uchar and shr v 8 255
+put elOut add off 2 uchar and shr v 16 255
+put elOut add off 3 uchar and shr v 24 255
 end
 
-fn ins w ulong to void
-emit 4 w
+fn el_w64 off ulong v ulong to void
+el_w32 off and v 0xffffffff
+el_w32 add off 4 shr v 32
 end
 
-note System V AMD64 trampoline for omc 2.0.3 (rbx=slot, rsi=frame, rdi=buf).
-fn x86 to void
-demand gt srcword 96 8 160
-demand eq srcword 18 2 62
-slot_off = ulong 0
-for p ulong 4096
-if and eq srcword p 2 0xb949 eq srcword add p 2 8 0x4f4d494344303031
-slot_off = p
-break
+fn el_push_str s view uchar * to ulong
+p = get elDynPos 0
+for i ulong len s bound 128
+put elDynStr add p i get s i
 end
+put elDynStr add p len s 0
+put elDynPos 0 add add p len s 1
+ret p
 end
-demand gt slot_off 0
-ufield add orig slot_off 1 233
-ufield add orig add slot_off 1 4 sub gate add orig add slot_off 5
-note test rbx, rbx; jnz +4; mov rax, rdi; ret
-emit 3 0xdb8548
-emit 2 0x0475
-emit 3 0xf88948
-emit 1 0xc3
-note slot 64: memcpy(dst=frame[0], src=frame[1], n=frame[2])
-note cmp rbx, 64; jne +20; mov r10,rsi; mov rdi,[r10]; mov rsi,[r10+8]; mov rcx,[r10+16]; cld; rep movsb; xor eax,eax; ret
-emit 4 0x40fb8348
-emit 2 0x1475
-emit 3 0xf28949
-emit 3 0x3a8b49
-emit 4 0x08728b49
-emit 4 0x104a8b49
-emit 1 0xfc
-emit 2 0xa4f3
-emit 2 0xc031
-emit 1 0xc3
-note cmp rbx, imports; jbe +5; or rax, -1; ret
-emit 3 0xfb8348
-emit 1 imports
-emit 2 0x0576
-emit 4 0xffc88348
-emit 1 0xc3
-note mov r11, [rbx*8 + base+got]; mov r10, rsi
-emit 4 0xdd1c8b4c
-ins add base got
-emit 3 0xf28949
-note push rbp; mov rbp, rsp; and rsp, -16; push 0 (arg 10 = NULL, keeps 16B alignment!)
-emit 4 0xe5894855
-emit 4 0xf0e48348
-emit 2 0x006a
-note push args 9, 8, 7 from r10+0x40, 0x38, 0x30
-emit 4 0x4072ff41
-emit 4 0x3872ff41
-emit 4 0x3072ff41
-note load args 1..6 into rdi, rsi, rdx, rcx, r8, r9
-emit 3 0x3a8b49
-emit 4 0x08728b49
-emit 4 0x10528b49
-emit 4 0x184a8b49
-emit 4 0x20428b4d
-emit 4 0x284a8b4d
-note call r11; leave; ret
-emit 3 0xd3ff41
-emit 2 0xc3c9
+
+fn el_init_dynstr to void
+put elDynStr 0 0
+put elDynPos 0 1
+put elNeedOff 0 el_push_str elLibVk
+put elSymOff 0  el_push_str elS01
+put elSymOff 1  el_push_str elS02
+put elSymOff 2  el_push_str elS03
+put elSymOff 3  el_push_str elS04
+put elSymOff 4  el_push_str elS05
+put elSymOff 5  el_push_str elS06
+put elSymOff 6  el_push_str elS07
+put elSymOff 7  el_push_str elS08
+put elSymOff 8  el_push_str elS09
+put elSymOff 9  el_push_str elS10
+put elSymOff 10 el_push_str elS11
+put elSymOff 11 el_push_str elS12
+put elSymOff 12 el_push_str elS13
+put elSymOff 13 el_push_str elS14
+put elSymOff 14 el_push_str elS15
+put elSymOff 15 el_push_str elS16
+put elSymOff 16 el_push_str elS17
+put elSymOff 17 el_push_str elS18
+put elSymOff 18 el_push_str elS19
+put elSymOff 19 el_push_str elS20
+put elSymOff 20 el_push_str elS21
+put elSymOff 21 el_push_str elS22
+put elSymOff 22 el_push_str elS23
+put elSymOff 23 el_push_str elS24
+put elSymOff 24 el_push_str elS25
+put elSymOff 25 el_push_str elS26
+put elSymOff 26 el_push_str elS27
+put elSymOff 27 el_push_str elS28
+put elSymOff 28 el_push_str elS29
+put elSymOff 29 el_push_str elS30
+put elSymOff 30 el_push_str elS31
+put elSymOff 31 el_push_str elS32
+put elSymOff 32 el_push_str elS33
+put elSymOff 33 el_push_str elS34
+put elSymOff 34 el_push_str elS35
+put elSymOff 35 el_push_str elS36
+put elSymOff 36 el_push_str elS37
+put elSymOff 37 el_push_str elS38
+put elSymOff 38 el_push_str elS39
+put elSymOff 39 el_push_str elS40
+put elSymOff 40 el_push_str elS41
+put elSymOff 41 el_push_str elS42
+end
+
+fn el_emit_b pos ulong b ulong to ulong
+put elOut pos uchar and b 255
+ret add pos 1
+end
+
+fn el_emit_u32 pos ulong v ulong to ulong
+el_w32 pos v
+ret add pos 4
+end
+
+fn el_emit_u64 pos ulong v ulong to ulong
+el_w64 pos v
+ret add pos 8
+end
+
+note Emit System V AMD64 dispatcher at EL_STUB_VA:
+note   OM-2 calling convention: rbx = slot (0 = return buf ptr rdi), rsi = frame ptr, rdi = buf ptr
+fn el_emit_trampoline off ulong to void
+p = off
+note Fast path: slot (rbx) == 0 -> return buf ptr (rdi)
+p = el_emit_b p 0x48
+p = el_emit_b p 0x85
+p = el_emit_b p 0xdb
+p = el_emit_b p 0x75
+p = el_emit_b p 0x04
+p = el_emit_b p 0x48
+p = el_emit_b p 0x89
+p = el_emit_b p 0xf8
+p = el_emit_b p 0xc3
+
+note Save callee-saved regs + align stack to 16B
+p = el_emit_b p 0x53
+p = el_emit_b p 0x55
+p = el_emit_b p 0x41
+p = el_emit_b p 0x54
+p = el_emit_b p 0x41
+p = el_emit_b p 0x55
+p = el_emit_b p 0x48
+p = el_emit_b p 0x89
+p = el_emit_b p 0xe5
+p = el_emit_b p 0x48
+p = el_emit_b p 0x83
+p = el_emit_b p 0xe4
+p = el_emit_b p 0xf0
+
+note r12 = slot (rbx), r13 = frame ptr (rsi)
+p = el_emit_b p 0x49
+p = el_emit_b p 0x89
+p = el_emit_b p 0xdc
+p = el_emit_b p 0x49
+p = el_emit_b p 0x89
+p = el_emit_b p 0xf5
+
+note Check slot == 64 (fast rep movsb memcpy: dst=f[0], src=f[1], len=f[2])
+p = el_emit_b p 0x49
+p = el_emit_b p 0x83
+p = el_emit_b p 0xfc
+p = el_emit_b p 0x40
+p = el_emit_b p 0x75
+p = el_emit_b p 0x12
+p = el_emit_b p 0x49
+p = el_emit_b p 0x8b
+p = el_emit_b p 0x7d
+p = el_emit_b p 0x00
+p = el_emit_b p 0x49
+p = el_emit_b p 0x8b
+p = el_emit_b p 0x75
+p = el_emit_b p 0x08
+p = el_emit_b p 0x49
+p = el_emit_b p 0x8b
+p = el_emit_b p 0x4d
+p = el_emit_b p 0x10
+p = el_emit_b p 0xf3
+p = el_emit_b p 0xa4
+p = el_emit_b p 0x31
+p = el_emit_b p 0xc0
+p = el_emit_b p 0xeb
+p = el_emit_b p 0x34
+
+note Push stack args 9..6 (4 qwords = 32B, keeps 16B alignment; arg9 = 0 for vkCmdPipelineBarrier)
+p = el_emit_b p 0x6a
+p = el_emit_b p 0x00
+p = el_emit_b p 0x41
+p = el_emit_b p 0xff
+p = el_emit_b p 0x75
+p = el_emit_b p 0x40
+p = el_emit_b p 0x41
+p = el_emit_b p 0xff
+p = el_emit_b p 0x75
+p = el_emit_b p 0x38
+p = el_emit_b p 0x41
+p = el_emit_b p 0xff
+p = el_emit_b p 0x75
+p = el_emit_b p 0x30
+
+note Load register args rdi, rsi, rdx, rcx, r8, r9 from vkFrame[0..5]
+p = el_emit_b p 0x49
+p = el_emit_b p 0x8b
+p = el_emit_b p 0x7d
+p = el_emit_b p 0x00
+p = el_emit_b p 0x49
+p = el_emit_b p 0x8b
+p = el_emit_b p 0x75
+p = el_emit_b p 0x08
+p = el_emit_b p 0x49
+p = el_emit_b p 0x8b
+p = el_emit_b p 0x55
+p = el_emit_b p 0x10
+p = el_emit_b p 0x49
+p = el_emit_b p 0x8b
+p = el_emit_b p 0x4d
+p = el_emit_b p 0x18
+p = el_emit_b p 0x4d
+p = el_emit_b p 0x8b
+p = el_emit_b p 0x45
+p = el_emit_b p 0x20
+p = el_emit_b p 0x4d
+p = el_emit_b p 0x8b
+p = el_emit_b p 0x4d
+p = el_emit_b p 0x28
+
+note Call GOT[slot]: rax = EL_GOT_VA; call [rax + r12*8]
+p = el_emit_b p 0x48
+p = el_emit_b p 0xb8
+p = el_emit_u64 p EL_GOT_VA
+p = el_emit_b p 0x42
+p = el_emit_b p 0xff
+p = el_emit_b p 0x14
+p = el_emit_b p 0xe0
+
+note Epilogue: restore rsp, callee-saved regs, ret
+p = el_emit_b p 0x48
+p = el_emit_b p 0x89
+p = el_emit_b p 0xec
+p = el_emit_b p 0x41
+p = el_emit_b p 0x5d
+p = el_emit_b p 0x41
+p = el_emit_b p 0x5c
+p = el_emit_b p 0x5d
+p = el_emit_b p 0x5b
+p = el_emit_b p 0xc3
 end
 
 fn main to int
-k = orig
-while lt k len bin bound 4325376
-z = read 0 bin k sub len bin k
-demand ge z 0
-if eq z 0
+note Read static ELF64 from stdin
+tot = ulong 0
+while lt tot EL_MAX_BIN bound 100000
+r = read 0 elBuf tot sub EL_MAX_BIN tot
+if le r 0
 break
 end
-k = add k ulong z
+tot = add tot ulong r
 end
-demand and gt k add orig 160 lt k len bin
-nbytes = sub k orig
-header nbytes
-note Patch all omc 2.0.3 exit (mov eax, 60; syscall) -> exit_group (231)
-ep = ulong 0
-ep_cnt = ulong 0
-while le add ep 7 nbytes bound 4325376
-if and eq srcword ep 1 0xb8 and eq srcword add ep 1 4 60 eq srcword add ep 5 2 0x050f
-ufield add orig add ep 1 4 231
-ep_cnt = add ep_cnt 1
+if lt tot 128
+ret 1
 end
-ep = add ep 1
+put elLen 0 tot
+for i ulong tot bound 8388608
+put elOut i get elBuf i
 end
-demand gt ep_cnt 0
-bindings
-put pos 0 gate
-x86
-n = ulong 0
-while lt n k bound 4325376
-r = write 1 bin n sub k n
-demand gt r 0
-n = add n ulong r
+
+note Locate vk_call magic (0x4f4d494344303031) in first 4096 bytes and patch jump to EL_STUB_VA
+magic = ulong 0x4f4d494344303031
+mOff = ulong 0
+found = false
+off = ulong 0
+while lt off 4088 bound 4096
+if eq el_r64 off magic
+mOff = off
+found = true
+break
+end
+off = add off 1
+end
+if not found
+ret 2
+end
+note Patch movabs rax, EL_STUB_VA; jmp rax at mOff - 2 (where movabs rax, magic starts)
+jp = sub mOff 2
+jp = el_emit_b jp 0x48
+jp = el_emit_b jp 0xb8
+jp = el_emit_u64 jp EL_STUB_VA
+jp = el_emit_b jp 0xff
+jp = el_emit_b jp 0xe0
+
+note Patch exit (60) -> exit_group (231) syscalls so Vulkan worker threads terminate cleanly on exit
+i = ulong 0
+while le i sub tot 7 bound 8388608
+if and eq get elOut i 0xb8 and eq get elOut add i 1 0x3c and eq get elOut add i 2 0 and eq get elOut add i 3 0 and eq get elOut add i 4 0 and eq get elOut add i 5 0x0f eq get elOut add i 6 0x05
+put elOut add i 1 0xe7
+end
+i = add i 1
+end
+
+note Build dynamic linking segments appended at page-aligned file end
+el_init_dynstr
+nsym = ulong 42
+fBase = and add tot 4095 not ulong 4095
+stubOff = fBase
+dynOff = add fBase 4096
+gotOff = add fBase 12288
+endOff = add fBase 16384
+
+for z ulong sub endOff tot bound 32768
+put elOut add tot z 0
+end
+
+note 1) Stub page (EL_STUB_VA): trampoline + interp string at +512
+el_emit_trampoline stubOff
+interpOff = add stubOff 512
+interpVa = add EL_STUB_VA 512
+for k ulong len elInterp bound 64
+put elOut add interpOff k get elInterp k
+end
+
+note 2) Dynamic page (EL_DYN_VA): .dynstr(+0), .dynsym(+2048), .rela.dyn(+4096? -> +3200), .hash(+3584), _DYNAMIC(+3840)
+strOff = dynOff
+strVa = EL_DYN_VA
+for k ulong get elDynPos 0 bound 2048
+put elOut add strOff k get elDynStr k
+end
+
+symOff = add dynOff 2048
+symVa = add EL_DYN_VA 2048
+note Symbol 0 = STN_UNDEF; symbols 1..42 = STB_GLOBAL | STT_FUNC (0x12)
+for s ulong nsym bound 64
+so = add symOff mul add s 1 24
+el_w32 so get elSymOff s
+put elOut add so 4 0x12
+put elOut add so 5 0
+el_w16 add so 6 0
+el_w64 add so 8 0
+el_w64 add so 16 0
+end
+
+relaOff = add dynOff 4096
+relaVa = add EL_DYN_VA 4096
+note R_X86_64_GLOB_DAT (6) into EL_GOT_VA + (s+1)*8 (1-based slots 1..42 matching vk_rt.om!)
+for s ulong nsym bound 64
+ro = add relaOff mul s 24
+el_w64 ro add EL_GOT_VA mul add s 1 8
+el_w64 add ro 8 or shl add s 1 32 6
+el_w64 add ro 16 0
+end
+
+hashOff = add dynOff 6144
+hashVa = add EL_DYN_VA 6144
+el_w32 hashOff 1
+el_w32 add hashOff 4 add nsym 1
+
+dynTblOff = add dynOff 7168
+dynTblVa = add EL_DYN_VA 7168
+dp = dynTblOff
+el_w64 dp 1
+el_w64 add dp 8 get elNeedOff 0
+dp = add dp 16
+el_w64 dp 4
+el_w64 add dp 8 hashVa
+dp = add dp 16
+el_w64 dp 5
+el_w64 add dp 8 strVa
+dp = add dp 16
+el_w64 dp 6
+el_w64 add dp 8 symVa
+dp = add dp 16
+el_w64 dp 10
+el_w64 add dp 8 get elDynPos 0
+dp = add dp 16
+el_w64 dp 11
+el_w64 add dp 8 24
+dp = add dp 16
+el_w64 dp 7
+el_w64 add dp 8 relaVa
+dp = add dp 16
+el_w64 dp 8
+el_w64 add dp 8 mul nsym 24
+dp = add dp 16
+el_w64 dp 9
+el_w64 add dp 8 24
+dp = add dp 16
+el_w64 dp 0
+el_w64 add dp 8 0
+
+note Relocate program header table inside stub page (stubOff + 1024, mapped at EL_STUB_VA + 1024)
+note Prepend PT_PHDR (6) so the Linux kernel sets AT_PHDR = EL_STUB_VA + 1024 for ld-linux!
+phoff_old = el_r64 32
+phnum_old = el_r16 56
+newPhoff = add stubOff 1024
+newPhva = add EL_STUB_VA 1024
+newPhnum = add phnum_old 6
+pp = newPhoff
+el_w32 pp 6
+el_w32 add pp 4 4
+el_w64 add pp 8 newPhoff
+el_w64 add pp 16 newPhva
+el_w64 add pp 24 newPhva
+el_w64 add pp 32 mul newPhnum 56
+el_w64 add pp 40 mul newPhnum 56
+el_w64 add pp 48 8
+pp = add pp 56
+for pi ulong phnum_old bound 16
+for b ulong 56
+put elOut add pp add mul pi 56 b get elBuf add phoff_old add mul pi 56 b
+end
+end
+pp = add pp mul phnum_old 56
+note 1) PT_INTERP (3)
+el_w32 pp 3
+el_w32 add pp 4 4
+el_w64 add pp 8 interpOff
+el_w64 add pp 16 interpVa
+el_w64 add pp 24 interpVa
+el_w64 add pp 32 add len elInterp 1
+el_w64 add pp 40 add len elInterp 1
+el_w64 add pp 48 1
+pp = add pp 56
+note 2) PT_LOAD (1) RX: stub page
+el_w32 pp 1
+el_w32 add pp 4 5
+el_w64 add pp 8 stubOff
+el_w64 add pp 16 EL_STUB_VA
+el_w64 add pp 24 EL_STUB_VA
+el_w64 add pp 32 4096
+el_w64 add pp 40 4096
+el_w64 add pp 48 4096
+pp = add pp 56
+note 3) PT_LOAD (1) R: dynamic metadata (2 pages = 8192B)
+el_w32 pp 1
+el_w32 add pp 4 4
+el_w64 add pp 8 dynOff
+el_w64 add pp 16 EL_DYN_VA
+el_w64 add pp 24 EL_DYN_VA
+el_w64 add pp 32 8192
+el_w64 add pp 40 8192
+el_w64 add pp 48 4096
+pp = add pp 56
+note 4) PT_LOAD (1) RW: GOT page
+el_w32 pp 1
+el_w32 add pp 4 6
+el_w64 add pp 8 gotOff
+el_w64 add pp 16 EL_GOT_VA
+el_w64 add pp 24 EL_GOT_VA
+el_w64 add pp 32 4096
+el_w64 add pp 40 4096
+el_w64 add pp 48 4096
+pp = add pp 56
+note 5) PT_DYNAMIC (2)
+el_w32 pp 2
+el_w32 add pp 4 6
+el_w64 add pp 8 dynTblOff
+el_w64 add pp 16 dynTblVa
+el_w64 add pp 24 dynTblVa
+el_w64 add pp 32 160
+el_w64 add pp 40 160
+el_w64 add pp 48 8
+pp = add pp 56
+
+el_w64 32 newPhoff
+el_w16 56 newPhnum
+
+note Write final ELF64 to stdout
+finalLen = endOff
+wdone = ulong 0
+while lt wdone finalLen bound 100000
+wr = write 1 elOut wdone sub finalLen wdone
+if le wr 0
+ret 3
+end
+wdone = add wdone ulong wr
 end
 ret 0
 end

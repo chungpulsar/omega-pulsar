@@ -14,7 +14,7 @@ end
 
 fn vko_nb_app s view uchar * to void
 p = get vkoNbLen 0
-for i ulong len s bound 64
+for i ulong len s bound 128
 put vkoNb add p i get s i
 end
 put vkoNbLen 0 add p len s
@@ -87,6 +87,9 @@ ret vk_cmd_submit_wait
 end
 
 fn vko_disp pipe_h ulong pc_words ulong gx ulong gy ulong gz ulong to bool
+if or eq pipe_h 0 or eq gx 0 or eq gy 0 or eq gz 0 or gt pc_words 16 gt mul mul gx gy gz 4000000
+ret false
+end
 if not vko_ensure_rec
 ret false
 end
@@ -96,6 +99,58 @@ if ge get vkoBatchCount 0 64
 ret vko_flush
 end
 ret true
+end
+
+note Shared GroupNorm (32 groups, NHWC, eps=1e-6) + optional SiLU wrapper (matches emit_k3_groupnorm: 8 PCs, gx=32)
+fn vko_groupnorm pipe_h ulong offIn ulong offOut ulong wOff ulong bOff ulong HW ulong C ulong silu ulong to bool
+vk_w32 3072 uint shr offIn 2
+vk_w32 3076 uint shr wOff 2
+vk_w32 3080 uint shr bOff 2
+vk_w32 3084 uint shr offOut 2
+vk_w32 3088 uint HW
+vk_w32 3092 uint C
+vk_w32 3096 0x358637bd
+vk_w32 3100 uint or 256 silu
+ret vko_disp pipe_h 8 32 1 1
+end
+
+note Shared 3x3 Im2col (NHWC f32 -> BF16 pairs, pad=1, stride=1|2; matches emit_k2_im2col3x3_bf16: 10 PCs, gx=Kp/16, gy=HWout/16)
+fn vko_im2col3x3 pipe_h ulong offIn ulong offIm ulong H ulong W ulong Cin ulong stride ulong to bool
+hout = div H stride
+wout = div W stride
+Kp = shr mul 9 Cin 1
+vk_w32 3072 uint shr offIn 2
+vk_w32 3076 uint shr offIm 2
+vk_w32 3080 uint H
+vk_w32 3084 uint W
+vk_w32 3088 uint Cin
+vk_w32 3092 0
+vk_w32 3096 uint hout
+vk_w32 3100 uint wout
+vk_w32 3104 uint stride
+vk_w32 3108 uint Kp
+ret vko_disp pipe_h 10 div add Kp 15 16 div add mul hout wout 15 16 1
+end
+
+fn vko_flush_stage buf_id ulong dstOff ulong chunk ulong to bool
+if eq chunk 0
+ret true
+end
+if not vk_cmd_begin
+ret false
+end
+base = get vkState 14
+cbuf = get vkState 10
+vk_w64 2656 0
+vk_w64 2664 dstOff
+vk_w64 2672 chunk
+put vkFrame 0 cbuf
+put vkFrame 1 get vkBufH VK_BUF_STAGE
+put vkFrame 2 get vkBufH buf_id
+put vkFrame 3 1
+put vkFrame 4 add base 2656
+ign_cb = vk_call_rt VK_CMD_COPY_BUF
+ret vk_cmd_submit_wait
 end
 
 fn vko_upload_slice fd int fileOff ulong buf_id ulong dstOff ulong nb ulong to bool
@@ -313,25 +368,159 @@ ret 0
 end
 
 global vkoLinDims ulong 4
+global vkoDstBuf  ulong 1
 
 fn vko_bf16_proj pCast ulong pGemm ulong scratchOff ulong offIn ulong offOut ulong wOff ulong bOff ulong to bool
 M = get vkoLinDims 0
 K = get vkoLinDims 1
 N = get vkoLinDims 2
+fl = get vkoLinDims 3
+if eq fl 0
+fl = ulong 769
+end
 vk_w32 3072 uint shr offIn 2
 vk_w32 3076 uint shr scratchOff 2
-vk_w32 3080 uint mul M K
+vk_w32 3080 uint shr mul M K 1
 if not vko_disp pCast 3 div add div mul M K 2 255 256 1 1
 ret false
 end
 vk_w32 3072 uint M
 vk_w32 3076 uint N
 vk_w32 3080 uint shr K 1
-vk_w32 3084 769
+vk_w32 3084 uint fl
 vk_w32 3088 uint shr scratchOff 2
 vk_w32 3092 uint shr wOff 2
 vk_w32 3096 uint shr offOut 2
 vk_w32 3100 uint shr bOff 2
 vk_w32 3104 0
 ret vko_disp pGemm 9 div add N 15 16 div add M 15 16 1
+end
+
+note Shared safetensors 2D/4D/5D weight loader: transposes PyTorch [Cout, Cin, K] -> [Cout, K, Cin] packed BF16 in WT0/WT1!
+note Fast batched path when K==1 (2D linear / 1x1 conv). Handles F16 (isF16=1) and BF16 (isF16=0).
+global vkoRowBuf uchar 131072
+global vkoTrBuf  uchar 131072
+global vkoF16Lut uint 65536
+global vkoF16LutOk ulong 1
+
+fn vko_init_f16_lut to void
+if ne get vkoF16LutOk 0 0
+ret
+end
+for h ulong 65536
+put vkoF16Lut h vko_f32_to_bf16 vko_fp16 uint h
+end
+put vkoF16LutOk 0 1
+end
+
+fn vko_st_load_conv_bf16 fd int fileOff ulong dstPos ulong Cout ulong Cin ulong K ulong isF16 ulong to bool
+if ne isF16 0
+vko_init_f16_lut
+end
+stg = add get vkState 14 16384
+sptr = get vkState 11
+ssz = get vkState 12
+dstId = VK_BUF_WT
+if ne get vkoDstBuf 0 0
+dstId = VK_BUF_LORA
+end
+if eq K 1
+nb = mul mul Cout Cin 2
+done = ulong 0
+while lt done nb bound 1024
+chunk = sub nb done
+if gt chunk ssz
+chunk = ssz
+end
+sdone = ulong 0
+while lt sdone chunk bound 512
+ch = sub chunk sdone
+if gt ch 49152
+ch = ulong 49152
+end
+rr = pread fd vkoIoBuf 0 ch long add add fileOff done sdone
+if ne rr long ch
+ret false
+end
+if ne isF16 0
+nel = shr ch 1
+for j ulong nel bound 24576
+j2 = shl j 1
+h16 = or ulong get vkoIoBuf j2 shl ulong get vkoIoBuf add j2 1 8
+b16 = get vkoF16Lut h16
+put vkIo add 16384 j2 uchar and b16 255
+put vkIo add 16384 add j2 1 uchar shr b16 8
+end
+else
+for j ulong ch bound 49152
+put vkIo add 16384 j get vkoIoBuf j
+end
+end
+put vkFrame 0 add sptr sdone
+put vkFrame 1 stg
+put vkFrame 2 ch
+ign = vk_call_rt VK_MEMCPY
+sdone = add sdone ch
+end
+if not vko_flush_stage dstId add dstPos done chunk
+ret false
+end
+done = add done chunk
+end
+ret true
+end
+rowEl = mul Cin K
+rowBytes = mul rowEl 2
+if gt rowBytes 131072
+ret false
+end
+spos = ulong 0
+dstCur = dstPos
+oc = ulong 0
+while lt oc Cout bound 8192
+rr = pread fd vkoRowBuf 0 rowBytes long add fileOff mul oc rowBytes
+if ne rr long rowBytes
+ret false
+end
+for k ulong K bound 32
+for ic ulong Cin bound 8192
+srcI = mul add mul ic K k 2
+dstI = mul add mul k Cin ic 2
+if ne isF16 0
+h16 = or ulong get vkoRowBuf srcI shl ulong get vkoRowBuf add srcI 1 8
+b16 = get vkoF16Lut h16
+put vkoTrBuf dstI uchar and b16 255
+put vkoTrBuf add dstI 1 uchar shr b16 8
+else
+put vkoTrBuf dstI get vkoRowBuf srcI
+put vkoTrBuf add dstI 1 get vkoRowBuf add srcI 1
+end
+end
+end
+if gt add spos rowBytes ssz
+if not vko_flush_stage dstId dstCur spos
+ret false
+end
+dstCur = add dstCur spos
+spos = ulong 0
+end
+done = ulong 0
+while lt done rowBytes bound 8
+ch = sub rowBytes done
+if gt ch 49152
+ch = ulong 49152
+end
+for j ulong ch bound 49152
+put vkIo add 16384 j get vkoTrBuf add done j
+end
+put vkFrame 0 add sptr spos
+put vkFrame 1 stg
+put vkFrame 2 ch
+ign = vk_call_rt VK_MEMCPY
+spos = add spos ch
+done = add done ch
+end
+oc = add oc 1
+end
+ret vko_flush_stage dstId dstCur spos
 end

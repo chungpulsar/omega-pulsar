@@ -1,0 +1,158 @@
+note SPDX-License-Identifier: MIT
+note Clean-room Pure-Omega RFC 2083 PNG writer (uncompressed RFC 1950/1951 DEFLATE stored blocks)
+note and IEEE 754 binary16 -> binary32 converter.
+
+global png_raw uchar 16777216
+global pngOut  uchar 16777216
+global pngPos  ulong 1
+
+fn vm_f16_to_f32 h uint to f32
+s = shl and h 0x8000 16
+e = and shr h 10 31
+m = and h 1023
+if eq e 0
+if eq m 0
+ret bitcast f32 s
+end
+f = mul f32 m 0.000000059604644775390625f32
+if ne s 0
+ret neg f
+end
+ret f
+end
+if eq e 31
+ret bitcast f32 or s or 0x7f800000 shl m 13
+end
+ret bitcast f32 or s or shl add e 112 23 shl m 13
+end
+
+fn png_u32_be pos ulong v ulong to void
+put pngOut pos uchar and shr v 24 255
+put pngOut add pos 1 uchar and shr v 16 255
+put pngOut add pos 2 uchar and shr v 8 255
+put pngOut add pos 3 uchar and v 255
+end
+
+fn png_crc32 off ulong n ulong to ulong
+c = ulong 0xffffffff
+i = ulong 0
+while lt i n bound 16777216
+c = xor c ulong get pngOut add off i
+for b ulong 8
+if ne and c 1 0
+c = xor shr c 1 0xedb88320
+else
+c = shr c 1
+end
+end
+i = add i 1
+end
+ret xor c 0xffffffff
+end
+
+fn png_write_chunk t0 ulong t1 ulong t2 ulong t3 ulong dlen ulong to void
+p = get pngPos 0
+png_u32_be p dlen
+put pngOut add p 4 uchar t0
+put pngOut add p 5 uchar t1
+put pngOut add p 6 uchar t2
+put pngOut add p 7 uchar t3
+crc = png_crc32 add p 4 add 4 dlen
+png_u32_be add add p 8 dlen crc
+put pngPos 0 add add p 12 dlen
+end
+
+note Write RGB PNG from pre-filtered scanlines in png_raw[0 .. H*(1+W*3)-1]. Returns 0 on success.
+fn png_write_from_raw path view uchar * plen ulong w ulong h ulong to int
+rawLen = mul h add 1 mul w 3
+if or eq w 0 or eq h 0 gt add rawLen 65536 16777216
+ret 1
+end
+note 8-byte PNG signature
+put pngOut 0 137
+put pngOut 1 80
+put pngOut 2 78
+put pngOut 3 71
+put pngOut 4 13
+put pngOut 5 10
+put pngOut 6 26
+put pngOut 7 10
+put pngPos 0 8
+
+note IHDR chunk (13 bytes): width, height, bit_depth=8, color_type=2 (RGB), comp=0, filter=0, interlace=0
+p = get pngPos 0
+png_u32_be add p 8 w
+png_u32_be add p 12 h
+put pngOut add p 16 8
+put pngOut add p 17 2
+put pngOut add p 18 0
+put pngOut add p 19 0
+put pngOut add p 20 0
+png_write_chunk 73 72 68 82 13
+
+note IDAT chunk: zlib header (78 01) + RFC 1951 stored blocks (max 65535 bytes each) + Adler32
+idatStart = add get pngPos 0 8
+q = idatStart
+put pngOut q 0x78
+put pngOut add q 1 0x01
+q = add q 2
+
+s1 = ulong 1
+s2 = ulong 0
+off = ulong 0
+while lt off rawLen bound 512
+rem_b = sub rawLen off
+blen = rem_b
+if gt blen 65535
+blen = ulong 65535
+end
+bfinal = uchar 0
+if eq add off blen rawLen
+bfinal = uchar 1
+end
+put pngOut q bfinal
+put pngOut add q 1 uchar and blen 255
+put pngOut add q 2 uchar and shr blen 8 255
+nb = xor blen 0xffff
+put pngOut add q 3 uchar and nb 255
+put pngOut add q 4 uchar and shr nb 8 255
+q = add q 5
+for i ulong blen bound 65535
+bv = get png_raw add off i
+put pngOut add q i bv
+s1 = rem add s1 ulong bv 65521
+s2 = rem add s2 s1 65521
+end
+q = add q blen
+off = add off blen
+end
+adler = or shl s2 16 s1
+png_u32_be q adler
+q = add q 4
+png_write_chunk 73 68 65 84 sub q idatStart
+
+note IEND chunk (0 bytes)
+png_write_chunk 73 69 78 68 0
+
+fdl = fopen path 0 plen 577 420
+if lt fdl 0
+ret 2
+end
+fd = int fdl
+tot = get pngPos 0
+done = ulong 0
+while lt done tot bound 4096
+ch = sub tot done
+if gt ch 1048576
+ch = ulong 1048576
+end
+wr = write fd pngOut done ch
+if le wr 0
+ign = fclose fd
+ret 3
+end
+done = add done ulong wr
+end
+ign = fclose fd
+ret 0
+end

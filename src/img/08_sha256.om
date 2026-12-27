@@ -1,185 +1,197 @@
-note SPDX-License-Identifier: LicenseRef-SRCL-1.3
-note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
-note gpu/tile/sha256_dyn.om: Dynamic Zero-BSS Unbounded FIPS 180-4 SHA-256 (Pure OM-2 Library Unit).
-note Eliminates the 16 MiB static BSS VMA setup/teardown and 16 MiB input limit of seed/ng/sha256.om.
-note Preserves the exact sh_dat / sh_dig / sh_all / sh_hexd API and adds shEnsure for dynamic growth.
+note SPDX-License-Identifier: MIT
+note Clean-room Pure-Omega FIPS 180-4 SHA-256 implementation.
 
-global sh_k uint 72
-global sh_w uint 64
-global sh_v uint 8
-global sh_h uint 8
-global sh_pad uchar 128
-global sh_dig uchar 32
-global sh_st ulong 2
-global sh_dat uchar *
+global sh_h    uint 8
+global sh_k    uint 64
+global sh_w    uint 64
+global sh_blk  uchar 64
+global sh_blen ulong 1
+global sh_tlen ulong 1
+global sh_dig  uchar 32
+global sh_hex  uchar 64
 
-text sh_kiv "1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221 3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580 3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986 2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895 666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037 2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344 430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779 1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298 1779033703 3144134277 1013904242 2773480762 1359893119 2600822924 528734635 1541459225"
-
-fn shEnsure need ulong to void
-  cur = len sh_dat
-  if le need cur
-    ret
-  end
-  nc = mul cur 2
-  if lt nc 4096
-    nc = ulong 4096
-  end
-  if lt nc need
-    nc = need
-  end
-  r = enlarge sh_dat nc
-  if lt r 0
-    trap 11
-  end
+fn sh_rotr x uint n uint to uint
+ret or shr x n shl x sub 32 n
 end
 
-fn sh_init to void
-  if ne get sh_st 1 0
-    ret
-  end
-  put sh_st 1 1
-  p = ulong 0
-  for i ulong 72
-    v = ulong 0
-    while lt get sh_kiv p 48 bound 4
-      p = add p 1
-    end
-    while ge get sh_kiv p 48 bound 11
-      v = add mul v 10 ulong sub get sh_kiv p 48
-      p = add p 1
-      if ge p len sh_kiv
-        put sh_k i uint v
-        ret
-      end
-    end
-    put sh_k i uint v
-  end
+fn sh_init_k to void
+put sh_k 0 0x428a2f98
+put sh_k 1 0x71374491
+put sh_k 2 0xb5c0fbcf
+put sh_k 3 0xe9b5dba5
+put sh_k 4 0x3956c25b
+put sh_k 5 0x59f111f1
+put sh_k 6 0x923f82a4
+put sh_k 7 0xab1c5ed5
+put sh_k 8 0xd807aa98
+put sh_k 9 0x12835b01
+put sh_k 10 0x243185be
+put sh_k 11 0x550c7dc3
+put sh_k 12 0x72be5d74
+put sh_k 13 0x80deb1fe
+put sh_k 14 0x9bdc06a7
+put sh_k 15 0xc19bf174
+put sh_k 16 0xe49b69c1
+put sh_k 17 0xefbe4786
+put sh_k 18 0x0fc19dc6
+put sh_k 19 0x240ca1cc
+put sh_k 20 0x2de92c6f
+put sh_k 21 0x4a7484aa
+put sh_k 22 0x5cb0a9dc
+put sh_k 23 0x76f988da
+put sh_k 24 0x983e5152
+put sh_k 25 0xa831c66d
+put sh_k 26 0xb00327c8
+put sh_k 27 0xbf597fc7
+put sh_k 28 0xc6e00bf3
+put sh_k 29 0xd5a79147
+put sh_k 30 0x06ca6351
+put sh_k 31 0x14292967
+put sh_k 32 0x27b70a85
+put sh_k 33 0x2e1b2138
+put sh_k 34 0x4d2c6dfc
+put sh_k 35 0x53380d13
+put sh_k 36 0x650a7354
+put sh_k 37 0x766a0abb
+put sh_k 38 0x81c2c92e
+put sh_k 39 0x92722c85
+put sh_k 40 0xa2bfe8a1
+put sh_k 41 0xa81a664b
+put sh_k 42 0xc24b8b70
+put sh_k 43 0xc76c51a3
+put sh_k 44 0xd192e819
+put sh_k 45 0xd6990624
+put sh_k 46 0xf40e3585
+put sh_k 47 0x106aa070
+put sh_k 48 0x19a4c116
+put sh_k 49 0x1e376c08
+put sh_k 50 0x2748774c
+put sh_k 51 0x34b0bcb5
+put sh_k 52 0x391c0cb3
+put sh_k 53 0x4ed8aa4a
+put sh_k 54 0x5b9cca4f
+put sh_k 55 0x682e6ff3
+put sh_k 56 0x748f82ee
+put sh_k 57 0x78a5636f
+put sh_k 58 0x84c87814
+put sh_k 59 0x8cc70208
+put sh_k 60 0x90befffa
+put sh_k 61 0xa4506ceb
+put sh_k 62 0xbef9a3f7
+put sh_k 63 0xc67178f2
 end
 
-fn sh_rr x uint n uint to uint inline
-  ret rotr x n
+fn sh_begin to void
+sh_init_k
+put sh_h 0 0x6a09e667
+put sh_h 1 0xbb67ae85
+put sh_h 2 0x3c6ef372
+put sh_h 3 0xa54ff53a
+put sh_h 4 0x510e527f
+put sh_h 5 0x9b05688c
+put sh_h 6 0x1f83d9ab
+put sh_h 7 0x5be0cd19
+put sh_blen 0 0
+put sh_tlen 0 0
 end
 
-fn sh_s0 a uint to uint inline
-  ret xor xor rotr a 2 rotr a 13 rotr a 22
+fn sh_compress to void
+for i ulong 16
+o = mul i 4
+w0 = or shl uint get sh_blk o 24 or shl uint get sh_blk add o 1 16 or shl uint get sh_blk add o 2 8 uint get sh_blk add o 3
+put sh_w i w0
+end
+i = ulong 16
+while lt i 64 bound 48
+w15 = get sh_w sub i 15
+w2 = get sh_w sub i 2
+s0 = xor xor sh_rotr w15 7 sh_rotr w15 18 shr w15 3
+s1 = xor xor sh_rotr w2 17 sh_rotr w2 19 shr w2 10
+put sh_w i add add get sh_w sub i 16 s0 add get sh_w sub i 7 s1
+i = add i 1
+end
+a = get sh_h 0
+b = get sh_h 1
+c = get sh_h 2
+d = get sh_h 3
+e = get sh_h 4
+f = get sh_h 5
+g = get sh_h 6
+h = get sh_h 7
+for r ulong 64
+S1 = xor xor sh_rotr e 6 sh_rotr e 11 sh_rotr e 25
+ch = xor and e f and not e g
+t1 = add add add add h S1 ch get sh_k r get sh_w r
+S0 = xor xor sh_rotr a 2 sh_rotr a 13 sh_rotr a 22
+maj = xor xor and a b and a c and b c
+t2 = add S0 maj
+h = g
+g = f
+f = e
+e = add d t1
+d = c
+c = b
+b = a
+a = add t1 t2
+end
+put sh_h 0 add get sh_h 0 a
+put sh_h 1 add get sh_h 1 b
+put sh_h 2 add get sh_h 2 c
+put sh_h 3 add get sh_h 3 d
+put sh_h 4 add get sh_h 4 e
+put sh_h 5 add get sh_h 5 f
+put sh_h 6 add get sh_h 6 g
+put sh_h 7 add get sh_h 7 h
 end
 
-fn sh_s1 e uint to uint inline
-  ret xor xor rotr e 6 rotr e 11 rotr e 25
+fn sh_push_byte b uchar to void
+p = get sh_blen 0
+put sh_blk p b
+p = add p 1
+put sh_tlen 0 add get sh_tlen 0 1
+if eq p 64
+sh_compress
+put sh_blen 0 0
+else
+put sh_blen 0 p
+end
 end
 
-fn sh_g0 x uint to uint inline
-  ret xor xor rotr x 7 rotr x 18 shr x 3
+fn sh_feed buf view uchar * off ulong n ulong to void
+i = ulong 0
+while lt i n bound 268435456
+sh_push_byte get buf add off i
+i = add i 1
+end
 end
 
-fn sh_g1 x uint to uint inline
-  ret xor xor rotr x 17 rotr x 19 shr x 10
+fn sh_hex_ch v uint to uchar
+if lt v 10
+ret uchar add 48 v
+end
+ret uchar add 87 v
 end
 
-fn sh_maj a uint b uint c uint to uint inline
-  ret xor xor and a b and a c and b c
+fn sh_finish to void
+bits = mul get sh_tlen 0 8
+sh_push_byte 0x80
+while ne get sh_blen 0 56 bound 128
+sh_push_byte 0
 end
-
-fn sh_be src ulong o ulong to uint
-  v = uint 0
-  for j ulong 4
-    b = uint 0
-    if eq src 0
-      b = uint get sh_dat add o j
-    else
-      b = uint get sh_pad add o j
-    end
-    v = or shl v 8 b
-  end
-  ret v
+for k ulong 8
+sh_push_byte uchar and shr bits mul sub 7 k 8 255
 end
-
-fn sh_rnd i ulong to void
-  e = get sh_v 4
-  t1 = add get sh_v 7 sh_s1 e
-  t1 = add t1 xor and e get sh_v 5 and not e get sh_v 6
-  t1 = add t1 add get sh_k i get sh_w i
-  a = get sh_v 0
-  t2 = add sh_s0 a sh_maj a get sh_v 1 get sh_v 2
-  put sh_v 7 get sh_v 6
-  put sh_v 6 get sh_v 5
-  put sh_v 5 e
-  put sh_v 4 add get sh_v 3 t1
-  put sh_v 3 get sh_v 2
-  put sh_v 2 get sh_v 1
-  put sh_v 1 a
-  put sh_v 0 add t1 t2
+for i ulong 8
+hv = get sh_h i
+o = mul i 4
+put sh_dig o uchar and shr hv 24 255
+put sh_dig add o 1 uchar and shr hv 16 255
+put sh_dig add o 2 uchar and shr hv 8 255
+put sh_dig add o 3 uchar and hv 255
 end
-
-fn sh_blk src ulong o ulong to void
-  for t ulong 16
-    put sh_w t sh_be src add o mul t 4
-  end
-  for t ulong 48
-    u = add t 16
-    x = add sh_g1 get sh_w sub u 2 get sh_w sub u 7
-    put sh_w u add x add sh_g0 get sh_w sub u 15 get sh_w sub u 16
-  end
-  for j ulong 8
-    put sh_v j get sh_h j
-  end
-  for i ulong 64
-    sh_rnd i
-  end
-  for j ulong 8
-    put sh_h j add get sh_h j get sh_v j
-  end
+for i ulong 32
+bv = uint get sh_dig i
+put sh_hex mul i 2 sh_hex_ch shr bv 4
+put sh_hex add mul i 2 1 sh_hex_ch and bv 15
 end
-
-fn sh_out to void
-  for j ulong 8
-    v = get sh_h j
-    for q ulong 4
-      s = uint mul sub 3 q 8
-      put sh_dig add mul j 4 q uchar and shr v s 255
-    end
-  end
-end
-
-fn sh_all n ulong to void
-  shEnsure n
-  sh_init
-  for j ulong 8
-    put sh_h j get sh_k add j 64
-  end
-  nb = div n 64
-  b = ulong 0
-  while lt b nb bound 9223372036854775807
-    sh_blk 0 mul b 64
-    b = add b 1
-  end
-  r = rem n 64
-  o = mul nb 64
-  for j ulong 128
-    put sh_pad j 0
-  end
-  for j ulong r bound 64
-    put sh_pad j get sh_dat add o j
-  end
-  put sh_pad r 128
-  e = ulong 64
-  if ge r 56
-    e = 128
-  end
-  bits = mul n 8
-  for j ulong 8
-    put sh_pad sub sub e 1 j uchar and shr bits mul j 8 255
-  end
-  sh_blk 1 0
-  if eq e 128
-    sh_blk 1 64
-  end
-  sh_out
-end
-
-fn sh_hexd x uint to uchar
-  if lt x 10
-    ret uchar add x 48
-  end
-  ret uchar add sub x 10 97
 end

@@ -7,7 +7,7 @@ const W2V_W_A   ulong 0x00000000
 const W2V_W_B   ulong 0x06000000
 const W2V_W_R   ulong 0x0c000000
 const W2V_W_IM  ulong 0x12000000
-const W2V_W_TMP ulong 0x1e000000
+const W2V_W_TMP ulong 0x24000000
 
 global w2vPipes     ulong 10
 global w2vTensorOff ulong 4096
@@ -91,25 +91,11 @@ end
 put w2vTensorOff ti pos
 put w2vWtPos 0 add pos mul nel 4
 else
-done = ulong 0
-while lt done nel bound 4096
-ch = sub nel done
-if gt ch 16384
-ch = ulong 16384
-end
-rr = pread fd vkoIoBuf 0 mul ch 2 long add add db get stOff ti mul done 2
-if ne rr long mul ch 2
+Cout = get stD0 ti
+Cin = get stD1 ti
+K = mul get stD2 ti mul get stD3 ti get stD4 ti
+if not vko_st_load_conv_bf16 fd add db get stOff ti pos Cout Cin K 1
 ret false
-end
-for k ulong div ch 2 bound 8192
-h0 = or uint get vkoIoBuf mul k 4 shl uint get vkoIoBuf add mul k 4 1 8
-h1 = or uint get vkoIoBuf add mul k 4 2 shl uint get vkoIoBuf add mul k 4 3 8
-vk_w32 add 16384 mul k 4 or vko_f32_to_bf16 vko_fp16 h0 shl vko_f32_to_bf16 vko_fp16 h1 16
-end
-if not vk_upload VK_BUF_WT add pos mul done 2 stg mul ch 2
-ret false
-end
-done = add done ch
 end
 put w2vTensorOff ti pos
 put w2vWtPos 0 add pos mul nel 2
@@ -182,13 +168,7 @@ Kp = shr mul 9 C 1
 f = ulong 0
 while lt f T bound 64
 fOff = mul mul f HW mul C 4
-vk_w32 3072 uint shr add offIn fOff 2
-vk_w32 3076 uint shr W2V_W_IM 2
-vk_w32 3080 uint H
-vk_w32 3084 uint W
-vk_w32 3088 uint C
-vk_w32 3092 uint Kp
-if not vko_disp get w2vPipes 2 6 div add HW 15 16 div add Kp 15 16 1
+if not vko_im2col3x3 get w2vPipes 2 add offIn fOff W2V_W_IM H W C 1
 ret false
 end
 if not w2v_bf16_gemm HW C Kp add offOut fOff wTi bTi
