@@ -2,7 +2,7 @@
 
 [sigmapulsar.com](https://sigmapulsar.com) · [X (@chungpulsar)](https://x.com/chungpulsar)
 
-**Local AI image & video generation studio powered by [Omega `2.0.3` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler).**
+**Local AI image & video generation studio written in 100% Pure [Omega `2.0.3` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler).**
 
 Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
 
