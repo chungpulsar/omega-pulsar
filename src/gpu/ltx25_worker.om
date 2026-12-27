@@ -4,8 +4,12 @@ note   spv_gguf.om, spv_dit.om, spv_conv3d.om, gguf.om, st_read.om, spv_out.om,
 note   vk_ops.om, worker_io.om, ltx25_vk.om, ltx25_vae.om.
 
 text lxwWavExt ".wav"
+text lxwStatM  "per_channel_statistics.mean-of-means"
+text lxwStatS  "per_channel_statistics.std-of-means"
 
 global lxwWavPath uchar 512
+global lxwStatMean f32 128
+global lxwStatStd  f32 128
 global lxwWavLen  ulong 1
 global lxwCtx     f32 262144
 global lxwLat     f32 262144
@@ -235,6 +239,26 @@ if not l2v_load_weights
 st_close
 ret false
 end
+im = st_find lxwStatM len lxwStatM
+is = st_find lxwStatS len lxwStatS
+if and ge im 0 ge is 0
+fdv = get stFd 0
+dbv = get stDataBase 0
+rm = pread fdv vkoIoBuf 0 256 long add dbv get stOff ulong im
+rs = pread fdv vkoRowBuf 0 256 long add dbv get stOff ulong is
+if and eq rm 256 eq rs 256
+for c ulong 128
+bm = or uint get vkoIoBuf mul c 2 shl uint get vkoIoBuf add mul c 2 1 8
+bs = or uint get vkoRowBuf mul c 2 shl uint get vkoRowBuf add mul c 2 1 8
+put lxwStatMean c bitcast f32 shl bm 16
+put lxwStatStd c bitcast f32 shl bs 16
+end
+for i ulong latNel bound 262144
+cc = rem i 128
+put lxwLat i add mul get lxwLat i get lxwStatStd cc get lxwStatMean cc
+end
+end
+end
 st_close
 
 if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwLat latNel
@@ -254,6 +278,7 @@ flags = ulong 0
 if ne wantAud 0
 flags = ulong 1
 end
+ign_i2v = spvo_load_init wioInitPath get wioInitLen 0
 if not spvo_begin outW outH fps tOut flags
 ret false
 end
@@ -280,7 +305,7 @@ base = mul add mul y decW x 48
 for py ulong 4
 for px ulong 4
 po = mul add mul add mul y 4 py outW add mul x 4 px 3
-subi = add mul py 4 px
+subi = add mul px 4 py
 put lxwRgb po wio_clamp_u8 get lxwDec add base subi
 put lxwRgb add po 1 wio_clamp_u8 get lxwDec add base add 16 subi
 put lxwRgb add po 2 wio_clamp_u8 get lxwDec add base add 32 subi

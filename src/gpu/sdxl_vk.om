@@ -39,13 +39,30 @@ global sxSigmas    f32 32
 global sxGpuInit   ulong 1
 global sxLoaded    ulong 1
 global sxLastHash  ulong 1
+global sxBpeOk     ulong 1
+global sxBpeRaw    uchar 196608
+global sxBpeKey    uint 131072
+global sxBpeRank   uint 131072
+
+text sxBpePath "models/clip_bpe.bin"
 
 text sxPostW "first_stage_model.post_quant_conv.weight"
 text sxPostB "first_stage_model.post_quant_conv.bias"
 text sxInW   "first_stage_model.decoder.conv_in.weight"
 text sxInB   "first_stage_model.decoder.conv_in.bias"
 text sxMid1  "first_stage_model.decoder.mid.block_1."
+text sxMidA  "first_stage_model.decoder.mid.attn_1."
 text sxMid2  "first_stage_model.decoder.mid.block_2."
+text sxANW   "norm.weight"
+text sxANB   "norm.bias"
+text sxAQW   "q.weight"
+text sxAQB   "q.bias"
+text sxAKW   "k.weight"
+text sxAKB   "k.bias"
+text sxAVW   "v.weight"
+text sxAVB   "v.bias"
+text sxAOW   "proj_out.weight"
+text sxAOB   "proj_out.bias"
 text sxUpP   "first_stage_model.decoder.up."
 text sxBlkM  ".block."
 text sxDot   "."
@@ -185,7 +202,8 @@ put sxPipes 9 vk_create_pipeline SPV_BASE emit_k10_concat
 put sxPipes 10 vk_create_pipeline SPV_BASE emit_k11_upsample2x
 put sxPipes 11 vk_create_pipeline SPV_BASE emit_k12_silu
 put sxPipes 12 vk_create_pipeline SPV_BASE emit_k13_clip_act
-for i ulong 13
+put sxPipes 13 vk_create_pipeline SPV_BASE emit_k7_attn_hd512
+for i ulong 14
 if eq get sxPipes i 0
 ret false
 end
@@ -397,6 +415,140 @@ fn sx_conv2d offIn ulong offOut ulong wTi ulong bTi ulong Cin ulong Cout ulong t
 ret sx_conv2d_s offIn offOut wTi bTi Cin Cout 1
 end
 
+fn sx_bpe_load to void
+if ne get sxBpeOk 0 0
+ret
+end
+fdl = fopen sxBpePath 0 len sxBpePath 0 0
+if lt fdl 0
+ret
+end
+fd = int fdl
+tot = ulong 0
+while lt tot 195832 bound 64
+r = read fd sxBpeRaw tot sub 195832 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+ignc = fclose fd
+if lt tot 195832
+ret
+end
+for h ulong 131072
+put sxBpeKey h 0
+put sxBpeRank h 0
+end
+for rk ulong 48894
+off = add 256 mul rk 4
+l = or uint get sxBpeRaw off shl uint get sxBpeRaw add off 1 8
+r = or uint get sxBpeRaw add off 2 shl uint get sxBpeRaw add off 3 8
+key = or shl l 16 r
+if eq key 0
+continue
+end
+slot = and shr mul ulong key 2654435761 15 131071
+while ne get sxBpeKey slot 0 bound 1024
+slot = and add slot 1 131071
+end
+put sxBpeKey slot key
+put sxBpeRank slot uint add rk 1
+end
+put sxBpeOk 0 1
+end
+
+fn sx_bpe_lookup l uint r uint to uint
+key = or shl l 16 r
+if eq key 0
+ret 0
+end
+slot = and shr mul ulong key 2654435761 15 131071
+while true bound 1024
+k = get sxBpeKey slot
+if eq k 0
+ret 0
+end
+if eq k key
+ret get sxBpeRank slot
+end
+slot = and add slot 1 131071
+end
+ret 0
+end
+
+fn sx_bpe_tokenize to ulong
+sx_bpe_load
+if eq get sxBpeOk 0 0
+ret wio_hash_tokenize 320 0
+end
+plen = get wioPromptLen 0
+nt = ulong 0
+wt = new uint 64 0
+i = ulong 0
+while and lt i plen lt nt 75 bound 4096
+while and lt i plen eq get wioPrompt i 32 bound 4096
+i = add i 1
+end
+if ge i plen
+break
+end
+wlen = ulong 0
+c0 = get wioPrompt i
+if or eq c0 44 or eq c0 46 or eq c0 33 or eq c0 63 or eq c0 58 eq c0 59
+put wt 0 uint get sxBpeRaw ulong c0
+wlen = ulong 1
+i = add i 1
+else
+while and lt i plen and ne get wioPrompt i 32 lt wlen 60 bound 64
+c = get wioPrompt i
+if or eq c 44 or eq c 46 or eq c 33 or eq c 63 or eq c 58 eq c 59
+break
+end
+if and ge c 65 le c 90
+c = add c 32
+end
+put wt wlen uint get sxBpeRaw ulong c
+wlen = add wlen 1
+i = add i 1
+end
+end
+if gt wlen 0
+put wt sub wlen 1 add get wt sub wlen 1 256
+while gt wlen 1 bound 64
+bestR = uint 999999
+bestI = ulong 0
+j = ulong 0
+while lt add j 1 wlen bound 64
+rk = sx_bpe_lookup get wt j get wt add j 1
+if and gt rk 0 lt rk bestR
+bestR = rk
+bestI = j
+end
+j = add j 1
+end
+if eq bestR 999999
+break
+end
+put wt bestI add 511 bestR
+k = add bestI 1
+while lt add k 1 wlen bound 64
+put wt k get wt add k 1
+k = add k 1
+end
+wlen = sub wlen 1
+end
+for m ulong wlen bound 64
+if lt nt 75
+put wioToks nt ulong get wt m
+nt = add nt 1
+end
+end
+end
+end
+ret nt
+end
+
 note Read 77 CLIP token+pos embeddings on CPU from safetensors and upload to WORK[SX_W_A]
 fn sx_clip_embed isG ulong D ulong to bool
 fd = get stFd 0
@@ -410,18 +562,25 @@ end
 tokOff = add db get stOff tokTi
 posOff = add db get stOff posTi
 rowB = mul D 2
-nt = wio_hash_tokenize 320 0
+nt = sx_bpe_tokenize
 if gt nt 75
 nt = ulong 75
 end
 put sxDims 2 add nt 1
 for t ulong 77
 tid = ulong 49407
+if ne isG 0
+tid = ulong 0
+end
 if eq t 0
 tid = ulong 49406
 else
 if le t nt
 tid = get wioToks sub t 1
+else
+if eq t add nt 1
+tid = ulong 49407
+end
 end
 end
 rr1 = pread fd vkoRowBuf 0 rowB long add tokOff mul tid rowB
@@ -436,6 +595,56 @@ put sxCtxCpu add mul t D d add vko_fp16 h1 vko_fp16 h2
 end
 end
 ret dm_upload_f32 VK_BUF_WORK SX_W_A sxCtxCpu mul 77 D
+end
+
+note Run one CLIP-G layer li (0..31) in-place on WORK[SX_W_A]
+fn sx_clip_g_layer li ulong to bool
+D = ulong 1280
+ffn = ulong 5120
+ln1w = sx_find_idx sxCGLyr li sxCGLn1W
+ln1b = sx_find_idx sxCGLyr li sxCGLn1B
+inw = sx_find_idx sxCGLyr li sxCGInW
+inb = sx_find_idx sxCGLyr li sxCGInB
+ow = sx_find_idx sxCGLyr li sxCGOW
+ob = sx_find_idx sxCGLyr li sxCGOB
+ln2w = sx_find_idx sxCGLyr li sxCGLn2W
+ln2b = sx_find_idx sxCGLyr li sxCGLn2B
+f1w = sx_find_idx sxCGLyr li sxCGF1W
+f1b = sx_find_idx sxCGLyr li sxCGF1B
+f2w = sx_find_idx sxCGLyr li sxCGF2W
+f2b = sx_find_idx sxCGLyr li sxCGF2B
+if not sx_ln SX_W_A SX_W_R ln1w ln1b 77 D
+ret false
+end
+wBase = get sxTensorOff inw
+bBase = get sxTensorOff inb
+rowStrideW = mul mul D D 2
+rowStrideB = mul D 4
+fl = ulong 769
+if ne get sxTensorBuf inw 0
+fl = ulong 1537
+end
+put vkoLinDims 0 77
+put vkoLinDims 1 D
+put vkoLinDims 2 D
+put vkoLinDims 3 fl
+if or not vko_bf16_proj get sxPipes 1 get sxPipes 0 SX_W_IM SX_W_R SX_W_Q wBase bBase or not vko_bf16_proj get sxPipes 1 get sxPipes 0 SX_W_IM SX_W_R SX_W_K add wBase rowStrideW add bBase rowStrideB not vko_bf16_proj get sxPipes 1 get sxPipes 0 SX_W_IM SX_W_R SX_W_V add wBase mul 2 rowStrideW add bBase mul 2 rowStrideB
+ret false
+end
+if or not sx_attn64 SX_W_Q SX_W_K SX_W_V SX_W_O 77 0 D or not sx_linear ow ob 77 D D SX_W_O SX_W_TMP not vko_res_add get sxPipes 8 SX_W_A SX_W_TMP SX_W_A mul 77 D
+ret false
+end
+if or not sx_ln SX_W_A SX_W_R ln2w ln2b 77 D not sx_linear f1w f1b 77 D ffn SX_W_R SX_W_TMP
+ret false
+end
+vk_w32 3072 uint shr SX_W_TMP 2
+vk_w32 3076 uint shr SX_W_TMP 2
+vk_w32 3080 uint mul 77 ffn
+vk_w32 3084 1
+if or not vko_disp get sxPipes 12 4 div add mul 77 ffn 255 256 1 1 or not sx_linear f2w f2b 77 ffn D SX_W_TMP SX_W_R not vko_res_add get sxPipes 8 SX_W_A SX_W_R SX_W_A mul 77 D
+ret false
+end
+ret true
 end
 
 note Run CLIP-L (12L, D=768, QuickGELU) or CLIP-G (32L, D=1280, GELU) -> penultimate hidden state in WORK[SX_W_A]
@@ -486,49 +695,7 @@ if or not vko_disp get sxPipes 12 4 div add mul 77 ffn 255 256 1 1 or not sx_lin
 ret false
 end
 else
-ln1w = sx_find_idx sxCGLyr li sxCGLn1W
-ln1b = sx_find_idx sxCGLyr li sxCGLn1B
-inw = sx_find_idx sxCGLyr li sxCGInW
-inb = sx_find_idx sxCGLyr li sxCGInB
-ow = sx_find_idx sxCGLyr li sxCGOW
-ob = sx_find_idx sxCGLyr li sxCGOB
-ln2w = sx_find_idx sxCGLyr li sxCGLn2W
-ln2b = sx_find_idx sxCGLyr li sxCGLn2B
-f1w = sx_find_idx sxCGLyr li sxCGF1W
-f1b = sx_find_idx sxCGLyr li sxCGF1B
-f2w = sx_find_idx sxCGLyr li sxCGF2W
-f2b = sx_find_idx sxCGLyr li sxCGF2B
-if or not sx_ln SX_W_A SX_W_R ln1w ln1b 77 D not sx_linear inw inb 77 D mul 3 D SX_W_R SX_W_TMP
-ret false
-end
-note Split packed [77, 3*D] QKV into Q, K, V via strided CPU/GPU? Even simpler: slice on CPU? No, 3 projections of [D,D] directly using offset!
-note Wait: in_proj_weight is [3*D, D] row-major, so Q=row 0..D-1, K=row D..2D-1, V=row 2D..3D-1!
-wBase = get sxTensorOff inw
-bBase = get sxTensorOff inb
-rowStrideW = mul mul D D 2
-rowStrideB = mul D 4
-fl = ulong 769
-if ne get sxTensorBuf inw 0
-fl = ulong 1537
-end
-put vkoLinDims 0 77
-put vkoLinDims 1 D
-put vkoLinDims 2 D
-put vkoLinDims 3 fl
-if or not vko_bf16_proj get sxPipes 1 get sxPipes 0 SX_W_IM SX_W_R SX_W_Q wBase bBase or not vko_bf16_proj get sxPipes 1 get sxPipes 0 SX_W_IM SX_W_R SX_W_K add wBase rowStrideW add bBase rowStrideB not vko_bf16_proj get sxPipes 1 get sxPipes 0 SX_W_IM SX_W_R SX_W_V add wBase mul 2 rowStrideW add bBase mul 2 rowStrideB
-ret false
-end
-if or not sx_attn64 SX_W_Q SX_W_K SX_W_V SX_W_O 77 0 D or not sx_linear ow ob 77 D D SX_W_O SX_W_TMP not vko_res_add get sxPipes 8 SX_W_A SX_W_TMP SX_W_A mul 77 D
-ret false
-end
-if or not sx_ln SX_W_A SX_W_R ln2w ln2b 77 D not sx_linear f1w f1b 77 D ffn SX_W_R SX_W_TMP
-ret false
-end
-vk_w32 3072 uint shr SX_W_TMP 2
-vk_w32 3076 uint shr SX_W_TMP 2
-vk_w32 3080 uint mul 77 ffn
-vk_w32 3084 1
-if or not vko_disp get sxPipes 12 4 div add mul 77 ffn 255 256 1 1 or not sx_linear f2w f2b 77 ffn D SX_W_TMP SX_W_R not vko_res_add get sxPipes 8 SX_W_A SX_W_R SX_W_A mul 77 D
+if not sx_clip_g_layer li
 ret false
 end
 end
@@ -603,10 +770,13 @@ for d ulong 1280
 put sxCtxCpu add add mul t 2048 768 d get sxEps add mul t 1280 d
 end
 end
-note Pooled EOS token from CLIP-G -> ln_final -> text_projection
+note Pooled EOS token from CLIP-G -> final layer 31 -> ln_final -> text_projection
 eosT = get sxDims 2
 if gt eosT 76
 eosT = ulong 76
+end
+if not sx_clip_g_layer 31
+ret false
 end
 if not sx_ln SX_W_A SX_W_R ulong st_find sxCGLnfW len sxCGLnfW ulong st_find sxCGLnfB len sxCGLnfB 77 1280
 ret false
@@ -617,8 +787,28 @@ end
 if not sx_dl_eps add SX_W_R mul mul eosT 1280 4 1280
 ret false
 end
+prjTi = ulong st_find sxCGPrj len sxCGPrj
+if lt prjTi 4096
+fd = get stFd 0
+pOff = add get stDataBase 0 get stOff prjTi
+for d ulong 1280
+put sxPoolCpu d 0.0f32
+end
+for r ulong 1280
+xr = get sxEps r
+rr = pread fd vkoRowBuf 0 2560 long add pOff mul r 2560
+if ne rr 2560
+ret false
+end
+for c ulong 1280
+h16 = or uint get vkoRowBuf mul c 2 shl uint get vkoRowBuf add mul c 2 1 8
+put sxPoolCpu c add get sxPoolCpu c mul xr vko_fp16 h16
+end
+end
+else
 for d ulong 1280
 put sxPoolCpu d get sxEps d
+end
 end
 ret dm_upload_f32 VK_BUF_WORK SX_W_CTX sxCtxCpu 157696
 end
@@ -1002,7 +1192,33 @@ end
 if not sx_conv2d SX_W_B SX_W_A ulong st_find sxInW len sxInW ulong st_find sxInB len sxInB 4 512
 ret false
 end
-if or not sx_resblock sxMid1 len sxMid1 SX_W_A SX_W_B 512 512 not sx_resblock sxMid2 len sxMid2 SX_W_B SX_W_A 512 512
+if not sx_resblock sxMid1 len sxMid1 SX_W_A SX_W_B 512 512
+ret false
+end
+note VAE mid.attn_1 (512ch self-attention)
+anw = sx_find_pfx sxMidA len sxMidA sxANW
+anb = sx_find_pfx sxMidA len sxMidA sxANB
+aqw = sx_find_pfx sxMidA len sxMidA sxAQW
+aqb = sx_find_pfx sxMidA len sxMidA sxAQB
+akw = sx_find_pfx sxMidA len sxMidA sxAKW
+akb = sx_find_pfx sxMidA len sxMidA sxAKB
+avw = sx_find_pfx sxMidA len sxMidA sxAVW
+avb = sx_find_pfx sxMidA len sxMidA sxAVB
+aow = sx_find_pfx sxMidA len sxMidA sxAOW
+aob = sx_find_pfx sxMidA len sxMidA sxAOB
+if or not sx_gn_silu SX_W_B SX_W_R anw anb HW 512 0 or not sx_linear aqw aqb HW 512 512 SX_W_R SX_W_Q or not sx_linear akw akb HW 512 512 SX_W_R SX_W_K not sx_linear avw avb HW 512 512 SX_W_R SX_W_V
+ret false
+end
+vk_w32 3072 uint shr SX_W_Q 2
+vk_w32 3076 uint shr SX_W_K 2
+vk_w32 3080 uint shr SX_W_V 2
+vk_w32 3084 uint shr SX_W_O 2
+vk_w32 3088 uint HW
+vk_w32 3092 0x3d3504f3
+if or not vko_disp get sxPipes 13 6 HW 1 1 or not sx_linear aow aob HW 512 512 SX_W_O SX_W_TMP not vko_res_add get sxPipes 8 SX_W_B SX_W_TMP SX_W_B mul HW 512
+ret false
+end
+if not sx_resblock sxMid2 len sxMid2 SX_W_B SX_W_A 512 512
 ret false
 end
 
@@ -1104,20 +1320,36 @@ end
 put sxLoaded 0 1
 end
 
-if lt w 64
+if not me_prepare w h
+ret false
+end
+if eq get meActive 0 1
+ret eq me_composite_write wioOutPath get wioOutLen 0 get meCropW 0 get meCropH 0 0
+end
+outW = get meCropW 0
+outH = get meCropH 0
+if lt outW 64
+outW = ulong 512
+end
+if lt outH 64
+outH = ulong 512
+end
+if gt outW 2048
+outW = ulong 2048
+end
+if gt outH 2048
+outH = ulong 2048
+end
+outW = and outW not ulong 63
+outH = and outH not ulong 63
+w = outW
+h = outH
+if gt w 512
 w = ulong 512
 end
-if lt h 64
+if gt h 512
 h = ulong 512
 end
-if gt w 1024
-w = ulong 1024
-end
-if gt h 1024
-h = ulong 1024
-end
-w = and w not ulong 63
-h = and h not ulong 63
 hLat = div h 8
 wLat = div w 8
 latNel = mul mul hLat wLat 4
@@ -1144,16 +1376,16 @@ end
 put sxLastHash 0 ph
 end
 
-note SDXL Turbo EDM Euler schedule (sigmas: 14.6146 -> 6.4746 -> 2.6079 -> 0.9616 -> 0.0)
+note SDXL Turbo exact trailing Euler schedule (t = 999, 749, 499, 249 -> sigmas: 14.6146, 4.0817, 1.6129, 0.6932, 0.0)
 put sxSigmas 0 14.6146f32
-put sxSigmas 1 6.4746f32
-put sxSigmas 2 2.6079f32
-put sxSigmas 3 0.9616f32
+put sxSigmas 1 4.0817f32
+put sxSigmas 2 1.6129f32
+put sxSigmas 3 0.6932f32
 put sxSigmas 4 0.0f32
 if ne steps 4
 for si ulong steps bound 21
 frac = div f32 sub steps si f32 steps
-put sxSigmas si mul 14.6146f32 mul frac frac
+put sxSigmas si mul 14.6146f32 mul frac mul frac frac
 end
 put sxSigmas steps 0.0f32
 end
@@ -1168,7 +1400,7 @@ for st ulong steps bound 20
 sig = get sxSigmas st
 sigNext = get sxSigmas add st 1
 cIn = div 1.0f32 sx_sqrt add mul sig sig 1.0f32
-tStep = mul div f32 sub steps st f32 steps 999.0f32
+tStep = sub mul div f32 sub steps st f32 steps 1000.0f32 1.0f32
 for i ulong latNel bound 131072
 put sxEps i mul get sxLat i cIn
 end
@@ -1220,19 +1452,64 @@ end
 done = add done ch
 end
 
-rowStride = add 1 mul w 3
-for y ulong h bound 1024
+rowStride = add 1 mul outW 3
+if not png_ensure_raw mul outH rowStride
+ret false
+end
+for y ulong outH bound 2048
+sy = div mul y h outH
 ro = mul y rowStride
 put png_raw ro 0
-for x ulong w bound 1024
-so = mul add mul y w x 3
+for x ulong outW bound 2048
+sx = div mul x w outW
+so = mul add mul sy w sx 3
 di = add add ro 1 mul x 3
 put png_raw di wio_clamp_u8 get sxDec so
 put png_raw add di 1 wio_clamp_u8 get sxDec add so 1
 put png_raw add di 2 wio_clamp_u8 get sxDec add so 2
 end
 end
-ret eq png_write_from_raw wioOutPath get wioOutLen 0 w h 0
+ret eq me_composite_write wioOutPath get wioOutLen 0 outW outH 0
+end
+
+fn sx_parse_mask_cols n ulong to void
+me_reset
+col = ulong 0
+p = ulong 0
+while lt p n bound 128
+s0 = p
+while and lt p n ne get wioLine p 9 bound 8192
+p = add p 1
+end
+fl = sub p s0
+if eq col 7
+for k ulong fl bound 510
+put meRefPath k get wioLine add s0 k
+end
+put meRefLen 0 fl
+end
+if eq col 11
+for k ulong fl bound 510
+put meInitPath k get wioLine add s0 k
+end
+put meInitLen 0 fl
+end
+if eq col 12
+for k ulong fl bound 510
+put meMaskPath k get wioLine add s0 k
+end
+put meMaskLen 0 fl
+end
+if eq col 13
+if gt fl 0
+put meStrength 0 wio_parse_f32 wioLine s0 fl
+end
+end
+col = add col 1
+if lt p n
+p = add p 1
+end
+end
 end
 
 fn main to int
@@ -1251,6 +1528,7 @@ if wio_starts wioLine 0 n wioQuit
 break
 end
 wio_parse_tsv n 4 16 0
+sx_parse_mask_cols n
 if eq get wioOutLen 0 0
 wio_puts wioErrP
 else

@@ -2,9 +2,17 @@ note SPDX-License-Identifier: MIT
 note Clean-room Pure-Omega RFC 2083 PNG writer (uncompressed RFC 1950/1951 DEFLATE stored blocks)
 note and IEEE 754 binary16 -> binary32 converter.
 
-global png_raw uchar 16777216
-global pngOut  uchar 16777216
+global png_raw uchar *
+global pngOut  uchar *
 global pngPos  ulong 1
+
+fn png_ensure_raw rawLen ulong to bool
+rc = enlarge png_raw add rawLen 4096
+if lt rc 0
+ret false
+end
+ret true
+end
 
 fn vm_f16_to_f32 h uint to f32
 s = shl and h 0x8000 16
@@ -36,7 +44,7 @@ end
 fn png_crc32 off ulong n ulong to ulong
 c = ulong 0xffffffff
 i = ulong 0
-while lt i n bound 16777216
+while lt i n bound 33554432
 c = xor c ulong get pngOut add off i
 for b ulong 8
 if ne and c 1 0
@@ -65,7 +73,11 @@ end
 note Write RGB PNG from pre-filtered scanlines in png_raw[0 .. H*(1+W*3)-1]. Returns 0 on success.
 fn png_write_from_raw path view uchar * plen ulong w ulong h ulong to int
 rawLen = mul h add 1 mul w 3
-if or eq w 0 or eq h 0 gt add rawLen 65536 16777216
+if or eq w 0 or eq h 0 gt add rawLen 65536 33554432
+ret 1
+end
+rco = enlarge pngOut add rawLen 65536
+if lt rco 0
 ret 1
 end
 note 8-byte PNG signature

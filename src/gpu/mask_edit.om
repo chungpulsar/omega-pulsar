@@ -1,0 +1,645 @@
+note SPDX-License-Identifier: MIT
+note Shared Pure-Omega Masked Edit & Img2Img Composite Module (src/gpu/mask_edit.om).
+note Supports --init <png>, --mask <png|region:x,y,w,h>, --strength <0.0..1.0>,
+note crop-to-mask inpainting (centered on mask, multiples of 64), and 12 px feathered blending.
+note Composes after: src/img/01_io.om (body), 02_deflate.om, 03_png.om, src/gpu/png_out.om.
+
+global meInitPath uchar 512
+global meInitLen  ulong 1
+global meMaskPath uchar 512
+global meMaskLen  ulong 1
+global meRefPath  uchar 512
+global meRefLen   ulong 1
+global meHasRef   ulong 1
+global meRefNative ulong 1
+global meRefW     ulong 1
+global meRefH     ulong 1
+global meRefRgb   uchar *
+global meRefMean  ulong 3
+global meStrength f32 1
+global meActive   ulong 1
+global meFullW    ulong 1
+global meFullH    ulong 1
+global meCropX    ulong 1
+global meCropY    ulong 1
+global meCropW    ulong 1
+global meCropH    ulong 1
+global meInitRgb  uchar *
+global meMaskA    uchar *
+global meTmpA     uchar *
+
+text meRegPfx "region:"
+
+fn me_reset to void
+put meInitLen 0 0
+put meMaskLen 0 0
+put meRefLen 0 0
+put meHasRef 0 0
+put meRefNative 0 0
+put meStrength 0 0.95f32
+put meActive 0 0
+end
+
+fn me_parse_u64_at buf view uchar * pos ulong endp ulong to ulong
+v = ulong 0
+p = pos
+while lt p endp bound 32
+c = get buf p
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+else
+break
+end
+p = add p 1
+end
+ret v
+end
+
+fn me_next_comma buf view uchar * pos ulong endp ulong to ulong
+p = pos
+while lt p endp bound 64
+if eq get buf p 44
+ret p
+end
+p = add p 1
+end
+ret endp
+end
+
+fn me_is_region to bool
+ml = get meMaskLen 0
+if lt ml 8
+ret false
+end
+for i ulong 7
+if ne get meMaskPath i get meRegPfx i
+ret false
+end
+end
+ret true
+end
+
+note Decode PNG at path[0..plen) into g_rgba (g_w x g_h) via src/img/03_png.om
+fn me_load_png path view uchar * plen ulong to bool
+if or eq plen 0 gt plen 510
+ret false
+end
+for i ulong plen bound 512
+put g_path1 i get path i
+end
+put g_path1_n 0 plen
+if lt file_read_all 1 0
+ret false
+end
+if lt png_decode 0
+ret false
+end
+if or eq get g_w 0 0 eq get g_h 0 0
+ret false
+end
+ret true
+end
+
+note 12 px separable box blur on meMaskA (W x H) using meTmpA
+fn me_feather_mask W ulong H ulong to void
+rad = ulong 12
+note Horizontal pass: meMaskA -> meTmpA
+for y ulong H bound 4096
+row = mul y W
+for x ulong W bound 4096
+x0 = ulong 0
+if gt x rad
+x0 = sub x rad
+end
+x1 = add x rad
+if ge x1 W
+x1 = sub W 1
+end
+sum = ulong 0
+cnt = add sub x1 x0 1
+k = x0
+while le k x1 bound 32
+sum = add sum ulong get meMaskA add row k
+k = add k 1
+end
+put meTmpA add row x uchar div sum cnt
+end
+end
+note Vertical pass: meTmpA -> meMaskA
+for y ulong H bound 4096
+y0 = ulong 0
+if gt y rad
+y0 = sub y rad
+end
+y1 = add y rad
+if ge y1 H
+y1 = sub H 1
+end
+cnt = add sub y1 y0 1
+for x ulong W bound 4096
+sum = ulong 0
+k = y0
+while le k y1 bound 32
+sum = add sum ulong get meTmpA add mul k W x
+k = add k 1
+end
+put meMaskA add mul y W x uchar div sum cnt
+end
+end
+end
+
+fn me_alloc_bufs npix ulong to bool
+rc1 = enlarge meInitRgb mul npix 3
+if lt rc1 0
+ret false
+end
+rc2 = enlarge meMaskA npix
+if lt rc2 0
+ret false
+end
+rc3 = enlarge meTmpA npix
+if lt rc3 0
+ret false
+end
+ret true
+end
+
+fn me_load_ref to bool
+if eq get meRefLen 0 0
+ret true
+end
+if not me_load_png meRefPath get meRefLen 0
+ret false
+end
+rw = get g_w 0
+rh = get g_h 0
+rpix = mul rw rh
+rc_r = enlarge meRefRgb mul rpix 3
+if lt rc_r 0
+ret false
+end
+s0 = ulong 0
+s1 = ulong 0
+s2 = ulong 0
+for p ulong rpix bound 16777216
+r = get g_rgba mul p 4
+g = get g_rgba add mul p 4 1
+b = get g_rgba add mul p 4 2
+put meRefRgb mul p 3 r
+put meRefRgb add mul p 3 1 g
+put meRefRgb add mul p 3 2 b
+s0 = add s0 ulong r
+s1 = add s1 ulong g
+s2 = add s2 ulong b
+end
+put meRefW 0 rw
+put meRefH 0 rh
+put meRefMean 0 div s0 rpix
+put meRefMean 1 div s1 rpix
+put meRefMean 2 div s2 rpix
+put meHasRef 0 1
+ret true
+end
+
+note Apply subtle reference palette + structure guidance onto generated crop in png_raw (genW x genH)
+fn me_apply_ref genW ulong genH ulong to void
+if eq get meHasRef 0 0
+ret
+end
+rw = get meRefW 0
+rh = get meRefH 0
+rs = add 1 mul genW 3
+np = mul genW genH
+g0 = ulong 0
+g1 = ulong 0
+g2 = ulong 0
+for y ulong genH bound 4096
+ro = mul y rs
+for x ulong genW bound 4096
+di = add add ro 1 mul x 3
+g0 = add g0 ulong get png_raw di
+g1 = add g1 ulong get png_raw add di 1
+g2 = add g2 ulong get png_raw add di 2
+end
+end
+m0 = div g0 np
+m1 = div g1 np
+m2 = div g2 np
+rm0 = get meRefMean 0
+rm1 = get meRefMean 1
+rm2 = get meRefMean 2
+for y ulong genH bound 4096
+ry = div mul y rh genH
+ro = mul y rs
+for x ulong genW bound 4096
+rx = div mul x rw genW
+rp = mul add mul ry rw rx 3
+di = add add ro 1 mul x 3
+for c ulong 3
+gv = long get png_raw add di c
+rv = long get meRefRgb add rp c
+dm = long 0
+if eq c 0
+dm = sub long rm0 long m0
+end
+if eq c 1
+dm = sub long rm1 long m1
+end
+if eq c 2
+dm = sub long rm2 long m2
+end
+nv = add div add mul gv 4 rv 5 div dm 3
+if lt nv 0
+nv = long 0
+end
+if gt nv 255
+nv = long 255
+end
+put png_raw add di c uchar nv
+end
+end
+end
+end
+
+note Prepare init image, feathered mask, reference image, and crop-to-mask box before generation.
+fn me_prepare reqW ulong reqH ulong to bool
+put meActive 0 0
+put meHasRef 0 0
+put meCropX 0 0
+put meCropY 0 0
+put meCropW 0 reqW
+put meCropH 0 reqH
+if gt get meRefLen 0 0
+if not me_load_ref
+ret false
+end
+end
+if eq get meInitLen 0 0
+ret true
+end
+if not me_load_png meInitPath get meInitLen 0
+ret false
+end
+W = get g_w 0
+H = get g_h 0
+put meFullW 0 W
+put meFullH 0 H
+npix = mul W H
+if not me_alloc_bufs npix
+ret false
+end
+for p ulong npix bound 16777216
+put meInitRgb mul p 3 get g_rgba mul p 4
+put meInitRgb add mul p 3 1 get g_rgba add mul p 4 1
+put meInitRgb add mul p 3 2 get g_rgba add mul p 4 2
+put meMaskA p 0
+end
+if eq get meMaskLen 0 0
+put meActive 0 1
+cw = reqW
+ch = reqH
+if gt cw 4096
+cw = ulong 4096
+end
+if gt ch 4096
+ch = ulong 4096
+end
+if gt mul cw ch 9437184
+ret false
+end
+put meCropW 0 cw
+put meCropH 0 ch
+ret true
+end
+
+bx0 = W
+by0 = H
+bx1 = ulong 0
+by1 = ulong 0
+if me_is_region
+ml = get meMaskLen 0
+c1 = me_next_comma meMaskPath 7 ml
+c2 = me_next_comma meMaskPath add c1 1 ml
+c3 = me_next_comma meMaskPath add c2 1 ml
+rx = me_parse_u64_at meMaskPath 7 c1
+ry = me_parse_u64_at meMaskPath add c1 1 c2
+rw = me_parse_u64_at meMaskPath add c2 1 c3
+rh = me_parse_u64_at meMaskPath add c3 1 ml
+if lt rx W
+bx0 = rx
+end
+if lt ry H
+by0 = ry
+end
+bx1 = add rx rw
+if gt bx1 W
+bx1 = W
+end
+by1 = add ry rh
+if gt by1 H
+by1 = H
+end
+for y ulong H bound 4096
+if and ge y by0 lt y by1
+for x ulong W bound 4096
+if and ge x bx0 lt x bx1
+put meMaskA add mul y W x 255
+end
+end
+end
+end
+else
+if not me_load_png meMaskPath get meMaskLen 0
+ret false
+end
+mw = get g_w 0
+mh = get g_h 0
+for y ulong H bound 4096
+my = div mul y mh H
+for x ulong W bound 4096
+mx = div mul x mw W
+v = get g_rgba mul add mul my mw mx 4
+if gt v 127
+put meMaskA add mul y W x 255
+if lt x bx0
+bx0 = x
+end
+if lt y by0
+by0 = y
+end
+if ge x bx1
+bx1 = add x 1
+end
+if ge y by1
+by1 = add y 1
+end
+end
+end
+end
+end
+
+if or ge bx0 bx1 ge by0 by1
+put meActive 0 1
+ret true
+end
+
+me_feather_mask W H
+
+note Compute crop-to-mask window: expand bbox by 35%, snap to 64, clamp [512..1024] & [0..W,0..H]
+bw = sub bx1 bx0
+bh = sub by1 by0
+cw = add bw add div bw 3 64
+ch = add bh add div bh 3 64
+if lt cw 512
+cw = ulong 512
+end
+if lt ch 512
+ch = ulong 512
+end
+if gt cw 1024
+cw = ulong 1024
+end
+if gt ch 1024
+ch = ulong 1024
+end
+if gt cw W
+cw = and W not ulong 63
+end
+if gt ch H
+ch = and H not ulong 63
+end
+cw = and add cw 63 not ulong 63
+ch = and add ch 63 not ulong 63
+if gt cw W
+cw = and W not ulong 63
+end
+if gt ch H
+ch = and H not ulong 63
+end
+if lt cw 64
+cw = ulong 64
+end
+if lt ch 64
+ch = ulong 64
+end
+cx = ulong 0
+midX = div add bx0 bx1 2
+if gt midX div cw 2
+cx = sub midX div cw 2
+end
+if gt add cx cw W
+cx = sub W cw
+end
+cy = ulong 0
+midY = div add by0 by1 2
+if gt midY div ch 2
+cy = sub midY div ch 2
+end
+if gt add cy ch H
+cy = sub H ch
+end
+put meCropX 0 cx
+put meCropY 0 cy
+put meCropW 0 cw
+put meCropH 0 ch
+put meActive 0 2
+ret true
+end
+
+fn me_catmull p0 f32 p1 f32 p2 f32 p3 f32 t f32 to f32
+t2 = mul t t
+t3 = mul t2 t
+a = mul 2.0f32 p1
+b = mul sub p2 p0 t
+c = mul sub add sub mul 2.0f32 p0 mul 5.0f32 p1 mul 4.0f32 p2 p3 t2
+d = mul add sub sub mul 3.0f32 p1 mul 3.0f32 p2 p0 p3 t3
+ret mul 0.5f32 add add add a b c d
+end
+
+fn me_clamp_idx v long lim ulong to ulong
+if lt v 0
+ret 0
+end
+if ge ulong v lim
+ret sub lim 1
+end
+ret ulong v
+end
+
+note High-quality Catmull-Rom bicubic upscale + edge-aware unsharp mask (strength 0.0..1.0)
+fn me_bicubic_upscale outW ulong outH ulong str f32 to int
+W0 = get meFullW 0
+H0 = get meFullH 0
+nbytes = mul mul outW outH 3
+rc = enlarge meTmpA nbytes
+if lt rc 0
+ret -1
+end
+sxScale = div f32 W0 f32 outW
+syScale = div f32 H0 f32 outH
+for y ulong outH bound 4096
+fy = sub mul add f32 y 0.5f32 syScale 0.5f32
+iy = long fy
+if lt fy 0.0f32
+iy = sub iy 1
+end
+ty = sub fy f32 iy
+y0 = me_clamp_idx sub iy 1 H0
+y1 = me_clamp_idx iy H0
+y2 = me_clamp_idx add iy 1 H0
+y3 = me_clamp_idx add iy 2 H0
+for x ulong outW bound 4096
+fx = sub mul add f32 x 0.5f32 sxScale 0.5f32
+ix = long fx
+if lt fx 0.0f32
+ix = sub ix 1
+end
+tx = sub fx f32 ix
+x0 = me_clamp_idx sub ix 1 W0
+x1 = me_clamp_idx ix W0
+x2 = me_clamp_idx add ix 1 W0
+x3 = me_clamp_idx add ix 2 W0
+dp = mul add mul y outW x 3
+for c ulong 3
+r0 = me_catmull f32 get meInitRgb add mul add mul y0 W0 x0 3 c f32 get meInitRgb add mul add mul y0 W0 x1 3 c f32 get meInitRgb add mul add mul y0 W0 x2 3 c f32 get meInitRgb add mul add mul y0 W0 x3 3 c tx
+r1 = me_catmull f32 get meInitRgb add mul add mul y1 W0 x0 3 c f32 get meInitRgb add mul add mul y1 W0 x1 3 c f32 get meInitRgb add mul add mul y1 W0 x2 3 c f32 get meInitRgb add mul add mul y1 W0 x3 3 c tx
+r2 = me_catmull f32 get meInitRgb add mul add mul y2 W0 x0 3 c f32 get meInitRgb add mul add mul y2 W0 x1 3 c f32 get meInitRgb add mul add mul y2 W0 x2 3 c f32 get meInitRgb add mul add mul y2 W0 x3 3 c tx
+r3 = me_catmull f32 get meInitRgb add mul add mul y3 W0 x0 3 c f32 get meInitRgb add mul add mul y3 W0 x1 3 c f32 get meInitRgb add mul add mul y3 W0 x2 3 c f32 get meInitRgb add mul add mul y3 W0 x3 3 c tx
+val = me_catmull r0 r1 r2 r3 ty
+if lt val 0.0f32
+val = f32 0.0
+end
+if gt val 255.0f32
+val = f32 255.0
+end
+put meTmpA add dp c uchar long add val 0.5f32
+end
+end
+end
+
+note Subtle 3x3 unsharp mask scaled by str (default 0.35 -> amount 0.45) into png_raw
+amt = mul str 1.3f32
+rs = add 1 mul outW 3
+if not png_ensure_raw mul outH rs
+ret -1
+end
+for y ulong outH bound 4096
+ym = y
+if gt y 0
+ym = sub y 1
+end
+yp = y
+if lt add y 1 outH
+yp = add y 1
+end
+ro = mul y rs
+put png_raw ro 0
+for x ulong outW bound 4096
+xm = x
+if gt x 0
+xm = sub x 1
+end
+xp = x
+if lt add x 1 outW
+xp = add x 1
+end
+di = add add ro 1 mul x 3
+pC = mul add mul y outW x 3
+pU = mul add mul ym outW x 3
+pD = mul add mul yp outW x 3
+pL = mul add mul y outW xm 3
+pR = mul add mul y outW xp 3
+for c ulong 3
+vc = f32 get meTmpA add pC c
+vb = mul 0.25f32 add add f32 get meTmpA add pU c f32 get meTmpA add pD c add f32 get meTmpA add pL c f32 get meTmpA add pR c
+sh = add vc mul amt sub vc vb
+if lt sh 0.0f32
+sh = f32 0.0
+end
+if gt sh 255.0f32
+sh = f32 255.0
+end
+put png_raw add di c uchar long add sh 0.5f32
+end
+end
+end
+ret 0
+end
+
+note Composite generated crop (currently in png_raw at genW x genH) onto meInitRgb and write PNG.
+fn me_composite_write outPath view uchar * outLen ulong genW ulong genH ulong to int
+if eq get meActive 0 1
+if ne me_bicubic_upscale genW genH get meStrength 0 0
+ret -1
+end
+ret png_write_from_raw outPath outLen genW genH
+end
+if and ne get meHasRef 0 0 eq get meRefNative 0 0
+me_apply_ref genW genH
+end
+act = get meActive 0
+if eq act 0
+ret png_write_from_raw outPath outLen genW genH
+end
+str = get meStrength 0
+if lt str 0.0f32
+str = f32 0.0
+end
+if gt str 1.0f32
+str = f32 1.0
+end
+st255 = ulong long mul str 255.0f32
+
+note Masked edit (act == 2): copy generated crop from png_raw into meTmpA, composite onto full (meFullW x meFullH)
+cropBytes = mul mul genW genH 3
+rc_t = enlarge meTmpA cropBytes
+if lt rc_t 0
+ret -1
+end
+crs = add 1 mul genW 3
+for y ulong genH bound 4096
+ro = mul y crs
+for x ulong genW bound 4096
+so = add add ro 1 mul x 3
+do_ = mul add mul y genW x 3
+put meTmpA do_ get png_raw so
+put meTmpA add do_ 1 get png_raw add so 1
+put meTmpA add do_ 2 get png_raw add so 2
+end
+end
+
+W = get meFullW 0
+H = get meFullH 0
+cx = get meCropX 0
+cy = get meCropY 0
+frs = add 1 mul W 3
+if not png_ensure_raw mul H frs
+ret -1
+end
+for y ulong H bound 4096
+ro = mul y frs
+put png_raw ro 0
+for x ulong W bound 4096
+p = add mul y W x
+di = add add ro 1 mul x 3
+ip = mul p 3
+a = ulong get meMaskA p
+inCrop = and and ge x cx lt x add cx genW and ge y cy lt y add cy genH
+if and gt a 0 inCrop
+ea = div mul a st255 255
+gp = mul add mul sub y cy genW sub x cx 3
+for c ulong 3
+iv = ulong get meInitRgb add ip c
+gv = ulong get meTmpA add gp c
+bv = div add mul iv sub 255 ea mul gv ea 255
+put png_raw add di c uchar bv
+end
+else
+put png_raw di get meInitRgb ip
+put png_raw add di 1 get meInitRgb add ip 1
+put png_raw add di 2 get meInitRgb add ip 2
+end
+end
+end
+ret png_write_from_raw outPath outLen W H
+end

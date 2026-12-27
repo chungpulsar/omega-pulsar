@@ -6,11 +6,11 @@ note Composes after: vk_slot.om, vk_rt.om, spv_asm.om.
 note Push constants:
 note   pc[0]=offX (f32 idx in WORK), pc[1]=offA (u32 idx in WORK)
 note   pc[2]=T, pc[3]=H, pc[4]=W, pc[5]=Cin
-note   pc[6]=kpad_pairs (kpad/2), pc[7]=flags (bit0=replicate_t0: 1=LTX causal clamp, 0=zero pad)
+note   pc[6]=kpad_pairs (kpad/2), pc[7]=flags (bit0=causal_rep, bit1=noncausal_rep, bit2=single_frame, bits8..15=tStart)
 note LocalSize(16, 16, 1): gid.x = row (ot*H*W + oy*W + ox), gid.y = kp (0..kpad_pairs-1)
 fn emit_vid_im2col3d_bf16 to ulong
-spv_preamble 175 16 16 1
-note Constants: %40=3, %41=4, %42=5, %43=6, %44=7, %45=9, %46=27, %47=0x7FFF
+spv_preamble 205 16 16 1
+note Constants: %40=3, %41=4, %42=5, %43=6, %44=7, %45=9, %46=27, %47=0x7FFF, %175=8
 spv_i3 43 6 40 3
 spv_i3 43 6 41 4
 spv_i3 43 6 42 5
@@ -19,6 +19,7 @@ spv_i3 43 6 44 7
 spv_i3 43 6 45 9
 spv_i3 43 6 46 27
 spv_i3 43 6 47 32767
+spv_i3 43 6 175 8
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
@@ -43,9 +44,12 @@ spv_load_pc 65 66 42
 spv_load_pc 67 68 43
 spv_load_pc 69 70 44
 
-note hw = H*W (%71), nrows = T*hw (%72); if (row < nrows && kp < kpp) -> %76 else %165
+note hw = H*W (%71), nrows = single ? hw : T*hw (%72); if (row < nrows && kp < kpp) -> %76 else %165
 spv_i4 132 6 71 62 64
-spv_i4 132 6 72 60 71
+spv_i4 132 6 176 60 71
+spv_i4 199 6 177 70 41
+spv_i4 171 9 178 177 27
+spv_i5 169 6 72 178 71 176
 spv_i4 176 9 73 52 72
 spv_i4 176 9 74 54 68
 spv_i4 167 9 75 73 74
@@ -70,28 +74,46 @@ spv_i4 134 6 83 81 45
 spv_i4 137 6 84 81 45
 spv_i4 134 6 85 84 40
 spv_i4 137 6 86 84 40
-note ot = row / hw (%87), rhw = row % hw (%88), oy = rhw / W (%89), ox = rhw % W (%90)
-spv_i4 134 6 87 52 71
-spv_i4 137 6 88 52 71
+note ot = single ? (fl >> 8) : (row / hw) (%87), rhw = single ? row : (row % hw) (%88), oy = rhw / W (%89), ox = rhw % W (%90)
+spv_i4 134 6 179 52 71
+spv_i4 137 6 180 52 71
+spv_i4 194 6 181 70 175
+spv_i5 169 6 87 178 181 179
+spv_i5 169 6 88 178 52 180
 spv_i4 134 6 89 88 64
 spv_i4 137 6 90 88 64
 
-note Causal temporal index: ot + kt - 2
-note if (ot + kt >= 2): it = ot + kt - 2, t_valid = 1
-note else: it = 0, t_valid = (fl & 1)
+note Temporal index: if (fl & 2) non-causal clamp(ot + kt - 1, 0, T - 1), else causal ot + kt - 2
 spv_i4 128 6 91 87 83
-spv_i4 174 9 92 91 30
+spv_i4 199 6 182 70 30
+spv_i4 171 9 183 182 27
 spv_i2 247 104 0
+spv_i3 250 183 184 195
+spv_i1 248 184
+spv_i4 170 9 185 91 27
+spv_i4 130 6 186 91 28
+spv_i5 169 6 187 185 27 186
+spv_i4 130 6 188 60 28
+spv_i4 176 9 189 187 188
+spv_i5 169 6 190 189 187 188
+spv_i2 62 49 190
+spv_i2 62 50 28
+spv_i1 249 104
+spv_i1 248 195
+spv_i4 174 9 92 91 30
+spv_i2 247 199 0
 spv_i3 250 92 93 97
 spv_i1 248 93
 spv_i4 130 6 94 91 30
 spv_i2 62 49 94
 spv_i2 62 50 28
-spv_i1 249 104
+spv_i1 249 199
 spv_i1 248 97
 spv_i2 62 49 27
 spv_i4 199 6 98 70 28
 spv_i2 62 50 98
+spv_i1 249 199
+spv_i1 248 199
 spv_i1 249 104
 
 spv_i1 248 104
@@ -213,6 +235,103 @@ spv_store_f32 15 81 82 80 77
 spv_i1 249 90
 
 spv_i1 248 90
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note =========================================================================
+note 3D/2D/1D Depth-to-Space Upsample Shader (LTX-2.5 Video VAE)
+note Rearranges [T_in, H_in, W_in, C_out*st*sh*sw] -> [T_out, H_in*sh, W_in*sw, C_out]
+note where in_ch = ((c*st + pt)*sh + py)*sw + px and ot_full = ot + tTrim.
+note Push constants:
+note   pc[0]=inOff, pc[1]=outOff, pc[2]=H_in, pc[3]=W_in, pc[4]=T_out
+note   pc[5]=C_out, pc[6]=st, pc[7]=sh, pc[8]=sw, pc[9]=tTrim
+note Dispatch: (ceil(T_out*H_out*W_out/16), ceil(C_out/16), 1), LocalSize(16, 16, 1)
+note =========================================================================
+fn emit_vid_depth_to_space to ulong
+spv_preamble 125 16 16 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i3 43 6 43 6
+spv_i3 43 6 44 7
+spv_i3 43 6 45 8
+spv_i3 43 6 46 9
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note thw=%50 (gid.x), c=%52 (gid.y)
+spv_i4 65 24 49 25 27
+spv_i3 61 6 50 49
+spv_i4 65 24 51 25 28
+spv_i3 61 6 52 51
+
+note inOff=%54, outOff=%56, Hin=%58, Win=%60, Tout=%62, Cout=%64, st=%66, sh=%68, sw=%70, tTrim=%72
+spv_load_pc 53 54 27
+spv_load_pc 55 56 28
+spv_load_pc 57 58 30
+spv_load_pc 59 60 40
+spv_load_pc 61 62 41
+spv_load_pc 63 64 42
+spv_load_pc 65 66 43
+spv_load_pc 67 68 44
+spv_load_pc 69 70 45
+spv_load_pc 71 72 46
+
+note Hout=%73, Wout=%74, HWout=%75, THWout=%76
+spv_i4 132 6 73 58 68
+spv_i4 132 6 74 60 70
+spv_i4 132 6 75 73 74
+spv_i4 132 6 76 62 75
+spv_i4 176 9 77 50 76
+spv_i4 176 9 78 52 64
+spv_i4 167 9 79 77 78
+spv_i2 247 115 0
+spv_i3 250 79 80 115
+
+spv_i1 248 80
+note ot=%81, rhw=%82, oy=%83, ox=%84
+spv_i4 134 6 81 50 75
+spv_i4 137 6 82 50 75
+spv_i4 134 6 83 82 74
+spv_i4 137 6 84 82 74
+note ot_full=%85, it=%86, pt=%87, iy=%88, py=%89, ix=%90, px=%91
+spv_i4 128 6 85 81 72
+spv_i4 134 6 86 85 66
+spv_i4 137 6 87 85 66
+spv_i4 134 6 88 83 68
+spv_i4 137 6 89 83 68
+spv_i4 134 6 90 84 70
+spv_i4 137 6 91 84 70
+note in_c = ((c*st + pt)*sh + py)*sw + px (%97)
+spv_i4 132 6 92 52 66
+spv_i4 128 6 93 92 87
+spv_i4 132 6 94 93 68
+spv_i4 128 6 95 94 89
+spv_i4 132 6 96 95 70
+spv_i4 128 6 97 96 91
+note Cin = Cout*st*sh*sw (%100)
+spv_i4 132 6 98 64 66
+spv_i4 132 6 99 98 68
+spv_i4 132 6 100 99 70
+note inIdx = inOff + (((it*Hin + iy)*Win + ix)*Cin) + in_c (%107)
+spv_i4 132 6 101 86 58
+spv_i4 128 6 102 101 88
+spv_i4 132 6 103 102 60
+spv_i4 128 6 104 103 90
+spv_i4 132 6 105 104 100
+spv_i4 128 6 106 105 97
+spv_i4 128 6 107 54 106
+spv_load_u32 15 108 109 107
+note outIdx = outOff + thw*Cout + c (%112)
+spv_i4 132 6 110 50 64
+spv_i4 128 6 111 110 52
+spv_i4 128 6 112 56 111
+spv_store_u32 15 113 112 109
+spv_i1 249 115
+
+spv_i1 248 115
 spv_op 1 253
 spv_op 1 56
 ret spv_bytes

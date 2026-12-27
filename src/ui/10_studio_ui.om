@@ -56,6 +56,15 @@ text t_pe_mask "Mask area"
 text t_pe_h "H"
 text t_pe_refcur "Use current as reference"
 text t_pe_reffile "Choose reference image..."
+text t_pe_ref_f3 " (FLUX.3)"
+text t_sp_ref_f3 "Ref (FLUX.3): "
+text t_in_q0 "Draft"
+text t_in_q1 "Balanced"
+text t_in_q2 "Quality"
+text t_in_aud_ltx "Off (LTX-2.5)"
+text t_tip_up_p "Upscale 2x Crisp ("
+text t_tip_up_s ", instant)"
+text t_tip_anim "Animate still (I2V): switch to video model and open video controls"
 text t_pc_ref "Use as reference"
 text t_pc_usep "Use prompt"
 text t_pc_del "Delete"
@@ -92,7 +101,7 @@ text t_sp_sl "/"
 text t_sp_img "Image"
 text t_sp_vid "Video"
 text t_sp_anim "Animate"
-text t_sp_up2x "2×"
+text t_sp_up2x "2× Crisp"
 text t_sp_cmp "Compare"
 text t_sp_orig "Before"
 text t_sp_mp4 "Export MP4"
@@ -172,6 +181,8 @@ global g_hb_mp4_x uint 1
 global g_hb_mp4_w uint 1
 global g_hb_ch_init_x uint 1
 global g_hb_ch_init_w uint 1
+global g_hb_in_qst_y uint 1
+global g_hb_in_sd_y uint 1
 global g_hb_in_fr_y uint 1
 global g_hb_in_fps_y uint 1
 global g_hb_in_aud_y uint 1
@@ -770,7 +781,11 @@ end
 k = add k 1
 end
 tb_reset
+if ne sd_model_supports_ref 0
 tb_app t_sp_ref_p
+else
+tb_app t_sp_ref_f3
+end
 tb_app_slice g_sd_ref_path bs sub rn bs
 tb_app t_sp_dot
 tb_app t_sp_x
@@ -1919,10 +1934,37 @@ y = add y 36
 tb_reset
 tb_app_u32 get g_sd_steps 0
 sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_st tb_len FOC_STEPS
-y = add y 36
+y = add y 34
 
+note Per-model Step Quick-Pills (Draft / Balanced / Quality)
+put g_hb_in_qst_y 0 y
+qbw = div sub w 12 3
+st_v = get g_sd_steps 0
+qk = uint 0
+while lt qk 3 bound 3
+qx = add x mul qk add qbw 6
+qbg = COL_CHIP
+qfg = COL_MUTED
+if eq st_v sd_model_step_tier qk
+qbg = COL_CHIPHI
+qfg = COL_WHITE
+end
+if eq qk 0
+sp_pill_w or ulong qx shl ulong y 32 or ulong qbw or shl ulong 24 32 shl ulong 13 48 or ulong qbg shl ulong qfg 32 t_in_q0 0 len t_in_q0
+end
+if eq qk 1
+sp_pill_w or ulong qx shl ulong y 32 or ulong qbw or shl ulong 24 32 shl ulong 13 48 or ulong qbg shl ulong qfg 32 t_in_q1 0 len t_in_q1
+end
+if eq qk 2
+sp_pill_w or ulong qx shl ulong y 32 or ulong qbw or shl ulong 24 32 shl ulong 13 48 or ulong qbg shl ulong qfg 32 t_in_q2 0 len t_in_q2
+end
+qk = add qk 1
+end
+y = add y 32
+
+put g_hb_in_sd_y 0 y
 sp_emit_insp_txt or ulong x shl ulong y 32 w FOC_SEED t_in_sd
-y = add y 44
+y = add y 42
 
 put g_hb_in_fr_y 0 0
 put g_hb_in_fps_y 0 0
@@ -1945,12 +1987,16 @@ dl_text_s x add y 6 14 COL_MUTED t_in_aud
 vx_a = add x 86
 abg_i = COL_CHIP
 afg_i = COL_MUTED
+if eq sd_model_supports_audio 0
+sp_pill_w or ulong vx_a shl ulong y 32 or ulong 104 or shl ulong 28 32 shl ulong 13 48 or ulong COL_CHIP shl ulong COL_DIM 32 t_in_aud_ltx 0 len t_in_aud_ltx
+else
 if ne get g_sd_audio 0 0
 abg_i = COL_CHIPHI
 afg_i = COL_WHITE
 sp_pill_w or ulong vx_a shl ulong y 32 or ulong 56 or shl ulong 28 32 shl ulong 14 48 or ulong abg_i shl ulong afg_i 32 t_in_on 0 len t_in_on
 else
 sp_pill_w or ulong vx_a shl ulong y 32 or ulong 56 or shl ulong 28 32 shl ulong 14 48 or ulong abg_i shl ulong afg_i 32 t_in_off 0 len t_in_off
+end
 end
 y = add y 36
 end
@@ -2141,7 +2187,11 @@ ret
 end
 
 if eq pop POP_EDIT
+ref_ok = sd_model_supports_ref
 pw = uint 230
+if eq ref_ok 0
+pw = uint 276
+end
 ph = add mul uint 3 28 18
 if lt py ph
 py = ph
@@ -2167,7 +2217,16 @@ if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
 r1bg = COL_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 6 r1bg
-dl_text_s add px 14 add iy 5 14 COL_TEXT t_pe_refcur
+rfg = COL_TEXT
+if eq ref_ok 0
+rfg = COL_MUTED
+tb_reset
+tb_app t_pe_refcur
+tb_app t_pe_ref_f3
+dl_text add px 14 add iy 5 14 rfg g_tbuf 0 tb_len
+else
+dl_text_s add px 14 add iy 5 14 rfg t_pe_refcur
+end
 if ne sp_ref_is_cur 0
 sp_check sub add px pw 30 add iy 8 COL_TEXT
 end
@@ -2178,7 +2237,14 @@ if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
 r2bg = COL_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 6 r2bg
-dl_text_s add px 14 add iy 5 14 COL_TEXT t_pe_reffile
+if eq ref_ok 0
+tb_reset
+tb_app t_pe_reffile
+tb_app t_pe_ref_f3
+dl_text add px 14 add iy 5 14 rfg g_tbuf 0 tb_len
+else
+dl_text_s add px 14 add iy 5 14 rfg t_pe_reffile
+end
 if and gt get g_sd_ref_len 0 0 eq sp_ref_is_cur 0
 sp_check sub add px pw 30 add iy 8 COL_TEXT
 end
@@ -2336,6 +2402,14 @@ if and gt get g_hb_seed_w 0 0 eq ui_inrc mx my get g_hb_seed_x 0 14 get g_hb_see
 tip_anchor 3 get g_hb_seed_x 0 14 get g_hb_seed_w 0
 ret 3
 end
+if and gt get g_hb_anim_w 0 0 eq ui_inrc mx my get g_hb_anim_x 0 14 get g_hb_anim_w 0 24 1
+tip_anchor 27 get g_hb_anim_x 0 14 get g_hb_anim_w 0
+ret 27
+end
+if and gt get g_hb_up_w 0 0 eq ui_inrc mx my get g_hb_up_x 0 14 get g_hb_up_w 0 24 1
+tip_anchor 26 get g_hb_up_x 0 14 get g_hb_up_w 0
+ret 26
+end
 if and gt get g_hb_zoom_w 0 0 eq ui_inrc mx my get g_hb_zoom_x 0 14 get g_hb_zoom_w 0 24 1
 tip_anchor 4 get g_hb_zoom_x 0 14 get g_hb_zoom_w 0
 ret 4
@@ -2427,8 +2501,9 @@ if eq ui_inrc mx my x 162 86 28 1
 tip_anchor 11 x 162 86
 ret 11
 end
-if eq ui_inrc mx my x 198 86 28 1
-tip_anchor 12 x 198 86
+sdy_t = get g_hb_in_sd_y 0
+if and gt sdy_t 0 eq ui_inrc mx my x sdy_t 86 28 1
+tip_anchor 12 x sdy_t 86
 ret 12
 end
 advy = get g_hb_in_adv_y 0
@@ -2579,6 +2654,19 @@ ret
 end
 if eq id 25
 tip_set t_tip_save
+ret
+end
+if eq id 26
+put g_tip_n 0 0
+tip_cats t_tip_up_p
+tip_u32 mul get g_img_w 0 2
+tip_cats t_sp_mul
+tip_u32 mul get g_img_h 0 2
+tip_cats t_tip_up_s
+ret
+end
+if eq id 27
+tip_set t_tip_anim
 ret
 end
 if eq id 19
@@ -3078,6 +3166,9 @@ end
 
 if eq pop POP_EDIT
 pw = uint 230
+if eq sd_model_supports_ref 0
+pw = uint 276
+end
 ph = add mul uint 3 28 18
 if lt py ph
 py = ph
@@ -3310,10 +3401,27 @@ end
 end
 ret 1
 end
-note Seed row y=198..226
-if eq ui_inrc mx my vx 198 vw 28 1
+note Step Quick-Pills row (Draft / Balanced / Quality)
+qsty = get g_hb_in_qst_y 0
+if and gt qsty 0 eq ui_inrc mx my x qsty w 24 1
+qbw = div sub w 12 3
+qk = uint 0
+while lt qk 3 bound 3
+qx = add x mul qk add qbw 6
+if eq ui_inrc mx my qx qsty qbw 24 1
+put g_sd_steps 0 sd_model_step_tier qk
+ret 1
+end
+qk = add qk 1
+end
+ret 1
+end
+
+note Seed row
+sdy = get g_hb_in_sd_y 0
+if and gt sdy 0 eq ui_inrc mx my vx sdy vw 28 1
 if and gt get g_sd_seed_len 0 0 gt get g_hb_sdx_x 0 0
-if eq ui_inrc mx my get g_hb_sdx_x 0 198 22 28 1
+if eq ui_inrc mx my get g_hb_sdx_x 0 sdy 22 28 1
 put g_sd_seed_len 0 0
 ret 1
 end
@@ -3360,7 +3468,7 @@ end
 ret 1
 end
 audy = get g_hb_in_aud_y 0
-if and gt audy 0 eq ui_inrc mx my vx audy 56 28 1
+if and gt audy 0 and ne sd_model_supports_audio 0 eq ui_inrc mx my vx audy 56 28 1
 if eq get g_sd_audio 0 0
 put g_sd_audio 0 1
 else
@@ -3694,6 +3802,9 @@ ret 1
 end
 if and gt get g_hb_anim_w 0 0 eq ui_inrc mx my get g_hb_anim_x 0 14 get g_hb_anim_w 0 24 1
 sd_animate_current
+put g_sp_tuning 0 1
+sp_sync_flags
+cv_fit lw lh
 ret 1
 end
 if and gt get g_hb_up_w 0 0 eq ui_inrc mx my get g_hb_up_x 0 14 get g_hb_up_w 0 24 1
@@ -3711,6 +3822,14 @@ end
 if and gt get g_hb_mp4_w 0 0 eq ui_inrc mx my get g_hb_mp4_x 0 14 get g_hb_mp4_w 0 24 1
 ign_mp4 = sd_export_mp4
 ret 1
+end
+if and gt get g_hb_anim_w 0 0 eq ui_inrc mx my get g_hb_anim_x 0 14 get g_hb_anim_w 0 24 1
+tip_anchor 27 get g_hb_anim_x 0 14 get g_hb_anim_w 0
+ret 27
+end
+if and gt get g_hb_up_w 0 0 eq ui_inrc mx my get g_hb_up_x 0 14 get g_hb_up_w 0 24 1
+tip_anchor 26 get g_hb_up_x 0 14 get g_hb_up_w 0
+ret 26
 end
 if and gt get g_hb_zoom_w 0 0 eq ui_inrc mx my get g_hb_zoom_x 0 14 get g_hb_zoom_w 0 24 1
 cv_reset_view lw lh

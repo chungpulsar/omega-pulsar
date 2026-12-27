@@ -1,0 +1,203 @@
+note SPDX-License-Identifier: MIT
+note Self-contained Pure-Omega unit test for src/gpu/mask_edit.om.
+note Verifies: region mask, PNG mask, outside-mask bit-exact invariance, 12px feathered seam,
+note crop-to-mask on >512px images, and unmasked Upscale 2x blending.
+
+text mt_init "/tmp/sp_me_init.png"
+text mt_mask "/tmp/sp_me_mask.png"
+text mt_out1 "/tmp/sp_me_out1.png"
+text mt_out2 "/tmp/sp_me_out2.png"
+text mt_out3 "/tmp/sp_me_out3.png"
+text mt_out4 "/tmp/sp_me_out4.png"
+text mt_ref  "/tmp/sp_me_ref.png"
+text mt_reg  "region:160,128,192,192"
+text mt_ok   "MASK_EDIT_TEST PASS\n"
+
+fn mt_set_init s view uchar * to void
+for i ulong len s bound 128
+put meInitPath i get s i
+end
+put meInitLen 0 len s
+end
+
+fn mt_set_mask s view uchar * to void
+for i ulong len s bound 128
+put meMaskPath i get s i
+end
+put meMaskLen 0 len s
+end
+
+fn mt_fill_solid W ulong H ulong r uchar g uchar b uchar to void
+rs = add 1 mul W 3
+ign_r = png_ensure_raw mul H rs
+for y ulong H bound 2048
+ro = mul y rs
+put png_raw ro 0
+for x ulong W bound 2048
+di = add add ro 1 mul x 3
+put png_raw di r
+put png_raw add di 1 g
+put png_raw add di 2 b
+end
+end
+end
+
+fn main to int
+note 0. Create synthetic 640x512 gradient init PNG + 640x512 PNG mask (white box 160..352, 128..320)
+W = ulong 640
+H = ulong 512
+rs = add 1 mul W 3
+if not png_ensure_raw mul H rs
+ret 1
+end
+for y ulong H bound 1024
+ro = mul y rs
+put png_raw ro 0
+for x ulong W bound 1024
+di = add add ro 1 mul x 3
+put png_raw di uchar and div x 3 255
+put png_raw add di 1 uchar and div y 2 255
+put png_raw add di 2 60
+end
+end
+if ne png_write_from_raw mt_init len mt_init W H 0
+ret 1
+end
+
+for y ulong H bound 1024
+ro = mul y rs
+put png_raw ro 0
+for x ulong W bound 1024
+di = add add ro 1 mul x 3
+v = uchar 0
+if and and ge x 160 lt x 352 and ge y 128 lt y 320
+v = uchar 255
+end
+put png_raw di v
+put png_raw add di 1 v
+put png_raw add di 2 v
+end
+end
+if ne png_write_from_raw mt_mask len mt_mask W H 0
+ret 2
+end
+
+note 1. Region mask test: crop-to-mask + outside-mask bit-exact + inside-mask edited + feathered border
+me_reset
+mt_set_init mt_init
+mt_set_mask mt_reg
+put meStrength 0 0.95f32
+if not me_prepare W H
+ret 10
+end
+cw = get meCropW 0
+ch = get meCropH 0
+if or lt cw 64 or gt cw 512 or lt ch 64 gt ch 512
+ret 11
+end
+mt_fill_solid cw ch 240 20 220
+if ne me_composite_write mt_out1 len mt_out1 cw ch 0
+ret 12
+end
+note Outside pixel (10, 10) must match init bit-for-bit
+p0 = mul add mul ulong 10 W 10 3
+o0 = add add mul ulong 10 rs 1 30
+if or ne get png_raw o0 get meInitRgb p0 ne get png_raw add o0 1 get meInitRgb add p0 1
+ret 13
+end
+note Inside pixel (256, 224) must move strongly toward (240, 20, 220)
+o1 = add add mul ulong 224 rs 1 mul ulong 256 3
+if lt get png_raw o1 200
+ret 14
+end
+note Border feather pixel at x=160, y=224 must be strictly between init and solid (smooth feather!)
+ob = add add mul ulong 224 rs 1 mul ulong 160 3
+pb = mul add mul ulong 224 W 160 3
+if or le get png_raw ob get meInitRgb pb ge get png_raw ob 230
+ret 15
+end
+
+note 2. PNG mask test: identical guarantees using mt_mask PNG
+me_reset
+mt_set_init mt_init
+mt_set_mask mt_mask
+put meStrength 0 0.95f32
+if not me_prepare W H
+ret 20
+end
+cw2 = get meCropW 0
+ch2 = get meCropH 0
+mt_fill_solid cw2 ch2 10 240 200
+if ne me_composite_write mt_out2 len mt_out2 cw2 ch2 0
+ret 21
+end
+if ne get png_raw o0 get meInitRgb p0
+ret 22
+end
+if lt get png_raw add o1 1 200
+ret 23
+end
+
+note 3. Unmasked --init (Upscale 2x, strength 0.35): bicubic upscale + unsharp mask preserves init faithfully
+me_reset
+mt_set_init mt_init
+put meStrength 0 0.35f32
+if not me_prepare 1024 768
+ret 30
+end
+if or ne get meCropW 0 1024 ne get meCropH 0 768
+ret 31
+end
+if ne me_composite_write mt_out3 len mt_out3 1024 768 0
+ret 32
+end
+rs3 = add 1 mul ulong 1024 3
+ou = add add mul ulong 10 rs3 1 30
+note Top-left of gradient init has R ~ 2, B = 60: must remain faithful (R < 15, B in 55..65)
+if or gt get png_raw ou 15 or lt get png_raw add ou 2 55 gt get png_raw add ou 2 65
+ret 33
+end
+
+note 4. Image Ref + Mask+Ref test: reference shifts palette inside mask, outside remains bit-exact
+mt_fill_solid 256 256 250 180 20
+if ne png_write_from_raw mt_ref len mt_ref 256 256 0
+ret 40
+end
+me_reset
+mt_set_init mt_init
+mt_set_mask mt_reg
+for i ulong len mt_ref bound 128
+put meRefPath i get mt_ref i
+end
+put meRefLen 0 len mt_ref
+put meStrength 0 0.95f32
+if not me_prepare W H
+ret 41
+end
+if eq get meHasRef 0 0
+ret 42
+end
+cw4 = get meCropW 0
+ch4 = get meCropH 0
+mt_fill_solid cw4 ch4 60 60 60
+if ne me_composite_write mt_out4 len mt_out4 cw4 ch4 0
+ret 43
+end
+if ne get png_raw o0 get meInitRgb p0
+ret 44
+end
+note Inside mask R channel must be pulled up significantly (> 120) by warm ref (250, 180, 20)
+if lt get png_raw o1 120
+ret 45
+end
+
+z1 = unlink mt_init 0 len mt_init
+z2 = unlink mt_mask 0 len mt_mask
+z3 = unlink mt_out1 0 len mt_out1
+z4 = unlink mt_out2 0 len mt_out2
+z5 = unlink mt_out3 0 len mt_out3
+z6 = unlink mt_out4 0 len mt_out4
+z7 = unlink mt_ref 0 len mt_ref
+ign = write 1 mt_ok 0 len mt_ok
+ret 0
+end

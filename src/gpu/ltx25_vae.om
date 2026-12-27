@@ -4,10 +4,10 @@ note                 spv_dit.om, spv_conv3d.om, st_read.om, vk_ops.om.
 
 const L2V_EPS   uint 0x358637bd
 const L2V_W_A   ulong 0x00000000
-const L2V_W_B   ulong 0x06000000
-const L2V_W_R   ulong 0x0c000000
-const L2V_W_IM  ulong 0x12000000
-const L2V_W_TMP ulong 0x1e000000
+const L2V_W_B   ulong 0x05000000
+const L2V_W_R   ulong 0x0a000000
+const L2V_W_TMP ulong 0x0f000000
+const L2V_W_IM  ulong 0x15000000
 
 global l2vPipes     ulong 8
 global l2vTensorOff ulong 4096
@@ -34,9 +34,8 @@ put l2vPipes 1 vk_create_pipeline SPV_BASE emit_vid_im2col3d_bf16
 put l2vPipes 2 vk_create_pipeline SPV_BASE emit_dit_rmsnorm
 put l2vPipes 3 vk_create_pipeline SPV_BASE emit_k12_silu
 put l2vPipes 4 vk_create_pipeline SPV_BASE emit_k9_res_add
-put l2vPipes 5 vk_create_pipeline SPV_BASE emit_k11_upsample2x
-put l2vPipes 6 vk_create_pipeline SPV_BASE emit_vid_upsample_t2x
-for i ulong 7
+put l2vPipes 5 vk_create_pipeline SPV_BASE emit_vid_depth_to_space
+for i ulong 6
 if eq get l2vPipes i 0
 ret false
 end
@@ -98,8 +97,11 @@ fn l2v_conv3d offIn ulong offOut ulong wTi ulong bTi ulong Cin ulong Cout ulong 
 T = get l2vDims 0
 H = get l2vDims 1
 W = get l2vDims 2
-THW = mul T mul H W
+HW = mul H W
 Kp = shr mul 27 Cin 1
+fStride = mul mul HW Cout 4
+ft = ulong 0
+while lt ft T bound 64
 vk_w32 3072 uint shr offIn 2
 vk_w32 3076 uint shr L2V_W_IM 2
 vk_w32 3080 uint T
@@ -107,20 +109,25 @@ vk_w32 3084 uint H
 vk_w32 3088 uint W
 vk_w32 3092 uint Cin
 vk_w32 3096 uint Kp
-vk_w32 3100 1
-if not vko_disp get l2vPipes 1 8 div add THW 15 16 div add Kp 15 16 1
+vk_w32 3100 uint or 6 shl ft 8
+if not vko_disp get l2vPipes 1 8 div add HW 15 16 div add Kp 15 16 1
 ret false
 end
-vk_w32 3072 uint THW
+vk_w32 3072 uint HW
 vk_w32 3076 uint Cout
 vk_w32 3080 uint Kp
 vk_w32 3084 769
 vk_w32 3088 uint shr L2V_W_IM 2
 vk_w32 3092 uint shr get l2vTensorOff wTi 2
-vk_w32 3096 uint shr offOut 2
+vk_w32 3096 uint shr add offOut mul ft fStride 2
 vk_w32 3100 uint shr get l2vTensorOff bTi 2
 vk_w32 3104 0
-ret vko_disp get l2vPipes 0 9 div add Cout 15 16 div add THW 15 16 1
+if not vko_disp get l2vPipes 0 9 div add Cout 15 16 div add HW 15 16 1
+ret false
+end
+ft = add ft 1
+end
+ret true
 end
 
 fn l2v_find_res blk ulong ridx ulong suf view uchar * to ulong
@@ -162,7 +169,7 @@ end
 ret true
 end
 
-fn l2v_up_stage blk ulong offIn ulong offOut ulong Cin ulong Cout ulong doSpatial ulong to bool
+fn l2v_up_stage blk ulong offIn ulong offOut ulong Cin ulong Cout ulong st ulong sh ulong sw ulong to bool
 T = get l2vDims 0
 H = get l2vDims 1
 W = get l2vDims 2
@@ -176,49 +183,35 @@ vko_nb_app l2vUpP
 vko_nb_app_d blk
 vko_nb_app l2vUpCB
 ub = ulong st_find vkoNb get vkoNbLen 0
-if eq doSpatial 1
-if not l2v_conv3d offIn L2V_W_TMP uw ub Cin Cout
+Cmid = mul Cout mul st mul sh sw
+if not l2v_conv3d offIn L2V_W_TMP uw ub Cin Cmid
 ret false
 end
-H2 = mul H 2
-W2 = mul W 2
-HW = mul H W
-HW2 = mul H2 W2
-f = ulong 0
-while lt f T bound 64
-vk_w32 3072 uint shr add L2V_W_TMP mul mul f HW mul Cout 4 2
-vk_w32 3076 uint shr add offOut mul mul f HW2 mul Cout 4 2
-vk_w32 3080 uint H
-vk_w32 3084 uint W
-vk_w32 3088 uint Cout
-if not vko_disp get l2vPipes 5 5 HW2 div add Cout 255 256 1
-ret false
+tTrim = ulong 0
+if eq st 2
+tTrim = ulong 1
 end
-f = add f 1
-end
-put l2vDims 1 H2
-put l2vDims 2 W2
-ret true
-end
-if gt T 1
-tOut = sub mul T 2 1
-hw0 = mul H W
-if not l2v_conv3d offIn L2V_W_TMP uw ub Cin Cout
-ret false
-end
+tOut = sub mul T st tTrim
+hOut = mul H sh
+wOut = mul W sw
+thwOut = mul tOut mul hOut wOut
 vk_w32 3072 uint shr L2V_W_TMP 2
 vk_w32 3076 uint shr offOut 2
-vk_w32 3080 uint T
-vk_w32 3084 uint tOut
-vk_w32 3088 uint hw0
+vk_w32 3080 uint H
+vk_w32 3084 uint W
+vk_w32 3088 uint tOut
 vk_w32 3092 uint Cout
-if not vko_disp get l2vPipes 6 6 mul tOut hw0 div add Cout 255 256 1
+vk_w32 3096 uint st
+vk_w32 3100 uint sh
+vk_w32 3104 uint sw
+vk_w32 3108 uint tTrim
+if not vko_disp get l2vPipes 5 10 div add thwOut 15 16 div add Cout 15 16 1
 ret false
 end
 put l2vDims 0 tOut
+put l2vDims 1 hOut
+put l2vDims 2 wOut
 ret true
-end
-ret l2v_conv3d offIn offOut uw ub Cin Cout
 end
 
 fn l2v_decode T ulong H ulong W ulong to bool
@@ -228,7 +221,7 @@ put l2vDims 2 W
 if not l2v_conv3d L2V_W_A L2V_W_B ulong st_find l2vInW len l2vInW ulong st_find l2vInB len l2vInB 128 1024
 ret false
 end
-if or not l2v_res_seq 0 2 L2V_W_B L2V_W_A 1024 or not l2v_up_stage 1 L2V_W_B L2V_W_A 1024 512 1 or not l2v_res_seq 2 2 L2V_W_A L2V_W_B 512 or not l2v_up_stage 3 L2V_W_A L2V_W_B 512 512 1 or not l2v_res_seq 4 4 L2V_W_B L2V_W_A 512 or not l2v_up_stage 5 L2V_W_B L2V_W_A 512 256 0 or not l2v_res_seq 6 6 L2V_W_A L2V_W_B 256 or not l2v_up_stage 7 L2V_W_A L2V_W_B 256 128 1 not l2v_res_seq 8 4 L2V_W_B L2V_W_A 128
+if or not l2v_res_seq 0 2 L2V_W_B L2V_W_A 1024 or not l2v_up_stage 1 L2V_W_B L2V_W_A 1024 512 2 2 2 or not l2v_res_seq 2 2 L2V_W_A L2V_W_B 512 or not l2v_up_stage 3 L2V_W_A L2V_W_B 512 512 2 2 2 or not l2v_res_seq 4 4 L2V_W_B L2V_W_A 512 or not l2v_up_stage 5 L2V_W_B L2V_W_A 512 256 2 1 1 or not l2v_res_seq 6 6 L2V_W_A L2V_W_B 256 or not l2v_up_stage 7 L2V_W_A L2V_W_B 256 128 1 2 2 not l2v_res_seq 8 4 L2V_W_B L2V_W_A 128
 ret false
 end
 THWf = mul get l2vDims 0 mul get l2vDims 1 get l2vDims 2

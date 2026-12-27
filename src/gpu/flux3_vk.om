@@ -16,29 +16,31 @@ const F3_SCALE   uint 0x3db504f3
 
 note WORK arena offsets (in bytes, 256B aligned; fits in 512 MiB!)
 const F3_W_IMG   ulong 0x00000000
-const F3_W_TXT   ulong 0x01000000
-const F3_W_JOINT ulong 0x02000000
-const F3_W_XMOD  ulong 0x04000000
-const F3_W_Q     ulong 0x06000000
-const F3_W_K     ulong 0x08000000
-const F3_W_V     ulong 0x0a000000
-const F3_W_O     ulong 0x0c000000
-const F3_W_UPD   ulong 0x0e000000
-const F3_W_MLP1  ulong 0x10000000
-const F3_W_MLP2  ulong 0x16000000
-const F3_W_BF16  ulong 0x1a000000
-const F3_W_COS   ulong 0x1c000000
-const F3_W_SIN   ulong 0x1c200000
-const F3_W_MODS  ulong 0x1c400000
-const F3_W_TVEC  ulong 0x1c600000
-const F3_W_OUT   ulong 0x1d000000
+const F3_W_TXT   ulong 0x02000000
+const F3_W_JOINT ulong 0x04000000
+const F3_W_XMOD  ulong 0x08000000
+const F3_W_Q     ulong 0x0c000000
+const F3_W_K     ulong 0x10000000
+const F3_W_V     ulong 0x14000000
+const F3_W_O     ulong 0x18000000
+const F3_W_UPD   ulong 0x1c000000
+const F3_W_MLP1  ulong 0x20000000
+const F3_W_MLP2  ulong 0x38000000
+const F3_W_BF16  ulong 0x48000000
+const F3_W_COS   ulong 0x50000000
+const F3_W_SIN   ulong 0x50400000
+const F3_W_MODS  ulong 0x50800000
+const F3_W_TVEC  ulong 0x50c00000
+const F3_W_OUT   ulong 0x52000000
 
 note Modulation offsets inside F3_W_MODS (each 3*3072 f32 = 36864 bytes; 64 KiB stride):
-const F3_M_EIMG  ulong 0x1c400000
-const F3_M_ETXT  ulong 0x1c410000
-const F3_M_SIMG  ulong 0x1c420000
-const F3_M_STXT  ulong 0x1c430000
-const F3_M_FINAL ulong 0x1c440000
+const F3_M_EIMG  ulong 0x50800000
+const F3_M_ETXT  ulong 0x50810000
+const F3_M_SIMG  ulong 0x50820000
+const F3_M_STXT  ulong 0x50830000
+const F3_M_FINAL ulong 0x50840000
+const F3_M_EIMG0 ulong 0x50850000
+const F3_M_SIMG0 ulong 0x50860000
 
 global f3Pipes ulong 12
 global f3TensorOff ulong 1024
@@ -52,6 +54,7 @@ global f3IoBuf uchar 1048576
 global f3Nb uchar 128
 global f3NbLen ulong 1
 global f3PeOff ulong 2
+global f3Seg3 ulong 2
 
 text f3PfxImg "content_mode_blocks.image."
 text f3PfxTxt "txt_mode_blocks."
@@ -398,14 +401,22 @@ note Single FLUX.3 Block (works for early single-mode blocks AND joint single_bl
 fn f3_block pfx view uchar * bIdx ulong offX ulong T1 ulong offM1 ulong T2 ulong offM2 ulong to bool
 offCos = get f3PeOff 0
 offSin = get f3PeOff 1
-T = add T1 T2
-note 1. AdaLN on stream 1 (and stream 2 if T2 > 0) -> F3_W_XMOD
+T3 = get f3Seg3 0
+offM3 = get f3Seg3 1
+T = add add T1 T2 T3
+note 1. AdaLN on stream 1 (and streams 2, 3 if > 0) -> F3_W_XMOD
 if not f3_adaln offX offM1 F3_W_XMOD T1
 ret false
 end
 if gt T2 0
 s1B = mul mul T1 F3_DIM 4
 if not f3_adaln add offX s1B offM2 add F3_W_XMOD s1B T2
+ret false
+end
+end
+if gt T3 0
+s12B = mul mul add T1 T2 F3_DIM 4
+if not f3_adaln add offX s12B offM3 add F3_W_XMOD s12B T3
 ret false
 end
 end
@@ -524,13 +535,19 @@ if not f3_gate_add add offX s1B add F3_W_UPD s1B offM2 add offX s1B T2
 ret false
 end
 end
+if gt T3 0
+s12B = mul mul add T1 T2 F3_DIM 4
+if not f3_gate_add add offX s12B add F3_W_UPD s12B offM3 add offX s12B T3
+ret false
+end
+end
 ret true
 end
 
 note Run full 38-block FLUX.3 Klein DiT step!
-note Inputs in WORK: F3_W_IMG [nImg, 128], F3_W_TXT [nTxt, 20480], F3_W_TVEC [256] (t_emb), F3_W_TVEC+4096 [256] (zero_emb)
+note Inputs in WORK: F3_W_IMG [nImg+nRef, 128], F3_W_TXT [nTxt, 20480], F3_W_TVEC [256] (t_emb), F3_W_TVEC+4096 [256] (zero_emb)
 note Output in WORK: F3_W_OUT [nImg, 128]
-fn f3_forward_step nImg ulong nTxt ulong to bool
+fn f3_forward_step nImg ulong nRef ulong nTxt ulong to bool
 note 1. Timestep MLP: time_in(t) -> vImg, time_in(0) -> vTxt, + ref_time_in(target_t) -> both!
 t_ti0 = ulong f3_find_name f3TimeIn0 len f3TimeIn0
 t_ti2 = ulong f3_find_name f3TimeIn2 len f3TimeIn2
@@ -625,25 +642,36 @@ end
 if not f3_linear ulong f3_find_name f3ModSTxt len f3ModSTxt 1 vTmp F3_M_STXT
 ret false
 end
+if gt nRef 0
+if not f3_linear ulong f3_find_name f3ModEImg len f3ModEImg 1 vTmp F3_M_EIMG0
+ret false
+end
+if not f3_linear ulong f3_find_name f3ModSImg len f3ModSImg 1 vTmp F3_M_SIMG0
+ret false
+end
+end
 
-note 3. Input projections into F3_W_JOINT: [image(nImg, 3072) | txt(nTxt, 3072)]
-imgBytes = mul mul nImg F3_DIM 4
-if not f3_linear ulong f3_find_name f3EmbImg len f3EmbImg nImg F3_W_IMG F3_W_JOINT
+note 3. Input projections into F3_W_JOINT: [image(nImg+nRef, 3072) | txt(nTxt, 3072)]
+nImgAll = add nImg nRef
+imgBytes = mul mul nImgAll F3_DIM 4
+if not f3_linear ulong f3_find_name f3EmbImg len f3EmbImg nImgAll F3_W_IMG F3_W_JOINT
 ret false
 end
 if not f3_linear ulong f3_find_name f3TxtIn len f3TxtIn nTxt F3_W_TXT add F3_W_JOINT imgBytes
 ret false
 end
 
-note 4. 5 early image blocks + 5 early txt blocks
+note 4. 5 early image blocks (target t=sCur, ref t=0) + 5 early txt blocks
 put f3PeOff 0 F3_W_COS
 put f3PeOff 1 F3_W_SIN
+put f3Seg3 0 0
+put f3Seg3 1 0
 for bi ulong F3_DEPTH
-if not f3_block f3PfxImg bi F3_W_JOINT nImg F3_M_EIMG 0 0
+if not f3_block f3PfxImg bi F3_W_JOINT nImg F3_M_EIMG nRef F3_M_EIMG0
 ret false
 end
 end
-txtPeOff = mul mul nImg 64 4
+txtPeOff = mul mul nImgAll 64 4
 put f3PeOff 0 add F3_W_COS txtPeOff
 put f3PeOff 1 add F3_W_SIN txtPeOff
 for bi ulong F3_DEPTH
@@ -652,14 +680,17 @@ ret false
 end
 end
 
-note 5. 28 joint single-stream blocks over [image | txt]
+note 5. 28 joint single-stream blocks over [image(t=sCur) | ref(t=0) | txt(t=0)]
 put f3PeOff 0 F3_W_COS
 put f3PeOff 1 F3_W_SIN
+put f3Seg3 0 nTxt
+put f3Seg3 1 F3_M_STXT
 for bi ulong F3_SDEPTH
-if not f3_block f3PfxSgl bi F3_W_JOINT nImg F3_M_SIMG nTxt F3_M_STXT
+if not f3_block f3PfxSgl bi F3_W_JOINT nImg F3_M_SIMG nRef F3_M_SIMG0
 ret false
 end
 end
+put f3Seg3 0 0
 
 note 6. Final layer: AdaLN(joint[0..nImg], F3_M_FINAL) -> final_layer.image.linear (3072 -> 128)
 if not f3_adaln F3_W_JOINT F3_M_FINAL F3_W_XMOD nImg

@@ -7,6 +7,7 @@ note   vk_diff_rt.om, flux2_vae.om, qwen3_vk.om, flux3_vk.om.
 
 text fwReady "READY\n"
 text fwOk "OK\n"
+text fwProgPfx "PROG "
 text fwErrParse "ERR parse\n"
 text fwErrDim "ERR invalid dimensions\n"
 text fwErrGen "ERR generation failed\n"
@@ -32,8 +33,14 @@ global fwPrompt   uchar 4096
 global fwPromptLen ulong 1
 
 note Max latent: 1024x1024 -> 64x64 patches = 4096 tokens x 128 ch = 524288 f32!
-global fwLat    f32 524288
-global fwUnp    f32 524288
+global fwLat      f32 524288
+global fwUnp      f32 524288
+global fwInitLat  f32 524288
+global fwRefLat   f32 524288
+global fwNoise    f32 524288
+global fwLatMask  f32 4096
+global fwHasInitL ulong 1
+global fwHasRefL  ulong 1
 global fwBnMean f32 128
 global fwBnStd  f32 128
 global fwRng    ulong 1
@@ -141,7 +148,7 @@ end
 ret vk_upload VK_BUF_WORK dstOff stg 1024
 end
 
-fn fw_upload_flux3_rope hP ulong wP ulong nTxt ulong to bool
+fn fw_upload_flux3_rope hP ulong wP ulong nTxt ulong hasRef ulong to bool
 stg = add get vkState 14 16384
 ln10k = f64 9.210340371976184
 freqs = new f64 16 f64 0.0
@@ -149,8 +156,12 @@ for k ulong 16
 put freqs k fw_exp64 div mul neg ln10k mul f64 2.0 f64 k f64 32.0
 end
 nImg = mul hP wP
-tot = add nImg nTxt
-for ti ulong tot bound 4608
+nImgAll = nImg
+if ne hasRef 0
+nImgAll = mul nImg 2
+end
+tot = add nImgAll nTxt
+for ti ulong tot bound 16384
 p0 = f64 0.0
 p1 = f64 0.0
 p2 = f64 0.0
@@ -159,7 +170,14 @@ if lt ti nImg
 p1 = mul f64 div ti wP f64 0.5
 p2 = mul f64 rem ti wP f64 0.5
 else
-p3 = f64 sub ti nImg
+if lt ti nImgAll
+ri = sub ti nImg
+p0 = f64 10.0
+p1 = mul f64 div ri wP f64 0.5
+p2 = mul f64 rem ri wP f64 0.5
+else
+p3 = f64 sub ti nImgAll
+end
 end
 for k ulong 16
 fk = get freqs k
@@ -237,6 +255,36 @@ end
 ret and gt get fwDiffLen 0 0 and gt get fwLlmLen 0 0 gt get fwVaeLen 0 0
 end
 
+fn fw_put_u64 v ulong to void
+buf = new uchar 24 0
+p = ulong 23
+if eq v 0
+put buf p 48
+ign = write 1 buf p 1
+ret
+end
+x = v
+while gt x 0 bound 24
+put buf p uchar add 48 rem x 10
+x = div x 10
+if eq p 0
+break
+end
+p = sub p 1
+end
+ign = write 1 buf add p 1 sub 23 p
+end
+
+fn fw_emit_prog cur ulong tot ulong to void
+ign1 = write 1 fwProgPfx 0 len fwProgPfx
+fw_put_u64 cur
+put fwByte 0 32
+ign2 = write 1 fwByte 0 1
+fw_put_u64 tot
+put fwByte 0 10
+ign3 = write 1 fwByte 0 1
+end
+
 fn fw_parse_u64 start ulong endp ulong to ulong
 v = ulong 0
 p = start
@@ -275,6 +323,99 @@ end
 ret long n
 end
 
+fn fw_load_bn fd int to bool
+im = st_find fwBnM len fwBnM
+iv = st_find fwBnV len fwBnV
+if or lt im 0 lt iv 0
+ret false
+end
+if not dfPreadLoadBuf fd add get st_data_base 0 get st_doff_start ulong im 512
+ret false
+end
+for c ulong 128
+p4 = mul c 4
+u = or or uint get dfLoadBuf p4 shl uint get dfLoadBuf add p4 1 8 or shl uint get dfLoadBuf add p4 2 16 shl uint get dfLoadBuf add p4 3 24
+put fwBnMean c bitcast f32 u
+end
+if not dfPreadLoadBuf fd add get st_data_base 0 get st_doff_start ulong iv 512
+ret false
+end
+for c ulong 128
+p4 = mul c 4
+u = or or uint get dfLoadBuf p4 shl uint get dfLoadBuf add p4 1 8 or shl uint get dfLoadBuf add p4 2 16 shl uint get dfLoadBuf add p4 3 24
+put fwBnStd c f32 fw_sqrt64 add f64 bitcast f32 u f64 0.0001
+end
+ret true
+end
+
+note Encode RGB image (srcMode: 0=meInitRgb cropped at meCropX/Y, 1=meRefRgb resized to WxH) via Flux2 VAE Encoder -> dst (0=fwInitLat, 1=fwRefLat)
+fn fw_encode_vae_lat W ulong H ulong srcMode ulong dstMode ulong to bool
+stg = add get vkState 14 16384
+rowF = mul W 4
+for y ulong H bound 1024
+for xx ulong W bound 1024
+r = f32 0.0
+g = f32 0.0
+b = f32 0.0
+if eq srcMode 0
+sx = add get meCropX 0 xx
+sy = add get meCropY 0 y
+sp = mul add mul sy get meFullW 0 sx 3
+r = f32 get meInitRgb sp
+g = f32 get meInitRgb add sp 1
+b = f32 get meInitRgb add sp 2
+else
+sx = div mul xx get meRefW 0 W
+sy = div mul y get meRefH 0 H
+sp = mul add mul sy get meRefW 0 sx 3
+r = f32 get meRefRgb sp
+g = f32 get meRefRgb add sp 1
+b = f32 get meRefRgb add sp 2
+end
+li = mul xx 4
+vk_w32 add 16384 mul li 4 bitcast uint sub div r 127.5f32 1.0f32
+vk_w32 add 16384 mul add li 1 4 bitcast uint sub div g 127.5f32 1.0f32
+vk_w32 add 16384 mul add li 2 4 bitcast uint sub div b 127.5f32 1.0f32
+vk_w32 add 16384 mul add li 3 4 0
+end
+if not vk_upload VK_BUF_WORK add DF_W_A mul mul y rowF 4 stg mul rowF 4
+ret false
+end
+end
+if not f2v_encode_gpu H W
+ret false
+end
+hLat = div H 8
+wLat = div W 8
+hP = div H 16
+wP = div W 16
+row64 = mul wLat 64
+for y ulong hLat bound 256
+if not vk_download stg VK_BUF_WORK add DF_W_A mul mul y row64 4 mul row64 4
+ret false
+end
+for x ulong wLat bound 256
+py = shr y 1
+px = shr x 1
+dy = and y 1
+dx = and x 1
+tok = add mul py wP px
+sb = mul tok 128
+for c ulong 32
+ch = add add mul c 4 mul dy 2 dx
+rawv = bitcast f32 vk_r32 add 16384 mul add mul x 64 c 4
+nv = div sub rawv get fwBnMean ch get fwBnStd ch
+if eq dstMode 0
+put fwInitLat add sb ch nv
+else
+put fwRefLat add sb ch nv
+end
+end
+end
+end
+ret true
+end
+
 fn fw_generate W ulong H ulong steps ulong seed ulong to int
 if eq get fwGpuOk 0 0
 if ne dfGpuInit true 0
@@ -289,6 +430,59 @@ end
 put fwGpuOk 0 1
 end
 stg = add get vkState 14 16384
+
+note 0. If masked edit (meActive==2) or Image Ref (meHasRef!=0), run Flux2 VAE Encoder BEFORE DiT!
+put fwHasInitL 0 0
+put fwHasRefL 0 0
+if or eq get meActive 0 2 ne get meHasRef 0 0
+put dfWtPosF32 0 0
+put dfWtPos0 0 33554432
+put dfWtPos1 0 0
+if not st_open fwVaePath get fwVaeLen 0
+ret 5
+end
+fdv0 = fopen fwVaePath 0 get fwVaeLen 0 0 0
+if lt fdv0 0
+ret 6
+end
+if not f2v_load_weights int fdv0
+ignc0 = fclose int fdv0
+ret 7
+end
+if not fw_load_bn int fdv0
+ignc1 = fclose int fdv0
+ret 8
+end
+ignc2 = fclose int fdv0
+if eq get meActive 0 2
+if not fw_encode_vae_lat W H 0 0
+ret 9
+end
+put fwHasInitL 0 1
+hPm = div H 16
+wPm = div W 16
+for py ulong hPm bound 128
+for px ulong wPm bound 128
+msum = ulong 0
+for dy ulong 16
+for dx ulong 16
+my = add add get meCropY 0 mul py 16 dy
+mx = add add get meCropX 0 mul px 16 dx
+msum = add msum ulong get meMaskA add mul my get meFullW 0 mx
+end
+end
+put fwLatMask add mul py wPm px div f32 msum 65280.0f32
+end
+end
+end
+if ne get meHasRef 0 0
+if not fw_encode_vae_lat W H 1 1
+ret 9
+end
+put fwHasRefL 0 1
+put meRefNative 0 1
+end
+end
 
 note 1. Tokenize prompt & run Qwen3-VL 4B (8 layers -> qwFlux3Out[T, 20480])
 T = qb_encode_flux3 fwPrompt get fwPromptLen 0
@@ -359,7 +553,12 @@ hP = div H 16
 wP = div W 16
 nImg = mul hP wP
 latN = mul nImg 128
-if not fw_upload_flux3_rope hP wP T
+hasRef = get fwHasRefL 0
+nImgAll = nImg
+if ne hasRef 0
+nImgAll = mul nImg 2
+end
+if not fw_upload_flux3_rope hP wP T hasRef
 ret 14
 end
 txtN = mul T 20480
@@ -384,7 +583,9 @@ sInit = ulong 0x9e3779b97f4a7c15
 end
 put fwRng 0 sInit
 for i ulong latN bound 524288
-put fwLat i fw_randn
+nv0 = fw_randn
+put fwLat i nv0
+put fwNoise i nv0
 end
 
 if not fw_upload_temb add F3_W_TVEC 4096 0.0f32
@@ -404,7 +605,7 @@ if not fw_upload_temb add F3_W_TVEC 2048 sNxt
 ret 18
 end
 lDone = ulong 0
-while lt lDone latN bound 64
+while lt lDone latN bound 256
 ch = sub latN lDone
 if gt ch 8192
 ch = ulong 8192
@@ -417,11 +618,31 @@ ret 19
 end
 lDone = add lDone ch
 end
-if not f3_forward_step nImg T
+if ne hasRef 0
+rDone = ulong 0
+while lt rDone latN bound 256
+ch = sub latN rDone
+if gt ch 8192
+ch = ulong 8192
+end
+for i ulong ch bound 8192
+vk_w32 add 16384 mul i 4 bitcast uint get fwRefLat add rDone i
+end
+if not vk_upload VK_BUF_WORK add add F3_W_IMG mul latN 4 mul rDone 4 stg mul ch 4
+ret 19
+end
+rDone = add rDone ch
+end
+end
+nRef = ulong 0
+if ne hasRef 0
+nRef = nImg
+end
+if not f3_forward_step nImg nRef T
 ret 20
 end
 lDone = ulong 0
-while lt lDone latN bound 64
+while lt lDone latN bound 256
 ch = sub latN lDone
 if gt ch 8192
 ch = ulong 8192
@@ -436,7 +657,23 @@ put fwLat idx add get fwLat idx mul dt v
 end
 lDone = add lDone ch
 end
+if and ne get fwHasInitL 0 0 lt add st 1 steps
+omS = sub 1.0f32 sNxt
+for tok ulong nImg bound 4096
+m = get fwLatMask tok
+if lt m 0.999f32
+omM = sub 1.0f32 m
+sb = mul tok 128
+for c ulong 128
+ii = add sb c
+zk = add mul omS get fwInitLat ii mul sNxt get fwNoise ii
+put fwLat ii add mul m get fwLat ii mul omM zk
+end
+end
+end
+end
 st = add st 1
+fw_emit_prog st steps
 end
 
 note 3. Flux2 VAE BatchNorm + 2x2 Unpatchify + GPU Decode -> PNG
@@ -509,6 +746,9 @@ end
 
 rowF = mul W 3
 rowStride = add rowF 1
+if not png_ensure_raw mul H rowStride
+ret 30
+end
 for y ulong H bound 1024
 if not vk_download stg VK_BUF_WORK add DF_W_A mul mul y rowF 4 mul rowF 4
 ret 30
@@ -547,7 +787,7 @@ put png_raw add di 1 uchar int add gf 0.5f32
 put png_raw add di 2 uchar int add bf 0.5f32
 end
 end
-if ne png_write_from_raw fwOutPath get fwOutLen 0 W H 0
+if ne me_composite_write fwOutPath get fwOutLen 0 W H 0
 ret 31
 end
 ret 0
@@ -578,11 +818,11 @@ note Check "quit"
 if and eq ln 4 and eq get fwLine 0 113 and eq get fwLine 1 117 and eq get fwLine 2 105 eq get fwLine 3 116
 break
 end
-note Split by tab into up to 12 columns
+note Split by tab into up to 16 columns
 nc = ulong 0
 p = ulong 0
 uln = ulong ln
-while lt nc 12 bound 16
+while lt nc 16 bound 16
 put cs nc p
 while and lt p uln ne get fwLine p 9 bound 8192
 p = add p 1
@@ -599,6 +839,7 @@ ign_ep = write 1 fwErrParse 0 len fwErrParse
 continue
 end
 note out = col 0, w = col 1, h = col 2, steps = col 3, seed = col 5, prompt = col 9 (or col 8 if 9-col!)
+note init = col 11, mask = col 12, strength = col 13
 ol = sub get ce 0 get cs 0
 for j ulong ol bound 510
 put fwOutPath j get fwLine add get cs 0 j
@@ -618,14 +859,76 @@ put fwPrompt j get fwLine add get cs pcol j
 end
 put fwPromptLen 0 pl
 
-if or lt W 64 or gt W 1024 or lt H 64 or gt H 1024 or ne rem W 16 0 ne rem H 16 0
+me_reset
+if ge nc 8
+rl = sub get ce 7 get cs 7
+for j ulong rl bound 510
+put meRefPath j get fwLine add get cs 7 j
+end
+put meRefLen 0 rl
+end
+if ge nc 12
+il = sub get ce 11 get cs 11
+for j ulong il bound 510
+put meInitPath j get fwLine add get cs 11 j
+end
+put meInitLen 0 il
+end
+if ge nc 13
+ml = sub get ce 12 get cs 12
+for j ulong ml bound 510
+put meMaskPath j get fwLine add get cs 12 j
+end
+put meMaskLen 0 ml
+end
+if ge nc 14
+sl = sub get ce 13 get cs 13
+if gt sl 0
+sv = f32 0.0
+sf = f32 0.1
+sd = ulong 0
+for j ulong sl bound 16
+ch = get fwLine add get cs 13 j
+if eq ch 46
+sd = ulong 1
+else
+if and ge ch 48 le ch 57
+dg = f32 sub ch 48
+if eq sd 0
+sv = add mul sv 10.0f32 dg
+else
+sv = add sv mul dg sf
+sf = mul sf 0.1f32
+end
+end
+end
+end
+put meStrength 0 sv
+end
+end
+
+if not me_prepare W H
+ign_eg = write 1 fwErrGen 0 len fwErrGen
+continue
+end
+if eq get meActive 0 1
+if ne me_composite_write fwOutPath get fwOutLen 0 get meCropW 0 get meCropH 0 0
+ign_eg2 = write 1 fwErrGen 0 len fwErrGen
+continue
+end
+ign_ok2 = write 1 fwOk 0 len fwOk
+continue
+end
+genW = get meCropW 0
+genH = get meCropH 0
+if or lt genW 64 or gt genW 1024 or lt genH 64 or gt genH 1024 or ne rem genW 16 0 ne rem genH 16 0
 ign_ed = write 1 fwErrDim 0 len fwErrDim
 continue
 end
 if eq steps 0
 steps = ulong 4
 end
-rc = fw_generate W H steps seed
+rc = fw_generate genW genH steps seed
 if ne rc 0
 ign_eg = write 1 fwErrGen 0 len fwErrGen
 continue
