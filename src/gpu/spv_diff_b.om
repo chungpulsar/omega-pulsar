@@ -1,0 +1,859 @@
+note Pure-Omega SPIR-V 1.3 Diffusion Kernels Part B (k3 GroupNorm, k4 LayerNorm, k6 AttnHd64, k7 AttnHd512).
+note All four use Workgroup shared memory reductions and online FlashAttention softmax (O(1) shared mem!).
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om.
+
+note =========================================================================
+note k3: GroupNorm (32 groups, NHWC) + affine (w, b) + optional SiLU
+note Push constants:
+note   pc[0]=offX, pc[1]=offW, pc[2]=offB, pc[3]=offY
+note   pc[4]=HW, pc[5]=C, pc[6]=epsBits, pc[7]=flags (bit0=doSilu, bit8=wbIsWt(256))
+note LocalSize(256, 1, 1), dispatch gx=32 (1 workgroup per group g=0..31)
+note =========================================================================
+fn emit_k3_groupnorm to ulong
+spv_preamble 230 256 1 1
+note Shared memory: %40 = OpTypeArray %8 %35 (float[256]), %41 = Ptr Workgroup %40, %42 = Ptr Workgroup %8, %43 = Var sh[256]
+spv_i3 28 40 8 35
+spv_i3 32 41 4 40
+spv_i3 32 42 4 8
+spv_i3 59 41 43 4
+note Constants: %44=3, %45=4, %46=5, %47=6, %48=7, %49=5 (shift for /32), %50=256, %51=128
+spv_i3 43 6 44 3
+spv_i3 43 6 45 4
+spv_i3 43 6 46 5
+spv_i3 43 6 47 6
+spv_i3 43 6 48 7
+spv_i3 43 6 49 5
+spv_i3 43 6 50 256
+spv_i3 43 6 51 128
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note Locals: %52=acc(f32), %53=idx(u32), %54=stride(u32), %55=wval(f32), %56=bval(f32), %57=yval(f32)
+spv_i3 59 37 52 7
+spv_i3 59 38 53 7
+spv_i3 59 38 54 7
+spv_i3 59 37 55 7
+spv_i3 59 37 56 7
+spv_i3 59 37 57 7
+
+note tid=%59 (LocalId.x), g=%61 (WorkgroupId.x)
+spv_i4 65 24 58 33 27
+spv_i3 61 6 59 58
+spv_i4 65 24 60 34 27
+spv_i3 61 6 61 60
+
+note Load pc[0..7]: offX=%63, offW=%65, offB=%67, offY=%69, HW=%71, C=%73, epsU=%75, fl=%77
+spv_load_pc 62 63 27
+spv_load_pc 64 65 28
+spv_load_pc 66 67 30
+spv_load_pc 68 69 44
+spv_load_pc 70 71 45
+spv_load_pc 72 73 46
+spv_load_pc 74 75 47
+spv_load_pc 76 77 48
+
+note gsize = C >> 5 (%78), c0 = g * gsize (%79), total = HW * gsize (%80), totalF = f32(total) (%81), eps = bitcast(epsU) (%82)
+spv_i4 194 6 78 73 49
+spv_i4 132 6 79 61 78
+spv_i4 132 6 80 71 78
+spv_i3 112 8 81 80
+spv_i3 124 8 82 75
+
+note Pass 1: sum over idx = tid, tid+256, ... < total
+spv_i2 62 52 31
+spv_i2 62 53 59
+spv_i1 249 83
+
+spv_i1 248 83
+spv_i3 246 98 96 0
+spv_i1 249 84
+spv_i1 248 84
+spv_i3 61 6 85 53
+spv_i4 176 9 86 85 80
+spv_i3 250 86 87 98
+spv_i1 248 87
+note p = idx / gsize (%88), j = idx % gsize (%89), ch = c0 + j (%90), xidx = offX + p*C + ch (%93)
+spv_i4 134 6 88 85 78
+spv_i4 137 6 89 85 78
+spv_i4 128 6 90 79 89
+spv_i4 132 6 91 88 73
+spv_i4 128 6 92 91 90
+spv_i4 128 6 93 63 92
+spv_load_f32 15 94 95 99 93
+spv_i3 61 8 100 52
+spv_i4 129 8 101 100 99
+spv_i2 62 52 101
+spv_i1 249 96
+spv_i1 248 96
+spv_i4 128 6 97 85 35
+spv_i2 62 53 97
+spv_i1 249 83
+
+note %98: store partial sum to sh[tid] & tree-reduce 256 -> 1
+spv_i1 248 98
+spv_i3 61 8 102 52
+spv_i4 65 42 103 43 59
+spv_i2 62 103 102
+spv_wg_barrier
+spv_i2 62 54 51
+spv_i1 249 104
+
+spv_i1 248 104
+spv_i3 246 120 118 0
+spv_i1 249 105
+spv_i1 248 105
+spv_i3 61 6 106 54
+spv_i4 171 9 107 106 27
+spv_i3 250 107 108 120
+spv_i1 248 108
+spv_i4 176 9 109 59 106
+spv_i2 247 117 0
+spv_i3 250 109 110 117
+spv_i1 248 110
+spv_i4 128 6 111 59 106
+spv_i4 65 42 112 43 111
+spv_i3 61 8 113 112
+spv_i3 61 8 114 103
+spv_i4 129 8 115 114 113
+spv_i2 62 103 115
+spv_i1 249 117
+spv_i1 248 117
+spv_wg_barrier
+spv_i1 249 118
+spv_i1 248 118
+spv_i4 194 6 119 106 28
+spv_i2 62 54 119
+spv_i1 249 104
+
+note %120: mean = sh[0] / totalF (%123)
+spv_i1 248 120
+spv_i4 65 42 121 43 27
+spv_i3 61 8 122 121
+spv_i4 136 8 123 122 81
+spv_wg_barrier
+
+note Pass 2: sum((x - mean)^2)
+spv_i2 62 52 31
+spv_i2 62 53 59
+spv_i1 249 124
+
+spv_i1 248 124
+spv_i3 246 140 138 0
+spv_i1 249 125
+spv_i1 248 125
+spv_i3 61 6 126 53
+spv_i4 176 9 127 126 80
+spv_i3 250 127 128 140
+spv_i1 248 128
+spv_i4 134 6 129 126 78
+spv_i4 137 6 130 126 78
+spv_i4 128 6 131 79 130
+spv_i4 132 6 132 129 73
+spv_i4 128 6 133 132 131
+spv_i4 128 6 134 63 133
+spv_load_f32 15 135 136 137 134
+spv_i4 131 8 141 137 123
+spv_i4 133 8 142 141 141
+spv_i3 61 8 143 52
+spv_i4 129 8 144 143 142
+spv_i2 62 52 144
+spv_i1 249 138
+spv_i1 248 138
+spv_i4 128 6 139 126 35
+spv_i2 62 53 139
+spv_i1 249 124
+
+note %140: reduce var in sh[256]
+spv_i1 248 140
+spv_i3 61 8 145 52
+spv_i2 62 103 145
+spv_wg_barrier
+spv_i2 62 54 51
+spv_i1 249 146
+
+spv_i1 248 146
+spv_i3 246 162 160 0
+spv_i1 249 147
+spv_i1 248 147
+spv_i3 61 6 148 54
+spv_i4 171 9 149 148 27
+spv_i3 250 149 150 162
+spv_i1 248 150
+spv_i4 176 9 151 59 148
+spv_i2 247 159 0
+spv_i3 250 151 152 159
+spv_i1 248 152
+spv_i4 128 6 153 59 148
+spv_i4 65 42 154 43 153
+spv_i3 61 8 155 154
+spv_i3 61 8 156 103
+spv_i4 129 8 157 156 155
+spv_i2 62 103 157
+spv_i1 249 159
+spv_i1 248 159
+spv_wg_barrier
+spv_i1 249 160
+spv_i1 248 160
+spv_i4 194 6 161 148 28
+spv_i2 62 54 161
+spv_i1 249 146
+
+note %162: inv = 1.0 / sqrt(sh[0]/totalF + eps) (%167)
+spv_i1 248 162
+spv_i3 61 8 163 121
+spv_i4 136 8 164 163 81
+spv_i4 129 8 165 164 82
+spv_glsl1 166 31 165
+spv_i4 136 8 167 32 166
+note wbIsWt = (fl & 256) != 0 (%169), doSilu = (fl & 1) != 0 (%171)
+spv_i4 199 6 168 77 50
+spv_i4 171 9 169 168 27
+spv_i4 199 6 170 77 28
+spv_i4 171 9 171 170 27
+
+note Pass 3: normalize + affine + optional SiLU
+spv_i2 62 53 59
+spv_i1 249 172
+
+spv_i1 248 172
+spv_i3 246 225 223 0
+spv_i1 249 173
+spv_i1 248 173
+spv_i3 61 6 174 53
+spv_i4 176 9 175 174 80
+spv_i3 250 175 176 225
+spv_i1 248 176
+spv_i4 134 6 177 174 78
+spv_i4 137 6 178 174 78
+spv_i4 128 6 179 79 178
+spv_i4 132 6 180 177 73
+spv_i4 128 6 181 180 179
+spv_i4 128 6 182 63 181
+spv_load_f32 15 183 184 185 182
+note Load w[ch], b[ch] from WT if wbIsWt else WORK
+spv_i4 128 6 186 65 179
+spv_i4 128 6 187 67 179
+spv_i2 247 204 0
+spv_i3 250 169 188 196
+spv_i1 248 188
+spv_load_f32 16 189 190 191 186
+spv_load_f32 16 192 193 194 187
+spv_i2 62 55 191
+spv_i2 62 56 194
+spv_i1 249 204
+spv_i1 248 196
+spv_load_f32 15 197 198 199 186
+spv_load_f32 15 200 201 202 187
+spv_i2 62 55 199
+spv_i2 62 56 202
+spv_i1 249 204
+
+spv_i1 248 204
+spv_i3 61 8 205 55
+spv_i3 61 8 206 56
+spv_i4 131 8 207 185 123
+spv_i4 133 8 208 207 167
+spv_i4 133 8 209 208 205
+spv_i4 129 8 210 209 206
+spv_i2 62 57 210
+note Optional SiLU
+spv_i2 247 218 0
+spv_i3 250 171 211 218
+spv_i1 248 211
+spv_i3 127 8 212 210
+spv_glsl1 213 27 212
+spv_i4 129 8 214 32 213
+spv_i4 136 8 215 210 214
+spv_i2 62 57 215
+spv_i1 249 218
+
+spv_i1 248 218
+spv_i3 61 8 219 57
+spv_i4 128 6 220 69 181
+spv_store_f32 15 221 222 220 219
+spv_i1 249 223
+
+spv_i1 248 223
+spv_i4 128 6 224 174 35
+spv_i2 62 53 224
+spv_i1 249 172
+
+spv_i1 248 225
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note =========================================================================
+note k4: LayerNorm over C channels per token t
+note Push constants:
+note   pc[0]=offX, pc[1]=offW, pc[2]=offB, pc[3]=offY
+note   pc[4]=C, pc[5]=epsBits, pc[6]=flags (bit8=wbIsWt(256))
+note LocalSize(256, 1, 1), dispatch gx=T (1 workgroup per token t)
+note =========================================================================
+fn emit_k4_layernorm to ulong
+spv_preamble 205 256 1 1
+spv_i3 28 40 8 35
+spv_i3 32 41 4 40
+spv_i3 32 42 4 8
+spv_i3 59 41 43 4
+spv_i3 43 6 44 3
+spv_i3 43 6 45 4
+spv_i3 43 6 46 5
+spv_i3 43 6 47 6
+spv_i3 43 6 48 256
+spv_i3 43 6 49 128
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 37 50 7
+spv_i3 59 38 51 7
+spv_i3 59 38 52 7
+spv_i3 59 37 53 7
+spv_i3 59 37 54 7
+
+note tid=%56, tok=%58
+spv_i4 65 24 55 33 27
+spv_i3 61 6 56 55
+spv_i4 65 24 57 34 27
+spv_i3 61 6 58 57
+
+note offX=%60, offW=%62, offB=%64, offY=%66, C=%68, epsU=%70, fl=%72
+spv_load_pc 59 60 27
+spv_load_pc 61 62 28
+spv_load_pc 63 64 30
+spv_load_pc 65 66 44
+spv_load_pc 67 68 45
+spv_load_pc 69 70 46
+spv_load_pc 71 72 47
+
+note rowOff = tok * C (%73), cF = f32(C) (%74), eps = bitcast(epsU) (%75)
+spv_i4 132 6 73 58 68
+spv_i3 112 8 74 68
+spv_i3 124 8 75 70
+
+note Pass 1: sum
+spv_i2 62 50 31
+spv_i2 62 51 56
+spv_i1 249 76
+spv_i1 248 76
+spv_i3 246 88 86 0
+spv_i1 249 77
+spv_i1 248 77
+spv_i3 61 6 78 51
+spv_i4 176 9 79 78 68
+spv_i3 250 79 80 88
+spv_i1 248 80
+spv_i4 128 6 81 73 78
+spv_i4 128 6 82 60 81
+spv_load_f32 15 83 84 85 82
+spv_i3 61 8 89 50
+spv_i4 129 8 90 89 85
+spv_i2 62 50 90
+spv_i1 249 86
+spv_i1 248 86
+spv_i4 128 6 87 78 35
+spv_i2 62 51 87
+spv_i1 249 76
+
+note %88: reduce mean
+spv_i1 248 88
+spv_i3 61 8 91 50
+spv_i4 65 42 92 43 56
+spv_i2 62 92 91
+spv_wg_barrier
+spv_i2 62 52 49
+spv_i1 249 93
+spv_i1 248 93
+spv_i3 246 109 107 0
+spv_i1 249 94
+spv_i1 248 94
+spv_i3 61 6 95 52
+spv_i4 171 9 96 95 27
+spv_i3 250 96 97 109
+spv_i1 248 97
+spv_i4 176 9 98 56 95
+spv_i2 247 106 0
+spv_i3 250 98 99 106
+spv_i1 248 99
+spv_i4 128 6 100 56 95
+spv_i4 65 42 101 43 100
+spv_i3 61 8 102 101
+spv_i3 61 8 103 92
+spv_i4 129 8 104 103 102
+spv_i2 62 92 104
+spv_i1 249 106
+spv_i1 248 106
+spv_wg_barrier
+spv_i1 249 107
+spv_i1 248 107
+spv_i4 194 6 108 95 28
+spv_i2 62 52 108
+spv_i1 249 93
+
+note %109: mean = sh[0] / cF (%112)
+spv_i1 248 109
+spv_i4 65 42 110 43 27
+spv_i3 61 8 111 110
+spv_i4 136 8 112 111 74
+spv_wg_barrier
+
+note Pass 2: variance
+spv_i2 62 50 31
+spv_i2 62 51 56
+spv_i1 249 113
+spv_i1 248 113
+spv_i3 246 127 125 0
+spv_i1 249 114
+spv_i1 248 114
+spv_i3 61 6 115 51
+spv_i4 176 9 116 115 68
+spv_i3 250 116 117 127
+spv_i1 248 117
+spv_i4 128 6 118 73 115
+spv_i4 128 6 119 60 118
+spv_load_f32 15 120 121 122 119
+spv_i4 131 8 123 122 112
+spv_i4 133 8 124 123 123
+spv_i3 61 8 128 50
+spv_i4 129 8 129 128 124
+spv_i2 62 50 129
+spv_i1 249 125
+spv_i1 248 125
+spv_i4 128 6 126 115 35
+spv_i2 62 51 126
+spv_i1 249 113
+
+note %127: reduce var
+spv_i1 248 127
+spv_i3 61 8 130 50
+spv_i2 62 92 130
+spv_wg_barrier
+spv_i2 62 52 49
+spv_i1 249 131
+spv_i1 248 131
+spv_i3 246 147 145 0
+spv_i1 249 132
+spv_i1 248 132
+spv_i3 61 6 133 52
+spv_i4 171 9 134 133 27
+spv_i3 250 134 135 147
+spv_i1 248 135
+spv_i4 176 9 136 56 133
+spv_i2 247 144 0
+spv_i3 250 136 137 144
+spv_i1 248 137
+spv_i4 128 6 138 56 133
+spv_i4 65 42 139 43 138
+spv_i3 61 8 140 139
+spv_i3 61 8 141 92
+spv_i4 129 8 142 141 140
+spv_i2 62 92 142
+spv_i1 249 144
+spv_i1 248 144
+spv_wg_barrier
+spv_i1 249 145
+spv_i1 248 145
+spv_i4 194 6 146 133 28
+spv_i2 62 52 146
+spv_i1 249 131
+
+note %147: inv = 1 / sqrt(sh[0]/cF + eps) (%152)
+spv_i1 248 147
+spv_i3 61 8 148 110
+spv_i4 136 8 149 148 74
+spv_i4 129 8 150 149 75
+spv_glsl1 151 31 150
+spv_i4 136 8 152 32 151
+spv_i4 199 6 153 72 48
+spv_i4 171 9 154 153 27
+
+note Pass 3: normalize + affine
+spv_i2 62 51 56
+spv_i1 249 155
+spv_i1 248 155
+spv_i3 246 200 198 0
+spv_i1 249 156
+spv_i1 248 156
+spv_i3 61 6 157 51
+spv_i4 176 9 158 157 68
+spv_i3 250 158 159 200
+spv_i1 248 159
+spv_i4 128 6 160 73 157
+spv_i4 128 6 161 60 160
+spv_load_f32 15 162 163 164 161
+spv_i4 128 6 165 62 157
+spv_i4 128 6 166 64 157
+spv_i2 247 183 0
+spv_i3 250 154 167 175
+spv_i1 248 167
+spv_load_f32 16 168 169 170 165
+spv_load_f32 16 171 172 173 166
+spv_i2 62 53 170
+spv_i2 62 54 173
+spv_i1 249 183
+spv_i1 248 175
+spv_load_f32 15 176 177 178 165
+spv_load_f32 15 179 180 181 166
+spv_i2 62 53 178
+spv_i2 62 54 181
+spv_i1 249 183
+
+spv_i1 248 183
+spv_i3 61 8 184 53
+spv_i3 61 8 185 54
+spv_i4 131 8 186 164 112
+spv_i4 133 8 187 186 152
+spv_i4 133 8 188 187 184
+spv_i4 129 8 189 188 185
+spv_i4 128 6 190 66 160
+spv_store_f32 15 191 192 190 189
+spv_i1 249 198
+
+spv_i1 248 198
+spv_i4 128 6 199 157 35
+spv_i2 62 51 199
+spv_i1 249 155
+
+spv_i1 248 200
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note =========================================================================
+note k6: AttnHd64 (Online FlashAttention, head_dim=64, causal when Nkv==0)
+note Push constants:
+note   pc[0]=offQ, pc[1]=offK, pc[2]=offV, pc[3]=offO
+note   pc[4]=T, pc[5]=Nkv (0 => causal limit=t+1), pc[6]=D (H*64), pc[7]=scaleBits
+note LocalSize(64, 1, 1), dispatch gx=T, gy=H (1 workgroup per (t, h), thread d=0..63)
+note =========================================================================
+fn emit_k6_attn_hd64 to ulong
+spv_preamble 170 64 1 1
+note Shared memory: %40=uint 64, %41=float[64], %42=Ptr Wg %41, %43=Ptr Wg %8, %44=Var sh[64]
+spv_i3 43 6 40 64
+spv_i3 28 41 8 40
+spv_i3 32 42 4 41
+spv_i3 32 43 4 8
+spv_i3 59 42 44 4
+note Constants: %45=3, %46=4, %47=5, %48=6, %49=7, %50=32, %51=-1e30f (0xf149f2ca)
+spv_i3 43 6 45 3
+spv_i3 43 6 46 4
+spv_i3 43 6 47 5
+spv_i3 43 6 48 6
+spv_i3 43 6 49 7
+spv_i3 43 6 50 32
+spv_i3 43 8 51 0xf149f2ca
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note Locals: %52=acc(f32), %53=mx(f32), %54=sm(f32), %55=kj(u32), %56=st(u32), %57=lim(u32)
+spv_i3 59 37 52 7
+spv_i3 59 37 53 7
+spv_i3 59 37 54 7
+spv_i3 59 38 55 7
+spv_i3 59 38 56 7
+spv_i3 59 38 57 7
+
+note d=%59 (LocalId.x), t=%61 (WgId.x), h=%63 (WgId.y)
+spv_i4 65 24 58 33 27
+spv_i3 61 6 59 58
+spv_i4 65 24 60 34 27
+spv_i3 61 6 61 60
+spv_i4 65 24 62 34 28
+spv_i3 61 6 63 62
+
+note offQ=%65, offK=%67, offV=%69, offO=%71, T=%73, Nkv=%75, D=%77, scU=%79
+spv_load_pc 64 65 27
+spv_load_pc 66 67 28
+spv_load_pc 68 69 30
+spv_load_pc 70 71 45
+spv_load_pc 72 73 46
+spv_load_pc 74 75 47
+spv_load_pc 76 77 48
+spv_load_pc 78 79 49
+
+note scale = bitcast(scU) (%80), hb = h * 64 (%81), hbd = hb + d (%82)
+spv_i3 124 8 80 79
+spv_i4 132 6 81 63 40
+spv_i4 128 6 82 81 59
+note lim = (Nkv == 0) ? (t + 1) : Nkv
+spv_i4 170 9 83 75 27
+spv_i4 128 6 84 61 28
+spv_i5 169 6 85 83 84 75
+spv_i2 62 57 85
+
+note Load q_d = WORK[offQ + t*D + hb + d] (%89)
+spv_i4 132 6 86 61 77
+spv_i4 128 6 87 86 82
+spv_i4 128 6 88 65 87
+spv_load_f32 15 89 90 91 88
+
+note Init acc=0, mx=-1e30, sm=0, kj=0, shPtr=&sh[d] (%92), sh0Ptr=&sh[0] (%93)
+spv_i2 62 52 31
+spv_i2 62 53 51
+spv_i2 62 54 31
+spv_i2 62 55 27
+spv_i4 65 43 92 44 59
+spv_i4 65 43 93 44 27
+spv_i1 249 94
+
+note Outer loop over kj = 0..lim-1
+spv_i1 248 94
+spv_i3 246 155 153 0
+spv_i1 249 95
+spv_i1 248 95
+spv_i3 61 6 96 55
+spv_i3 61 6 97 57
+spv_i4 176 9 98 96 97
+spv_i3 250 98 99 155
+
+spv_i1 248 99
+note kidx = offK + kj*D + hb + d, prod = q_d * K[kidx] -> sh[d]
+spv_i4 132 6 100 96 77
+spv_i4 128 6 101 100 82
+spv_i4 128 6 102 67 101
+spv_load_f32 15 103 104 105 102
+spv_i4 133 8 106 91 105
+spv_i2 62 92 106
+spv_wg_barrier
+note Tree reduce sh[64] -> sh[0]
+spv_i2 62 56 50
+spv_i1 249 107
+spv_i1 248 107
+spv_i3 246 123 121 0
+spv_i1 249 108
+spv_i1 248 108
+spv_i3 61 6 109 56
+spv_i4 171 9 110 109 27
+spv_i3 250 110 111 123
+spv_i1 248 111
+spv_i4 176 9 112 59 109
+spv_i2 247 120 0
+spv_i3 250 112 113 120
+spv_i1 248 113
+spv_i4 128 6 114 59 109
+spv_i4 65 43 115 44 114
+spv_i3 61 8 116 115
+spv_i3 61 8 117 92
+spv_i4 129 8 118 117 116
+spv_i2 62 92 118
+spv_i1 249 120
+spv_i1 248 120
+spv_wg_barrier
+spv_i1 249 121
+spv_i1 248 121
+spv_i4 194 6 122 109 28
+spv_i2 62 56 122
+spv_i1 249 107
+
+note %123: online softmax update + accumulate V[kj, h, d]
+spv_i1 248 123
+spv_i3 61 8 124 93
+spv_i4 133 8 125 124 80
+spv_i3 61 8 126 53
+spv_glsl2 127 40 126 125
+spv_i4 131 8 128 126 127
+spv_glsl1 129 27 128
+spv_i4 131 8 130 125 127
+spv_glsl1 131 27 130
+spv_i3 61 8 132 54
+spv_i4 133 8 133 132 129
+spv_i4 129 8 134 133 131
+spv_i2 62 53 127
+spv_i2 62 54 134
+note Load V[offV + kj*D + hb + d]
+spv_i4 128 6 135 69 101
+spv_load_f32 15 136 137 138 135
+spv_i3 61 8 139 52
+spv_i4 133 8 140 139 129
+spv_i4 133 8 141 131 138
+spv_i4 129 8 142 140 141
+spv_i2 62 52 142
+spv_wg_barrier
+spv_i1 249 153
+
+spv_i1 248 153
+spv_i4 128 6 154 96 28
+spv_i2 62 55 154
+spv_i1 249 94
+
+note %155: store O[offO + t*D + hb + d] = acc / sm
+spv_i1 248 155
+spv_i3 61 8 156 52
+spv_i3 61 8 157 54
+spv_i4 136 8 158 156 157
+spv_i4 128 6 159 71 87
+spv_store_f32 15 160 161 159 158
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note =========================================================================
+note k7: AttnHd512 (Online FlashAttention, head_dim=512, 1 head, VAE self-attn)
+note Push constants: pc[0]=offQ, pc[1]=offK, pc[2]=offV, pc[3]=offO, pc[4]=T, pc[5]=scaleBits
+note LocalSize(256, 1, 1), dispatch gx=T (thread d handles elements d and d+256)
+note =========================================================================
+fn emit_k7_attn_hd512 to ulong
+spv_preamble 195 256 1 1
+spv_i3 28 40 8 35
+spv_i3 32 41 4 40
+spv_i3 32 42 4 8
+spv_i3 59 41 43 4
+note Constants: %44=3, %45=4, %46=5, %47=512, %48=128, %49=-1e30f
+spv_i3 43 6 44 3
+spv_i3 43 6 45 4
+spv_i3 43 6 46 5
+spv_i3 43 6 47 512
+spv_i3 43 6 48 128
+spv_i3 43 8 49 0xf149f2ca
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note Locals: %50=acc0, %51=acc1, %52=mx, %53=sm, %54=kj, %55=st
+spv_i3 59 37 50 7
+spv_i3 59 37 51 7
+spv_i3 59 37 52 7
+spv_i3 59 37 53 7
+spv_i3 59 38 54 7
+spv_i3 59 38 55 7
+
+note d0=%57 (LocalId.x), t=%59 (WgId.x), d1=d0+256 (%60)
+spv_i4 65 24 56 33 27
+spv_i3 61 6 57 56
+spv_i4 65 24 58 34 27
+spv_i3 61 6 59 58
+spv_i4 128 6 60 57 35
+
+note offQ=%62, offK=%64, offV=%66, offO=%68, T=%70, scU=%72, scale=%73
+spv_load_pc 61 62 27
+spv_load_pc 63 64 28
+spv_load_pc 65 66 30
+spv_load_pc 67 68 44
+spv_load_pc 69 70 45
+spv_load_pc 71 72 46
+spv_i3 124 8 73 72
+
+note q0 = WORK[offQ + t*512 + d0], q1 = WORK[offQ + t*512 + d1]
+spv_i4 132 6 74 59 47
+spv_i4 128 6 75 74 57
+spv_i4 128 6 76 74 60
+spv_i4 128 6 77 62 75
+spv_i4 128 6 78 62 76
+spv_load_f32 15 79 80 81 77
+spv_load_f32 15 82 83 84 78
+
+spv_i2 62 50 31
+spv_i2 62 51 31
+spv_i2 62 52 49
+spv_i2 62 53 31
+spv_i2 62 54 27
+spv_i4 65 42 85 43 57
+spv_i4 65 42 86 43 27
+spv_i1 249 87
+
+spv_i1 248 87
+spv_i3 246 175 173 0
+spv_i1 249 88
+spv_i1 248 88
+spv_i3 61 6 89 54
+spv_i4 176 9 90 89 70
+spv_i3 250 90 91 175
+
+spv_i1 248 91
+spv_i4 132 6 92 89 47
+spv_i4 128 6 93 92 57
+spv_i4 128 6 94 92 60
+spv_i4 128 6 95 64 93
+spv_i4 128 6 96 64 94
+spv_load_f32 15 97 98 99 95
+spv_load_f32 15 100 101 102 96
+spv_i4 133 8 103 81 99
+spv_i4 133 8 104 84 102
+spv_i4 129 8 105 103 104
+spv_i2 62 85 105
+spv_wg_barrier
+
+note Reduce sh[256] -> sh[0]
+spv_i2 62 55 48
+spv_i1 249 106
+spv_i1 248 106
+spv_i3 246 122 120 0
+spv_i1 249 107
+spv_i1 248 107
+spv_i3 61 6 108 55
+spv_i4 171 9 109 108 27
+spv_i3 250 109 110 122
+spv_i1 248 110
+spv_i4 176 9 111 57 108
+spv_i2 247 119 0
+spv_i3 250 111 112 119
+spv_i1 248 112
+spv_i4 128 6 113 57 108
+spv_i4 65 42 114 43 113
+spv_i3 61 8 115 114
+spv_i3 61 8 116 85
+spv_i4 129 8 117 116 115
+spv_i2 62 85 117
+spv_i1 249 119
+spv_i1 248 119
+spv_wg_barrier
+spv_i1 249 120
+spv_i1 248 120
+spv_i4 194 6 121 108 28
+spv_i2 62 55 121
+spv_i1 249 106
+
+note %122: online softmax update + accumulate v0, v1
+spv_i1 248 122
+spv_i3 61 8 123 86
+spv_i4 133 8 124 123 73
+spv_i3 61 8 125 52
+spv_glsl2 126 40 125 124
+spv_i4 131 8 127 125 126
+spv_glsl1 128 27 127
+spv_i4 131 8 129 124 126
+spv_glsl1 130 27 129
+spv_i3 61 8 131 53
+spv_i4 133 8 132 131 128
+spv_i4 129 8 133 132 130
+spv_i2 62 52 126
+spv_i2 62 53 133
+spv_i4 128 6 134 66 93
+spv_i4 128 6 135 66 94
+spv_load_f32 15 136 137 138 134
+spv_load_f32 15 139 140 141 135
+spv_i3 61 8 142 50
+spv_i4 133 8 143 142 128
+spv_i4 133 8 144 130 138
+spv_i4 129 8 145 143 144
+spv_i2 62 50 145
+spv_i3 61 8 146 51
+spv_i4 133 8 147 146 128
+spv_i4 133 8 148 130 141
+spv_i4 129 8 149 147 148
+spv_i2 62 51 149
+spv_wg_barrier
+spv_i1 249 173
+
+spv_i1 248 173
+spv_i4 128 6 174 89 28
+spv_i2 62 54 174
+spv_i1 249 87
+
+note %175: store O[offO + t*512 + d0/d1] = acc / sm
+spv_i1 248 175
+spv_i3 61 8 176 50
+spv_i3 61 8 177 51
+spv_i3 61 8 178 53
+spv_i4 136 8 179 176 178
+spv_i4 136 8 180 177 178
+spv_i4 128 6 181 68 75
+spv_i4 128 6 182 68 76
+spv_store_f32 15 183 184 181 179
+spv_store_f32 15 185 186 182 180
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end

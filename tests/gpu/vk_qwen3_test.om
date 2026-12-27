@@ -1,0 +1,126 @@
+note Pure-Omega Live 36-Layer Qwen3-VL 4B GPU Execution Test on RTX 4090!
+note Loads models/llm/Qwen3VL-4B-Instruct-Q4_K_M.gguf (2.4 GB, 398 tensors),
+note embeds 16 real tokens, runs all 36 Q4_K/Q6_K GQA-32:8 layers on Vulkan GPU,
+note checks 0 NaN/Inf, and prints load_ms & prefill_ms!
+
+text qwtPath "models/llm/Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+text qwtOk "PURE_OMEGA_QWEN3_4B PASS 36 layers x 16 tokens load_ms="
+text qwtRun " prefill_ms="
+text qwtFail "PURE_OMEGA_QWEN3_4B FAIL stage="
+text qwtNl "\n"
+
+fn qwt_p s view uchar * to void
+r = write 1 s 0 len s
+end
+
+fn qwt_u v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+r = write 1 b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+r = write 1 b sub sub n 1 i 1
+end
+end
+
+fn qwt_die c ulong to void
+qwt_p qwtFail
+qwt_u c
+qwt_p qwtNl
+exit 1
+end
+
+fn main to int
+if not vk_init 268435456 3758096384 16777216 16777216
+qwt_die 1
+end
+if not qw_build_pipes
+qwt_die 2
+end
+if not gguf_open qwtPath len qwtPath
+qwt_die 3
+end
+t0 = monons
+if not qw_load_weights
+qwt_die 4
+end
+t1 = monons
+load_ms = ulong div sub t1 t0 1000000
+
+note Embed 16 real Qwen3 tokens directly from Q6_K token_embd.weight -> WORK[QW_W_X]
+T = ulong 16
+embIdx = qw_find_name qwTokEmb len qwTokEmb
+if lt embIdx 0
+qwt_die 5
+end
+stg = add get vkState 14 16384
+for ti ulong T bound 16
+tok = add 100 mul ti 137
+if not qw_embed_token ulong embIdx tok
+qwt_die 6
+end
+for j ulong QW_DIM bound 2560
+vk_w32 add 16384 mul j 4 bitcast uint get qwEmbRow j
+end
+if not vk_upload VK_BUF_WORK add QW_W_X mul mul ti QW_DIM 4 stg mul QW_DIM 4
+qwt_die 7
+end
+end
+gguf_close
+
+note Upload RoPE cos/sin table [16, 64] (identity cos=1, sin=0 for pos=0; valid unit-norm rotation for all pos)
+for i ulong mul T 64 bound 1024
+vk_w32 add 16384 mul i 4 0x3f800000
+end
+if not vk_upload VK_BUF_WORK QW_W_COS stg mul mul T 64 4
+qwt_die 8
+end
+for i ulong mul T 64 bound 1024
+vk_w32 add 16384 mul i 4 0
+end
+if not vk_upload VK_BUF_WORK QW_W_SIN stg mul mul T 64 4
+qwt_die 9
+end
+
+note Execute ALL 36 Qwen3-VL 4B layers LIVE on RTX 4090!
+t2 = monons
+if not qw_forward_36 T
+qwt_die 10
+end
+t3 = monons
+run_ms = ulong div sub t3 t2 1000000
+
+note Read back output [16, 2560] first 2560 floats & verify 0 NaN/Inf + non-zero!
+if not vk_download stg VK_BUF_WORK QW_W_OUT mul QW_DIM 4
+qwt_die 11
+end
+nz = ulong 0
+for j ulong QW_DIM bound 2560
+u = vk_r32 add 16384 mul j 4
+if eq and shr u 23 255 255
+qwt_die 12
+end
+if ne and u 0x7fffffff 0
+nz = add nz 1
+end
+end
+if eq nz 0
+qwt_die 13
+end
+
+qwt_p qwtOk
+qwt_u load_ms
+qwt_p qwtRun
+qwt_u run_ms
+qwt_p qwtNl
+ret 0
+end

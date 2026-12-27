@@ -1,7 +1,7 @@
 # Thin compatibility shim delegating to Pure-Omega build.om (Omega 2.0.3+).
 OMC ?= omc
 
-.PHONY: all cli ui spv2mp4 cpu-worker omav-tool tools test release clean
+.PHONY: all cli ui spv2mp4 cpu-worker wan22-worker ltx25-worker omav-tool tools test release clean
 
 build: build.om
 	$(OMC) --out build < build.om
@@ -20,6 +20,12 @@ spv2mp4: build
 
 cpu-worker: build
 	OMC=$(OMC) ./build cpu-worker
+
+wan22-worker: build
+	OMC=$(OMC) ./build wan22-worker
+
+ltx25-worker: build
+	OMC=$(OMC) ./build ltx25-worker
 
 omav-tool: build
 	OMC=$(OMC) ./build omav-tool

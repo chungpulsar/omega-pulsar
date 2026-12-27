@@ -1,0 +1,219 @@
+note Pure-Omega SPIR-V 1.3 3D Causal Im2col (3x3x3 -> BF16 pairs) for Video VAEs (LTX-2.5 & Wan 2.2).
+note Converts [T, H, W, Cin] F32 in WORK -> [T*H*W, kpad/2] BF16 u32 pairs in WORK,
+note feeding directly into k0 tiled 16x16 BF16 GEMM!
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om.
+
+note Push constants:
+note   pc[0]=offX (f32 idx in WORK), pc[1]=offA (u32 idx in WORK)
+note   pc[2]=T, pc[3]=H, pc[4]=W, pc[5]=Cin
+note   pc[6]=kpad_pairs (kpad/2), pc[7]=flags (bit0=replicate_t0: 1=LTX causal clamp, 0=zero pad)
+note LocalSize(16, 16, 1): gid.x = row (ot*H*W + oy*W + ox), gid.y = kp (0..kpad_pairs-1)
+fn emit_vid_im2col3d_bf16 to ulong
+spv_preamble 175 16 16 1
+note Constants: %40=3, %41=4, %42=5, %43=6, %44=7, %45=9, %46=27, %47=0x7FFF
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i3 43 6 43 6
+spv_i3 43 6 44 7
+spv_i3 43 6 45 9
+spv_i3 43 6 46 27
+spv_i3 43 6 47 32767
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note Locals: %48=out_u32, %49=it_u32, %50=t_valid(u32)
+spv_i3 59 38 48 7
+spv_i3 59 38 49 7
+spv_i3 59 38 50 7
+
+note row=%52 (gid.x), kp=%54 (gid.y)
+spv_i4 65 24 51 25 27
+spv_i3 61 6 52 51
+spv_i4 65 24 53 25 28
+spv_i3 61 6 54 53
+
+note offX=%56, offA=%58, T=%60, H=%62, W=%64, Cin=%66, kpp=%68, fl=%70
+spv_load_pc 55 56 27
+spv_load_pc 57 58 28
+spv_load_pc 59 60 30
+spv_load_pc 61 62 40
+spv_load_pc 63 64 41
+spv_load_pc 65 66 42
+spv_load_pc 67 68 43
+spv_load_pc 69 70 44
+
+note hw = H*W (%71), nrows = T*hw (%72); if (row < nrows && kp < kpp) -> %76 else %165
+spv_i4 132 6 71 62 64
+spv_i4 132 6 72 60 71
+spv_i4 176 9 73 52 72
+spv_i4 176 9 74 54 68
+spv_i4 167 9 75 73 74
+spv_i2 247 165 0
+spv_i3 250 75 76 165
+
+spv_i1 248 76
+spv_i2 62 48 27
+note cinp = Cin >> 1 (%77), valid_kp = cinp * 27 (%78)
+spv_i4 194 6 77 66 28
+spv_i4 132 6 78 77 46
+spv_i4 176 9 79 54 78
+spv_i2 247 155 0
+spv_i3 250 79 80 155
+
+spv_i1 248 80
+note tap = kp / cinp (%81, 0..26), icp = kp % cinp (%82)
+note kt = tap / 9 (%83, 0..2), rem9 = tap % 9 (%84), ky = rem9 / 3 (%85), kx = rem9 % 3 (%86)
+spv_i4 134 6 81 54 77
+spv_i4 137 6 82 54 77
+spv_i4 134 6 83 81 45
+spv_i4 137 6 84 81 45
+spv_i4 134 6 85 84 40
+spv_i4 137 6 86 84 40
+note ot = row / hw (%87), rhw = row % hw (%88), oy = rhw / W (%89), ox = rhw % W (%90)
+spv_i4 134 6 87 52 71
+spv_i4 137 6 88 52 71
+spv_i4 134 6 89 88 64
+spv_i4 137 6 90 88 64
+
+note Causal temporal index: ot + kt - 2
+note if (ot + kt >= 2): it = ot + kt - 2, t_valid = 1
+note else: it = 0, t_valid = (fl & 1)
+spv_i4 128 6 91 87 83
+spv_i4 174 9 92 91 30
+spv_i2 247 104 0
+spv_i3 250 92 93 97
+spv_i1 248 93
+spv_i4 130 6 94 91 30
+spv_i2 62 49 94
+spv_i2 62 50 28
+spv_i1 249 104
+spv_i1 248 97
+spv_i2 62 49 27
+spv_i4 199 6 98 70 28
+spv_i2 62 50 98
+spv_i1 249 104
+
+spv_i1 248 104
+note Spatial indices: iy = oy + ky - 1 (%106), ix = ox + kx - 1 (%108)
+spv_i4 128 6 105 89 85
+spv_i4 130 6 106 105 28
+spv_i4 128 6 107 90 86
+spv_i4 130 6 108 107 28
+spv_i3 61 6 109 49
+spv_i3 61 6 110 50
+spv_i4 171 9 111 110 27
+spv_i4 176 9 112 106 62
+spv_i4 176 9 113 108 64
+spv_i4 167 9 114 111 112
+spv_i4 167 9 115 114 113
+spv_i2 247 155 0
+spv_i3 250 115 116 155
+
+spv_i1 248 116
+note sbase = offX + (((it * H + iy) * W + ix) * Cin) + (icp << 1)
+spv_i4 132 6 117 109 62
+spv_i4 128 6 118 117 106
+spv_i4 132 6 119 118 64
+spv_i4 128 6 120 119 108
+spv_i4 132 6 121 120 66
+spv_i4 196 6 122 82 28
+spv_i4 128 6 123 121 122
+spv_i4 128 6 124 56 123
+spv_i4 128 6 125 124 28
+spv_load_u32 15 126 127 124
+spv_load_u32 15 128 129 125
+note RNE BF16 pack
+spv_i4 194 6 130 127 29
+spv_i4 199 6 131 130 28
+spv_i4 128 6 132 127 47
+spv_i4 128 6 133 132 131
+spv_i4 194 6 134 133 29
+spv_i4 194 6 135 129 29
+spv_i4 199 6 136 135 28
+spv_i4 128 6 137 129 47
+spv_i4 128 6 138 137 136
+spv_i4 199 6 139 138 39
+spv_i4 197 6 140 134 139
+spv_i2 62 48 140
+spv_i1 249 155
+
+spv_i1 248 155
+spv_i3 61 6 156 48
+spv_i4 132 6 157 52 68
+spv_i4 128 6 158 157 54
+spv_i4 128 6 159 58 158
+spv_store_u32 15 160 159 156
+spv_i1 249 165
+
+spv_i1 248 165
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note =========================================================================
+note Shared 3D Temporal 2x Upsample / Depth-to-Space Shader (Wan 2.2 & LTX-2.5 VAEs)
+note Maps [T, H, W, C] -> [T_out, H, W, C] where frame ot reads from it = ot / 2 (clamped to T-1).
+note Push constants:
+note   pc[0]=inOff (f32 idx in WORK), pc[1]=outOff (f32 idx in WORK)
+note   pc[2]=T_in, pc[3]=T_out, pc[4]=HW, pc[5]=C
+note Dispatch: (T_out * HW, ceil(C / 256), 1), LocalSize(1, 256, 1)
+note =========================================================================
+fn emit_vid_upsample_t2x to ulong
+spv_preamble 95 1 256 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note c=%44 (gid.y), thw=%46 (gid.x)
+spv_i4 65 24 43 25 28
+spv_i3 61 6 44 43
+spv_i4 65 24 45 25 27
+spv_i3 61 6 46 45
+
+note inOff=%48, outOff=%50, Tin=%52, Tout=%54, HW=%56, C=%58
+spv_load_pc 47 48 27
+spv_load_pc 49 50 28
+spv_load_pc 51 52 30
+spv_load_pc 53 54 40
+spv_load_pc 55 56 41
+spv_load_pc 57 58 42
+
+note tot = Tout * HW (%59)
+spv_i4 132 6 59 54 56
+spv_i4 176 9 60 44 58
+spv_i4 176 9 61 46 59
+spv_i4 167 9 62 60 61
+spv_i2 247 90 0
+spv_i3 250 62 63 90
+
+spv_i1 248 63
+note ot = thw / HW (%64), hw = thw % HW (%65), it = min(ot >> 1, Tin - 1) (%69)
+spv_i4 134 6 64 46 56
+spv_i4 137 6 65 46 56
+spv_i4 194 6 66 64 28
+spv_i4 130 6 67 52 28
+spv_i4 176 9 68 66 67
+spv_i5 169 6 69 68 66 67
+note inIdx = inOff + (it * HW + hw) * C + c (%74)
+spv_i4 132 6 70 69 56
+spv_i4 128 6 71 70 65
+spv_i4 132 6 72 71 58
+spv_i4 128 6 73 72 44
+spv_i4 128 6 74 48 73
+spv_load_f32 15 75 76 77 74
+note outIdx = outOff + thw * C + c (%80)
+spv_i4 132 6 78 46 58
+spv_i4 128 6 79 78 44
+spv_i4 128 6 80 50 79
+spv_store_f32 15 81 82 80 77
+spv_i1 249 90
+
+spv_i1 248 90
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end

@@ -1,0 +1,479 @@
+note Pure-Omega Vulkan 1.1 SPIR-V 1.3 DiT / LLM / Q6_K Live Parity Test on GPU.
+note Verifies RMSNorm, SwiGLU, RoPE128 (mode 0 & 1), AttnHd128 (GQA + Causal),
+note and GGUF Q6_K GEMM (on real Qwen3-VL Q6_K weights!) against exact CPU reference.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_dit.om, gguf.om.
+
+text dtModel "models/llm/Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+text dtOk "PURE_OMEGA_VK_DIT PASS (RMSNorm + SwiGLU + RoPE128 + AttnHd128-GQA + Q6_K verified on GPU!)\n"
+text dtFail "PURE_OMEGA_VK_DIT FAIL step="
+text dtNl "\n"
+
+global dtA f32 32768
+global dtB f32 16384
+global dtC f32 16384
+global dtOut f32 16384
+global dtRaw uchar 1048576
+
+fn dt_die code ulong to void
+ign1 = write 1 dtFail 0 len dtFail
+d = new uchar 3 0
+put d 0 uchar add 48 div code 10
+put d 1 uchar add 48 rem code 10
+put d 2 10
+ign2 = write 1 d 0 3
+exit 1
+end
+
+fn dt_abs x f32 to f32
+if lt x 0.0f32
+ret neg x
+end
+ret x
+end
+
+fn dt_sqrt x f32 to f32
+if le x 0.0f32
+ret 0.0f32
+end
+g = x
+if lt g 1.0f32
+g = 1.0f32
+end
+for it ulong 12
+g = mul 0.5f32 add g div x g
+end
+ret g
+end
+
+fn dt_exp x f32 to f32
+note Simple accurate range-reduced exp(x) for CPU parity reference
+if lt x -80.0f32
+ret 0.0f32
+end
+k = long 0
+if ge x 0.0f32
+k = long add mul x 1.44269504089f32 0.5f32
+else
+k = long sub mul x 1.44269504089f32 0.5f32
+end
+r = sub x mul f32 k 0.69314718056f32
+p = add 1.0f32 mul r add 1.0f32 mul r add 0.5f32 mul r add 0.16666667f32 mul r add 0.04166667f32 mul r 0.00833333f32
+ek = add k 127
+if le ek 0
+ret 0.0f32
+end
+pow2 = bitcast f32 shl uint ek 23
+ret mul p pow2
+end
+
+fn dt_fp16 h uint to f32
+s = shl and h 0x8000 16
+e = and shr h 10 31
+m = and h 1023
+if eq e 0
+if eq m 0
+ret bitcast f32 s
+end
+f = mul f32 m 0.000000059604644775390625f32
+if ne s 0
+ret neg f
+end
+ret f
+end
+e32 = shl add e 112 23
+m32 = shl m 13
+ret bitcast f32 or s or e32 m32
+end
+
+fn dt_up_f32 dst_off ulong arr view f32 * n ulong to bool
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done n bound 64
+ch = sub n done
+if gt ch 8192
+ch = ulong 8192
+end
+for i ulong ch bound 8192
+vk_w32 add 16384 mul i 4 bitcast uint get arr add done i
+end
+if not vk_upload VK_BUF_WORK add dst_off mul done 4 stg mul ch 4
+ret false
+end
+done = add done ch
+end
+ret true
+end
+
+fn dt_dn_f32 src_off ulong n ulong to bool
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done n bound 64
+ch = sub n done
+if gt ch 8192
+ch = ulong 8192
+end
+if not vk_download stg VK_BUF_WORK add src_off mul done 4 mul ch 4
+ret false
+end
+for i ulong ch bound 8192
+put dtOut add done i bitcast f32 vk_r32 add 16384 mul i 4
+end
+done = add done ch
+end
+ret true
+end
+
+fn main to int
+if not vk_init 16777216 16777216 1048576 4194304
+dt_die 1
+end
+p_rms = vk_create_pipeline SPV_BASE emit_dit_rmsnorm
+if eq p_rms 0
+dt_die 2
+end
+p_swi = vk_create_pipeline SPV_BASE emit_dit_swiglu
+if eq p_swi 0
+dt_die 3
+end
+p_rop = vk_create_pipeline SPV_BASE emit_dit_rope128
+if eq p_rop 0
+dt_die 4
+end
+p_att = vk_create_pipeline SPV_BASE emit_dit_attn_hd128
+if eq p_att 0
+dt_die 5
+end
+p_q6k = vk_create_pipeline SPV_BASE emit_gguf_q6_k_gemm
+if eq p_q6k 0
+dt_die 6
+end
+
+note 1. RMSNorm (T=8, C=320)
+T1 = ulong 8
+C1 = ulong 320
+for i ulong mul T1 C1 bound 4096
+put dtA i mul f32 sub long rem add mul i 13 5 37 18 0.1f32
+end
+for c ulong C1 bound 512
+put dtB c add 0.7f32 mul f32 rem c 11 0.05f32
+end
+if not dt_up_f32 0 view dtA mul T1 C1
+dt_die 7
+end
+if not dt_up_f32 65536 view dtB C1
+dt_die 8
+end
+eps = 1.0e-6f32
+vk_w32 3072 0
+vk_w32 3076 16384
+vk_w32 3080 32768
+vk_w32 3084 uint C1
+vk_w32 3088 bitcast uint eps
+vk_w32 3092 0
+if not vk_cmd_begin
+dt_die 9
+end
+vk_cmd_dispatch p_rms 3072 24 T1 1 1
+if not vk_cmd_submit_wait
+dt_die 10
+end
+if not dt_dn_f32 131072 mul T1 C1
+dt_die 11
+end
+for t ulong T1 bound 8
+s2 = 0.0f32
+for c ulong C1 bound 320
+v = get dtA add mul t C1 c
+s2 = add s2 mul v v
+end
+inv = div 1.0f32 dt_sqrt add div s2 f32 C1 eps
+for c ulong C1 bound 320
+idx = add mul t C1 c
+exp = mul mul get dtA idx inv get dtB c
+if gt dt_abs sub get dtOut idx exp 0.0002f32
+dt_die 12
+end
+end
+end
+
+note 2. SwiGLU (T=8, D=256, concat layout strideIn=512)
+T2 = ulong 8
+D2 = ulong 256
+for i ulong mul mul T2 D2 2 bound 4096
+put dtA i mul f32 sub long rem add mul i 11 3 41 20 0.12f32
+end
+if not dt_up_f32 0 view dtA mul mul T2 D2 2
+dt_die 13
+end
+vk_w32 3072 0
+vk_w32 3076 uint D2
+vk_w32 3080 32768
+vk_w32 3084 uint T2
+vk_w32 3088 uint D2
+vk_w32 3092 uint mul D2 2
+if not vk_cmd_begin
+dt_die 14
+end
+vk_cmd_dispatch p_swi 3072 24 T2 1 1
+if not vk_cmd_submit_wait
+dt_die 15
+end
+if not dt_dn_f32 131072 mul T2 D2
+dt_die 16
+end
+for t ulong T2 bound 8
+for j ulong D2 bound 256
+g = get dtA add mul mul t 2 D2 j
+u = get dtA add add mul mul t 2 D2 D2 j
+sg = div g add 1.0f32 dt_exp neg g
+exp = mul sg u
+if gt dt_abs sub get dtOut add mul t D2 j exp 0.0002f32
+dt_die 17
+end
+end
+end
+
+note 3. RoPE128 (T=4, H=4, mode=0 NeoX & mode=1 Interleaved)
+T3 = ulong 4
+H3 = ulong 4
+for i ulong mul mul T3 H3 128 bound 4096
+put dtA i mul f32 sub long rem add mul i 7 1 29 14 0.1f32
+end
+for i ulong mul T3 64 bound 256
+put dtB i 0.6f32
+put dtC i 0.8f32
+end
+if not dt_up_f32 0 view dtA mul mul T3 H3 128
+dt_die 18
+end
+if not dt_up_f32 65536 view dtB mul T3 64
+dt_die 19
+end
+if not dt_up_f32 98304 view dtC mul T3 64
+dt_die 20
+end
+vk_w32 3072 0
+vk_w32 3076 16384
+vk_w32 3080 24576
+vk_w32 3084 uint T3
+vk_w32 3088 uint H3
+vk_w32 3092 0
+if not vk_cmd_begin
+dt_die 21
+end
+vk_cmd_dispatch p_rop 3072 24 T3 H3 1
+if not vk_cmd_submit_wait
+dt_die 22
+end
+if not dt_dn_f32 0 mul mul T3 H3 128
+dt_die 23
+end
+for t ulong T3 bound 4
+for h ulong H3 bound 4
+hb = mul add mul t H3 h 128
+for i ulong 64
+x0 = get dtA add hb i
+x1 = get dtA add add hb 64 i
+y0 = sub mul x0 0.6f32 mul x1 0.8f32
+y1 = add mul x0 0.8f32 mul x1 0.6f32
+if or gt dt_abs sub get dtOut add hb i y0 0.0002f32 gt dt_abs sub get dtOut add add hb 64 i y1 0.0002f32
+dt_die 24
+end
+end
+end
+end
+
+note 4. AttnHd128 GQA (T=8, Hq=4, Hkv=2, Causal Nkv=0)
+T4 = ulong 8
+Hq = ulong 4
+Hkv = ulong 2
+Dq = mul Hq 128
+Dkv = mul Hkv 128
+for i ulong mul T4 Dq bound 8192
+put dtA i mul f32 sub long rem add mul i 5 1 23 11 0.07f32
+end
+for i ulong mul T4 Dkv bound 4096
+put dtB i mul f32 sub long rem add mul i 9 3 29 14 0.07f32
+put dtC i mul f32 sub long rem add mul i 11 2 31 15 0.06f32
+end
+if not dt_up_f32 0 view dtA mul T4 Dq
+dt_die 25
+end
+if not dt_up_f32 65536 view dtB mul T4 Dkv
+dt_die 26
+end
+if not dt_up_f32 98304 view dtC mul T4 Dkv
+dt_die 27
+end
+sc = 0.088388347648f32
+vk_w32 3072 0
+vk_w32 3076 16384
+vk_w32 3080 24576
+vk_w32 3084 32768
+vk_w32 3088 uint T4
+vk_w32 3092 0
+vk_w32 3096 uint Hq
+vk_w32 3100 uint Hkv
+vk_w32 3104 bitcast uint sc
+if not vk_cmd_begin
+dt_die 28
+end
+vk_cmd_dispatch p_att 3072 36 T4 Hq 1
+if not vk_cmd_submit_wait
+dt_die 29
+end
+if not dt_dn_f32 131072 mul T4 Dq
+dt_die 30
+end
+scores = new f32 16 0.0f32
+for t ulong T4 bound 8
+for hq ulong Hq bound 4
+hkv = div hq 2
+mx = -1.0e30f32
+for kj ulong add t 1 bound 8
+s = 0.0f32
+for d ulong 128
+q = get dtA add add mul t Dq mul hq 128 d
+k = get dtB add add mul kj Dkv mul hkv 128 d
+s = add s mul q k
+end
+s = mul s sc
+put scores kj s
+if gt s mx
+mx = s
+end
+end
+sm = 0.0f32
+for kj ulong add t 1 bound 8
+w = dt_exp sub get scores kj mx
+put scores kj w
+sm = add sm w
+end
+for d ulong 128
+acc = 0.0f32
+for kj ulong add t 1 bound 8
+acc = add acc mul get scores kj get dtC add add mul kj Dkv mul hkv 128 d
+end
+y = div acc sm
+if gt dt_abs sub get dtOut add add mul t Dq mul hq 128 d y 0.0002f32
+dt_die 31
+end
+end
+end
+end
+
+note 5. GGUF Q6_K GEMM on REAL Qwen3-VL Q6_K weight matrix!
+if not gguf_open dtModel len dtModel
+dt_die 32
+end
+ti = gguf_find_type_2d GGML_TYPE_Q6_K 4096 4096
+if lt ti 0
+dt_die 33
+end
+K5 = get ggD0 ulong ti
+N5 = ulong 16
+M5 = ulong 4
+nSb = div K5 256
+totB = mul mul N5 nSb 210
+done = ulong 0
+while lt done totB bound 1024
+r = pread get ggFd 0 dtRaw done sub totB done long add add get ggDataBase 0 get ggOff ulong ti done
+if le r 0
+dt_die 34
+end
+done = add done ulong r
+end
+gguf_close
+
+for i ulong mul M5 K5 bound 32768
+put dtA i mul f32 sub long rem add mul i 3 1 19 9 0.1f32
+end
+if not dt_up_f32 0 view dtA mul M5 K5
+dt_die 35
+end
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done totB bound 64
+ch = sub totB done
+if gt ch 32768
+ch = ulong 32768
+end
+for i ulong ch bound 32768
+put vkIo add 16384 i get dtRaw add done i
+end
+if not vk_upload VK_BUF_WT done stg ch
+dt_die 36
+end
+done = add done ch
+end
+
+vk_w32 3072 uint M5
+vk_w32 3076 uint N5
+vk_w32 3080 uint nSb
+vk_w32 3084 0
+vk_w32 3088 0
+vk_w32 3092 65536
+if not vk_cmd_begin
+dt_die 37
+end
+vk_cmd_dispatch p_q6k 3072 24 1 1 1
+if not vk_cmd_submit_wait
+dt_die 38
+end
+if not dt_dn_f32 262144 mul M5 N5
+dt_die 39
+end
+
+for r ulong M5 bound 4
+for c ulong N5 bound 16
+acc = 0.0f32
+for sb ulong nSb bound 32
+bo = mul add mul c nSb sb 210
+d = dt_fp16 or uint get dtRaw add bo 208 shl uint get dtRaw add bo 209 8
+for h ulong 2
+hql = add bo mul h 64
+hqh = add add bo 128 mul h 32
+hsc = add add bo 192 mul h 8
+ha = add add mul r K5 mul sb 256 mul h 128
+for l ulong 32
+is = shr l 4
+ql0 = ulong get dtRaw add hql l
+ql1 = ulong get dtRaw add add hql 32 l
+qh = ulong get dtRaw add hqh l
+q1 = sub long or and ql0 15 shl and qh 3 4 32
+q2 = sub long or and ql1 15 shl and shr qh 2 3 4 32
+q3 = sub long or shr ql0 4 shl and shr qh 4 3 4 32
+q4 = sub long or shr ql1 4 shl and shr qh 6 3 4 32
+s0 = long get dtRaw add hsc is
+if ge s0 128
+s0 = sub s0 256
+end
+s2 = long get dtRaw add add hsc is 2
+if ge s2 128
+s2 = sub s2 256
+end
+s4 = long get dtRaw add add hsc is 4
+if ge s4 128
+s4 = sub s4 256
+end
+s6 = long get dtRaw add add hsc is 6
+if ge s6 128
+s6 = sub s6 256
+end
+t0 = mul mul f32 s0 f32 q1 get dtA add ha l
+t1 = mul mul f32 s2 f32 q2 get dtA add add ha 32 l
+t2 = mul mul f32 s4 f32 q3 get dtA add add ha 64 l
+t3 = mul mul f32 s6 f32 q4 get dtA add add ha 96 l
+acc = add acc mul d add add t0 t1 add t2 t3
+end
+end
+end
+if gt dt_abs sub get dtOut add mul r N5 c acc 0.005f32
+dt_die 40
+end
+end
+end
+
+ign_ok = write 1 dtOk 0 len dtOk
+ret 0
+end

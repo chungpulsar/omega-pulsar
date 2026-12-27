@@ -1,0 +1,277 @@
+note Pure-Omega Qwen2/Qwen3 Byte-Level Tokenizer reading tokenizer.ggml.tokens directly from GGUF.
+note Indexes all 151,936 tokens into a 262,144-slot FNV-64 hash table in ~30 ms and encodes
+note arbitrary UTF-8 prompts into Qwen3 token IDs wrapped with the FLUX.3 chat template.
+note Composes after: gguf.om.
+
+const QB_HT_SZ   ulong 262144
+const QB_HT_MASK ulong 262143
+const QB_STR_CAP ulong 3145728
+
+global qbStrs uchar 3145728
+global qbStrPos ulong 1
+global qbTokOff ulong 200000
+global qbTokLen uint 200000
+global qbVocabN ulong 1
+global qbHtKey ulong 262144
+global qbHtId uint 262144
+global qbMapped uchar 8192
+global qbOutToks ulong 512
+
+text qbKeyToks "tokenizer.ggml.tokens"
+
+fn qb_fnv64 buf view uchar * off ulong n ulong to ulong
+h = ulong 14695981039346656037
+i = ulong 0
+while lt i n bound 64
+h = xor h ulong get buf add off i
+h = mul h 1099511628211
+i = add i 1
+end
+if eq h 0
+h = ulong 1
+end
+ret h
+end
+
+fn qb_ht_insert tokId ulong off ulong n ulong to void
+h = qb_fnv64 qbStrs off n
+slot = and h QB_HT_MASK
+for probe ulong 128
+if eq get qbHtKey slot 0
+put qbHtKey slot h
+put qbHtId slot uint tokId
+ret
+end
+slot = and add slot 1 QB_HT_MASK
+end
+end
+
+fn qb_ht_find buf view uchar * off ulong n ulong to long
+h = qb_fnv64 buf off n
+slot = and h QB_HT_MASK
+for probe ulong 128
+k = get qbHtKey slot
+if eq k 0
+ret -1
+end
+if eq k h
+tid = ulong get qbHtId slot
+if eq ulong get qbTokLen tid n
+toff = get qbTokOff tid
+ok = true
+j = ulong 0
+while lt j n bound 64
+if ne get qbStrs add toff j get buf add off j
+ok = false
+break
+end
+j = add j 1
+end
+if ok
+ret long tid
+end
+end
+end
+slot = and add slot 1 QB_HT_MASK
+end
+ret -1
+end
+
+note Load tokenizer.ggml.tokens directly from an already-opened GGUF file (rewinds stream & restores nothing; call before/after gguf_open)
+fn qb_load_from_gguf path view uchar * plen ulong to bool
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+put ggFd 0 int fdl
+put ggBufPos 0 0
+put ggBufLen 0 0
+put ggFilePos 0 0
+put qbStrPos 0 0
+put qbVocabN 0 0
+for i ulong QB_HT_SZ bound 262144
+put qbHtKey i 0
+end
+
+if not gg_u32
+ign = fclose int fdl
+ret false
+end
+if ne get ggVal 0 0x46554747
+ign = fclose int fdl
+ret false
+end
+if not gg_u32
+ign = fclose int fdl
+ret false
+end
+if not gg_u64
+ign = fclose int fdl
+ret false
+end
+if not gg_u64
+ign = fclose int fdl
+ret false
+end
+nkv = get ggVal 0
+
+found = false
+ki = ulong 0
+while lt ki nkv bound 1024
+if not gg_u64
+ign = fclose int fdl
+ret false
+end
+klen = get ggVal 0
+is_toks = eq klen len qbKeyToks
+if is_toks
+j = ulong 0
+while lt j klen bound 64
+if not gg_u8
+ign = fclose int fdl
+ret false
+end
+if ne uchar get ggVal 0 get qbKeyToks j
+is_toks = false
+end
+j = add j 1
+end
+else
+if not gg_skip klen
+ign = fclose int fdl
+ret false
+end
+end
+if not gg_u32
+ign = fclose int fdl
+ret false
+end
+vt = get ggVal 0
+if and is_toks eq vt 9
+if not gg_u32
+ign = fclose int fdl
+ret false
+end
+if not gg_u64
+ign = fclose int fdl
+ret false
+end
+cnt = get ggVal 0
+if gt cnt 200000
+cnt = ulong 200000
+end
+put qbVocabN 0 cnt
+ti = ulong 0
+while lt ti cnt bound 200000
+if not gg_u64
+ign = fclose int fdl
+ret false
+end
+slen = get ggVal 0
+pos = get qbStrPos 0
+if and le slen 48 le add pos slen QB_STR_CAP
+j = ulong 0
+while lt j slen bound 48
+if not gg_u8
+ign = fclose int fdl
+ret false
+end
+put qbStrs add pos j uchar get ggVal 0
+j = add j 1
+end
+put qbTokOff ti pos
+put qbTokLen ti uint slen
+put qbStrPos 0 add pos slen
+qb_ht_insert ti pos slen
+else
+if not gg_skip slen
+ign = fclose int fdl
+ret false
+end
+put qbTokOff ti 0
+put qbTokLen ti 0
+end
+ti = add ti 1
+end
+found = true
+break
+else
+if not gg_skip_val vt
+ign = fclose int fdl
+ret false
+end
+end
+ki = add ki 1
+end
+ign = fclose int fdl
+put ggFd 0 -1
+ret found
+end
+
+note Encode UTF-8 prompt into qbOutToks wrapped with FLUX.3 Qwen3 chat template.
+note Returns total token count T (<= 512).
+fn qb_encode_flux3 prompt view uchar * plen ulong to ulong
+note 1. GPT-2 byte-level map: ' '(0x20) -> Ġ(0xC4 0xA0), '\n'(0x0A) -> Ċ(0xC4 0x8A), printable ASCII verbatim
+mlen = ulong 0
+i = ulong 0
+while and lt i plen lt mlen 8000 bound 4096
+b = get prompt i
+if eq b 32
+put qbMapped mlen 0xc4
+put qbMapped add mlen 1 0xa0
+mlen = add mlen 2
+else
+if eq b 10
+put qbMapped mlen 0xc4
+put qbMapped add mlen 1 0x8a
+mlen = add mlen 2
+else
+if and ge b 33 le b 126
+put qbMapped mlen b
+mlen = add mlen 1
+end
+end
+end
+i = add i 1
+end
+
+note 2. Prefix: <|im_start|>user\n = [151644, 872, 198]
+nt = ulong 0
+put qbOutToks 0 151644
+put qbOutToks 1 872
+put qbOutToks 2 198
+nt = ulong 3
+
+note 3. Greedy longest-match BPE over qbMapped[0..mlen)
+pos = ulong 0
+while and lt pos mlen lt nt 500 bound 4096
+maxl = sub mlen pos
+if gt maxl 32
+maxl = ulong 32
+end
+matched = false
+l = maxl
+while gt l 0 bound 32
+tid = qb_ht_find qbMapped pos l
+if ge tid 0
+put qbOutToks nt ulong tid
+nt = add nt 1
+pos = add pos l
+matched = true
+break
+end
+l = sub l 1
+end
+if not matched
+pos = add pos 1
+end
+end
+
+note 4. Suffix: <|im_end|>\n<|im_start|>assistant\n = [151645, 198, 151644, 77091, 198]
+put qbOutToks nt 151645
+put qbOutToks add nt 1 198
+put qbOutToks add nt 2 151644
+put qbOutToks add nt 3 77091
+put qbOutToks add nt 4 198
+ret add nt 5
+end

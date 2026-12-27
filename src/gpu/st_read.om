@@ -1,0 +1,407 @@
+note Pure-Omega Safetensors Header Parser (up to 4096 tensors, 5D shapes, F32/F16/BF16).
+note Zero external dependencies; streams only the JSON header into memory.
+
+const ST_MAX_TENSORS ulong 4096
+const ST_NAMES_CAP   ulong 262144
+const ST_HDR_CAP     ulong 524288
+
+const ST_DT_F32  uint 0
+const ST_DT_F16  uint 1
+const ST_DT_BF16 uint 2
+const ST_DT_OTHER uint 9
+
+global stFd int 1
+global stDataBase ulong 1
+global stCount ulong 1
+global stNamesPos ulong 1
+global stHdrBuf uchar 524288
+global stNames uchar 262144
+global stNameOff ulong 4096
+global stNameLen ulong 4096
+global stDtype uint 4096
+global stNdims uint 4096
+global stD0 ulong 4096
+global stD1 ulong 4096
+global stD2 ulong 4096
+global stD3 ulong 4096
+global stD4 ulong 4096
+global stOff ulong 4096
+global stSize ulong 4096
+global stPos ulong 1
+global stLen ulong 1
+
+fn st_skip_ws to void
+p = get stPos 0
+n = get stLen 0
+while lt p n bound 524288
+c = get stHdrBuf p
+if or eq c 32 or eq c 10 or eq c 13 eq c 9
+p = add p 1
+else
+break
+end
+end
+put stPos 0 p
+end
+
+fn st_parse_u64 to ulong
+st_skip_ws
+p = get stPos 0
+n = get stLen 0
+v = ulong 0
+while lt p n bound 32
+c = get stHdrBuf p
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+p = add p 1
+else
+break
+end
+end
+put stPos 0 p
+ret v
+end
+
+note Parse JSON string starting at '"'; returns start offset and writes length to stPos_out via return pack:
+note Advances stPos past closing '"'. Returns (start << 32) | length, or 0 on failure.
+fn st_parse_str to ulong
+st_skip_ws
+p = get stPos 0
+n = get stLen 0
+if or ge p n ne get stHdrBuf p 34
+ret 0
+end
+p = add p 1
+s0 = p
+while lt p n bound 4096
+c = get stHdrBuf p
+if eq c 92
+p = add p 2
+else
+if eq c 34
+slen = sub p s0
+put stPos 0 add p 1
+ret or shl s0 32 slen
+else
+p = add p 1
+end
+end
+end
+ret 0
+end
+
+fn st_skip_val to void
+st_skip_ws
+p = get stPos 0
+n = get stLen 0
+if ge p n
+ret
+end
+c = get stHdrBuf p
+if eq c 34
+ign = st_parse_str
+ret
+end
+if or eq c 123 eq c 91
+open_c = c
+close_c = uchar 125
+if eq open_c 91
+close_c = uchar 93
+end
+dep = ulong 1
+p = add p 1
+in_s = false
+while and lt p n gt dep 0 bound 524288
+ch = get stHdrBuf p
+if in_s
+if eq ch 92
+p = add p 1
+else
+if eq ch 34
+in_s = false
+end
+end
+else
+if eq ch 34
+in_s = true
+else
+if eq ch open_c
+dep = add dep 1
+else
+if eq ch close_c
+dep = sub dep 1
+end
+end
+end
+end
+p = add p 1
+end
+put stPos 0 p
+ret
+end
+while lt p n bound 64
+ch = get stHdrBuf p
+if or eq ch 44 or eq ch 125 or eq ch 93 or eq ch 32 or eq ch 10 eq ch 13
+break
+end
+p = add p 1
+end
+put stPos 0 p
+end
+
+fn st_str_eq off ulong slen ulong s view uchar * to bool
+if ne slen len s
+ret false
+end
+i = ulong 0
+while lt i slen bound 64
+if ne get stHdrBuf add off i get s i
+ret false
+end
+i = add i 1
+end
+ret true
+end
+
+text stKeyMeta  "__metadata__"
+text stKeyDt    "dtype"
+text stKeySh    "shape"
+text stKeyOff   "data_offsets"
+text stDtF32    "F32"
+text stDtF16    "F16"
+text stDtBF16   "BF16"
+
+fn st_open path view uchar * plen ulong to bool
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+fd = int fdl
+put stFd 0 fd
+put stCount 0 0
+put stNamesPos 0 0
+
+hb = new uchar 8 0
+rr = pread fd hb 0 8 0
+if ne rr 8
+ign = fclose fd
+ret false
+end
+hlen = ulong 0
+for i ulong 8
+hlen = or hlen shl ulong get hb i mul i 8
+end
+if or eq hlen 0 gt hlen ST_HDR_CAP
+ign = fclose fd
+ret false
+end
+put stDataBase 0 add 8 hlen
+put stLen 0 hlen
+
+got = ulong 0
+while lt got hlen bound 64
+r2 = pread fd stHdrBuf got sub hlen got long add 8 got
+if le r2 0
+ign = fclose fd
+ret false
+end
+got = add got ulong r2
+end
+
+put stPos 0 0
+st_skip_ws
+if ne get stHdrBuf get stPos 0 123
+ign = fclose fd
+ret false
+end
+put stPos 0 add get stPos 0 1
+
+while lt get stPos 0 hlen bound 8192
+st_skip_ws
+p = get stPos 0
+if or ge p hlen eq get stHdrBuf p 125
+break
+end
+if eq get stHdrBuf p 44
+put stPos 0 add p 1
+st_skip_ws
+end
+kpack = st_parse_str
+if eq kpack 0
+break
+end
+koff = shr kpack 32
+klen = and kpack 0xffffffff
+st_skip_ws
+if ne get stHdrBuf get stPos 0 58
+break
+end
+put stPos 0 add get stPos 0 1
+
+if st_str_eq koff klen stKeyMeta
+st_skip_val
+else
+ti = get stCount 0
+if ge ti ST_MAX_TENSORS
+st_skip_val
+else
+npos = get stNamesPos 0
+if gt add npos klen ST_NAMES_CAP
+ign = fclose fd
+ret false
+end
+put stNameOff ti npos
+put stNameLen ti klen
+for j ulong klen bound 256
+put stNames add npos j get stHdrBuf add koff j
+end
+put stNamesPos 0 add npos klen
+put stDtype ti ST_DT_OTHER
+put stNdims ti 0
+put stD0 ti 1
+put stD1 ti 1
+put stD2 ti 1
+put stD3 ti 1
+put stD4 ti 1
+put stOff ti 0
+put stSize ti 0
+
+st_skip_ws
+if eq get stHdrBuf get stPos 0 123
+put stPos 0 add get stPos 0 1
+while lt get stPos 0 hlen bound 16
+st_skip_ws
+q = get stPos 0
+if or ge q hlen eq get stHdrBuf q 125
+put stPos 0 add q 1
+break
+end
+if eq get stHdrBuf q 44
+put stPos 0 add q 1
+st_skip_ws
+end
+fp = st_parse_str
+if eq fp 0
+break
+end
+foff = shr fp 32
+flen = and fp 0xffffffff
+st_skip_ws
+if eq get stHdrBuf get stPos 0 58
+put stPos 0 add get stPos 0 1
+end
+if st_str_eq foff flen stKeyDt
+vp = st_parse_str
+voff = shr vp 32
+vlen = and vp 0xffffffff
+if st_str_eq voff vlen stDtF32
+put stDtype ti ST_DT_F32
+end
+if st_str_eq voff vlen stDtF16
+put stDtype ti ST_DT_F16
+end
+if st_str_eq voff vlen stDtBF16
+put stDtype ti ST_DT_BF16
+end
+else
+if st_str_eq foff flen stKeySh
+st_skip_ws
+if eq get stHdrBuf get stPos 0 91
+put stPos 0 add get stPos 0 1
+nd = ulong 0
+while lt get stPos 0 hlen bound 8
+st_skip_ws
+ch = get stHdrBuf get stPos 0
+if eq ch 93
+put stPos 0 add get stPos 0 1
+break
+end
+if eq ch 44
+put stPos 0 add get stPos 0 1
+st_skip_ws
+end
+dv = st_parse_u64
+if eq nd 0
+put stD0 ti dv
+end
+if eq nd 1
+put stD1 ti dv
+end
+if eq nd 2
+put stD2 ti dv
+end
+if eq nd 3
+put stD3 ti dv
+end
+if eq nd 4
+put stD4 ti dv
+end
+nd = add nd 1
+end
+put stNdims ti uint nd
+end
+else
+if st_str_eq foff flen stKeyOff
+st_skip_ws
+if eq get stHdrBuf get stPos 0 91
+put stPos 0 add get stPos 0 1
+o0 = st_parse_u64
+st_skip_ws
+if eq get stHdrBuf get stPos 0 44
+put stPos 0 add get stPos 0 1
+end
+o1 = st_parse_u64
+st_skip_ws
+if eq get stHdrBuf get stPos 0 93
+put stPos 0 add get stPos 0 1
+end
+put stOff ti o0
+put stSize ti sub o1 o0
+end
+else
+st_skip_val
+end
+end
+end
+end
+put stCount 0 add ti 1
+else
+st_skip_val
+end
+end
+end
+end
+ret gt get stCount 0 0
+end
+
+fn st_close to void
+fd = get stFd 0
+if ge fd 0
+ign = fclose fd
+put stFd 0 -1
+end
+end
+
+fn st_find name view uchar * nlen ulong to long
+nt = get stCount 0
+i = ulong 0
+while lt i nt bound 4096
+if eq get stNameLen i nlen
+off = get stNameOff i
+ok = true
+j = ulong 0
+while lt j nlen bound 256
+if ne get stNames add off j get name j
+ok = false
+break
+end
+j = add j 1
+end
+if ok
+ret long i
+end
+end
+i = add i 1
+end
+ret -1
+end

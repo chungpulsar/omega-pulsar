@@ -1,0 +1,112 @@
+note Pure-Omega Live 24-Block UMT5-XXL Text Encoder Test on RTX 4090!
+note Loads models/wan2.2/umt5-xxl-encoder-Q8_0.gguf (5.7 GB, 242 tensors across WT0+WT1),
+note embeds 16 real tokens, runs all 24 encoder blocks with relative position bias,
+note verifies 0 NaN/Inf, and prints load_ms & enc_ms.
+
+text u5tPath "models/wan2.2/umt5-xxl-encoder-Q8_0.gguf"
+text u5tOk "PURE_OMEGA_UMT5 PASS 24 blocks (16 tokens) load_ms="
+text u5tEnc " enc_ms="
+text u5tFail "PURE_OMEGA_UMT5 FAIL stage="
+text u5tNl "\n"
+
+fn u5t_p s view uchar * to void
+r = write 1 s 0 len s
+end
+
+fn u5t_u v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+r = write 1 b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+r = write 1 b sub sub n 1 i 1
+end
+end
+
+fn u5t_die c ulong to void
+u5t_p u5tFail
+u5t_u c
+u5t_p u5tNl
+exit 1
+end
+
+fn main to int
+if not vk_init 268435456 3758096384 3758096384 16777216
+u5t_die 1
+end
+if not u5_build_pipes
+u5t_die 2
+end
+if not gguf_open u5tPath len u5tPath
+u5t_die 3
+end
+t0 = monons
+if not u5_load_weights
+u5t_die 4
+end
+t1 = monons
+load_ms = ulong div sub t1 t0 1000000
+
+toks = new ulong 16 0
+put toks 0 259
+put toks 1 267
+put toks 2 300
+put toks 3 512
+put toks 4 1024
+put toks 5 2048
+put toks 6 3000
+put toks 7 4096
+put toks 8 5000
+put toks 9 6000
+put toks 10 7000
+put toks 11 8000
+put toks 12 9000
+put toks 13 10000
+put toks 14 11000
+put toks 15 1
+
+t2 = monons
+if not u5_embed_tokens toks 16
+u5t_die 5
+end
+gguf_close
+if not u5_forward_24 16
+u5t_die 6
+end
+t3 = monons
+enc_ms = ulong div sub t3 t2 1000000
+
+stg = add get vkState 14 16384
+if not vk_download stg VK_BUF_WORK U5_W_X 16384
+u5t_die 7
+end
+nz = ulong 0
+for i ulong 4096
+u = vk_r32 add 16384 mul i 4
+if eq and shr u 23 255 255
+u5t_die 8
+end
+if ne and u 0x7fffffff 0
+nz = add nz 1
+end
+end
+if eq nz 0
+u5t_die 9
+end
+
+u5t_p u5tOk
+u5t_u load_ms
+u5t_p u5tEnc
+u5t_u enc_ms
+u5t_p u5tNl
+ret 0
+end

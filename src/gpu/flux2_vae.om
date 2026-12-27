@@ -1,0 +1,499 @@
+note Pure-Omega Vulkan 1.1 Flux2 VAE Decoder (models/vae/flux2-vae.safetensors).
+note Decodes 32-channel Flux2 latents [hLat, wLat, 32] -> [8*hLat, 8*wLat, 3] RGB on GPU
+note using our SPIR-V 1.3 GroupNorm, Im2col3x3, tiled BF16 GEMM, AttnHd512, Upsample2x, ResAdd.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
+note                 safetensors.om, vae_math.om, vk_diff_rt.om.
+
+const F2V_EPS uint 0x358637bd
+const F2V_ATTN_SCALE uint 0x3d3504f3
+
+text f2vPfxDec "decoder."
+text f2vPfxBn "bn."
+text f2vPostW "decoder.post_quant_conv.weight"
+text f2vPostB "decoder.post_quant_conv.bias"
+text f2vInW "decoder.conv_in.weight"
+text f2vInB "decoder.conv_in.bias"
+text f2vMidB1 "decoder.mid.block_1."
+text f2vMidB2 "decoder.mid.block_2."
+text f2vMidANw "decoder.mid.attn_1.norm.weight"
+text f2vMidANb "decoder.mid.attn_1.norm.bias"
+text f2vMidAQw "decoder.mid.attn_1.q.weight"
+text f2vMidAQb "decoder.mid.attn_1.q.bias"
+text f2vMidAKw "decoder.mid.attn_1.k.weight"
+text f2vMidAKb "decoder.mid.attn_1.k.bias"
+text f2vMidAVw "decoder.mid.attn_1.v.weight"
+text f2vMidAVb "decoder.mid.attn_1.v.bias"
+text f2vMidAOw "decoder.mid.attn_1.proj_out.weight"
+text f2vMidAOb "decoder.mid.attn_1.proj_out.bias"
+text f2vUpPfx "decoder.up."
+text f2vBlkMid ".block."
+text f2vUpConvW ".upsample.conv.weight"
+text f2vUpConvB ".upsample.conv.bias"
+text f2vN1w "norm1.weight"
+text f2vN1b "norm1.bias"
+text f2vC1w "conv1.weight"
+text f2vC1b "conv1.bias"
+text f2vN2w "norm2.weight"
+text f2vN2b "norm2.bias"
+text f2vC2w "conv2.weight"
+text f2vC2b "conv2.bias"
+text f2vSkw "nin_shortcut.weight"
+text f2vSkb "nin_shortcut.bias"
+text f2vOutNw "decoder.norm_out.weight"
+text f2vOutNb "decoder.norm_out.bias"
+text f2vOutCw "decoder.conv_out.weight"
+text f2vOutCb "decoder.conv_out.bias"
+text f2vDot "."
+text f2vLoaded "Loaded Flux2 VAE Vulkan weights: tensors="
+
+global f2vNb uchar 128
+global f2vNbLen ulong 1
+
+fn f2v_nb_reset to void
+put f2vNbLen 0 0
+end
+
+fn f2v_nb_app s view uchar * to void
+p = get f2vNbLen 0
+for i ulong len s bound 64
+put f2vNb add p i get s i
+end
+put f2vNbLen 0 add p len s
+end
+
+fn f2v_nb_app_u v ulong to void
+p = get f2vNbLen 0
+put f2vNb p uchar add 48 rem v 10
+put f2vNbLen 0 add p 1
+end
+
+fn f2v_find_va to ulong
+idx = st_find f2vNb get f2vNbLen 0
+if lt idx 0
+ret 0
+end
+ret get dfTensorVa ulong idx
+end
+
+fn f2v_va t view uchar * to ulong
+idx = st_find t len t
+if lt idx 0
+ret 0
+end
+ret get dfTensorVa ulong idx
+end
+
+note Load F32 1D tensor from safetensors -> WT0 F32
+fn f2v_load_f32_1d fd int idx ulong to bool
+nbytes = sub get st_doff_end idx get st_doff_start idx
+off0 = add get st_data_base 0 get st_doff_start idx
+va = dfAllocWt nbytes true
+if eq va 0
+ret false
+end
+put dfTensorVa idx va
+put dfTensorBytes idx nbytes
+put dfTensorKind idx 1
+buf_id = dfVaBuf va
+pos = dfVaBytes va
+done = ulong 0
+while lt done nbytes bound 1024
+ch = sub nbytes done
+if gt ch 65536
+ch = ulong 65536
+end
+if not dfPreadLoadBuf fd add off0 done ch
+ret false
+end
+for i ulong ch bound 65536
+put dfIoScratch i get dfLoadBuf i
+end
+if not dfUploadScratch buf_id add pos done ch
+ret false
+end
+done = add done ch
+end
+ret true
+end
+
+note Load F32 2D/1x1 tensor from safetensors -> BF16 flat in WT0/WT1
+fn f2v_load_f32_to_bf16_flat fd int idx ulong to bool
+nbytes = sub get st_doff_end idx get st_doff_start idx
+nelem = div nbytes 4
+dstBytes = mul nelem 2
+off0 = add get st_data_base 0 get st_doff_start idx
+va = dfAllocWt dstBytes false
+if eq va 0
+ret false
+end
+put dfTensorVa idx va
+put dfTensorBytes idx dstBytes
+put dfTensorKind idx 2
+buf_id = dfVaBuf va
+pos = dfVaBytes va
+done = ulong 0
+while lt done nelem bound 4096
+ch = sub nelem done
+if gt ch 524288
+ch = ulong 524288
+end
+if not dfPreadLoadBuf fd add off0 mul done 4 mul ch 4
+ret false
+end
+for i ulong ch bound 524288
+p4 = mul i 4
+u = or or uint get dfLoadBuf p4 shl uint get dfLoadBuf add p4 1 8 or shl uint get dfLoadBuf add p4 2 16 shl uint get dfLoadBuf add p4 3 24
+bf = dfF32ToBf16Bits bitcast f32 u
+p2 = mul i 2
+put dfConvTmp p2 uchar and bf 255
+put dfConvTmp add p2 1 uchar and shr bf 8 255
+end
+if not dfUploadConvTmp buf_id add pos mul done 2 mul ch 2
+ret false
+end
+done = add done ch
+end
+ret true
+end
+
+note Load F32 3x3 conv [cout, cin, 3, 3] -> BF16 [cout, kPad] (tap*cin + ic layout)
+fn f2v_load_f32_conv3x3 fd int idx ulong cout ulong cin ulong to bool
+kRaw = mul cin 9
+kPad = mul div add kRaw 15 16 16
+dstBytes = mul mul cout kPad 2
+va = dfAllocWt dstBytes false
+if eq va 0
+ret false
+end
+put dfTensorVa idx va
+put dfTensorBytes idx dstBytes
+put dfTensorKind idx 3
+buf_id = dfVaBuf va
+pos = dfVaBytes va
+off0 = add get st_data_base 0 get st_doff_start idx
+inRowBytes = mul kRaw 4
+outRowBytes = mul kPad 2
+rowsMax = div 2097152 inRowBytes
+rMax2 = div 2097152 outRowBytes
+if lt rMax2 rowsMax
+rowsMax = rMax2
+end
+if eq rowsMax 0
+ret false
+end
+oc0 = ulong 0
+while lt oc0 cout bound 4096
+rcnt = sub cout oc0
+if gt rcnt rowsMax
+rcnt = rowsMax
+end
+if not dfPreadLoadBuf fd add off0 mul oc0 inRowBytes mul rcnt inRowBytes
+ret false
+end
+totOut = mul rcnt outRowBytes
+for z ulong totOut bound 2097152
+put dfConvTmp z 0
+end
+for r ulong rcnt bound 4096
+inBase = mul r inRowBytes
+outBase = mul r outRowBytes
+for ic ulong cin bound 4096
+for tap ulong 9
+srcB = add inBase mul add mul ic 9 tap 4
+u = or or uint get dfLoadBuf srcB shl uint get dfLoadBuf add srcB 1 8 or shl uint get dfLoadBuf add srcB 2 16 shl uint get dfLoadBuf add srcB 3 24
+bf = dfF32ToBf16Bits bitcast f32 u
+dstB = add outBase mul add mul tap cin ic 2
+put dfConvTmp dstB uchar and bf 255
+put dfConvTmp add dstB 1 uchar and shr bf 8 255
+end
+end
+end
+if not dfUploadConvTmp buf_id add pos mul oc0 outRowBytes totOut
+ret false
+end
+oc0 = add oc0 rcnt
+end
+ret true
+end
+
+fn f2v_load_weights fd int to bool
+nt = get st_count 0
+loaded = ulong 0
+for i ulong nt bound 4096
+put dfTensorVa i 0
+if dfNameStartsWith i f2vPfxDec
+nd = get st_ndim i
+if eq nd 1
+if not f2v_load_f32_1d fd i
+ret false
+end
+loaded = add loaded 1
+else
+if and eq nd 4 and eq get st_s2 i 3 eq get st_s3 i 3
+if not f2v_load_f32_conv3x3 fd i get st_s0 i get st_s1 i
+ret false
+end
+loaded = add loaded 1
+else
+if not f2v_load_f32_to_bf16_flat fd i
+ret false
+end
+loaded = add loaded 1
+end
+end
+end
+end
+dfPrint f2vLoaded
+dfPrintU loaded
+dfPrint dfTxtNl
+ret true
+end
+
+fn f2v_resblock pfx view uchar * upIdx long blkIdx long h ulong w ulong cin ulong cout ulong to bool
+hw = mul h w
+vaA = dfW DF_W_A
+vaB = dfW DF_W_B
+vaC = dfW DF_W_C
+vaD = dfW DF_W_D
+note Build helper prefix in f2vNb: either pfx (for mid) or "decoder.up.<u>.block.<b>."
+f2v_nb_reset
+if ge upIdx 0
+f2v_nb_app f2vUpPfx
+f2v_nb_app_u ulong upIdx
+f2v_nb_app f2vBlkMid
+f2v_nb_app_u ulong blkIdx
+f2v_nb_app f2vDot
+else
+f2v_nb_app pfx
+end
+plen = get f2vNbLen 0
+
+note 1. GroupNorm + SiLU: A -> B
+f2v_nb_app f2vN1w
+n1w = f2v_find_va
+put f2vNbLen 0 plen
+f2v_nb_app f2vN1b
+n1b = f2v_find_va
+dfSet4Ptr vaA n1w n1b vaB
+if not dfOpGroupNorm hw cin F2V_EPS 1
+ret false
+end
+
+note 2. Conv1 3x3: B -> C
+put f2vNbLen 0 plen
+f2v_nb_app f2vC1w
+c1w = f2v_find_va
+put f2vNbLen 0 plen
+f2v_nb_app f2vC1b
+c1b = f2v_find_va
+dfSet4Ptr vaB c1w vaC c1b
+if not dfRunConv3x3 h w cin cout 1
+ret false
+end
+
+note 3. GroupNorm + SiLU: C -> B
+put f2vNbLen 0 plen
+f2v_nb_app f2vN2w
+n2w = f2v_find_va
+put f2vNbLen 0 plen
+f2v_nb_app f2vN2b
+n2b = f2v_find_va
+dfSet4Ptr vaC n2w n2b vaB
+if not dfOpGroupNorm hw cout F2V_EPS 1
+ret false
+end
+
+note 4. Conv2 3x3: B -> C
+put f2vNbLen 0 plen
+f2v_nb_app f2vC2w
+c2w = f2v_find_va
+put f2vNbLen 0 plen
+f2v_nb_app f2vC2b
+c2b = f2v_find_va
+dfSet4Ptr vaB c2w vaC c2b
+if not dfRunConv3x3 h w cout cout 1
+ret false
+end
+
+note 5. Residual shortcut: A (+ 1x1 nin_shortcut if cin != cout) + C -> A
+if ne cin cout
+put f2vNbLen 0 plen
+f2v_nb_app f2vSkw
+skw = f2v_find_va
+put f2vNbLen 0 plen
+f2v_nb_app f2vSkb
+skb = f2v_find_va
+dfSetGemm vaA skw vaD skb vaC
+if not dfRunLinear hw cin cout 3
+ret false
+end
+dfSet4Ptr vaD vaD vaA 0
+ret dfOpResAdd mul hw cout 0x3f800000 0
+end
+dfSet4Ptr vaA vaC vaA 0
+ret dfOpResAdd mul hw cout 0x3f800000 0x3f800000
+end
+
+note Decode Flux2 32-ch latent in WORK[DF_W_A] [hLat, wLat, 32] -> RGB [8*hLat, 8*wLat, 3] in WORK[DF_W_A]
+fn f2v_decode_gpu hLat ulong wLat ulong to bool
+h = hLat
+w = wLat
+hw = mul h w
+vaA = dfW DF_W_A
+vaB = dfW DF_W_B
+vaC = dfW DF_W_C
+vaD = dfW DF_W_D
+vaQ = dfW DF_W_EXTRA
+vaK = add vaQ 16777216
+vaV = add vaK 16777216
+vaO = add vaV 16777216
+
+note 1. post_quant_conv (32 -> 32, 1x1): A -> B
+dfSetGemm vaA f2v_va f2vPostW vaB f2v_va f2vPostB 0
+if not dfRunLinear hw 32 32 1
+ret false
+end
+note 2. conv_in (32 -> 512, 3x3): B -> A
+dfSet4Ptr vaB f2v_va f2vInW vaA f2v_va f2vInB
+if not dfRunConv3x3 h w 32 512 1
+ret false
+end
+note 3. mid.block_1 (512 -> 512)
+if not f2v_resblock f2vMidB1 -1 -1 h w 512 512
+ret false
+end
+note 4. mid.attn_1 (GroupNorm -> Q,K,V -> AttnHd512 -> proj_out + res A -> A)
+dfSet4Ptr vaA f2v_va f2vMidANw f2v_va f2vMidANb vaB
+if not dfOpGroupNorm hw 512 F2V_EPS 0
+ret false
+end
+dfSetGemm vaB f2v_va f2vMidAQw vaQ f2v_va f2vMidAQb 0
+if not dfRunLinear hw 512 512 1
+ret false
+end
+dfSetGemm vaB f2v_va f2vMidAKw vaK f2v_va f2vMidAKb 0
+if not dfRunLinear hw 512 512 1
+ret false
+end
+dfSetGemm vaB f2v_va f2vMidAVw vaV f2v_va f2vMidAVb 0
+if not dfRunLinear hw 512 512 1
+ret false
+end
+dfSet4Ptr vaQ vaK vaV vaO
+if not dfOpAttnHd512 hw F2V_ATTN_SCALE
+ret false
+end
+dfSetGemm vaO f2v_va f2vMidAOw vaB f2v_va f2vMidAOb vaA
+if not dfRunLinear hw 512 512 3
+ret false
+end
+dfSet4Ptr vaB vaB vaA 0
+if not dfOpResAdd mul hw 512 0x3f800000 0
+ret false
+end
+note 5. mid.block_2 (512 -> 512)
+if not f2v_resblock f2vMidB2 -1 -1 h w 512 512
+ret false
+end
+
+note 6. up.3 (512->512 x3 + upsample 2x)
+for bi ulong 3
+if not f2v_resblock f2vMidB1 3 long bi h w 512 512
+ret false
+end
+end
+if not dfOpUpsample2x vaA vaB h w 512
+ret false
+end
+h = mul h 2
+w = mul w 2
+f2v_nb_reset
+f2v_nb_app f2vUpPfx
+f2v_nb_app_u 3
+plen3 = get f2vNbLen 0
+f2v_nb_app f2vUpConvW
+u3w = f2v_find_va
+put f2vNbLen 0 plen3
+f2v_nb_app f2vUpConvB
+u3b = f2v_find_va
+dfSet4Ptr vaB u3w vaA u3b
+if not dfRunConv3x3 h w 512 512 1
+ret false
+end
+
+note 7. up.2 (512->512 x3 + upsample 2x)
+for bi ulong 3
+if not f2v_resblock f2vMidB1 2 long bi h w 512 512
+ret false
+end
+end
+if not dfOpUpsample2x vaA vaB h w 512
+ret false
+end
+h = mul h 2
+w = mul w 2
+f2v_nb_reset
+f2v_nb_app f2vUpPfx
+f2v_nb_app_u 2
+plen2 = get f2vNbLen 0
+f2v_nb_app f2vUpConvW
+u2w = f2v_find_va
+put f2vNbLen 0 plen2
+f2v_nb_app f2vUpConvB
+u2b = f2v_find_va
+dfSet4Ptr vaB u2w vaA u2b
+if not dfRunConv3x3 h w 512 512 1
+ret false
+end
+
+note 8. up.1 (512->256, 256->256 x2 + upsample 2x)
+if not f2v_resblock f2vMidB1 1 0 h w 512 256
+ret false
+end
+if not f2v_resblock f2vMidB1 1 1 h w 256 256
+ret false
+end
+if not f2v_resblock f2vMidB1 1 2 h w 256 256
+ret false
+end
+if not dfOpUpsample2x vaA vaB h w 256
+ret false
+end
+h = mul h 2
+w = mul w 2
+f2v_nb_reset
+f2v_nb_app f2vUpPfx
+f2v_nb_app_u 1
+plen1 = get f2vNbLen 0
+f2v_nb_app f2vUpConvW
+u1w = f2v_find_va
+put f2vNbLen 0 plen1
+f2v_nb_app f2vUpConvB
+u1b = f2v_find_va
+dfSet4Ptr vaB u1w vaA u1b
+if not dfRunConv3x3 h w 256 256 1
+ret false
+end
+
+note 9. up.0 (256->128, 128->128 x2)
+if not f2v_resblock f2vMidB1 0 0 h w 256 128
+ret false
+end
+if not f2v_resblock f2vMidB1 0 1 h w 128 128
+ret false
+end
+if not f2v_resblock f2vMidB1 0 2 h w 128 128
+ret false
+end
+
+note 10. norm_out (GroupNorm + SiLU: A -> B) + conv_out (128 -> 3: B -> A)
+dfSet4Ptr vaA f2v_va f2vOutNw f2v_va f2vOutNb vaB
+if not dfOpGroupNorm mul h w 128 F2V_EPS 1
+ret false
+end
+dfSet4Ptr vaB f2v_va f2vOutCw vaA f2v_va f2vOutCb
+if not dfRunConv3x3 h w 128 3 1
+ret false
+end
+ret dfFlush
+end

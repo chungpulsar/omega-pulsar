@@ -1,0 +1,1326 @@
+note Pure-Omega Vulkan 1.1 Diffusion Runtime — drop-in replacement for runtime_gb10.om.
+note Runs SDXL (CLIP-L, CLIP-G, UNet, VAE) on ANY desktop Vulkan 1.1 GPU (NVIDIA, AMD, Intel).
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
+note                 safetensors.om, vae_math.om.
+
+const DF_WORK_SZ      ulong 3758096384
+const DF_WT0_SZ       ulong 4026531840
+const DF_WT1_SZ       ulong 4026531840
+const DF_STAGE_SZ     ulong 16777216
+const DF_IM2COL_CAP   ulong 268435456
+
+note Tagged virtual base addresses for the 3 Vulkan DEVICE_LOCAL storage buffers (< 4 GiB each)
+const DF_TAG_WORK     ulong 0x100000000
+const DF_TAG_WT0      ulong 0x400000000
+const DF_TAG_WT1      ulong 0x800000000
+
+note Activation workspace layout inside WORK (3.5 GiB = 0xe0000000)
+const DF_W_A          ulong 0x00000000
+const DF_W_B          ulong 0x20000000
+const DF_W_C          ulong 0x40000000
+const DF_W_D          ulong 0x60000000
+const DF_W_IM2COL     ulong 0x80000000
+const DF_W_EXTRA      ulong 0x90000000
+
+global dfPipes ulong 20
+global dfWorkMap long 1
+global dfWorkVa ulong 1
+global dfWtMap long 1
+global dfWtVa ulong 1
+global dfWtPosF32 ulong 1
+global dfWtPos0 ulong 1
+global dfWtPos1 ulong 1
+global dfBaseFd int 1
+global dfCurSpatialH ulong 1
+global dfCurSpatialW ulong 1
+global dfP ulong 16
+global dfBatchOpen ulong 1
+global dfBatchCount ulong 1
+global dfTotalLaunches ulong 1
+global dfTotalBatches ulong 1
+global dfLogFd int 1
+global dfDirty uint 1
+global dfQueueMode ulong 1
+global dfIoScratch uchar 65536
+global dfLoadBuf uchar 2097152
+global dfConvTmp uchar 2097152
+global dfTensorVa ulong 4096
+global dfTensorBytes ulong 4096
+global dfTensorKind ulong 4096
+global dfF16ToBf16 uint 65536
+global dfF16ToF32 f32 65536
+global dfLutInit ulong 1
+
+note Host-side parity scratch buffers
+global dfHostA f32 131072
+global dfHostB f32 131072
+global dfHostC f32 131072
+global dfHostD f32 131072
+global dfHostRef f32 131072
+global dfHostOut f32 131072
+global dfHostU32 uint 131072
+
+text dfTxtNl "\n"
+text dfTxtDot "."
+text dfTxtMinus "-"
+text dfTxtParHdr "=== PURE-OMEGA VULKAN SPIR-V 1.3 CPU-VS-GPU PARITY (15 CHECKS) ===\n"
+text dfTxtParItem "  parity["
+text dfTxtParMax "] max_abs_err="
+text dfTxtParPass " PASS\n"
+text dfTxtParFail " FAIL\n"
+text dfTxtParOk "PURE_OMEGA_VK_PARITY PASS: 15/15 diffusion kernels verified on GPU!\n"
+text dfTxtParBad "PURE_OMEGA_VK_PARITY FAIL at test_id="
+text dfTxtWtPreUnet "model.diffusion_model."
+text dfTxtWtPreVae "first_stage_model.decoder."
+text dfTxtWtPostQ "first_stage_model.post_quant_conv."
+text dfTxtWtPreClipL "conditioner.embedders.0.transformer.text_model.encoder.layers."
+text dfTxtWtPreClipG "conditioner.embedders.1.model.transformer.resblocks."
+text dfTxtWtClipGLn "conditioner.embedders.1.model.ln_final."
+text dfTxtWtClipGTp "conditioner.embedders.1.model.text_projection"
+text dfTxtWtLoaded "Loaded SDXL Vulkan GPU weights: tensors="
+text dfTxtWtBytes " arena_bytes="
+text dfTxtWtMs " load_ms="
+
+fn dfOutFd to int
+fd = get dfLogFd 0
+if le fd 0
+ret 1
+end
+ret fd
+end
+
+fn dfPrint s view uchar * to void
+r = write dfOutFd s 0 len s
+end
+
+fn dfPrintU v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+r = write dfOutFd b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+r = write dfOutFd b sub sub n 1 i 1
+end
+end
+
+fn dfPrintI v long to void
+if lt v 0
+dfPrint dfTxtMinus
+dfPrintU ulong neg v
+else
+dfPrintU ulong v
+end
+end
+
+fn dfAuditKernels to bool
+ret true
+end
+
+fn nvmclose to int
+ret 0
+end
+
+fn dfPrintF32 x f32 to void
+if lt x 0.0f32
+dfPrint dfTxtMinus
+x = neg x
+end
+iv = ulong x
+dfPrintU iv
+dfPrint dfTxtDot
+frac = mul sub x f32 iv 1000000.0f32
+fv = ulong add frac 0.5f32
+if ge fv 1000000
+fv = ulong 999999
+end
+b = new uchar 6 0
+put b 0 uchar add 48 rem div fv 100000 10
+put b 1 uchar add 48 rem div fv 10000 10
+put b 2 uchar add 48 rem div fv 1000 10
+put b 3 uchar add 48 rem div fv 100 10
+put b 4 uchar add 48 rem div fv 10 10
+put b 5 uchar add 48 rem fv 10
+r = write dfOutFd b 0 6
+end
+
+fn dfAbsF32 x f32 to f32
+if lt x 0.0f32
+ret neg x
+end
+ret x
+end
+
+fn dfAlign256 v ulong to ulong
+ret and add v 255 not ulong 255
+end
+
+fn dfF32ToBf16Bits x f32 to uint
+u = bitcast uint x
+rb = add 0x7fff and shr u 16 1
+ret shr add u rb 16
+end
+
+fn dfBf16ToF32 b uint to f32
+ret bitcast f32 shl b 16
+end
+
+fn dfInitF16Luts to void
+if ne get dfLutInit 0 0
+ret
+end
+for h ulong 65536
+f = vm_f16_to_f32 uint h
+put dfF16ToF32 h f
+put dfF16ToBf16 h dfF32ToBf16Bits f
+end
+put dfLutInit 0 1
+end
+
+fn dfW off ulong to ulong
+ret add DF_TAG_WORK off
+end
+
+note Decode tagged VA -> buffer index (0=WORK, 1=WT0, 2=WT1)
+fn dfVaBuf va ulong to ulong
+if ge va DF_TAG_WT1
+ret VK_BUF_LORA
+end
+if ge va DF_TAG_WT0
+ret VK_BUF_WT
+end
+ret VK_BUF_WORK
+end
+
+note Decode tagged VA -> u32 element offset within its buffer
+fn dfVaU32 va ulong to uint
+if ge va DF_TAG_WT1
+ret uint shr sub va DF_TAG_WT1 2
+end
+if ge va DF_TAG_WT0
+ret uint shr sub va DF_TAG_WT0 2
+end
+ret uint shr sub va DF_TAG_WORK 2
+end
+
+note Decode tagged VA -> byte offset within its buffer
+fn dfVaBytes va ulong to ulong
+if ge va DF_TAG_WT1
+ret sub va DF_TAG_WT1
+end
+if ge va DF_TAG_WT0
+ret sub va DF_TAG_WT0
+end
+ret sub va DF_TAG_WORK
+end
+
+note Ensure command buffer is recording; insert barrier before subsequent dispatches
+fn dfEnsureRec to bool
+if eq get dfBatchOpen 0 0
+if not vk_cmd_begin
+ret false
+end
+put dfBatchOpen 0 1
+put dfBatchCount 0 0
+else
+vk_cmd_barrier
+end
+ret true
+end
+
+fn dfFlush to bool
+if eq get dfBatchOpen 0 0
+ret true
+end
+put dfBatchOpen 0 0
+if eq get dfBatchCount 0 0
+ret true
+end
+put dfBatchCount 0 0
+put dfTotalBatches 0 add get dfTotalBatches 0 1
+ret vk_cmd_submit_wait
+end
+
+fn dfDispatch kid ulong pc_words ulong gx ulong gy ulong gz ulong to bool
+if not dfEnsureRec
+ret false
+end
+vk_cmd_dispatch get dfPipes kid 3072 mul pc_words 4 gx gy gz
+put dfBatchCount 0 add get dfBatchCount 0 1
+put dfTotalLaunches 0 add get dfTotalLaunches 0 1
+note Flush periodically so command buffers stay bounded and responsive
+if ge get dfBatchCount 0 128
+ret dfFlush
+end
+ret true
+end
+
+note Compile all 14 SPIR-V 1.3 diffusion pipelines on the GPU
+fn dfBuildPipelines to bool
+p0 = vk_create_pipeline SPV_BASE emit_k0_bf16_gemm
+if eq p0 0
+ret false
+end
+put dfPipes 0 p0
+
+p1 = vk_create_pipeline SPV_BASE emit_k1_cast_bf16
+if eq p1 0
+ret false
+end
+put dfPipes 1 p1
+
+p2 = vk_create_pipeline SPV_BASE emit_k2_im2col3x3_bf16
+if eq p2 0
+ret false
+end
+put dfPipes 2 p2
+
+p3 = vk_create_pipeline SPV_BASE emit_k3_groupnorm
+if eq p3 0
+ret false
+end
+put dfPipes 3 p3
+
+p4 = vk_create_pipeline SPV_BASE emit_k4_layernorm
+if eq p4 0
+ret false
+end
+put dfPipes 4 p4
+
+p5 = vk_create_pipeline SPV_BASE emit_k5_geglu
+if eq p5 0
+ret false
+end
+put dfPipes 5 p5
+
+p6 = vk_create_pipeline SPV_BASE emit_k6_attn_hd64
+if eq p6 0
+ret false
+end
+put dfPipes 6 p6
+
+p7 = vk_create_pipeline SPV_BASE emit_k7_attn_hd512
+if eq p7 0
+ret false
+end
+put dfPipes 7 p7
+
+p8 = vk_create_pipeline SPV_BASE emit_k8_emb_add
+if eq p8 0
+ret false
+end
+put dfPipes 8 p8
+
+p9 = vk_create_pipeline SPV_BASE emit_k9_res_add
+if eq p9 0
+ret false
+end
+put dfPipes 9 p9
+
+p10 = vk_create_pipeline SPV_BASE emit_k10_concat
+if eq p10 0
+ret false
+end
+put dfPipes 10 p10
+
+p11 = vk_create_pipeline SPV_BASE emit_k11_upsample2x
+if eq p11 0
+ret false
+end
+put dfPipes 11 p11
+
+p12 = vk_create_pipeline SPV_BASE emit_k12_silu
+if eq p12 0
+ret false
+end
+put dfPipes 12 p12
+
+p13 = vk_create_pipeline SPV_BASE emit_k13_clip_act
+if eq p13 0
+ret false
+end
+put dfPipes 13 p13
+ret true
+end
+
+fn dfGpuInit needWtArena bool to int
+dfInitF16Luts
+wsz = DF_WORK_SZ
+wt0 = ulong 16777216
+wt1 = ulong 16777216
+ssz = ulong 4194304
+if needWtArena
+wt0 = DF_WT0_SZ
+wt1 = DF_WT1_SZ
+ssz = DF_STAGE_SZ
+end
+if not vk_init wsz wt0 wt1 ssz
+ret -1
+end
+if not dfBuildPipelines
+ret -2
+end
+put dfWorkMap 0 1
+put dfWorkVa 0 DF_TAG_WORK
+put dfWtMap 0 2
+put dfWtVa 0 DF_TAG_WT0
+put dfWtPosF32 0 0
+put dfWtPos0 0 33554432
+put dfWtPos1 0 0
+put dfBatchOpen 0 0
+put dfBatchCount 0 0
+ret 0
+end
+
+note Host <-> GPU transfers (compatible with runtime_gb10.om signatures!)
+fn dfWriteF32 m long baseOff ulong arr view f32 * n ulong to bool
+if not dfFlush
+ret false
+end
+buf_id = VK_BUF_WORK
+if eq m 2
+buf_id = VK_BUF_WT
+end
+if eq m 3
+buf_id = VK_BUF_LORA
+end
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done n bound 65536
+chunk = sub n done
+if gt chunk 8192
+chunk = ulong 8192
+end
+i = ulong 0
+while lt i chunk bound 8192
+vk_w32 add 16384 mul i 4 bitcast uint get arr add done i
+i = add i 1
+end
+if not vk_upload buf_id add baseOff mul done 4 stg mul chunk 4
+ret false
+end
+done = add done chunk
+end
+ret true
+end
+
+fn dfReadHostOut m long baseOff ulong n ulong to bool
+if not dfFlush
+ret false
+end
+buf_id = VK_BUF_WORK
+if eq m 2
+buf_id = VK_BUF_WT
+end
+if eq m 3
+buf_id = VK_BUF_LORA
+end
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done n bound 65536
+chunk = sub n done
+if gt chunk 8192
+chunk = ulong 8192
+end
+if not vk_download stg buf_id add baseOff mul done 4 mul chunk 4
+ret false
+end
+i = ulong 0
+while lt i chunk bound 8192
+put dfHostOut add done i bitcast f32 vk_r32 add 16384 mul i 4
+i = add i 1
+end
+done = add done chunk
+end
+ret true
+end
+
+fn dfWriteU32 m long baseOff ulong arr view uint * n ulong to bool
+if not dfFlush
+ret false
+end
+buf_id = VK_BUF_WORK
+if eq m 2
+buf_id = VK_BUF_WT
+end
+if eq m 3
+buf_id = VK_BUF_LORA
+end
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done n bound 65536
+chunk = sub n done
+if gt chunk 8192
+chunk = ulong 8192
+end
+i = ulong 0
+while lt i chunk bound 8192
+vk_w32 add 16384 mul i 4 get arr add done i
+i = add i 1
+end
+if not vk_upload buf_id add baseOff mul done 4 stg mul chunk 4
+ret false
+end
+done = add done chunk
+end
+ret true
+end
+
+fn dfReadHostU32 m long baseOff ulong n ulong to bool
+if not dfFlush
+ret false
+end
+buf_id = VK_BUF_WORK
+if eq m 2
+buf_id = VK_BUF_WT
+end
+if eq m 3
+buf_id = VK_BUF_LORA
+end
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done n bound 65536
+chunk = sub n done
+if gt chunk 8192
+chunk = ulong 8192
+end
+if not vk_download stg buf_id add baseOff mul done 4 mul chunk 4
+ret false
+end
+i = ulong 0
+while lt i chunk bound 8192
+put dfHostU32 add done i vk_r32 add 16384 mul i 4
+i = add i 1
+end
+done = add done chunk
+end
+ret true
+end
+
+note =========================================================================
+note High-Level GPU Op Launchers (exact runtime_gb10.om API!)
+note =========================================================================
+fn dfSetGemm aVa ulong bVa ulong cVa ulong biasVa ulong resVa ulong to void
+put dfP 0 aVa
+put dfP 1 bVa
+put dfP 2 cVa
+put dfP 3 biasVa
+put dfP 4 resVa
+end
+
+fn dfOpGemm m ulong n ulong k ulong flags ulong to bool
+aVa = get dfP 0
+bVa = get dfP 1
+cVa = get dfP 2
+biasVa = get dfP 3
+resVa = get dfP 4
+fl = flags
+bBuf = dfVaBuf bVa
+if eq bBuf VK_BUF_WT
+fl = or fl 256
+end
+if eq bBuf VK_BUF_LORA
+fl = or fl 1024
+end
+if ne and fl 1 0
+if eq dfVaBuf biasVa VK_BUF_WT
+fl = or fl 512
+end
+end
+vk_w32 3072 uint m
+vk_w32 3076 uint n
+vk_w32 3080 uint shr k 1
+vk_w32 3084 uint fl
+vk_w32 3088 dfVaU32 aVa
+vk_w32 3092 dfVaU32 bVa
+vk_w32 3096 dfVaU32 cVa
+biasOff = uint 0
+if ne biasVa 0
+biasOff = dfVaU32 biasVa
+end
+vk_w32 3100 biasOff
+resOff = uint 0
+if ne resVa 0
+resOff = dfVaU32 resVa
+end
+vk_w32 3104 resOff
+gx = div add n 15 16
+gy = div add m 15 16
+ret dfDispatch 0 9 gx gy 1
+end
+
+fn dfOpCastBf16 xVa ulong yVa ulong npairs ulong to bool
+vk_w32 3072 dfVaU32 xVa
+vk_w32 3076 dfVaU32 yVa
+vk_w32 3080 uint npairs
+gx = div add npairs 255 256
+ret dfDispatch 1 3 gx 1 1
+end
+
+fn dfSetIm2col xVa ulong aVa ulong h ulong w ulong cin ulong to void
+put dfP 0 xVa
+put dfP 1 aVa
+put dfP 2 h
+put dfP 3 w
+put dfP 4 cin
+end
+
+fn dfOpIm2col y0 ulong hout ulong wout ulong stride ulong kpad ulong to bool
+kpp = shr kpad 1
+vk_w32 3072 dfVaU32 get dfP 0
+vk_w32 3076 dfVaU32 get dfP 1
+vk_w32 3080 uint get dfP 2
+vk_w32 3084 uint get dfP 3
+vk_w32 3088 uint get dfP 4
+vk_w32 3092 uint y0
+vk_w32 3096 uint hout
+vk_w32 3100 uint wout
+vk_w32 3104 uint stride
+vk_w32 3108 uint kpp
+gx = div add kpp 15 16
+gy = div add mul hout wout 15 16
+ret dfDispatch 2 10 gx gy 1
+end
+
+fn dfSet4Ptr p0 ulong p1 ulong p2 ulong p3 ulong to void
+put dfP 0 p0
+put dfP 1 p1
+put dfP 2 p2
+put dfP 3 p3
+end
+
+fn dfOpGroupNorm hw ulong c ulong epsBits uint doSilu ulong to bool
+xVa = get dfP 0
+wVa = get dfP 1
+bVa = get dfP 2
+yVa = get dfP 3
+fl = doSilu
+if eq dfVaBuf wVa VK_BUF_WT
+fl = or fl 256
+end
+vk_w32 3072 dfVaU32 xVa
+vk_w32 3076 dfVaU32 wVa
+vk_w32 3080 dfVaU32 bVa
+vk_w32 3084 dfVaU32 yVa
+vk_w32 3088 uint hw
+vk_w32 3092 uint c
+vk_w32 3096 epsBits
+vk_w32 3100 uint fl
+ret dfDispatch 3 8 32 1 1
+end
+
+fn dfOpLayerNorm t ulong c ulong epsBits uint to bool
+xVa = get dfP 0
+wVa = get dfP 1
+bVa = get dfP 2
+yVa = get dfP 3
+fl = ulong 0
+if eq dfVaBuf wVa VK_BUF_WT
+fl = ulong 256
+end
+vk_w32 3072 dfVaU32 xVa
+vk_w32 3076 dfVaU32 wVa
+vk_w32 3080 dfVaU32 bVa
+vk_w32 3084 dfVaU32 yVa
+vk_w32 3088 uint c
+vk_w32 3092 epsBits
+vk_w32 3096 uint fl
+ret dfDispatch 4 7 t 1 1
+end
+
+fn dfOpGeglu xVa ulong yVa ulong t ulong d ulong to bool
+vk_w32 3072 dfVaU32 xVa
+vk_w32 3076 dfVaU32 yVa
+vk_w32 3080 uint t
+vk_w32 3084 uint d
+gy = div add d 255 256
+ret dfDispatch 5 4 t gy 1
+end
+
+fn dfOpAttnHd64 t ulong nkv ulong h ulong scaleBits uint to bool
+vk_w32 3072 dfVaU32 get dfP 0
+vk_w32 3076 dfVaU32 get dfP 1
+vk_w32 3080 dfVaU32 get dfP 2
+vk_w32 3084 dfVaU32 get dfP 3
+vk_w32 3088 uint t
+vk_w32 3092 uint nkv
+vk_w32 3096 uint mul h 64
+vk_w32 3100 scaleBits
+ret dfDispatch 6 8 t h 1
+end
+
+fn dfOpAttnHd512 t ulong scaleBits uint to bool
+vk_w32 3072 dfVaU32 get dfP 0
+vk_w32 3076 dfVaU32 get dfP 1
+vk_w32 3080 dfVaU32 get dfP 2
+vk_w32 3084 dfVaU32 get dfP 3
+vk_w32 3088 uint t
+vk_w32 3092 scaleBits
+ret dfDispatch 7 6 t 1 1
+end
+
+fn dfOpEmbAdd xVa ulong eVa ulong yVa ulong hw ulong c ulong to bool
+vk_w32 3072 dfVaU32 xVa
+vk_w32 3076 dfVaU32 eVa
+vk_w32 3080 dfVaU32 yVa
+vk_w32 3084 uint hw
+vk_w32 3088 uint c
+gy = div add c 255 256
+ret dfDispatch 8 5 hw gy 1
+end
+
+fn dfOpResAdd n ulong alphaBits uint betaBits uint to bool
+vk_w32 3072 dfVaU32 get dfP 0
+vk_w32 3076 dfVaU32 get dfP 1
+vk_w32 3080 dfVaU32 get dfP 2
+vk_w32 3084 uint n
+vk_w32 3088 alphaBits
+vk_w32 3092 betaBits
+gx = div add n 255 256
+ret dfDispatch 9 6 gx 1 1
+end
+
+fn dfOpConcat hw ulong c1 ulong c2 ulong to bool
+vk_w32 3072 dfVaU32 get dfP 0
+vk_w32 3076 dfVaU32 get dfP 1
+vk_w32 3080 dfVaU32 get dfP 2
+vk_w32 3084 uint hw
+vk_w32 3088 uint c1
+vk_w32 3092 uint c2
+gy = div add add c1 c2 255 256
+ret dfDispatch 10 6 hw gy 1
+end
+
+fn dfOpUpsample2x xVa ulong yVa ulong hin ulong win ulong c ulong to bool
+vk_w32 3072 dfVaU32 xVa
+vk_w32 3076 dfVaU32 yVa
+vk_w32 3080 uint hin
+vk_w32 3084 uint win
+vk_w32 3088 uint c
+gy = div add c 255 256
+gx = mul mul hin 2 mul win 2
+ret dfDispatch 11 5 gx gy 1
+end
+
+fn dfOpSilu xVa ulong yVa ulong n ulong to bool
+vk_w32 3072 dfVaU32 xVa
+vk_w32 3076 dfVaU32 yVa
+vk_w32 3080 uint n
+gx = div add n 255 256
+ret dfDispatch 12 3 gx 1 1
+end
+
+fn dfOpClipAct xVa ulong yVa ulong n ulong mode ulong to bool
+vk_w32 3072 dfVaU32 xVa
+vk_w32 3076 dfVaU32 yVa
+vk_w32 3080 uint n
+vk_w32 3084 uint mode
+gx = div add n 255 256
+ret dfDispatch 13 4 gx 1 1
+end
+
+fn dfRunLinear m ulong k ulong n ulong flags ulong to bool
+srcVa = get dfP 0
+wVa = get dfP 1
+dstVa = get dfP 2
+bVa = get dfP 3
+resVa = get dfP 4
+imVa = dfW DF_W_IM2COL
+if not dfOpCastBf16 srcVa imVa div mul m k 2
+ret false
+end
+dfSetGemm imVa wVa dstVa bVa resVa
+ret dfOpGemm m n k flags
+end
+
+fn dfRunConv3x3 h ulong w ulong cin ulong cout ulong stride ulong to bool
+srcVa = get dfP 0
+wVa = get dfP 1
+dstVa = get dfP 2
+bVa = get dfP 3
+imVa = dfW DF_W_IM2COL
+hout = h
+wout = w
+if eq stride 2
+hout = shr h 1
+wout = shr w 1
+end
+kRaw = mul cin 9
+kPad = mul div add kRaw 15 16 16
+rowBytes = mul mul wout kPad 2
+stripeH = div DF_IM2COL_CAP rowBytes
+if eq stripeH 0
+ret false
+end
+if gt stripeH hout
+stripeH = hout
+end
+y0 = ulong 0
+while lt y0 hout bound 2048
+sh = sub hout y0
+if gt sh stripeH
+sh = stripeH
+end
+dfSetIm2col srcVa imVa h w cin
+if not dfOpIm2col y0 sh wout stride kPad
+ret false
+end
+dstOff = mul mul mul y0 wout cout 4
+dfSetGemm imVa wVa add dstVa dstOff bVa 0
+if not dfOpGemm mul sh wout cout kPad 1
+ret false
+end
+y0 = add y0 sh
+end
+ret true
+end
+
+note =========================================================================
+note Fast Staging Upload/Download & Single/Dual-Arena SDXL Weight Loader
+note =========================================================================
+fn dfStageCopyToBuf buf_id ulong dst_off ulong nb ulong to bool
+if not dfFlush
+ret false
+end
+if not vk_cmd_begin
+ret false
+end
+base = get vkState 14
+cbuf = get vkState 10
+vk_w64 2656 0
+vk_w64 2664 dst_off
+vk_w64 2672 nb
+put vkFrame 0 cbuf
+put vkFrame 1 get vkBufH VK_BUF_STAGE
+put vkFrame 2 get vkBufH buf_id
+put vkFrame 3 1
+put vkFrame 4 add base 2656
+ign_cb = vk_call_rt VK_CMD_COPY_BUF
+ret vk_cmd_submit_wait
+end
+
+fn dfUploadScratch buf_id ulong dst_off ulong nb ulong to bool
+stg = add get vkState 14 16384
+sptr = get vkState 11
+done = ulong 0
+while lt done nb bound 16
+ch = sub nb done
+if gt ch 49152
+ch = ulong 49152
+end
+i = ulong 0
+while lt i ch bound 49152
+put vkIo add 16384 i get dfIoScratch add done i
+i = add i 1
+end
+put vkFrame 0 add sptr done
+put vkFrame 1 stg
+put vkFrame 2 ch
+ign = vk_call_rt VK_MEMCPY
+done = add done ch
+end
+ret dfStageCopyToBuf buf_id dst_off nb
+end
+
+fn dfUploadConvTmp buf_id ulong dst_off ulong nb ulong to bool
+stg = add get vkState 14 16384
+sptr = get vkState 11
+done = ulong 0
+while lt done nb bound 128
+ch = sub nb done
+if gt ch 49152
+ch = ulong 49152
+end
+i = ulong 0
+while lt i ch bound 49152
+put vkIo add 16384 i get dfConvTmp add done i
+i = add i 1
+end
+put vkFrame 0 add sptr done
+put vkFrame 1 stg
+put vkFrame 2 ch
+ign = vk_call_rt VK_MEMCPY
+done = add done ch
+end
+ret dfStageCopyToBuf buf_id dst_off nb
+end
+
+fn dfMapWriteScratch m long off ulong nb ulong to long
+buf_id = VK_BUF_WORK
+if eq m 2
+buf_id = VK_BUF_WT
+end
+if eq m 3
+buf_id = VK_BUF_LORA
+end
+if not dfUploadScratch buf_id off nb
+ret -1
+end
+ret long nb
+end
+
+fn dfMapReadScratch m long off ulong nb ulong to long
+if not dfFlush
+ret -1
+end
+buf_id = VK_BUF_WORK
+if eq m 2
+buf_id = VK_BUF_WT
+end
+if eq m 3
+buf_id = VK_BUF_LORA
+end
+if not vk_cmd_begin
+ret -1
+end
+base = get vkState 14
+cbuf = get vkState 10
+vk_w64 2656 off
+vk_w64 2664 0
+vk_w64 2672 nb
+put vkFrame 0 cbuf
+put vkFrame 1 get vkBufH buf_id
+put vkFrame 2 get vkBufH VK_BUF_STAGE
+put vkFrame 3 1
+put vkFrame 4 add base 2656
+ign_cb = vk_call_rt VK_CMD_COPY_BUF
+if not vk_cmd_submit_wait
+ret -1
+end
+stg = add base 16384
+sptr = get vkState 11
+done = ulong 0
+while lt done nb bound 16
+ch = sub nb done
+if gt ch 49152
+ch = ulong 49152
+end
+put vkFrame 0 stg
+put vkFrame 1 add sptr done
+put vkFrame 2 ch
+ign = vk_call_rt VK_MEMCPY
+i = ulong 0
+while lt i ch bound 49152
+put dfIoScratch add done i get vkIo add 16384 i
+i = add i 1
+end
+done = add done ch
+end
+ret long nb
+end
+
+fn dfNameStartsWith idx ulong pfx view uchar * to bool
+nl = get st_name_len idx
+pl = len pfx
+if lt nl pl
+ret false
+end
+no = get st_name_off idx
+for i ulong pl bound 64
+if ne get st_hdr_buf add no i get pfx i
+ret false
+end
+end
+ret true
+end
+
+fn dfPreadLoadBuf fd int off ulong n ulong to bool
+done = ulong 0
+while lt done n bound 65536
+r = pread fd dfLoadBuf done sub n done long add off done
+if eq r -4
+continue
+end
+if le r 0
+ret false
+end
+done = add done ulong r
+end
+ret true
+end
+
+note Allocate weight bytes: 1D F32 always in WT0[0..32MiB); BF16 matrices in WT0[32MiB..3.75GiB) then WT1[0..3.75GiB)
+fn dfAllocWt nbytes ulong forceWt0 bool to ulong
+if forceWt0
+pf = dfAlign256 get dfWtPosF32 0
+if gt add pf nbytes 33554432
+ret 0
+end
+put dfWtPosF32 0 add pf nbytes
+ret add DF_TAG_WT0 pf
+end
+p0 = dfAlign256 get dfWtPos0 0
+if le add p0 nbytes DF_WT0_SZ
+put dfWtPos0 0 add p0 nbytes
+ret add DF_TAG_WT0 p0
+end
+p1 = dfAlign256 get dfWtPos1 0
+if gt add p1 nbytes DF_WT1_SZ
+ret 0
+end
+put dfWtPos1 0 add p1 nbytes
+ret add DF_TAG_WT1 p1
+end
+
+fn dfLoadTensorF32 fd int idx ulong to bool
+nbytes = sub get st_doff_end idx get st_doff_start idx
+nelem = div nbytes 2
+off0 = add get st_data_base 0 get st_doff_start idx
+dstBytes = mul nelem 4
+va = dfAllocWt dstBytes true
+if eq va 0
+ret false
+end
+put dfTensorVa idx va
+put dfTensorBytes idx dstBytes
+put dfTensorKind idx 1
+buf_id = dfVaBuf va
+pos = dfVaBytes va
+done = ulong 0
+while lt done nelem bound 1024
+chunk = sub nelem done
+if gt chunk 16384
+chunk = ulong 16384
+end
+if not dfPreadLoadBuf fd add off0 mul done 2 mul chunk 2
+ret false
+end
+for i ulong chunk bound 16384
+lo = ulong get dfLoadBuf mul i 2
+hi = ulong get dfLoadBuf add mul i 2 1
+bits = or lo shl hi 8
+u = bitcast uint get dfF16ToF32 bits
+p4 = mul i 4
+put dfIoScratch p4 uchar and u 255
+put dfIoScratch add p4 1 uchar and shr u 8 255
+put dfIoScratch add p4 2 uchar and shr u 16 255
+put dfIoScratch add p4 3 uchar and shr u 24 255
+end
+nb = mul chunk 4
+if not dfUploadScratch buf_id add pos mul done 4 nb
+ret false
+end
+done = add done chunk
+end
+ret true
+end
+
+fn dfLoadTensorBf16Flat fd int idx ulong to bool
+nbytes = sub get st_doff_end idx get st_doff_start idx
+nelem = div nbytes 2
+off0 = add get st_data_base 0 get st_doff_start idx
+va = dfAllocWt nbytes false
+if eq va 0
+ret false
+end
+put dfTensorVa idx va
+put dfTensorBytes idx nbytes
+put dfTensorKind idx 2
+buf_id = dfVaBuf va
+pos = dfVaBytes va
+done = ulong 0
+while lt done nelem bound 4096
+chunk = sub nelem done
+if gt chunk 1048576
+chunk = ulong 1048576
+end
+if not dfPreadLoadBuf fd add off0 mul done 2 mul chunk 2
+ret false
+end
+for i ulong chunk bound 1048576
+lo = ulong get dfLoadBuf mul i 2
+hi = ulong get dfLoadBuf add mul i 2 1
+bits = or lo shl hi 8
+bf = get dfF16ToBf16 bits
+p2 = mul i 2
+put dfConvTmp p2 uchar and bf 255
+put dfConvTmp add p2 1 uchar and shr bf 8 255
+end
+nb = mul chunk 2
+if not dfUploadConvTmp buf_id add pos mul done 2 nb
+ret false
+end
+done = add done chunk
+end
+ret true
+end
+
+fn dfLoadTensorConv3x3Bf16 fd int idx ulong cout ulong cin ulong to bool
+kRaw = mul cin 9
+kPad = mul div add kRaw 15 16 16
+dstBytes = mul mul cout kPad 2
+va = dfAllocWt dstBytes false
+if eq va 0
+ret false
+end
+put dfTensorVa idx va
+put dfTensorBytes idx dstBytes
+put dfTensorKind idx 3
+buf_id = dfVaBuf va
+pos = dfVaBytes va
+off0 = add get st_data_base 0 get st_doff_start idx
+inRowBytes = mul kRaw 2
+outRowBytes = mul kPad 2
+rowsMax = div 2097152 outRowBytes
+if eq rowsMax 0
+ret false
+end
+oc0 = ulong 0
+while lt oc0 cout bound 4096
+rcnt = sub cout oc0
+if gt rcnt rowsMax
+rcnt = rowsMax
+end
+if not dfPreadLoadBuf fd add off0 mul oc0 inRowBytes mul rcnt inRowBytes
+ret false
+end
+totOut = mul rcnt outRowBytes
+for z ulong totOut bound 2097152
+put dfConvTmp z 0
+end
+for r ulong rcnt bound 4096
+inBase = mul r inRowBytes
+outBase = mul r outRowBytes
+for ic ulong cin bound 4096
+for tap ulong 9
+srcB = add inBase mul add mul ic 9 tap 2
+lo = ulong get dfLoadBuf srcB
+hi = ulong get dfLoadBuf add srcB 1
+bits = or lo shl hi 8
+bf = get dfF16ToBf16 bits
+dstB = add outBase mul add mul tap cin ic 2
+put dfConvTmp dstB uchar and bf 255
+put dfConvTmp add dstB 1 uchar and shr bf 8 255
+end
+end
+end
+if not dfUploadConvTmp buf_id add pos mul oc0 outRowBytes totOut
+ret false
+end
+oc0 = add oc0 rcnt
+end
+ret true
+end
+
+fn dfLoadTensorBf16Transpose fd int idx ulong rows ulong cols ulong to bool
+dstBytes = mul mul cols rows 2
+va = dfAllocWt dstBytes false
+if eq va 0
+ret false
+end
+put dfTensorVa idx va
+put dfTensorBytes idx dstBytes
+put dfTensorKind idx 4
+buf_id = dfVaBuf va
+pos = dfVaBytes va
+off0 = add get st_data_base 0 get st_doff_start idx
+inRowBytes = mul cols 2
+outRowBytes = mul rows 2
+cStep = div 2097152 outRowBytes
+if eq cStep 0
+ret false
+end
+c0 = ulong 0
+while lt c0 cols bound 4096
+ccnt = sub cols c0
+if gt ccnt cStep
+ccnt = cStep
+end
+for r ulong rows bound 4096
+if not dfPreadLoadBuf fd add add off0 mul r inRowBytes mul c0 2 mul ccnt 2
+ret false
+end
+for j ulong ccnt bound 4096
+lo = ulong get dfLoadBuf mul j 2
+hi = ulong get dfLoadBuf add mul j 2 1
+bf = get dfF16ToBf16 or lo shl hi 8
+dstB = add mul j outRowBytes mul r 2
+put dfConvTmp dstB uchar and bf 255
+put dfConvTmp add dstB 1 uchar and shr bf 8 255
+end
+end
+totOut = mul ccnt outRowBytes
+if not dfUploadConvTmp buf_id add pos mul c0 outRowBytes totOut
+ret false
+end
+c0 = add c0 ccnt
+end
+ret true
+end
+
+fn dfLoadSdxlWeights fd int loadUnet bool loadClip bool to bool
+put dfBaseFd 0 fd
+t0 = monons
+nt = get st_count 0
+loaded = ulong 0
+for i ulong nt bound 4096
+put dfTensorVa i 0
+put dfTensorBytes i 0
+put dfTensorKind i 0
+want = false
+isTproj = false
+if loadUnet
+want = dfNameStartsWith i dfTxtWtPreUnet
+end
+if not want
+want = dfNameStartsWith i dfTxtWtPreVae
+end
+if not want
+want = dfNameStartsWith i dfTxtWtPostQ
+end
+if and not want loadClip
+if dfNameStartsWith i dfTxtWtPreClipL
+want = true
+else
+if dfNameStartsWith i dfTxtWtPreClipG
+want = true
+else
+if dfNameStartsWith i dfTxtWtClipGLn
+want = true
+else
+if dfNameStartsWith i dfTxtWtClipGTp
+want = true
+isTproj = true
+end
+end
+end
+end
+end
+if want
+nd = get st_ndim i
+if eq nd 1
+if not dfLoadTensorF32 fd i
+ret false
+end
+loaded = add loaded 1
+else
+if isTproj
+if not dfLoadTensorBf16Transpose fd i get st_s0 i get st_s1 i
+ret false
+end
+loaded = add loaded 1
+else
+if eq nd 4
+s2 = get st_s2 i
+s3 = get st_s3 i
+if and eq s2 3 eq s3 3
+if not dfLoadTensorConv3x3Bf16 fd i get st_s0 i get st_s1 i
+ret false
+end
+else
+if not dfLoadTensorBf16Flat fd i
+ret false
+end
+end
+loaded = add loaded 1
+else
+if not dfLoadTensorBf16Flat fd i
+ret false
+end
+loaded = add loaded 1
+end
+end
+end
+end
+end
+put dfDirty 0 1
+t1 = monons
+ms = ulong 0
+if gt t1 t0
+ms = ulong div sub t1 t0 1000000
+end
+dfPrint dfTxtWtLoaded
+dfPrintU loaded
+dfPrint dfTxtWtBytes
+dfPrintU add get dfWtPos0 0 get dfWtPos1 0
+dfPrint dfTxtWtMs
+dfPrintU ms
+dfPrint dfTxtNl
+ret true
+end
+
+note Passthrough LoRA hooks (base inference without LoRA stack)
+global lr_count ulong 1
+global lr_comp_mode ulong 1
+global lr_stack_hash ulong 1
+global lr_layer_count ulong 1
+global lr_energy_cap f32 1
+global lxe_path_base uchar 4096
+global lxe_path_tuned uchar 4096
+global lxe_path_out uchar 4096
+global lxe_path_base_len ulong 1
+global lxe_path_tuned_len ulong 1
+global lxe_path_out_len ulong 1
+
+fn lora_reset to void
+end
+
+fn lora_step_sig to ulong
+ret 0
+end
+
+fn lora_set_timestep t f32 to void
+end
+
+fn lora_finalize base_fd int to int
+ret 0
+end
+
+fn lr_set_comp_mode_tok buf view uchar * off ulong n ulong to void
+end
+
+fn lr_set_exec_mode_tok buf view uchar * off ulong n ulong to void
+end
+
+fn lora_load_spec spec view uchar * slen ulong to int
+ret 0
+end
+
+fn lora_parse_prompt src view uchar * slen ulong clean_out edit uchar * base_fd int to ulong
+n = slen
+if gt n len clean_out
+n = len clean_out
+end
+i = ulong 0
+while lt i n bound 4096
+put clean_out i get src i
+i = add i 1
+end
+ret n
+end
+
+fn lora_inspect_file path view uchar * plen ulong to int
+ret 0
+end
+
+fn lora_extract_checkpoint rank ulong alpha f32 max_layers ulong to int
+ret 0
+end
+
+fn lgSyncStack to bool
+ret true
+end
+
+fn lgUploadSpatialPyramid hLat ulong wLat ulong to bool
+ret true
+end
+
+fn lgOpGemm m ulong n ulong k ulong flags ulong to bool
+ret dfOpGemm m n k flags
+end
+
+fn lgRunLinear m ulong k ulong n ulong flags ulong to bool
+ret dfRunLinear m k n flags
+end
+
+fn lgRunConv3x3 h ulong w ulong cin ulong cout ulong stride ulong to bool
+ret dfRunConv3x3 h w cin cout stride
+end

@@ -1,0 +1,469 @@
+note Pure-Omega Vulkan 1.1 End-to-End FLUX.3 Klein Image Generator!
+note Pipeline: Qwen3-VL 4B (Q4_K/Q6_K, 8-layer extraction)
+note        -> FLUX.3 Klein DiT (38 blocks Q8_0/BF16, 4-step Flow-Map Euler, 4D RoPE)
+note        -> Flux2 VAE (BatchNorm + 2x2 unpatchify + 140-tensor decoder) -> PNG!
+
+text f3eQwen "models/llm/Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+text f3eDit  "models/diffusion/flux3-image-klein-Q8_0.gguf"
+text f3eVae  "models/vae/flux2-vae.safetensors"
+text f3eOut  "/tmp/omega_flux3_fox.png"
+text f3eBnM  "bn.running_mean"
+text f3eBnV  "bn.running_var"
+text f3eBanner "=== PURE-OMEGA VULKAN FLUX.3 KLEIN 512x512 E2E ===\n"
+text f3eS1 "  Stage 1 Qwen3-VL 4B (8 layers): ms="
+text f3eS2 "  Stage 2 FLUX.3 Klein DiT (4 steps): ms="
+text f3eS3 "  Stage 3 Flux2 VAE (512x512): ms="
+text f3eOk "PURE_OMEGA_FLUX3_E2E PASS out=/tmp/omega_flux3_fox.png\n"
+text f3eFail "PURE_OMEGA_FLUX3_E2E FAIL stage="
+
+global f3eTxt f32 327680
+global f3eLat f32 131072
+global f3eVel f32 131072
+global f3eUnp f32 131072
+global f3eBnMean f32 128
+global f3eBnStd f32 128
+global f3eRng ulong 1
+
+fn f3e_die c ulong to void
+dfPrint f3eFail
+dfPrintU c
+dfPrint dfTxtNl
+exit 1
+end
+
+note Pure-Omega trig helpers (sin/cos/ln/pow/sqrt) using Taylor/Newton in f64
+fn f3e_cos x f64 to f64
+twopi = f64 6.283185307179586
+pi = f64 3.141592653589793
+k = long div x twopi
+r = sub x mul f64 k twopi
+if gt r pi
+r = sub r twopi
+end
+if lt r neg pi
+r = add r twopi
+end
+sign = f64 1.0
+if gt r f64 1.5707963267948966
+r = sub pi r
+sign = f64 -1.0
+end
+if lt r f64 -1.5707963267948966
+r = sub neg pi r
+sign = f64 -1.0
+end
+r2 = mul r r
+c = add f64 1.0 mul r2 add f64 -0.5 mul r2 add f64 0.041666666666666664 mul r2 add f64 -0.001388888888888889 mul r2 add f64 0.0000248015873015873 mul r2 f64 -0.0000002755731922398589
+ret mul sign c
+end
+
+fn f3e_sin x f64 to f64
+ret f3e_cos sub x f64 1.5707963267948966
+end
+
+fn f3e_sqrt64 x f64 to f64
+if le x f64 0.0
+ret f64 0.0
+end
+g = x
+if lt g f64 1.0
+g = f64 1.0
+end
+for i ulong 20
+g = mul f64 0.5 add g div x g
+end
+ret g
+end
+
+fn f3e_ln64 x f64 to f64
+u = bitcast ulong x
+e = sub long and shr u 52 2047 1023
+m = bitcast f64 or and u 0x000fffffffffffff 0x3ff0000000000000
+y = div sub m f64 1.0 add m f64 1.0
+y2 = mul y y
+s = mul f64 2.0 mul y add f64 1.0 mul y2 add f64 0.3333333333333333 mul y2 add f64 0.2 mul y2 add f64 0.14285714285714285 mul y2 f64 0.1111111111111111
+ret add s mul f64 e f64 0.6931471805599453
+end
+
+fn f3e_exp64 x f64 to f64
+if lt x f64 -700.0
+ret f64 0.0
+end
+k = long 0
+if ge x f64 0.0
+k = long add mul x f64 1.4426950408889634 f64 0.5
+else
+k = long sub mul x f64 1.4426950408889634 f64 0.5
+end
+r = sub x mul f64 k f64 0.6931471805599453
+p = add f64 1.0 mul r add f64 1.0 mul r add f64 0.5 mul r add f64 0.16666666666666666 mul r add f64 0.041666666666666664 mul r add f64 0.008333333333333333 mul r f64 0.001388888888888889
+ek = add k 1023
+if le ek 0
+ret f64 0.0
+end
+pow2 = bitcast f64 shl ulong ek 52
+ret mul p pow2
+end
+
+fn f3e_rand_u64 to ulong
+s = get f3eRng 0
+s = xor s shl s 13
+s = xor s shr s 7
+s = xor s shl s 17
+put f3eRng 0 s
+ret s
+end
+
+fn f3e_randn to f32
+u1 = add mul f64 and f3e_rand_u64 0xffffffff f64 2.3283064365386963e-10 f64 1.0e-12
+u2 = mul f64 and f3e_rand_u64 0xffffffff f64 2.3283064365386963e-10
+r = f3e_sqrt64 mul f64 -2.0 f3e_ln64 u1
+ret f32 mul r f3e_cos mul f64 6.283185307179586 u2
+end
+
+note Build 256-dim sinusoidal timestep embedding (max_period=10000, scale=1000) -> WORK[dstOff]
+fn f3e_upload_temb dstOff ulong tVal f32 to bool
+stg = add get vkState 14 16384
+ts = mul f64 tVal f64 1000.0
+ln10k = f64 9.210340371976184
+for i ulong 128
+freq = f3e_exp64 div mul neg ln10k f64 i f64 128.0
+ang = mul ts freq
+vk_w32 add 16384 mul i 4 bitcast uint f32 f3e_cos ang
+vk_w32 add 16384 mul add i 128 4 bitcast uint f32 f3e_sin ang
+end
+ret vk_upload VK_BUF_WORK dstOff stg 1024
+end
+
+note Build exact 4D FLUX.3 RoPE cos/sin [nImg+nTxt, 64] (axes={32,32,32,32}, theta=10000)
+fn f3e_upload_flux3_rope hP ulong wP ulong nTxt ulong to bool
+stg = add get vkState 14 16384
+ln10k = f64 9.210340371976184
+freqs = new f64 16 f64 0.0
+for k ulong 16
+put freqs k f3e_exp64 div mul neg ln10k mul f64 2.0 f64 k f64 32.0
+end
+nImg = mul hP wP
+tot = add nImg nTxt
+for ti ulong tot bound 2048
+p0 = f64 0.0
+p1 = f64 0.0
+p2 = f64 0.0
+p3 = f64 0.0
+if lt ti nImg
+p1 = mul f64 div ti wP f64 0.5
+p2 = mul f64 rem ti wP f64 0.5
+else
+p3 = f64 sub ti nImg
+end
+for k ulong 16
+fk = get freqs k
+vk_w32 add 16384 mul k 4 bitcast uint f32 f3e_cos mul p0 fk
+vk_w32 add 16384 mul add k 16 4 bitcast uint f32 f3e_cos mul p1 fk
+vk_w32 add 16384 mul add k 32 4 bitcast uint f32 f3e_cos mul p2 fk
+vk_w32 add 16384 mul add k 48 4 bitcast uint f32 f3e_cos mul p3 fk
+end
+if not vk_upload VK_BUF_WORK add F3_W_COS mul ti 256 stg 256
+ret false
+end
+for k ulong 16
+fk = get freqs k
+vk_w32 add 16384 mul k 4 bitcast uint f32 f3e_sin mul p0 fk
+vk_w32 add 16384 mul add k 16 4 bitcast uint f32 f3e_sin mul p1 fk
+vk_w32 add 16384 mul add k 32 4 bitcast uint f32 f3e_sin mul p2 fk
+vk_w32 add 16384 mul add k 48 4 bitcast uint f32 f3e_sin mul p3 fk
+end
+if not vk_upload VK_BUF_WORK add F3_W_SIN mul ti 256 stg 256
+ret false
+end
+end
+ret true
+end
+
+fn main to int
+put dfLogFd 0 1
+dfPrint f3eBanner
+if ne dfGpuInit true 0
+f3e_die 1
+end
+if not qw_build_pipes
+f3e_die 2
+end
+if not f3_build_pipes
+f3e_die 3
+end
+stg = add get vkState 14 16384
+
+note ===================== STAGE 1: Qwen3-VL 4B (8 layers -> f3eTxt[16, 20480]) =====================
+t0 = monons
+if not gguf_open f3eQwen len f3eQwen
+f3e_die 4
+end
+if not qw_load_weights
+f3e_die 5
+end
+T = ulong 16
+toks = new ulong 16 0
+put toks 0 151644
+put toks 1 872
+put toks 2 198
+put toks 3 64
+put toks 4 2518
+put toks 5 38835
+put toks 6 304
+put toks 7 11794
+put toks 8 11
+put toks 9 17232
+put toks 10 23751
+put toks 11 151645
+put toks 12 198
+put toks 13 151644
+put toks 14 77091
+put toks 15 198
+
+embIdx = qw_find_name qwTokEmb len qwTokEmb
+if lt embIdx 0
+f3e_die 6
+end
+for ti ulong T bound 16
+if not qw_embed_token ulong embIdx get toks ti
+f3e_die 7
+end
+for j ulong QW_DIM bound 2560
+vk_w32 add 16384 mul j 4 bitcast uint get qwEmbRow j
+end
+if not vk_upload VK_BUF_WORK add QW_W_X mul mul ti QW_DIM 4 stg mul QW_DIM 4
+f3e_die 8
+end
+end
+gguf_close
+
+note Upload exact 1D Qwen3 RoPE cos/sin [16, 64] (freq_base = 5000000.0)
+ln5m = f3e_ln64 f64 5000000.0
+for ti ulong T bound 16
+for k ulong 64
+freq = f3e_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
+ang = mul f64 ti freq
+vk_w32 add 16384 mul k 4 bitcast uint f32 f3e_cos ang
+end
+if not vk_upload VK_BUF_WORK add QW_W_COS mul ti 256 stg 256
+f3e_die 9
+end
+for k ulong 64
+freq = f3e_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
+ang = mul f64 ti freq
+vk_w32 add 16384 mul k 4 bitcast uint f32 f3e_sin ang
+end
+if not vk_upload VK_BUF_WORK add QW_W_SIN mul ti 256 stg 256
+f3e_die 10
+end
+end
+
+if not qw_forward_flux3_8layers T
+f3e_die 11
+end
+t1 = monons
+dfPrint f3eS1
+dfPrintU ulong div sub t1 t0 1000000
+dfPrint dfTxtNl
+
+note ===================== STAGE 2: FLUX.3 Klein DiT (4 Euler Flow-Map Steps) =====================
+t2 = monons
+if not gguf_open f3eDit len f3eDit
+f3e_die 12
+end
+if not f3_load_weights
+f3e_die 13
+end
+gguf_close
+
+hP = ulong 32
+wP = ulong 32
+nImg = mul hP wP
+if not f3e_upload_flux3_rope hP wP T
+f3e_die 14
+end
+note Upload f3eTxt [16, 20480] (327680 f32 = 1.25 MiB) -> WORK[F3_W_TXT]
+for ch ulong 40
+for i ulong 8192
+vk_w32 add 16384 mul i 4 bitcast uint get qwFlux3Out add mul ch 8192 i
+end
+if not vk_upload VK_BUF_WORK add F3_W_TXT mul ch 32768 stg 32768
+f3e_die 15
+end
+end
+
+note Init Gaussian noise N(0, 1) for 512x512 latent [32, 32, 128]
+put f3eRng 0 0x9e3779b97f4a7c15
+for i ulong 131072
+put f3eLat i f3e_randn
+end
+
+note 4-step FLUX.3 Flow-Map sigma schedule (shift=6.93): [1.0, 0.9539, 0.8739, 0.6979, 0.0]
+sigs = new f32 5 0.0f32
+for si ulong 5
+u = sub 1.0f32 div f32 si 4.0f32
+put sigs si div mul 6.93f32 u add 1.0f32 mul 5.93f32 u
+end
+if not f3e_upload_temb add F3_W_TVEC 4096 0.0f32
+f3e_die 16
+end
+
+for step ulong 4
+sCur = get sigs step
+sNxt = get sigs add step 1
+dt = sub sNxt sCur
+if not f3e_upload_temb F3_W_TVEC sCur
+f3e_die 17
+end
+if not f3e_upload_temb add F3_W_TVEC 2048 sNxt
+f3e_die 18
+end
+note Upload f3eLat -> WORK[F3_W_IMG]
+for ch ulong 16
+for i ulong 8192
+vk_w32 add 16384 mul i 4 bitcast uint get f3eLat add mul ch 8192 i
+end
+if not vk_upload VK_BUF_WORK add F3_W_IMG mul ch 32768 stg 32768
+f3e_die 19
+end
+end
+if not f3_forward_step nImg T
+f3e_die 20
+end
+note Download velocity F3_W_OUT -> f3eVel & Euler update: lat = lat + dt * vel
+for ch ulong 16
+if not vk_download stg VK_BUF_WORK add F3_W_OUT mul ch 32768 32768
+f3e_die 21
+end
+for i ulong 8192
+idx = add mul ch 8192 i
+v = bitcast f32 vk_r32 add 16384 mul i 4
+put f3eLat idx add get f3eLat idx mul dt v
+end
+end
+end
+t3 = monons
+dfPrint f3eS2
+dfPrintU ulong div sub t3 t2 1000000
+dfPrint dfTxtNl
+
+note ===================== STAGE 3: Flux2 VAE (BatchNorm + 2x2 Unpatchify + Decode) =====================
+t4 = monons
+if ne st_open f3eVae len f3eVae 0
+f3e_die 22
+end
+fdl = fopen f3eVae 0 len f3eVae 0 0
+if lt fdl 0
+f3e_die 23
+end
+fd = int fdl
+note Reset WT0/WT1 allocators and load Flux2 VAE decoder weights
+put dfWtPosF32 0 0
+put dfWtPos0 0 33554432
+put dfWtPos1 0 0
+if not f2v_load_weights fd
+f3e_die 24
+end
+
+note Read bn.running_mean [128] and bn.running_var [128] directly from flux2-vae.safetensors
+im = st_find f3eBnM len f3eBnM
+iv = st_find f3eBnV len f3eBnV
+if or lt im 0 lt iv 0
+f3e_die 25
+end
+if not dfPreadLoadBuf fd add get st_data_base 0 get st_doff_start ulong im 512
+f3e_die 26
+end
+for c ulong 128
+p4 = mul c 4
+u = or or uint get dfLoadBuf p4 shl uint get dfLoadBuf add p4 1 8 or shl uint get dfLoadBuf add p4 2 16 shl uint get dfLoadBuf add p4 3 24
+put f3eBnMean c bitcast f32 u
+end
+if not dfPreadLoadBuf fd add get st_data_base 0 get st_doff_start ulong iv 512
+f3e_die 27
+end
+for c ulong 128
+p4 = mul c 4
+u = or or uint get dfLoadBuf p4 shl uint get dfLoadBuf add p4 1 8 or shl uint get dfLoadBuf add p4 2 16 shl uint get dfLoadBuf add p4 3 24
+put f3eBnStd c f32 f3e_sqrt64 add f64 bitcast f32 u f64 0.0001
+end
+ign_cl = fclose fd
+
+note BatchNorm denormalize + 2x2 unpatchify [32, 32, 128] -> [64, 64, 32]
+for py ulong 32
+for px ulong 32
+sb = mul add mul py 32 px 128
+for c ulong 32
+for dy ulong 2
+for dx ulong 2
+ch = add add mul c 4 mul dy 2 dx
+val = add mul get f3eLat add sb ch get f3eBnStd ch get f3eBnMean ch
+oy = add mul py 2 dy
+ox = add mul px 2 dx
+put f3eUnp add mul add mul oy 64 ox 32 c val
+end
+end
+end
+end
+end
+
+if not dfWriteF32 get dfWorkMap 0 DF_W_A view f3eUnp 131072
+f3e_die 28
+end
+if not f2v_decode_gpu 64 64
+f3e_die 29
+end
+
+note Download 512x512x3 RGB (786432 floats) -> png_raw -> /tmp/omega_flux3_fox.png!
+rowF = ulong 1536
+rowStride = ulong 1537
+for y ulong 512
+if not vk_download stg VK_BUF_WORK add DF_W_A mul mul y rowF 4 mul rowF 4
+f3e_die 30
+end
+ro = mul y rowStride
+put png_raw ro 0
+for xx ulong 512
+li = mul xx 3
+r0 = bitcast f32 vk_r32 add 16384 mul li 4
+g0 = bitcast f32 vk_r32 add 16384 mul add li 1 4
+b0 = bitcast f32 vk_r32 add 16384 mul add li 2 4
+rf = mul mul add r0 1.0f32 0.5f32 255.0f32
+gf = mul mul add g0 1.0f32 0.5f32 255.0f32
+bf = mul mul add b0 1.0f32 0.5f32 255.0f32
+if lt rf 0.0f32
+rf = 0.0f32
+end
+if gt rf 255.0f32
+rf = 255.0f32
+end
+if lt gf 0.0f32
+gf = 0.0f32
+end
+if gt gf 255.0f32
+gf = 255.0f32
+end
+if lt bf 0.0f32
+bf = 0.0f32
+end
+if gt bf 255.0f32
+bf = 255.0f32
+end
+di = add add ro 1 li
+put png_raw di uchar int add rf 0.5f32
+put png_raw add di 1 uchar int add gf 0.5f32
+put png_raw add di 2 uchar int add bf 0.5f32
+end
+end
+
+if ne png_write_from_raw f3eOut len f3eOut 512 512 0
+f3e_die 31
+end
+t5 = monons
+dfPrint f3eS3
+dfPrintU ulong div sub t5 t4 1000000
+dfPrint dfTxtNl
+dfPrint f3eOk
+ret 0
+end

@@ -1,0 +1,228 @@
+note Pure-Omega SPV1 (QOI-frame video clip) + WAV writer for GPU video workers.
+note Produces spec-compliant SPV1 clips readable by sigmapulsar-ui and bin/spv2mp4.
+
+const SPVO_HDR_SZ ulong 32
+const SPVO_FT_ENT ulong 12
+
+global spvoOut  uchar 16777216
+global spvoPos  ulong 1
+global spvoNf   ulong 1
+global spvoW    ulong 1
+global spvoH    ulong 1
+
+fn spvo_u32_le pos ulong v ulong to void
+put spvoOut pos uchar and v 255
+put spvoOut add pos 1 uchar and shr v 8 255
+put spvoOut add pos 2 uchar and shr v 16 255
+put spvoOut add pos 3 uchar and shr v 24 255
+end
+
+fn spvo_u32_be pos ulong v ulong to void
+put spvoOut pos uchar and shr v 24 255
+put spvoOut add pos 1 uchar and shr v 16 255
+put spvoOut add pos 2 uchar and shr v 8 255
+put spvoOut add pos 3 uchar and v 255
+end
+
+fn spvo_u64_le pos ulong v ulong to void
+spvo_u32_le pos and v 0xffffffff
+spvo_u32_le add pos 4 shr v 32
+end
+
+fn spvo_begin w ulong h ulong fps ulong nframes ulong flags ulong to bool
+if or eq w 0 or eq h 0 or eq nframes 0 gt nframes 1024
+ret false
+end
+hdr_end = add SPVO_HDR_SZ mul nframes SPVO_FT_ENT
+put spvoOut 0 83
+put spvoOut 1 80
+put spvoOut 2 86
+put spvoOut 3 49
+spvo_u32_le 4 w
+spvo_u32_le 8 h
+spvo_u32_le 12 fps
+spvo_u32_le 16 1
+spvo_u32_le 20 nframes
+spvo_u32_le 24 flags
+spvo_u32_le 28 0
+for i ulong mul nframes SPVO_FT_ENT bound 16384
+put spvoOut add SPVO_HDR_SZ i 0
+end
+put spvoPos 0 hdr_end
+put spvoNf 0 nframes
+put spvoW 0 w
+put spvoH 0 h
+ret true
+end
+
+note Encode one RGB frame (rgb[w*h*3]) as spec-compliant QOI (channels=3, colorspace=0) into spvoOut
+fn spvo_add_frame idx ulong rgb view uchar * to bool
+w = get spvoW 0
+h = get spvoH 0
+npix = mul w h
+fo = get spvoPos 0
+p = fo
+if gt add p add mul npix 4 64 16777216
+ret false
+end
+note QOI 14-byte header: "qoif", w(BE), h(BE), channels=3, colorspace=0
+put spvoOut p 113
+put spvoOut add p 1 111
+put spvoOut add p 2 105
+put spvoOut add p 3 102
+spvo_u32_be add p 4 w
+spvo_u32_be add p 8 h
+put spvoOut add p 12 3
+put spvoOut add p 13 0
+p = add p 14
+
+pr = uchar 0
+pg = uchar 0
+pb = uchar 0
+run = ulong 0
+i = ulong 0
+while lt i npix bound 4194304
+o = mul i 3
+r = get rgb o
+g = get rgb add o 1
+b = get rgb add o 2
+if and eq r pr and eq g pg eq b pb
+run = add run 1
+if or eq run 62 eq add i 1 npix
+put spvoOut p uchar or 192 sub run 1
+p = add p 1
+run = ulong 0
+end
+else
+if gt run 0
+put spvoOut p uchar or 192 sub run 1
+p = add p 1
+run = ulong 0
+end
+put spvoOut p 254
+put spvoOut add p 1 r
+put spvoOut add p 2 g
+put spvoOut add p 3 b
+p = add p 4
+pr = r
+pg = g
+pb = b
+end
+i = add i 1
+end
+note QOI 8-byte end marker: 00 00 00 00 00 00 00 01
+for k ulong 7
+put spvoOut add p k 0
+end
+put spvoOut add p 7 1
+p = add p 8
+
+fl = sub p fo
+ep = add SPVO_HDR_SZ mul idx SPVO_FT_ENT
+spvo_u64_le ep fo
+spvo_u32_le add ep 8 fl
+put spvoPos 0 p
+ret true
+end
+
+fn spvo_write_file path view uchar * plen ulong to bool
+fdl = fopen path 0 plen 577 420
+if lt fdl 0
+ret false
+end
+fd = int fdl
+tot = get spvoPos 0
+done = ulong 0
+while lt done tot bound 4096
+ch = sub tot done
+if gt ch 1048576
+ch = ulong 1048576
+end
+wr = write fd spvoOut done ch
+if le wr 0
+ign = fclose fd
+ret false
+end
+done = add done ulong wr
+end
+ign = fclose fd
+ret true
+end
+
+note Write 16-bit PCM stereo WAV file at sample_rate Hz from float stereo samples (soft-limited to -3 dB = 0.707)
+fn spvo_write_wav path view uchar * plen ulong pcm view f32 * nframes ulong sample_rate ulong to bool
+nch = ulong 2
+nsamp = mul nframes nch
+data_bytes = mul nsamp 2
+riff_sz = add 36 data_bytes
+if gt add 44 data_bytes 16777216
+ret false
+end
+note "RIFF"
+put spvoOut 0 82
+put spvoOut 1 73
+put spvoOut 2 70
+put spvoOut 3 70
+spvo_u32_le 4 riff_sz
+note "WAVEfmt "
+put spvoOut 8 87
+put spvoOut 9 65
+put spvoOut 10 86
+put spvoOut 11 69
+put spvoOut 12 102
+put spvoOut 13 109
+put spvoOut 14 116
+put spvoOut 15 32
+spvo_u32_le 16 16
+put spvoOut 20 1
+put spvoOut 21 0
+put spvoOut 22 2
+put spvoOut 23 0
+spvo_u32_le 24 sample_rate
+spvo_u32_le 28 mul sample_rate 4
+put spvoOut 32 4
+put spvoOut 33 0
+put spvoOut 34 16
+put spvoOut 35 0
+note "data"
+put spvoOut 36 100
+put spvoOut 37 97
+put spvoOut 38 116
+put spvoOut 39 97
+spvo_u32_le 40 data_bytes
+
+note Peak-normalize / soft-limit to -3 dB (0.707)
+pk = f32 0.0001
+for i ulong nsamp bound 4194304
+v = get pcm i
+if lt v 0.0f32
+v = neg v
+end
+if gt v pk
+pk = v
+end
+end
+gain = f32 0.707
+if gt pk 0.707f32
+gain = div 0.707f32 pk
+end
+for i ulong nsamp bound 4194304
+s = mul get pcm i gain
+if gt s 0.999f32
+s = f32 0.999
+end
+if lt s -0.999f32
+s = f32 -0.999
+end
+iv = long mul s 32767.0f32
+if lt iv 0
+iv = add iv 65536
+end
+u = ulong iv
+o = add 44 mul i 2
+put spvoOut o uchar and u 255
+put spvoOut add o 1 uchar and shr u 8 255
+end
+put spvoPos 0 add 44 data_bytes
+ret spvo_write_file path plen
+end

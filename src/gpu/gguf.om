@@ -1,0 +1,362 @@
+note Pure-Omega GGUF v2/v3 Streaming Binary Parser & Tensor Indexer.
+note Handles 10+ GB GGUF checkpoints (FLUX.3 Klein, Qwen3-VL, Gemma4, LTX-2.5, Wan 2.2)
+note with O(1) streaming buffer (64 KiB) even across 256K-token vocabulary arrays.
+
+const GG_MAX_TENSORS ulong 8192
+const GG_BUF_SZ ulong 65536
+const GG_NAMES_CAP ulong 524288
+
+note GGML quantization types
+const GGML_TYPE_F32  uint 0
+const GGML_TYPE_F16  uint 1
+const GGML_TYPE_Q8_0 uint 8
+const GGML_TYPE_Q4_K uint 12
+const GGML_TYPE_Q6_K uint 14
+const GGML_TYPE_BF16 uint 30
+
+global ggFd int 1
+global ggBuf uchar 65536
+global ggBufPos ulong 1
+global ggBufLen ulong 1
+global ggFilePos ulong 1
+global ggVal ulong 1
+global ggVersion uint 1
+global ggAlignment ulong 1
+global ggTensorCount ulong 1
+global ggKvCount ulong 1
+global ggDataBase ulong 1
+
+global ggNames uchar 524288
+global ggNamesPos ulong 1
+global ggNameOff ulong 8192
+global ggNameLen ulong 8192
+global ggNdims uint 8192
+global ggD0 ulong 8192
+global ggD1 ulong 8192
+global ggD2 ulong 8192
+global ggD3 ulong 8192
+global ggType uint 8192
+global ggOff ulong 8192
+
+text ggKeyAlign "general.alignment"
+
+fn gg_refill to bool
+fd = get ggFd 0
+pos = get ggFilePos 0
+r = pread fd ggBuf 0 GG_BUF_SZ long pos
+if le r 0
+ret false
+end
+put ggBufPos 0 0
+put ggBufLen 0 ulong r
+put ggFilePos 0 add pos ulong r
+ret true
+end
+
+fn gg_cur_off to ulong
+ret add sub get ggFilePos 0 get ggBufLen 0 get ggBufPos 0
+end
+
+fn gg_skip n ulong to bool
+rem_n = n
+while gt rem_n 0 bound 65536
+avail = sub get ggBufLen 0 get ggBufPos 0
+if gt avail 0
+take = rem_n
+if gt take avail
+take = avail
+end
+put ggBufPos 0 add get ggBufPos 0 take
+rem_n = sub rem_n take
+else
+put ggFilePos 0 add get ggFilePos 0 rem_n
+put ggBufPos 0 0
+put ggBufLen 0 0
+ret true
+end
+end
+ret true
+end
+
+fn gg_u8 to bool
+if ge get ggBufPos 0 get ggBufLen 0
+if not gg_refill
+ret false
+end
+end
+p = get ggBufPos 0
+put ggVal 0 ulong get ggBuf p
+put ggBufPos 0 add p 1
+ret true
+end
+
+fn gg_u32 to bool
+v = ulong 0
+i = ulong 0
+while lt i 4 bound 4
+if not gg_u8
+ret false
+end
+v = or v shl get ggVal 0 mul i 8
+i = add i 1
+end
+put ggVal 0 v
+ret true
+end
+
+fn gg_u64 to bool
+v = ulong 0
+i = ulong 0
+while lt i 8 bound 8
+if not gg_u8
+ret false
+end
+v = or v shl get ggVal 0 mul i 8
+i = add i 1
+end
+put ggVal 0 v
+ret true
+end
+
+fn gg_skip_val vtype ulong to bool
+if or eq vtype 0 or eq vtype 1 eq vtype 7
+ret gg_skip 1
+end
+if or eq vtype 2 eq vtype 3
+ret gg_skip 2
+end
+if or eq vtype 4 or eq vtype 5 eq vtype 6
+ret gg_skip 4
+end
+if or eq vtype 10 or eq vtype 11 eq vtype 12
+ret gg_skip 8
+end
+if eq vtype 8
+if not gg_u64
+ret false
+end
+ret gg_skip get ggVal 0
+end
+if eq vtype 9
+if not gg_u32
+ret false
+end
+etv = get ggVal 0
+if not gg_u64
+ret false
+end
+n = get ggVal 0
+if or eq etv 0 or eq etv 1 eq etv 7
+ret gg_skip n
+end
+if or eq etv 2 eq etv 3
+ret gg_skip mul n 2
+end
+if or eq etv 4 or eq etv 5 eq etv 6
+ret gg_skip mul n 4
+end
+if or eq etv 10 or eq etv 11 eq etv 12
+ret gg_skip mul n 8
+end
+if eq etv 8
+i = ulong 0
+while lt i n bound 1048576
+if not gg_u64
+ret false
+end
+if not gg_skip get ggVal 0
+ret false
+end
+i = add i 1
+end
+ret true
+end
+ret false
+end
+ret false
+end
+
+note Open and index a GGUF v2/v3 file. Keeps fd open in ggFd[0].
+fn gguf_open path view uchar * plen ulong to bool
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+put ggFd 0 int fdl
+put ggBufPos 0 0
+put ggBufLen 0 0
+put ggFilePos 0 0
+put ggAlignment 0 32
+put ggNamesPos 0 0
+
+if not gg_u32
+ret false
+end
+if ne get ggVal 0 0x46554747
+ret false
+end
+if not gg_u32
+ret false
+end
+ver = get ggVal 0
+if and ne ver 2 ne ver 3
+ret false
+end
+put ggVersion 0 uint ver
+if not gg_u64
+ret false
+end
+nt = get ggVal 0
+if gt nt GG_MAX_TENSORS
+ret false
+end
+put ggTensorCount 0 nt
+if not gg_u64
+ret false
+end
+nkv = get ggVal 0
+put ggKvCount 0 nkv
+
+note Stream through KV metadata (capturing general.alignment if present)
+ki = ulong 0
+while lt ki nkv bound 65536
+if not gg_u64
+ret false
+end
+klen = get ggVal 0
+is_al = eq klen len ggKeyAlign
+if is_al
+j = ulong 0
+while lt j klen bound 64
+if not gg_u8
+ret false
+end
+if ne uchar get ggVal 0 get ggKeyAlign j
+is_al = false
+end
+j = add j 1
+end
+else
+if not gg_skip klen
+ret false
+end
+end
+if not gg_u32
+ret false
+end
+vt = get ggVal 0
+if and is_al eq vt 4
+if not gg_u32
+ret false
+end
+if gt get ggVal 0 0
+put ggAlignment 0 get ggVal 0
+end
+else
+if not gg_skip_val vt
+ret false
+end
+end
+ki = add ki 1
+end
+
+note Read tensor descriptors
+ti = ulong 0
+while lt ti nt bound 8192
+if not gg_u64
+ret false
+end
+nlen = get ggVal 0
+npos = get ggNamesPos 0
+if gt add npos nlen GG_NAMES_CAP
+ret false
+end
+put ggNameOff ti npos
+put ggNameLen ti nlen
+j = ulong 0
+while lt j nlen bound 512
+if not gg_u8
+ret false
+end
+put ggNames add npos j uchar get ggVal 0
+j = add j 1
+end
+put ggNamesPos 0 add npos nlen
+
+if not gg_u32
+ret false
+end
+nd = get ggVal 0
+put ggNdims ti uint nd
+put ggD0 ti 1
+put ggD1 ti 1
+put ggD2 ti 1
+put ggD3 ti 1
+di = ulong 0
+while lt di nd bound 8
+if not gg_u64
+ret false
+end
+if eq di 0
+put ggD0 ti get ggVal 0
+end
+if eq di 1
+put ggD1 ti get ggVal 0
+end
+if eq di 2
+put ggD2 ti get ggVal 0
+end
+if eq di 3
+put ggD3 ti get ggVal 0
+end
+if ge di 4
+put ggD3 ti mul get ggD3 ti get ggVal 0
+end
+di = add di 1
+end
+if not gg_u32
+ret false
+end
+put ggType ti uint get ggVal 0
+if not gg_u64
+ret false
+end
+put ggOff ti get ggVal 0
+ti = add ti 1
+end
+
+note Align data base to ggAlignment (default 32)
+al = get ggAlignment 0
+cur = gg_cur_off
+rem_a = rem cur al
+if ne rem_a 0
+cur = add cur sub al rem_a
+end
+put ggDataBase 0 cur
+ret true
+end
+
+fn gguf_close to void
+fd = get ggFd 0
+if ge fd 0
+ign = fclose fd
+put ggFd 0 -1
+end
+end
+
+note Find first 2D tensor with given GGML type and dims[0] <= maxK, dims[1] <= maxN
+fn gguf_find_type_2d gtype uint maxK ulong maxN ulong to long
+nt = get ggTensorCount 0
+i = ulong 0
+while lt i nt bound 8192
+if and eq get ggType i gtype eq get ggNdims i 2
+d0 = get ggD0 i
+d1 = get ggD1 i
+if and ge d0 256 and le d0 maxK and ge d1 16 le d1 maxN
+ret long i
+end
+end
+i = add i 1
+end
+ret -1
+end

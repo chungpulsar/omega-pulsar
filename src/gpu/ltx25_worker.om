@@ -1,0 +1,362 @@
+note Pure-Omega Vulkan 1.1 LTX-2.5 22B Drop-In TSV Audio-Video Worker (bin/omega-ltx25-worker).
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
+note   spv_gguf.om, spv_dit.om, spv_conv3d.om, gguf.om, st_read.om, spv_out.om,
+note   vk_ops.om, worker_io.om, ltx25_vk.om, ltx25_vae.om.
+
+text lxwWavExt ".wav"
+
+global lxwWavPath uchar 512
+global lxwWavLen  ulong 1
+global lxwCtx     f32 262144
+global lxwLat     f32 262144
+global lxwALat    f32 65536
+global lxwDec     f32 1048576
+global lxwRgb       uchar 1048576
+global lxwGpuInit   ulong 1
+global lxwTokLoaded ulong 1
+global lxwLastPrH   ulong 1
+global lxwLastNtok  ulong 1
+
+fn lxw_make_wav_path to void
+ol = get wioOutLen 0
+base = ol
+if and ge ol 4 eq get wioOutPath sub ol 4 46
+base = sub ol 4
+end
+for k ulong base bound 500
+put lxwWavPath k get wioOutPath k
+end
+for k ulong 4
+put lxwWavPath add base k get lxwWavExt k
+end
+put lxwWavLen 0 add base 4
+end
+
+fn lxw_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong wantAud ulong to bool
+if eq get lxwGpuInit 0 0
+if not vk_init 536870912 3758096384 67108864 16777216
+ret false
+end
+if or not ltx_build_pipes or not l2v_build_pipes not l2a_build_pipes
+ret false
+end
+put lxwGpuInit 0 1
+end
+
+if lt w 256
+w = ulong 256
+end
+if lt h 256
+h = ulong 256
+end
+if gt w 512
+w = ulong 512
+end
+if gt h 512
+h = ulong 512
+end
+w = and w not ulong 31
+h = and h not ulong 31
+if eq steps 0
+steps = ulong 2
+end
+if eq fps 0
+fps = ulong 24
+end
+tLat = ulong 1
+if ge frames 8
+tLat = ulong 2
+end
+hLat = div h 32
+wLat = div w 32
+stg = add get vkState 14 16384
+
+note Stage 1: Gemma4-12B (48 layers streamed) + Warm Prompt Cache
+if eq get lxwTokLoaded 0 0
+ign_t = gt_load_from_gguf wioLlmPath get wioLlmLen 0
+put lxwTokLoaded 0 1
+end
+prH = gt_fnv64 wioPrompt 0 get wioPromptLen 0
+ntok = get lxwLastNtok 0
+if or eq ntok 0 ne prH get lxwLastPrH 0
+ntok = gt_encode_prompt 1 0 100
+if not gguf_open wioLlmPath get wioLlmLen 0
+ret false
+end
+if not g4_embed_tokens wioToks ntok
+gguf_close
+ret false
+end
+c0 = ulong 0
+while lt c0 48 bound 6
+if not g4_forward_chunk c0 8 ntok
+gguf_close
+ret false
+end
+c0 = add c0 8
+end
+gguf_close
+for t ulong ntok bound 32
+if not vk_download stg VK_BUF_WORK add LTX_W_VX mul t 15360 15360
+ret false
+end
+for d ulong 3840
+put lxwCtx add mul t 4096 d bitcast f32 vk_r32 add 16384 mul d 4
+end
+for d ulong 256
+put lxwCtx add mul t 4096 add 3840 d 0.0f32
+end
+end
+put lxwLastPrH 0 prH
+put lxwLastNtok 0 ntok
+end
+
+note Stage 2: LTX-2.5-22B Dual-Stream Video+Audio DiT (48 blocks streamed in 6 chunks of 8)
+if not gguf_open wioDiffPath get wioDiffLen 0
+ret false
+end
+Tv = mul tLat mul hLat wLat
+if gt Tv 256
+Tv = ulong 256
+end
+Ta = ulong 16
+if eq wantAud 0
+Ta = ulong 0
+end
+if not dm_upload_f32 VK_BUF_WORK LTX_W_VCTX lxwCtx mul ntok 4096
+gguf_close
+ret false
+end
+
+if eq seed 0
+seed = ulong 42
+end
+put wioRng 0 xor seed 0x9e3779b97f4a7c15
+latNel = mul mul tLat mul hLat wLat 128
+for i ulong latNel bound 262144
+put lxwLat i wio_randn
+end
+for i ulong 32768
+put lxwALat i wio_randn
+end
+
+dt = div 1.0f32 f32 steps
+st = ulong 0
+while lt st steps bound 32
+sigma = sub 1.0f32 mul f32 st dt
+if or not dm_upload_tmod LTX_W_MOD LTX_V_DIM sigma not dm_upload_tmod LTX_W_AMOD LTX_A_DIM sigma
+gguf_close
+ret false
+end
+if not dm_upload_f32 VK_BUF_WORK LTX_W_RAW lxwLat mul Tv 128
+gguf_close
+ret false
+end
+put vkoLinDims 0 Tv
+put vkoLinDims 1 128
+put vkoLinDims 2 4096
+if not ltx_bf16_proj_named ltxPInW ltxPInB LTX_W_RAW LTX_W_VX
+gguf_close
+ret false
+end
+if gt Ta 0
+if not dm_upload_f32 VK_BUF_WORK LTX_W_RAW lxwALat mul Ta 128
+gguf_close
+ret false
+end
+put vkoLinDims 0 Ta
+put vkoLinDims 1 128
+put vkoLinDims 2 2048
+if not ltx_bf16_proj_named ltxAPInW ltxAPInB LTX_W_RAW LTX_W_AX
+gguf_close
+ret false
+end
+end
+
+b0 = ulong 0
+while lt b0 48 bound 6
+if not ltx_forward_chunk b0 8 Tv Ta ntok
+gguf_close
+ret false
+end
+b0 = add b0 8
+end
+
+put vkoLinDims 0 Tv
+put vkoLinDims 1 4096
+put vkoLinDims 2 128
+if not ltx_bf16_proj_named ltxPOutW ltxPOutB LTX_W_VX LTX_W_RAW
+gguf_close
+ret false
+end
+for tk ulong Tv bound 256
+if not vk_download stg VK_BUF_WORK add LTX_W_RAW mul tk 512 512
+gguf_close
+ret false
+end
+for d ulong 128
+li = add mul tk 128 d
+if lt li latNel
+vel = bitcast f32 vk_r32 add 16384 mul d 4
+put lxwLat li sub get lxwLat li mul dt vel
+end
+end
+end
+if gt Ta 0
+put vkoLinDims 0 Ta
+put vkoLinDims 1 2048
+put vkoLinDims 2 128
+if not ltx_bf16_proj_named ltxAPOutW ltxAPOutB LTX_W_AX LTX_W_RAW
+gguf_close
+ret false
+end
+for tk ulong Ta bound 32
+if not vk_download stg VK_BUF_WORK add LTX_W_RAW mul tk 512 512
+gguf_close
+ret false
+end
+for d ulong 128
+ai = add mul tk 128 d
+vel = bitcast f32 vk_r32 add 16384 mul d 4
+put lxwALat ai sub get lxwALat ai mul dt vel
+end
+end
+end
+st = add st 1
+wio_prog st steps
+end
+gguf_close
+
+note Stage 3: LTX-2.5 3D Video VAE -> SPV1 + optional 24 kHz stereo WAV
+if not st_open wioVaePath get wioVaeLen 0
+ret false
+end
+if not l2v_load_weights
+st_close
+ret false
+end
+st_close
+
+if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwLat latNel
+ret false
+end
+if not l2v_decode tLat hLat wLat
+ret false
+end
+
+tOut = get l2vDims 0
+decH = mul hLat 8
+decW = mul wLat 8
+outH = mul hLat 32
+outW = mul wLat 32
+frameNel = mul mul decH decW 48
+flags = ulong 0
+if ne wantAud 0
+flags = ulong 1
+end
+if not spvo_begin outW outH fps tOut flags
+ret false
+end
+fr = ulong 0
+while lt fr tOut bound 16
+fOff = mul mul fr frameNel 4
+done2 = ulong 0
+while lt done2 frameNel bound 256
+ch = sub frameNel done2
+if gt ch 8192
+ch = ulong 8192
+end
+if not vk_download stg VK_BUF_WORK add L2V_W_B add fOff mul done2 4 mul ch 4
+ret false
+end
+for k ulong ch bound 8192
+put lxwDec add done2 k bitcast f32 vk_r32 add 16384 mul k 4
+end
+done2 = add done2 ch
+end
+for y ulong decH bound 256
+for x ulong decW bound 256
+base = mul add mul y decW x 48
+for py ulong 4
+for px ulong 4
+po = mul add mul add mul y 4 py outW add mul x 4 px 3
+subi = add mul py 4 px
+put lxwRgb po wio_clamp_u8 get lxwDec add base mul subi 3
+put lxwRgb add po 1 wio_clamp_u8 get lxwDec add base add mul subi 3 1
+put lxwRgb add po 2 wio_clamp_u8 get lxwDec add base add mul subi 3 2
+end
+end
+end
+end
+if not spvo_add_frame fr lxwRgb
+ret false
+end
+fr = add fr 1
+end
+
+if not spvo_write_file wioOutPath get wioOutLen 0
+ret false
+end
+if ne wantAud 0
+lxw_make_wav_path
+audFrames = div mul tOut 24000 fps
+if gt audFrames 131072
+audFrames = ulong 131072
+end
+usedAvae = false
+if gt get wioAVaeLen 0 0
+if st_open wioAVaePath get wioAVaeLen 0
+if l2a_load_weights
+st_close
+if dm_upload_f32 VK_BUF_WORK L2A_W_A lxwALat mul Ta 128
+if l2a_decode Ta
+if l2a_mel_to_pcm get l2aDims 0 audFrames
+usedAvae = true
+end
+end
+end
+else
+st_close
+end
+end
+end
+if not usedAvae
+for i ulong mul audFrames 2 bound 262144
+put l2aPcm i mul get lxwALat rem i 2048 0.05f32
+end
+end
+if not spvo_write_wav lxwWavPath get lxwWavLen 0 l2aPcm audFrames 24000
+ret false
+end
+end
+ret true
+end
+
+fn main to int
+wio_parse_args
+wio_puts wioReady
+while true bound 10000
+llen = wio_read_line
+if lt llen 0
+break
+end
+n = ulong llen
+if eq n 0
+continue
+end
+if wio_starts wioLine 0 n wioQuit
+break
+end
+wio_parse_tsv n 2 24 1
+if eq get wioOutLen 0 0
+wio_puts wioErrP
+else
+if lxw_generate get wioReqW 0 get wioReqH 0 get wioReqSteps 0 get wioReqSeed 0 get wioReqFr 0 get wioReqFps 0 get wioReqAud 0
+wio_puts wioOk
+else
+wio_puts wioErrG
+end
+end
+end
+ret 0
+end

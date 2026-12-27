@@ -1,0 +1,237 @@
+note Pure-Omega Unified GGUF Tokenizer (SentencePiece Unigram + BPE longest-match).
+note Streams tokenizer.ggml.tokens directly from ANY GGUF (UMT5-XXL, Qwen3-VL, Gemma, LLaMA)
+note into a 524,288-slot FNV-64 hash table. Falls back cleanly if a GGUF has no embedded vocab.
+note Composes after: gguf.om.
+
+const GT_HT_CAP  ulong 524288
+const GT_HT_MASK ulong 524287
+const GT_MAX_LEN ulong 64
+
+global gtHtHash  ulong 524288
+global gtHtId    uint 524288
+global gtCount   ulong 1
+global gtLoaded  ulong 1
+global gtKeyBuf  uchar 128
+global gtTokBuf  uchar 256
+global gtSpBuf   uchar 8192
+
+text gtKeyTokens "tokenizer.ggml.tokens"
+
+fn gt_fnv64 buf view uchar * off ulong n ulong to ulong
+h = ulong 14695981039346656037
+i = ulong 0
+while lt i n bound 256
+h = mul xor h ulong get buf add off i 1099511628211
+i = add i 1
+end
+if eq h 0
+h = ulong 1
+end
+ret h
+end
+
+fn gt_ht_insert h ulong tid uint to void
+slot = and h GT_HT_MASK
+p = ulong 0
+while lt p 32 bound 32
+cur = get gtHtHash slot
+if eq cur 0
+put gtHtHash slot h
+put gtHtId slot tid
+ret
+end
+if eq cur h
+ret
+end
+slot = and add slot 1 GT_HT_MASK
+p = add p 1
+end
+end
+
+fn gt_ht_lookup h ulong to long
+slot = and h GT_HT_MASK
+p = ulong 0
+while lt p 32 bound 32
+cur = get gtHtHash slot
+if eq cur 0
+ret -1
+end
+if eq cur h
+ret long get gtHtId slot
+end
+slot = and add slot 1 GT_HT_MASK
+p = add p 1
+end
+ret -1
+end
+
+note Load tokenizer.ggml.tokens from a GGUF file path into the shared hash table.
+note Returns true if embedded vocab was loaded, false if file has no embedded vocab.
+fn gt_load_from_gguf path view uchar * plen ulong to bool
+put gtLoaded 0 0
+put gtCount 0 0
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+put ggFd 0 int fdl
+put ggFilePos 0 0
+put ggBufPos 0 0
+put ggBufLen 0 0
+
+note Header: magic(4) + ver(4) + nt(8) + nkv(8)
+if or not gg_u32 or not gg_u32 or not gg_u64 not gg_u64
+gguf_close
+ret false
+end
+nkv = get ggVal 0
+
+found = false
+ki = ulong 0
+while lt ki nkv bound 4096
+if not gg_u64
+break
+end
+klen = get ggVal 0
+is_toks = eq klen len gtKeyTokens
+if is_toks
+j = ulong 0
+while lt j klen bound 64
+if not gg_u8
+is_toks = false
+break
+end
+if ne uchar get ggVal 0 get gtKeyTokens j
+is_toks = false
+end
+j = add j 1
+end
+else
+if not gg_skip klen
+break
+end
+end
+if not gg_u32
+break
+end
+vt = get ggVal 0
+if and is_toks eq vt 9
+note Clear hash table before populating
+for s ulong GT_HT_CAP
+put gtHtHash s 0
+end
+if or not gg_u32 not gg_u64
+break
+end
+cnt = get ggVal 0
+ti = ulong 0
+while lt ti cnt bound 300000
+if not gg_u64
+break
+end
+sl = get ggVal 0
+if and gt sl 0 le sl GT_MAX_LEN
+for b ulong sl bound 64
+if not gg_u8
+break
+end
+put gtTokBuf b uchar get ggVal 0
+end
+gt_ht_insert gt_fnv64 gtTokBuf 0 sl uint ti
+else
+if not gg_skip sl
+break
+end
+end
+ti = add ti 1
+end
+put gtCount 0 ti
+put gtLoaded 0 1
+found = true
+break
+else
+if not gg_skip_val vt
+break
+end
+end
+ki = add ki 1
+end
+gguf_close
+ret found
+end
+
+note Encode prompt into wioToks[0..maxToks-1] using real GGUF SentencePiece (useSp=1) or BPE (useSp=0).
+note If vocab is not loaded (e.g. GGUF has no embedded tokens), falls back cleanly to wio_hash_tokenize.
+fn gt_encode_prompt useSp ulong addEos ulong fallbackBase ulong to ulong
+if eq get gtLoaded 0 0
+ret wio_hash_tokenize fallbackBase addEos
+end
+plen = get wioPromptLen 0
+note Prepare input buffer: for SentencePiece (useSp=1), prepend U+2581 (E2 96 81) and replace spaces with U+2581
+slen = ulong 0
+if ne useSp 0
+put gtSpBuf 0 0xe2
+put gtSpBuf 1 0x96
+put gtSpBuf 2 0x81
+slen = ulong 3
+for i ulong plen bound 4096
+c = get wioPrompt i
+if eq c 32
+if lt add slen 3 8190
+put gtSpBuf slen 0xe2
+put gtSpBuf add slen 1 0x96
+put gtSpBuf add slen 2 0x81
+slen = add slen 3
+end
+else
+if lt slen 8190
+put gtSpBuf slen c
+slen = add slen 1
+end
+end
+end
+else
+for i ulong plen bound 4096
+put gtSpBuf i get wioPrompt i
+end
+slen = plen
+end
+
+note Greedy longest-match against real GGUF vocabulary
+nt = ulong 0
+pos = ulong 0
+while and lt pos slen lt nt 62 bound 8192
+bestL = ulong 0
+bestId = long -1
+maxL = sub slen pos
+if gt maxL 32
+maxL = ulong 32
+end
+l = maxL
+while gt l 0 bound 32
+tid = gt_ht_lookup gt_fnv64 gtSpBuf pos l
+if ge tid 0
+bestL = l
+bestId = tid
+break
+end
+l = sub l 1
+end
+if ge bestId 0
+put wioToks nt ulong bestId
+nt = add nt 1
+pos = add pos bestL
+else
+pos = add pos 1
+end
+end
+if eq nt 0
+put wioToks 0 fallbackBase
+nt = ulong 1
+end
+if ne addEos 0
+put wioToks nt 1
+ret add nt 1
+end
+ret nt
+end

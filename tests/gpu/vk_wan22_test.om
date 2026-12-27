@@ -1,0 +1,136 @@
+note Pure-Omega Live 30-Block Wan 2.2 TI2V-5B Video DiT Execution Test on RTX 4090!
+note Loads models/wan2.2/Wan2.2-TI2V-5B-Q8_0.gguf (5.1 GB, 825 tensors across WT0+WT1),
+note runs all 30 self-attn + cross-attn + FFN Q8_0 blocks across 512 video tokens + 16 text tokens,
+note verifies 0 NaN/Inf, and prints load_ms & step_ms!
+
+text w2tPath "models/wan2.2/Wan2.2-TI2V-5B-Q8_0.gguf"
+text w2tOk "PURE_OMEGA_WAN22_DIT PASS 30 blocks (512 vid tokens) load_ms="
+text w2tStep " step_ms="
+text w2tFail "PURE_OMEGA_WAN22_DIT FAIL stage="
+text w2tNl "\n"
+
+fn w2t_p s view uchar * to void
+r = write 1 s 0 len s
+end
+
+fn w2t_u v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+r = write 1 b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+r = write 1 b sub sub n 1 i 1
+end
+end
+
+fn w2t_die c ulong to void
+w2t_p w2tFail
+w2t_u c
+w2t_p w2tNl
+exit 1
+end
+
+fn main to int
+if not vk_init 536870912 3758096384 3758096384 16777216
+w2t_die 1
+end
+if not w2_build_pipes
+w2t_die 2
+end
+if not gguf_open w2tPath len w2tPath
+w2t_die 3
+end
+t0 = monons
+if not w2_load_weights
+w2t_die 4
+end
+gguf_close
+t1 = monons
+load_ms = ulong div sub t1 t0 1000000
+
+T = ulong 512
+Tctx = ulong 16
+stg = add get vkState 14 16384
+
+note Upload X [512, 3072] (6 MiB), CTX [16, 3072] (192 KiB), MOD [6, 3072] (72 KiB), RoPE cos/sin
+for ch ulong 192
+for i ulong 8192
+v = mul f32 sub long rem add mul ch 13 i 29 14 0.03f32
+vk_w32 add 16384 mul i 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK add W2_W_X mul ch 32768 stg 32768
+w2t_die 5
+end
+end
+for ch ulong 6
+for i ulong 8192
+v = mul f32 sub long rem add mul ch 7 i 23 11 0.03f32
+vk_w32 add 16384 mul i 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK add W2_W_CTX mul ch 32768 stg 32768
+w2t_die 6
+end
+end
+for ch ulong 3
+for i ulong 8192
+vk_w32 add 16384 mul i 4 0x3dcccccd
+end
+if not vk_upload VK_BUF_WORK add W2_W_MOD mul ch 32768 stg 32768
+w2t_die 7
+end
+end
+for ch ulong 4
+for i ulong 8192
+vk_w32 add 16384 mul i 4 0x3f800000
+end
+if not vk_upload VK_BUF_WORK add W2_W_COS mul ch 32768 stg 32768
+w2t_die 8
+end
+for i ulong 8192
+vk_w32 add 16384 mul i 4 0
+end
+if not vk_upload VK_BUF_WORK add W2_W_SIN mul ch 32768 stg 32768
+w2t_die 9
+end
+end
+
+t2 = monons
+if not w2_forward_30 T Tctx
+w2t_die 10
+end
+t3 = monons
+step_ms = ulong div sub t3 t2 1000000
+
+if not vk_download stg VK_BUF_WORK W2_W_X 32768
+w2t_die 11
+end
+nz = ulong 0
+for i ulong 8192
+u = vk_r32 add 16384 mul i 4
+if eq and shr u 23 255 255
+w2t_die 12
+end
+if ne and u 0x7fffffff 0
+nz = add nz 1
+end
+end
+if eq nz 0
+w2t_die 13
+end
+
+w2t_p w2tOk
+w2t_u load_ms
+w2t_p w2tStep
+w2t_u step_ms
+w2t_p w2tNl
+ret 0
+end

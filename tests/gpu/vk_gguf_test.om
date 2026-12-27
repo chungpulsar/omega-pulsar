@@ -1,0 +1,253 @@
+note Pure-Omega Vulkan 1.1 SPIR-V 1.3 GGUF Q8_0 + Q4_K GPU GEMM Parity Test.
+note Verifies live RTX 4090 execution of Q8_0 (34B/32w) and Q4_K (144B/256w) dequant-GEMM
+note against exact CPU GGML reference math!
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_gguf.om.
+
+text ggtOk "PURE_OMEGA_VK_GGUF PASS (Q8_0 + Q4_K verified on GPU!)\n"
+text ggtFail "PURE_OMEGA_VK_GGUF FAIL step="
+
+global ggtA f32 16384
+global ggtC f32 4096
+global ggtQ8 uchar 16384
+global ggtQ4 uchar 16384
+
+fn ggt_die code ulong to void
+ign1 = write 1 ggtFail 0 len ggtFail
+d = new uchar 3 0
+put d 0 uchar add 48 div code 10
+put d 1 uchar add 48 rem code 10
+put d 2 10
+ign2 = write 1 d 0 3
+exit 1
+end
+
+fn ggt_abs x f32 to f32
+if lt x 0.0f32
+ret neg x
+end
+ret x
+end
+
+fn ggt_fp16_to_f32 h uint to f32
+s = shl and h 0x8000 16
+e = and shr h 10 31
+m = and h 1023
+if eq e 0
+if eq m 0
+ret bitcast f32 s
+end
+ret 0.0f32
+end
+e32 = shl add e 112 23
+m32 = shl m 13
+ret bitcast f32 or s or e32 m32
+end
+
+fn main to int
+if not vk_init 16777216 16777216 1048576 4194304
+ggt_die 1
+end
+p_q8 = vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm
+if eq p_q8 0
+ggt_die 2
+end
+p_q4 = vk_create_pipeline SPV_BASE emit_gguf_q4_k_gemm
+if eq p_q4 0
+ggt_die 3
+end
+
+base = get vkState 14
+stg = add base 16384
+
+note ===== TEST 1: GGUF Q8_0 GEMM (M=32, N=32, K=256 => 8 blocks/row, 32*8*34 = 8704 bytes) =====
+M1 = ulong 32
+N1 = ulong 32
+nBlk = ulong 8
+K1 = ulong 256
+for i ulong mul M1 K1 bound 8192
+put ggtA i mul f32 sub long rem add mul i 7 3 23 11 0.125f32
+end
+note Build 32*8 = 256 Q8_0 blocks (34 bytes each = 8704 bytes): d=0.25 (0x3400) or 0.5 (0x3800)
+for b ulong mul N1 nBlk bound 256
+bo = mul b 34
+d16 = uint 0x3400
+if eq and b 1 1
+d16 = uint 0x3800
+end
+put ggtQ8 bo uchar and d16 255
+put ggtQ8 add bo 1 uchar and shr d16 8 255
+for j ulong 32
+sv = sub long rem add mul b 13 mul j 7 19 9
+put ggtQ8 add add bo 2 j uchar and sv 255
+end
+end
+
+note Upload A (8192 f32 = 32768 bytes) -> WORK[0]
+for i ulong 8192
+vk_w32 add 16384 mul i 4 bitcast uint get ggtA i
+end
+if not vk_upload VK_BUF_WORK 0 stg 32768
+ggt_die 4
+end
+note Upload Q8_0 (8704 bytes) -> WT0[0]
+for i ulong 8704
+put vkIo add 16384 i get ggtQ8 i
+end
+if not vk_upload VK_BUF_WT 0 stg 8704
+ggt_die 5
+end
+
+note Dispatch Q8_0 GEMM -> WORK[8192] (byte 32768)
+vk_w32 3072 uint M1
+vk_w32 3076 uint N1
+vk_w32 3080 uint nBlk
+vk_w32 3084 0
+vk_w32 3088 0
+vk_w32 3092 8192
+if not vk_cmd_begin
+ggt_die 6
+end
+vk_cmd_dispatch p_q8 3072 24 2 2 1
+if not vk_cmd_submit_wait
+ggt_die 7
+end
+if not vk_download stg VK_BUF_WORK 32768 4096
+ggt_die 8
+end
+for i ulong 1024
+put ggtC i bitcast f32 vk_r32 add 16384 mul i 4
+end
+
+note Verify Q8_0 against CPU reference
+for r ulong M1 bound 32
+for c ulong N1 bound 32
+acc = 0.0f32
+for b ulong nBlk bound 8
+bo = mul add mul c nBlk b 34
+d16 = or uint get ggtQ8 bo shl uint get ggtQ8 add bo 1 8
+df = ggt_fp16_to_f32 d16
+bacc = 0.0f32
+for j ulong 32
+qb = long get ggtQ8 add add bo 2 j
+if ge qb 128
+qb = sub qb 256
+end
+bacc = add bacc mul get ggtA add add mul r K1 mul b 32 j f32 qb
+end
+acc = add acc mul df bacc
+end
+if gt ggt_abs sub get ggtC add mul r N1 c acc 0.001f32
+ggt_die 9
+end
+end
+end
+
+note ===== TEST 2: GGUF Q4_K GEMM (M=16, N=16, K=512 => 2 super-blocks/row, 16*2*144 = 4608 bytes) =====
+M2 = ulong 16
+N2 = ulong 16
+nSb = ulong 2
+K2 = ulong 512
+for i ulong mul M2 K2 bound 8192
+put ggtA i mul f32 sub long rem add mul i 5 1 17 8 0.125f32
+end
+for sb ulong mul N2 nSb bound 32
+bo = mul sb 144
+note d = 0.25 (0x3400), dmin = 0.125 (0x3000)
+put ggtQ4 bo 0x00
+put ggtQ4 add bo 1 0x34
+put ggtQ4 add bo 2 0x00
+put ggtQ4 add bo 3 0x30
+note 12 scale bytes (exercise all bits including high 2 bits for g>=2!)
+for s ulong 12
+put ggtQ4 add add bo 4 s uchar and add mul sb 3 mul s 19 255
+end
+note 128 nibble bytes
+for q ulong 128
+put ggtQ4 add add bo 16 q uchar and add mul sb 7 mul q 13 255
+end
+end
+
+for i ulong 8192
+vk_w32 add 16384 mul i 4 bitcast uint get ggtA i
+end
+if not vk_upload VK_BUF_WORK 0 stg 32768
+ggt_die 10
+end
+for i ulong 4608
+put vkIo add 16384 i get ggtQ4 i
+end
+if not vk_upload VK_BUF_WT 0 stg 4608
+ggt_die 11
+end
+
+vk_w32 3072 uint M2
+vk_w32 3076 uint N2
+vk_w32 3080 uint nSb
+vk_w32 3084 0
+vk_w32 3088 0
+vk_w32 3092 8192
+if not vk_cmd_begin
+ggt_die 12
+end
+vk_cmd_dispatch p_q4 3072 24 1 1 1
+if not vk_cmd_submit_wait
+ggt_die 13
+end
+if not vk_download stg VK_BUF_WORK 32768 1024
+ggt_die 14
+end
+for i ulong 256
+put ggtC i bitcast f32 vk_r32 add 16384 mul i 4
+end
+
+note Verify Q4_K against exact CPU GGML reference!
+for r ulong M2 bound 16
+for c ulong N2 bound 16
+acc = 0.0f32
+for sb ulong nSb bound 2
+bo = mul add mul c nSb sb 144
+d = ggt_fp16_to_f32 or uint get ggtQ4 bo shl uint get ggtQ4 add bo 1 8
+dmin = ggt_fp16_to_f32 or uint get ggtQ4 add bo 2 shl uint get ggtQ4 add bo 3 8
+for g ulong 4
+j0 = mul g 2
+j1 = add j0 1
+sc0 = ulong 0
+m0 = ulong 0
+sc1 = ulong 0
+m1 = ulong 0
+if lt j0 4
+sc0 = and ulong get ggtQ4 add add bo 4 j0 63
+m0 = and ulong get ggtQ4 add add bo 8 j0 63
+sc1 = and ulong get ggtQ4 add add bo 4 j1 63
+m1 = and ulong get ggtQ4 add add bo 8 j1 63
+else
+b0 = ulong get ggtQ4 add add bo 8 j0
+b1 = ulong get ggtQ4 add add bo 8 j1
+sc0 = or and b0 15 shl shr ulong get ggtQ4 add bo j0 6 4
+m0 = or shr b0 4 shl shr ulong get ggtQ4 add add bo 4 j0 6 4
+sc1 = or and b1 15 shl shr ulong get ggtQ4 add bo j1 6 4
+m1 = or shr b1 4 shl shr ulong get ggtQ4 add add bo 4 j1 6 4
+end
+d1 = mul d f32 sc0
+dm1 = mul dmin f32 m0
+d2 = mul d f32 sc1
+dm2 = mul dmin f32 m1
+for l ulong 32
+qb = ulong get ggtQ4 add add add bo 16 mul g 32 l
+wlo = sub mul d1 f32 and qb 15 dm1
+whi = sub mul d2 f32 shr qb 4 dm2
+a0 = get ggtA add add add mul r K2 mul sb 256 mul g 64 l
+a1 = get ggtA add add add add mul r K2 mul sb 256 mul g 64 32 l
+acc = add acc add mul a0 wlo mul a1 whi
+end
+end
+end
+if gt ggt_abs sub get ggtC add mul r N2 c acc 0.005f32
+ggt_die 15
+end
+end
+end
+
+ign_ok = write 1 ggtOk 0 len ggtOk
+ret 0
+end

@@ -1,4 +1,4 @@
-note SigmaPulsar 09_sd_worker.om: Layer B - isolated bin/sd-worker pipe adapter, models/*.tsv loader, recipes.tsv & job API.
+note SigmaPulsar 09_sd_worker.om: Layer B - isolated Pure-Omega worker pipe adapter, models/*.tsv loader, recipes.tsv & job API.
 
 const SD_O_APPEND int 1024
 const SD_MODE_0755 int 493
@@ -118,7 +118,7 @@ global g_sd_rown ulong 1
 
 text t_sd_models "/models"
 text t_sd_presets "/presets"
-text t_sd_bin "/bin/sd-worker"
+text t_sd_bin "/bin/omega-vk-worker"
 text t_sd_out_d "/out"
 text t_sd_rec_fn "/recipes.tsv"
 text t_sd_rec_tmp "/recipes.tsv.tmp"
@@ -170,7 +170,7 @@ text t_sd_reset "Options reset"
 text t_sd_err_pres "No model presets found in models/"
 text t_sd_err_prompt "Enter a prompt first"
 text t_sd_err_mask "Paint a mask on the image first"
-text t_sd_err_spawn "Cannot start bin/sd-worker"
+text t_sd_err_spawn "Cannot start Pure-Omega worker"
 text t_sd_err_dead "Worker exited unexpectedly"
 text t_sd_err_px "Size exceeds safe pixel limit (max 9437184 px)"
 text t_sd_err_vidmask "Masked edit is only available in Image mode"
@@ -181,7 +181,11 @@ text t_sd_def_samp "euler"
 text t_sd_ksteps "steps"
 text t_sd_kcfg "cfg"
 text t_sd_ksamp "sampler"
-text t_sd_binwrk "/bin/sd-worker"
+text t_sd_binvk "/bin/omega-vk-worker"
+text t_sd_binf3 "/bin/omega-flux3-worker"
+text t_sd_binw2 "/bin/omega-wan22-worker"
+text t_sd_binlx "/bin/omega-ltx25-worker"
+text t_sd_binom "/bin/omega-sd-worker"
 text t_sd_a0 "model_path="
 text t_sd_a1 "diffusion_model_path="
 text t_sd_a2 "clip_l_path="
@@ -1085,11 +1089,68 @@ put g_tmp_path p get g_sd_dir i
 p = add p 1
 i = add i 1
 end
+note Prefer Pure-Omega Vulkan GPU workers for SDXL & FLUX.3 Klein image models
+use_vk = ulong 0
+is_img = eq get g_sd_pr_kind get g_sd_pr_sel 0 0
+if and is_img and ne get g_sd_sl_set 0 0 eq get g_sd_sl_set 1 0
+p0 = p
 j = ulong 0
-while and lt j len t_sd_binwrk lt p 1010 bound 32
-put g_tmp_path p get t_sd_binwrk j
+while and lt j len t_sd_binvk lt p0 1010 bound 32
+put g_tmp_path p0 get t_sd_binvk j
+p0 = add p0 1
+j = add j 1
+end
+if eq faccess g_tmp_path 0 p0 1 0
+p = p0
+use_vk = ulong 1
+end
+end
+if and eq use_vk 0 and is_img and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 5 0
+p0 = p
+j = ulong 0
+while and lt j len t_sd_binf3 lt p0 1010 bound 32
+put g_tmp_path p0 get t_sd_binf3 j
+p0 = add p0 1
+j = add j 1
+end
+if eq faccess g_tmp_path 0 p0 1 0
+p = p0
+use_vk = ulong 1
+end
+end
+if and eq use_vk 0 and not is_img and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 4 0
+p0 = p
+j = ulong 0
+while and lt j len t_sd_binw2 lt p0 1010 bound 32
+put g_tmp_path p0 get t_sd_binw2 j
+p0 = add p0 1
+j = add j 1
+end
+if eq faccess g_tmp_path 0 p0 1 0
+p = p0
+use_vk = ulong 1
+end
+end
+if and eq use_vk 0 and not is_img and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 5 0
+p0 = p
+j = ulong 0
+while and lt j len t_sd_binlx lt p0 1010 bound 32
+put g_tmp_path p0 get t_sd_binlx j
+p0 = add p0 1
+j = add j 1
+end
+if eq faccess g_tmp_path 0 p0 1 0
+p = p0
+use_vk = ulong 1
+end
+end
+if eq use_vk 0
+j = ulong 0
+while and lt j len t_sd_binom lt p 1010 bound 32
+put g_tmp_path p get t_sd_binom j
 p = add p 1
 j = add j 1
+end
 end
 sd_pkt_reset
 sd_pkt_add g_tmp_path 0 p

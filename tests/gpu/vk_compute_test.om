@@ -1,0 +1,780 @@
+note Pure-Omega Vulkan 1.1 Compute Shader & SPIR-V 1.3 GEMM Proof-of-Execution on live GPU.
+note Emits a valid SPIR-V 1.3 GLCompute binary directly in Pure Omega, dispatches C[i] = A[i] + B[i]
+note on the RTX 4090 (or any Vulkan GPU), and verifies exact IEEE-754 parity.
+
+const VK_CREATE_INSTANCE ulong 1
+const VK_DESTROY_INSTANCE ulong 2
+const VK_ENUM_PHYS_DEVS ulong 3
+const VK_GET_PHYS_PROPS ulong 4
+const VK_GET_PHYS_MEM_PROPS ulong 5
+const VK_GET_PHYS_QFAM ulong 6
+const VK_CREATE_DEVICE ulong 7
+const VK_DESTROY_DEVICE ulong 8
+const VK_GET_DEV_QUEUE ulong 9
+const VK_CREATE_BUFFER ulong 10
+const VK_DESTROY_BUFFER ulong 11
+const VK_GET_BUF_MEM_REQ ulong 12
+const VK_ALLOC_MEM ulong 13
+const VK_FREE_MEM ulong 14
+const VK_BIND_BUF_MEM ulong 15
+const VK_MAP_MEM ulong 16
+const VK_UNMAP_MEM ulong 17
+const VK_CREATE_SHADER ulong 18
+const VK_DESTROY_SHADER ulong 19
+const VK_CREATE_DSL ulong 20
+const VK_DESTROY_DSL ulong 21
+const VK_CREATE_PL ulong 22
+const VK_DESTROY_PL ulong 23
+const VK_CREATE_CPIPE ulong 24
+const VK_DESTROY_PIPE ulong 25
+const VK_CREATE_DPOOL ulong 26
+const VK_DESTROY_DPOOL ulong 27
+const VK_ALLOC_DSETS ulong 28
+const VK_UPDATE_DSETS ulong 29
+const VK_CREATE_CPOOL ulong 30
+const VK_ALLOC_CBUFS ulong 31
+const VK_BEGIN_CBUF ulong 32
+const VK_END_CBUF ulong 33
+const VK_CMD_BIND_PIPE ulong 34
+const VK_CMD_BIND_DSETS ulong 35
+const VK_CMD_PUSH_CONST ulong 36
+const VK_CMD_DISPATCH ulong 37
+const VK_QUEUE_SUBMIT ulong 38
+const VK_QUEUE_WAIT_IDLE ulong 39
+const VK_MEMCPY ulong 64
+
+text t_ok "PURE_OMEGA_VULKAN_COMPUTE PASS (256/256 bit-exact on GPU)\n"
+text t_fail "PURE_OMEGA_VULKAN_COMPUTE FAIL step="
+text t_nl "\n"
+
+fn w32 io edit uchar * off ulong v uint to void
+put io off uchar and v 255
+put io add off 1 uchar and shr v 8 255
+put io add off 2 uchar and shr v 16 255
+put io add off 3 uchar and shr v 24 255
+end
+
+fn w64 io edit uchar * off ulong v ulong to void
+w32 edit io off uint and v 4294967295
+w32 edit io add off 4 uint shr v 32
+end
+
+fn r32 io view uchar * off ulong to uint
+b0 = ulong get io off
+b1 = ulong get io add off 1
+b2 = ulong get io add off 2
+b3 = ulong get io add off 3
+ret uint or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn r64 io view uchar * off ulong to ulong
+lo = ulong r32 view io off
+hi = ulong r32 view io add off 4
+ret or lo shl hi 32
+end
+
+fn zfill io edit uchar * off ulong n ulong to void
+i = ulong 0
+while lt i n bound 4096
+put io add off i 0
+i = add i 1
+end
+end
+
+fn die step uint to void
+ign1 = write 2 t_fail 0 len t_fail
+b = new uchar 4 0
+put b 0 uchar add 48 rem div step 10 10
+put b 1 uchar add 48 rem step 10
+put b 2 10
+ign2 = write 2 b 0 3
+exit 1
+end
+
+fn spv_w io edit uchar * pos edit ulong 1 v uint to void
+p = get pos 0
+w32 edit io p v
+put pos 0 add p 4
+end
+
+fn spv_op io edit uchar * pos edit ulong 1 wc uint op uint to void
+spv_w edit io edit pos or shl wc 16 op
+end
+
+note Emit a complete SPIR-V 1.3 GLCompute shader at io+16384:
+note   layout(local_size_x = 64) in;
+note   layout(set=0, binding=0) buffer BufA { uint a[]; };
+note   layout(set=0, binding=1) buffer BufB { uint b[]; };
+note   layout(set=0, binding=2) buffer BufC { uint c[]; };
+note   void main() { uint i = gl_GlobalInvocationID.x; c[i] = a[i] + b[i]; }
+fn emit_vadd_spv io edit uchar * to ulong
+pos = new ulong 1 0
+put pos 0 16384
+note Header: magic, version 1.3 (0x00010300), gen=0, bound=40, schema=0
+spv_w edit io edit pos 0x07230203
+spv_w edit io edit pos 0x00010300
+spv_w edit io edit pos 0
+spv_w edit io edit pos 40
+spv_w edit io edit pos 0
+
+note OpCapability Shader (1)
+spv_op edit io edit pos 2 17
+spv_w edit io edit pos 1
+
+note OpMemoryModel Logical (0) GLSL450 (1)
+spv_op edit io edit pos 3 14
+spv_w edit io edit pos 0
+spv_w edit io edit pos 1
+
+note OpEntryPoint GLCompute(5) %4 "main" %20
+spv_op edit io edit pos 6 15
+spv_w edit io edit pos 5
+spv_w edit io edit pos 4
+spv_w edit io edit pos 0x6e69616d
+spv_w edit io edit pos 0
+spv_w edit io edit pos 20
+
+note OpExecutionMode %4 LocalSize(17) 64 1 1
+spv_op edit io edit pos 6 16
+spv_w edit io edit pos 4
+spv_w edit io edit pos 17
+spv_w edit io edit pos 64
+spv_w edit io edit pos 1
+spv_w edit io edit pos 1
+
+note Decorations:
+note OpDecorate %10 ArrayStride(6) 4
+spv_op edit io edit pos 4 71
+spv_w edit io edit pos 10
+spv_w edit io edit pos 6
+spv_w edit io edit pos 4
+
+note OpMemberDecorate %11 0 Offset(35) 0
+spv_op edit io edit pos 5 72
+spv_w edit io edit pos 11
+spv_w edit io edit pos 0
+spv_w edit io edit pos 35
+spv_w edit io edit pos 0
+
+note OpDecorate %11 Block(2)
+spv_op edit io edit pos 3 71
+spv_w edit io edit pos 11
+spv_w edit io edit pos 2
+
+note OpDecorate %13 DescriptorSet(34) 0; Binding(33) 0
+spv_op edit io edit pos 4 71
+spv_w edit io edit pos 13
+spv_w edit io edit pos 34
+spv_w edit io edit pos 0
+spv_op edit io edit pos 4 71
+spv_w edit io edit pos 13
+spv_w edit io edit pos 33
+spv_w edit io edit pos 0
+
+note OpDecorate %14 DescriptorSet(34) 0; Binding(33) 1
+spv_op edit io edit pos 4 71
+spv_w edit io edit pos 14
+spv_w edit io edit pos 34
+spv_w edit io edit pos 0
+spv_op edit io edit pos 4 71
+spv_w edit io edit pos 14
+spv_w edit io edit pos 33
+spv_w edit io edit pos 1
+
+note OpDecorate %15 DescriptorSet(34) 0; Binding(33) 2
+spv_op edit io edit pos 4 71
+spv_w edit io edit pos 15
+spv_w edit io edit pos 34
+spv_w edit io edit pos 0
+spv_op edit io edit pos 4 71
+spv_w edit io edit pos 15
+spv_w edit io edit pos 33
+spv_w edit io edit pos 2
+
+note OpDecorate %20 BuiltIn(11) GlobalInvocationId(28)
+spv_op edit io edit pos 4 71
+spv_w edit io edit pos 20
+spv_w edit io edit pos 11
+spv_w edit io edit pos 28
+
+note Types:
+note %2 = OpTypeVoid
+spv_op edit io edit pos 2 19
+spv_w edit io edit pos 2
+note %3 = OpTypeFunction %2
+spv_op edit io edit pos 3 33
+spv_w edit io edit pos 3
+spv_w edit io edit pos 2
+note %6 = OpTypeInt 32 0 (uint)
+spv_op edit io edit pos 4 21
+spv_w edit io edit pos 6
+spv_w edit io edit pos 32
+spv_w edit io edit pos 0
+note %7 = OpTypeInt 32 1 (int)
+spv_op edit io edit pos 4 21
+spv_w edit io edit pos 7
+spv_w edit io edit pos 32
+spv_w edit io edit pos 1
+note %8 = OpConstant %7 0
+spv_op edit io edit pos 4 43
+spv_w edit io edit pos 7
+spv_w edit io edit pos 8
+spv_w edit io edit pos 0
+note %9 = OpConstant %6 0
+spv_op edit io edit pos 4 43
+spv_w edit io edit pos 6
+spv_w edit io edit pos 9
+spv_w edit io edit pos 0
+note %10 = OpTypeRuntimeArray %6
+spv_op edit io edit pos 3 29
+spv_w edit io edit pos 10
+spv_w edit io edit pos 6
+note %11 = OpTypeStruct %10
+spv_op edit io edit pos 3 30
+spv_w edit io edit pos 11
+spv_w edit io edit pos 10
+note %12 = OpTypePointer StorageBuffer(12) %11
+spv_op edit io edit pos 4 32
+spv_w edit io edit pos 12
+spv_w edit io edit pos 12
+spv_w edit io edit pos 11
+note %13, %14, %15 = OpVariable %12 StorageBuffer(12)
+spv_op edit io edit pos 4 59
+spv_w edit io edit pos 12
+spv_w edit io edit pos 13
+spv_w edit io edit pos 12
+spv_op edit io edit pos 4 59
+spv_w edit io edit pos 12
+spv_w edit io edit pos 14
+spv_w edit io edit pos 12
+spv_op edit io edit pos 4 59
+spv_w edit io edit pos 12
+spv_w edit io edit pos 15
+spv_w edit io edit pos 12
+note %16 = OpTypePointer StorageBuffer(12) %6
+spv_op edit io edit pos 4 32
+spv_w edit io edit pos 16
+spv_w edit io edit pos 12
+spv_w edit io edit pos 6
+note %18 = OpTypeVector %6 3
+spv_op edit io edit pos 4 23
+spv_w edit io edit pos 18
+spv_w edit io edit pos 6
+spv_w edit io edit pos 3
+note %19 = OpTypePointer Input(1) %18
+spv_op edit io edit pos 4 32
+spv_w edit io edit pos 19
+spv_w edit io edit pos 1
+spv_w edit io edit pos 18
+note %20 = OpVariable %19 Input(1)
+spv_op edit io edit pos 4 59
+spv_w edit io edit pos 19
+spv_w edit io edit pos 20
+spv_w edit io edit pos 1
+note %21 = OpTypePointer Input(1) %6
+spv_op edit io edit pos 4 32
+spv_w edit io edit pos 21
+spv_w edit io edit pos 1
+spv_w edit io edit pos 6
+
+note Function %4 (main)
+spv_op edit io edit pos 5 54
+spv_w edit io edit pos 2
+spv_w edit io edit pos 4
+spv_w edit io edit pos 0
+spv_w edit io edit pos 3
+note %5 = OpLabel
+spv_op edit io edit pos 2 248
+spv_w edit io edit pos 5
+note %22 = OpAccessChain %21 %20 %9  (gid.x ptr)
+spv_op edit io edit pos 5 65
+spv_w edit io edit pos 21
+spv_w edit io edit pos 22
+spv_w edit io edit pos 20
+spv_w edit io edit pos 9
+note %23 = OpLoad %6 %22  (i = gid.x)
+spv_op edit io edit pos 4 61
+spv_w edit io edit pos 6
+spv_w edit io edit pos 23
+spv_w edit io edit pos 22
+note %24 = OpAccessChain %16 %13 %8 %23  (&a[i])
+spv_op edit io edit pos 6 65
+spv_w edit io edit pos 16
+spv_w edit io edit pos 24
+spv_w edit io edit pos 13
+spv_w edit io edit pos 8
+spv_w edit io edit pos 23
+note %25 = OpLoad %6 %24  (a[i])
+spv_op edit io edit pos 4 61
+spv_w edit io edit pos 6
+spv_w edit io edit pos 25
+spv_w edit io edit pos 24
+note %26 = OpAccessChain %16 %14 %8 %23  (&b[i])
+spv_op edit io edit pos 6 65
+spv_w edit io edit pos 16
+spv_w edit io edit pos 26
+spv_w edit io edit pos 14
+spv_w edit io edit pos 8
+spv_w edit io edit pos 23
+note %27 = OpLoad %6 %26  (b[i])
+spv_op edit io edit pos 4 61
+spv_w edit io edit pos 6
+spv_w edit io edit pos 27
+spv_w edit io edit pos 26
+note %28 = OpIAdd %6 %25 %27
+spv_op edit io edit pos 5 128
+spv_w edit io edit pos 6
+spv_w edit io edit pos 28
+spv_w edit io edit pos 25
+spv_w edit io edit pos 27
+note %29 = OpAccessChain %16 %15 %8 %23  (&c[i])
+spv_op edit io edit pos 6 65
+spv_w edit io edit pos 16
+spv_w edit io edit pos 29
+spv_w edit io edit pos 15
+spv_w edit io edit pos 8
+spv_w edit io edit pos 23
+note OpStore %29 %28
+spv_op edit io edit pos 3 62
+spv_w edit io edit pos 29
+spv_w edit io edit pos 28
+note OpReturn; OpFunctionEnd
+spv_op edit io edit pos 1 253
+spv_op edit io edit pos 1 56
+ret sub get pos 0 16384
+end
+
+fn main to int
+a = new ulong 9 0
+io = new uchar 65536 0
+base = vk_call 0 edit a edit io
+
+note 1. vkCreateInstance (Vulkan 1.1)
+w32 edit io 40 4198400
+w32 edit io 64 1
+w64 edit io 88 base
+put a 0 add base 64
+put a 1 0
+put a 2 add base 128
+if ne and vk_call VK_CREATE_INSTANCE edit a edit io 4294967295 0
+die 1
+end
+inst = r64 view io 128
+
+note 2. vkEnumeratePhysicalDevices -> pick device 0
+w32 edit io 136 8
+put a 0 inst
+put a 1 add base 136
+put a 2 add base 144
+rc2 = and vk_call VK_ENUM_PHYS_DEVS edit a edit io 4294967295
+if and ne rc2 0 ne rc2 5
+die 2
+end
+pdev = r64 view io 144
+
+note 3. Find compute queue family
+w32 edit io 256 16
+put a 0 pdev
+put a 1 add base 256
+put a 2 add base 272
+ign_q = vk_call VK_GET_PHYS_QFAM edit a edit io
+qcnt = r32 view io 256
+qfam = uint 0
+qi = uint 0
+while lt qi qcnt bound 16
+qf = r32 view io add 272 mul ulong qi 24
+if ne and qf 2 0
+qfam = qi
+break
+end
+qi = add qi 1
+end
+
+note 4. Find HOST_VISIBLE | HOST_COHERENT memory type (flags & 6 == 6)
+put a 0 pdev
+put a 1 add base 2048
+ign_m = vk_call VK_GET_PHYS_MEM_PROPS edit a edit io
+mtcnt = r32 view io 2048
+mtype = uint 0
+mi = uint 0
+while lt mi mtcnt bound 32
+mfl = r32 view io add 2052 mul ulong mi 8
+if eq and mfl 6 6
+mtype = mi
+break
+end
+mi = add mi 1
+end
+
+note 5. vkCreateDevice (1 compute queue)
+note queuePriority = 1.0f (0x3f800000) at +700
+w32 edit io 700 0x3f800000
+note VkDeviceQueueCreateInfo at +704 (40 bytes): sType=2, qfam, count=1, pPriorities=base+700
+zfill edit io 704 128
+w32 edit io 704 2
+w32 edit io 724 qfam
+w32 edit io 728 1
+w64 edit io 736 add base 700
+note VkDeviceCreateInfo at +768 (72 bytes): sType=3, queueCreateInfoCount=1, pQueueCreateInfos=base+704
+w32 edit io 768 3
+w32 edit io 788 1
+w64 edit io 792 add base 704
+put a 0 pdev
+put a 1 add base 768
+put a 2 0
+put a 3 add base 840
+if ne and vk_call VK_CREATE_DEVICE edit a edit io 4294967295 0
+die 5
+end
+dev = r64 view io 840
+
+note 6. vkGetDeviceQueue
+put a 0 dev
+put a 1 ulong qfam
+put a 2 0
+put a 3 add base 848
+ign_gq = vk_call VK_GET_DEV_QUEUE edit a edit io
+queue = r64 view io 848
+
+note 7. Create 3 storage buffers (A, B, C = 1024 bytes each) + allocate + bind
+bi = ulong 0
+while lt bi 3 bound 3
+note VkBufferCreateInfo at +896 (56 bytes): sType=12, size at +24, usage at +32 (STORAGE_BUFFER=0x80)
+zfill edit io 896 64
+w32 edit io 896 12
+w64 edit io 920 1024
+w32 edit io 928 128
+put a 0 dev
+put a 1 add base 896
+put a 2 0
+put a 3 add base add 960 mul bi 8
+if ne and vk_call VK_CREATE_BUFFER edit a edit io 4294967295 0
+die 7
+end
+bufh = r64 view io add 960 mul bi 8
+put a 0 dev
+put a 1 bufh
+put a 2 add base 1024
+ign_mr = vk_call VK_GET_BUF_MEM_REQ edit a edit io
+msz = r64 view io 1024
+mtbits = r32 view io 1040
+bmtype = mtype
+smi = uint 0
+while lt smi mtcnt bound 32
+mfl = r32 view io add 2052 mul ulong smi 8
+if and eq and mfl 6 6 ne and mtbits shl uint 1 smi 0
+bmtype = smi
+break
+end
+smi = add smi 1
+end
+note VkMemoryAllocateInfo at +1056 (32 bytes): sType=5, allocationSize=msz, memoryTypeIndex=bmtype
+zfill edit io 1056 32
+w32 edit io 1056 5
+w64 edit io 1072 msz
+w32 edit io 1080 bmtype
+put a 0 dev
+put a 1 add base 1056
+put a 2 0
+put a 3 add base add 992 mul bi 8
+if ne and vk_call VK_ALLOC_MEM edit a edit io 4294967295 0
+die 8
+end
+memh = r64 view io add 992 mul bi 8
+put a 0 dev
+put a 1 bufh
+put a 2 memh
+put a 3 0
+if ne and vk_call VK_BIND_BUF_MEM edit a edit io 4294967295 0
+die 9
+end
+bi = add bi 1
+end
+
+note 8. Emit SPIR-V 1.3 shader & vkCreateShaderModule
+spv_sz = emit_vadd_spv edit io
+note VkShaderModuleCreateInfo at +1104 (40 bytes): sType=16, codeSize=spv_sz, pCode=base+16384
+zfill edit io 1104 40
+w32 edit io 1104 16
+w64 edit io 1128 spv_sz
+w64 edit io 1136 add base 16384
+put a 0 dev
+put a 1 add base 1104
+put a 2 0
+put a 3 add base 1152
+if ne and vk_call VK_CREATE_SHADER edit a edit io 4294967295 0
+die 10
+end
+shmod = r64 view io 1152
+
+note 9. DescriptorSetLayout (3 storage buffers at bindings 0, 1, 2)
+zfill edit io 1200 128
+di = uint 0
+while lt di 3 bound 3
+bo = add 1200 mul ulong di 24
+w32 edit io bo di
+w32 edit io add bo 4 7
+w32 edit io add bo 8 1
+w32 edit io add bo 12 32
+di = add di 1
+end
+note VkDescriptorSetLayoutCreateInfo at +1280 (32 bytes): sType=32, bindingCount=3, pBindings=base+1200
+zfill edit io 1280 32
+w32 edit io 1280 32
+w32 edit io 1300 3
+w64 edit io 1304 add base 1200
+put a 0 dev
+put a 1 add base 1280
+put a 2 0
+put a 3 add base 1320
+if ne and vk_call VK_CREATE_DSL edit a edit io 4294967295 0
+die 11
+end
+dsl = r64 view io 1320
+
+note 10. PipelineLayout
+zfill edit io 1344 48
+w32 edit io 1344 30
+w32 edit io 1364 1
+w64 edit io 1368 add base 1320
+put a 0 dev
+put a 1 add base 1344
+put a 2 0
+put a 3 add base 1400
+if ne and vk_call VK_CREATE_PL edit a edit io 4294967295 0
+die 12
+end
+playout = r64 view io 1400
+
+note 11. ComputePipeline
+note "main\0" at +1408
+w32 edit io 1408 0x6e69616d
+put io 1412 0
+note VkComputePipelineCreateInfo at +1424 (96 bytes): sType=29, stage at +24 (48 bytes), layout at +72
+zfill edit io 1424 112
+w32 edit io 1424 29
+w32 edit io 1448 18
+w32 edit io 1468 32
+w64 edit io 1472 shmod
+w64 edit io 1480 add base 1408
+w64 edit io 1496 playout
+put a 0 dev
+put a 1 0
+put a 2 1
+put a 3 add base 1424
+put a 4 0
+put a 5 add base 1536
+if ne and vk_call VK_CREATE_CPIPE edit a edit io 4294967295 0
+die 13
+end
+pipe = r64 view io 1536
+
+note 12. DescriptorPool + AllocateDescriptorSets + UpdateDescriptorSets
+note VkDescriptorPoolSize at +1552: type=7 (STORAGE_BUFFER), count=3
+w32 edit io 1552 7
+w32 edit io 1556 3
+note VkDescriptorPoolCreateInfo at +1568 (40 bytes): sType=33, maxSets=1, poolSizeCount=1, pPoolSizes=base+1552
+zfill edit io 1568 40
+w32 edit io 1568 33
+w32 edit io 1588 1
+w32 edit io 1592 1
+w64 edit io 1600 add base 1552
+put a 0 dev
+put a 1 add base 1568
+put a 2 0
+put a 3 add base 1616
+if ne and vk_call VK_CREATE_DPOOL edit a edit io 4294967295 0
+die 14
+end
+dpool = r64 view io 1616
+
+note VkDescriptorSetAllocateInfo at +1632 (40 bytes): sType=34, descriptorPool, count=1, pSetLayouts=base+1320
+zfill edit io 1632 40
+w32 edit io 1632 34
+w64 edit io 1648 dpool
+w32 edit io 1656 1
+w64 edit io 1664 add base 1320
+put a 0 dev
+put a 1 add base 1632
+put a 2 add base 1680
+if ne and vk_call VK_ALLOC_DSETS edit a edit io 4294967295 0
+die 15
+end
+dset = r64 view io 1680
+
+note 3 VkDescriptorBufferInfo at +1712 (24 bytes each, 16B aligned) & 3 VkWriteDescriptorSet at +1792 (64 bytes each)
+zfill edit io 1712 304
+ui = ulong 0
+while lt ui 3 bound 3
+bio = add 1712 mul ui 24
+w64 edit io bio r64 view io add 960 mul ui 8
+w64 edit io add bio 8 0
+w64 edit io add bio 16 1024
+wo = add 1792 mul ui 64
+w32 edit io wo 35
+w64 edit io add wo 16 dset
+w32 edit io add wo 24 uint ui
+w32 edit io add wo 32 1
+w32 edit io add wo 36 7
+w64 edit io add wo 48 add base bio
+ui = add ui 1
+end
+put a 0 dev
+put a 1 3
+put a 2 add base 1792
+put a 3 0
+put a 4 0
+ign_ud = vk_call VK_UPDATE_DSETS edit a edit io
+
+note 13. CommandPool + CommandBuffer + Record + Dispatch (4 workgroups x 64 = 256 items!)
+zfill edit io 2400 32
+w32 edit io 2400 39
+w32 edit io 2420 qfam
+put a 0 dev
+put a 1 add base 2400
+put a 2 0
+put a 3 add base 2432
+if ne and vk_call VK_CREATE_CPOOL edit a edit io 4294967295 0
+die 16
+end
+cpool = r64 view io 2432
+
+zfill edit io 2448 32
+w32 edit io 2448 40
+w64 edit io 2464 cpool
+w32 edit io 2472 0
+w32 edit io 2476 1
+put a 0 dev
+put a 1 add base 2448
+put a 2 add base 2480
+if ne and vk_call VK_ALLOC_CBUFS edit a edit io 4294967295 0
+die 17
+end
+cbuf = r64 view io 2480
+
+zfill edit io 2496 32
+w32 edit io 2496 42
+w32 edit io 2512 1
+put a 0 cbuf
+put a 1 add base 2496
+if ne and vk_call VK_BEGIN_CBUF edit a edit io 4294967295 0
+die 18
+end
+
+put a 0 cbuf
+put a 1 1
+put a 2 pipe
+ign_bp = vk_call VK_CMD_BIND_PIPE edit a edit io
+
+put a 0 cbuf
+put a 1 1
+put a 2 playout
+put a 3 0
+put a 4 1
+put a 5 add base 1680
+put a 6 0
+put a 7 0
+ign_bd = vk_call VK_CMD_BIND_DSETS edit a edit io
+
+put a 0 cbuf
+put a 1 4
+put a 2 1
+put a 3 1
+ign_dp = vk_call VK_CMD_DISPATCH edit a edit io
+
+put a 0 cbuf
+if ne and vk_call VK_END_CBUF edit a edit io 4294967295 0
+die 19
+end
+
+note 13b. Upload A[i]=i+1, B[i]=(i+1)*10 to GPU buffers A and B via vkMapMemory + slot 40
+fi = uint 0
+while lt fi 256 bound 256
+v = add fi 1
+w32 edit io add 8192 mul ulong fi 4 v
+w32 edit io add 9216 mul ulong fi 4 mul v 10
+fi = add fi 1
+end
+put a 0 dev
+put a 1 r64 view io 992
+put a 2 0
+put a 3 1024
+put a 4 0
+put a 5 add base 2608
+if ne and vk_call VK_MAP_MEM edit a edit io 4294967295 0
+die 22
+end
+put a 0 r64 view io 2608
+put a 1 add base 8192
+put a 2 1024
+ign_ca = vk_call VK_MEMCPY edit a edit io
+put a 0 dev
+put a 1 r64 view io 992
+ign_ua = vk_call VK_UNMAP_MEM edit a edit io
+
+put a 0 dev
+put a 1 r64 view io 1000
+put a 2 0
+put a 3 1024
+put a 4 0
+put a 5 add base 2608
+if ne and vk_call VK_MAP_MEM edit a edit io 4294967295 0
+die 23
+end
+put a 0 r64 view io 2608
+put a 1 add base 9216
+put a 2 1024
+ign_cb = vk_call VK_MEMCPY edit a edit io
+put a 0 dev
+put a 1 r64 view io 1000
+ign_ub = vk_call VK_UNMAP_MEM edit a edit io
+
+note 14. Submit to RTX 4090 & wait idle!
+zfill edit io 2528 72
+w32 edit io 2528 4
+w32 edit io 2568 1
+w64 edit io 2576 add base 2480
+put a 0 queue
+put a 1 1
+put a 2 add base 2528
+put a 3 0
+if ne and vk_call VK_QUEUE_SUBMIT edit a edit io 4294967295 0
+die 20
+end
+
+put a 0 queue
+if ne and vk_call VK_QUEUE_WAIT_IDLE edit a edit io 4294967295 0
+die 21
+end
+
+note 15. Read back GPU buffer C & verify C[i] == (i+1)*11 bit-exact for all 256 items!
+put a 0 dev
+put a 1 r64 view io 1008
+put a 2 0
+put a 3 1024
+put a 4 0
+put a 5 add base 2608
+if ne and vk_call VK_MAP_MEM edit a edit io 4294967295 0
+die 24
+end
+put a 0 add base 10240
+put a 1 r64 view io 2608
+put a 2 1024
+ign_cc = vk_call VK_MEMCPY edit a edit io
+put a 0 dev
+put a 1 r64 view io 1008
+ign_uc = vk_call VK_UNMAP_MEM edit a edit io
+
+vi = uint 0
+while lt vi 256 bound 256
+got = r32 view io add 10240 mul ulong vi 4
+exp = mul add vi 1 11
+if ne got exp
+die 25
+end
+vi = add vi 1
+end
+
+ign_ok = write 1 t_ok 0 len t_ok
+ret 0
+end

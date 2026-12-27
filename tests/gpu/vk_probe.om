@@ -1,0 +1,145 @@
+note Pure-Omega Vulkan 1.1 GPU probe.
+note Composes right after src/gpu/vk_slot.om and links via src/gpu/vk_link.om against libvulkan.so.1.
+
+const VK_CREATE_INSTANCE ulong 1
+const VK_DESTROY_INSTANCE ulong 2
+const VK_ENUM_PHYS_DEVS ulong 3
+const VK_GET_PHYS_PROPS ulong 4
+const VK_GET_PHYS_MEM_PROPS ulong 5
+
+text t_vkp_hdr "PURE_OMEGA_VULKAN GPU: "
+text t_vkp_vram " | VRAM_MB="
+text t_vkp_ok " | VK_PROBE PASS\n"
+text t_vkp_fail "VK_PROBE FAIL\n"
+
+fn vk_w32 io edit uchar * off ulong v uint to void
+put io off uchar and v 255
+put io add off 1 uchar and shr v 8 255
+put io add off 2 uchar and shr v 16 255
+put io add off 3 uchar and shr v 24 255
+end
+
+fn vk_w64 io edit uchar * off ulong v ulong to void
+vk_w32 edit io off uint and v 4294967295
+vk_w32 edit io add off 4 uint shr v 32
+end
+
+fn vk_r32 io view uchar * off ulong to uint
+b0 = ulong get io off
+b1 = ulong get io add off 1
+b2 = ulong get io add off 2
+b3 = ulong get io add off 3
+ret uint or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn vk_r64 io view uchar * off ulong to ulong
+lo = ulong vk_r32 view io off
+hi = ulong vk_r32 view io add off 4
+ret or lo shl hi 32
+end
+
+fn vk_put_u64 io edit uchar * v ulong to void
+if eq v 0
+put io 65000 48
+ign = write 1 io 65000 1
+ret
+end
+p = ulong 65031
+x = v
+while gt x 0 bound 32
+put io p uchar add 48 rem x 10
+x = div x 10
+p = sub p 1
+end
+ign = write 1 io add p 1 sub 65031 p
+end
+
+fn main to int
+a = new ulong 9 0
+io = new uchar 65536 0
+base = vk_call 0 edit a edit io
+
+note VkApplicationInfo at +0 (48 bytes): sType=0, apiVersion=VK_API_VERSION_1_1 (0x00401000 = 4198400)
+vk_w32 edit io 40 4198400
+
+note VkInstanceCreateInfo at +64 (64 bytes): sType=1, pApplicationInfo=base+0
+vk_w32 edit io 64 1
+vk_w64 edit io 88 base
+
+note vkCreateInstance(base+64, NULL, base+128)
+put a 0 add base 64
+put a 1 0
+put a 2 add base 128
+rc = vk_call VK_CREATE_INSTANCE edit a edit io
+if ne and rc 4294967295 0
+ign = write 2 t_vkp_fail 0 len t_vkp_fail
+ret 1
+end
+inst = vk_r64 view io 128
+
+note vkEnumeratePhysicalDevices(inst, base+136, NULL)
+vk_w32 edit io 136 0
+put a 0 inst
+put a 1 add base 136
+put a 2 0
+rc2 = vk_call VK_ENUM_PHYS_DEVS edit a edit io
+cnt = vk_r32 view io 136
+if or ne and rc2 4294967295 0 eq cnt 0
+ign = write 2 t_vkp_fail 0 len t_vkp_fail
+ret 2
+end
+if gt cnt 8
+cnt = uint 8
+end
+vk_w32 edit io 136 cnt
+put a 0 inst
+put a 1 add base 136
+put a 2 add base 144
+rc3 = vk_call VK_ENUM_PHYS_DEVS edit a edit io
+if ne and rc3 4294967295 0
+ign = write 2 t_vkp_fail 0 len t_vkp_fail
+ret 3
+end
+pdev = vk_r64 view io 144
+
+note vkGetPhysicalDeviceProperties(pdev, base+256) -> deviceName at +20
+put a 0 pdev
+put a 1 add base 256
+ign_p = vk_call VK_GET_PHYS_PROPS edit a edit io
+
+note vkGetPhysicalDeviceMemoryProperties(pdev, base+2048) -> heapCount at +260, heaps[0] at +264
+put a 0 pdev
+put a 1 add base 2048
+ign_m = vk_call VK_GET_PHYS_MEM_PROPS edit a edit io
+
+nlen = ulong 0
+while and lt nlen 255 ne get io add 276 nlen 0 bound 256
+nlen = add nlen 1
+end
+
+hcnt = vk_r32 view io 2308
+vram = ulong 0
+hi = uint 0
+while lt hi hcnt bound 16
+hoff = add 2312 mul ulong hi 16
+hsz = vk_r64 view io hoff
+hfl = vk_r32 view io add hoff 8
+if ne and hfl 1 0
+if gt hsz vram
+vram = hsz
+end
+end
+hi = add hi 1
+end
+
+ign1 = write 1 t_vkp_hdr 0 len t_vkp_hdr
+ign2 = write 1 io 276 nlen
+ign3 = write 1 t_vkp_vram 0 len t_vkp_vram
+vk_put_u64 edit io div vram 1048576
+ign4 = write 1 t_vkp_ok 0 len t_vkp_ok
+
+put a 0 inst
+put a 1 0
+ign_d = vk_call VK_DESTROY_INSTANCE edit a edit io
+ret 0
+end

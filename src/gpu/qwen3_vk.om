@@ -1,0 +1,645 @@
+note Pure-Omega Vulkan 1.1 Qwen3-VL 4B Text Encoder (36 layers, GQA 32:8, Q4_K + Q6_K + F32).
+note Runs directly on GGUF weights (models/llm/Qwen3VL-4B-Instruct-Q4_K_M.gguf) on any Vulkan 1.1 GPU.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_gguf.om, spv_dit.om, gguf.om.
+
+const QW_LAYERS  ulong 36
+const QW_DIM     ulong 2560
+const QW_FFN     ulong 9728
+const QW_HQ      ulong 32
+const QW_HKV     ulong 8
+const QW_HD      ulong 128
+const QW_QDIM    ulong 4096
+const QW_KVDIM   ulong 1024
+const QW_EPS     uint 0x358637bd
+const QW_SCALE   uint 0x3db504f3
+
+note WORK arena offsets (in bytes, all 256B aligned; fits easily in 256 MiB!)
+const QW_W_X     ulong 0x00000000
+const QW_W_XN    ulong 0x01000000
+const QW_W_Q     ulong 0x02000000
+const QW_W_K     ulong 0x03000000
+const QW_W_V     ulong 0x04000000
+const QW_W_O     ulong 0x05000000
+const QW_W_TMP   ulong 0x06000000
+const QW_W_GATE  ulong 0x07000000
+const QW_W_UP    ulong 0x09000000
+const QW_W_COS   ulong 0x0b000000
+const QW_W_SIN   ulong 0x0b100000
+const QW_W_OUT   ulong 0x0c000000
+
+global qwPipes ulong 8
+global qwTensorOff ulong 8192
+global qwTensorType uint 8192
+global qwWtPos ulong 1
+global qwBatchOpen ulong 1
+global qwBatchCount ulong 1
+global qwIoBuf uchar 1048576
+global qwEmbRow f32 2560
+global qwHostBuf f32 32768
+global qwFlux3Out f32 2621440
+global qwNb uchar 128
+global qwNbLen ulong 1
+
+text qwPfxBlk "blk."
+text qwSufAn ".attn_norm.weight"
+text qwSufAq ".attn_q.weight"
+text qwSufAk ".attn_k.weight"
+text qwSufAv ".attn_v.weight"
+text qwSufAqn ".attn_q_norm.weight"
+text qwSufAkn ".attn_k_norm.weight"
+text qwSufAo ".attn_output.weight"
+text qwSufFn ".ffn_norm.weight"
+text qwSufFg ".ffn_gate.weight"
+text qwSufFu ".ffn_up.weight"
+text qwSufFd ".ffn_down.weight"
+text qwTokEmb "token_embd.weight"
+text qwOutNorm "output_norm.weight"
+
+fn qw_nb_reset to void
+put qwNbLen 0 0
+end
+
+fn qw_nb_app s view uchar * to void
+p = get qwNbLen 0
+for i ulong len s bound 64
+put qwNb add p i get s i
+end
+put qwNbLen 0 add p len s
+end
+
+fn qw_nb_app_u v ulong to void
+p = get qwNbLen 0
+if ge v 10
+put qwNb p uchar add 48 div v 10
+p = add p 1
+end
+put qwNb p uchar add 48 rem v 10
+put qwNbLen 0 add p 1
+end
+
+fn qw_find_name name view uchar * nlen ulong to long
+nt = get ggTensorCount 0
+i = ulong 0
+while lt i nt bound 8192
+if eq get ggNameLen i nlen
+off = get ggNameOff i
+ok = true
+j = ulong 0
+while lt j nlen bound 128
+if ne get ggNames add off j get name j
+ok = false
+break
+end
+j = add j 1
+end
+if ok
+ret long i
+end
+end
+i = add i 1
+end
+ret -1
+end
+
+fn qw_find_blk lay ulong suf view uchar * to long
+qw_nb_reset
+qw_nb_app qwPfxBlk
+qw_nb_app_u lay
+qw_nb_app suf
+ret qw_find_name qwNb get qwNbLen 0
+end
+
+fn qw_tensor_bytes ti ulong to ulong
+gty = get ggType ti
+nel = mul mul get ggD0 ti get ggD1 ti mul get ggD2 ti get ggD3 ti
+if eq gty GGML_TYPE_F32
+ret mul nel 4
+end
+if eq gty GGML_TYPE_F16
+ret mul nel 2
+end
+if eq gty GGML_TYPE_BF16
+ret mul nel 2
+end
+if eq gty GGML_TYPE_Q8_0
+ret mul div nel 32 34
+end
+if eq gty GGML_TYPE_Q4_K
+ret mul div nel 256 144
+end
+if eq gty GGML_TYPE_Q6_K
+ret mul div nel 256 210
+end
+ret 0
+end
+
+fn qw_fp16 h uint to f32
+s = shl and h 0x8000 16
+e = and shr h 10 31
+m = and h 1023
+if eq e 0
+if eq m 0
+ret bitcast f32 s
+end
+f = mul f32 m 0.000000059604644775390625f32
+if ne s 0
+ret neg f
+end
+ret f
+end
+e32 = shl add e 112 23
+m32 = shl m 13
+ret bitcast f32 or s or e32 m32
+end
+
+fn qw_ensure_rec to bool
+if eq get qwBatchOpen 0 0
+if not vk_cmd_begin
+ret false
+end
+put qwBatchOpen 0 1
+put qwBatchCount 0 0
+else
+vk_cmd_barrier
+end
+ret true
+end
+
+fn qw_flush to bool
+if eq get qwBatchOpen 0 0
+ret true
+end
+put qwBatchOpen 0 0
+if eq get qwBatchCount 0 0
+ret true
+end
+put qwBatchCount 0 0
+ret vk_cmd_submit_wait
+end
+
+fn qw_disp pid ulong pc_words ulong gx ulong gy ulong gz ulong to bool
+if not qw_ensure_rec
+ret false
+end
+vk_cmd_dispatch get qwPipes pid 3072 mul pc_words 4 gx gy gz
+put qwBatchCount 0 add get qwBatchCount 0 1
+if ge get qwBatchCount 0 64
+ret qw_flush
+end
+ret true
+end
+
+note Compile all 7 Vulkan pipelines needed for Qwen3-VL 4B:
+note   0=RMSNorm, 1=SwiGLU, 2=RoPE128, 3=AttnHd128, 4=Q4_K_GEMM, 5=Q6_K_GEMM, 6=ResAdd
+fn qw_build_pipes to bool
+p0 = vk_create_pipeline SPV_BASE emit_dit_rmsnorm
+p1 = vk_create_pipeline SPV_BASE emit_dit_swiglu
+p2 = vk_create_pipeline SPV_BASE emit_dit_rope128
+p3 = vk_create_pipeline SPV_BASE emit_dit_attn_hd128
+p4 = vk_create_pipeline SPV_BASE emit_gguf_q4_k_gemm
+p5 = vk_create_pipeline SPV_BASE emit_gguf_q6_k_gemm
+p6 = vk_create_pipeline SPV_BASE emit_k9_res_add
+if or eq p0 0 or eq p1 0 or eq p2 0 or eq p3 0 or eq p4 0 or eq p5 0 eq p6 0
+ret false
+end
+put qwPipes 0 p0
+put qwPipes 1 p1
+put qwPipes 2 p2
+put qwPipes 3 p3
+put qwPipes 4 p4
+put qwPipes 5 p5
+put qwPipes 6 p6
+ret true
+end
+
+note Upload raw file slice [fileOff .. fileOff+nb) directly into WT0 at dstOff via 16 MiB staging
+fn qw_upload_file_slice fd int fileOff ulong dstOff ulong nb ulong to bool
+stg = add get vkState 14 16384
+sptr = get vkState 11
+ssz = get vkState 12
+done = ulong 0
+while lt done nb bound 4096
+chunk = sub nb done
+if gt chunk ssz
+chunk = ssz
+end
+note Fill staging buffer in 48 KiB reads from fd -> vkIo[16384..] -> vkStagePtr
+sdone = ulong 0
+while lt sdone chunk bound 512
+rlen = sub chunk sdone
+if gt rlen 49152
+rlen = ulong 49152
+end
+rr = pread fd qwIoBuf 0 rlen long add add fileOff done sdone
+if le rr 0
+ret false
+end
+rn = ulong rr
+i = ulong 0
+while lt i rn bound 49152
+put vkIo add 16384 i get qwIoBuf i
+i = add i 1
+end
+put vkFrame 0 add sptr sdone
+put vkFrame 1 stg
+put vkFrame 2 rn
+ign = vk_call_rt VK_MEMCPY
+sdone = add sdone rn
+end
+note Single vkCmdCopyBuffer for the whole staging chunk!
+if not vk_cmd_begin
+ret false
+end
+base = get vkState 14
+cbuf = get vkState 10
+vk_w64 2656 0
+vk_w64 2664 add dstOff done
+vk_w64 2672 chunk
+put vkFrame 0 cbuf
+put vkFrame 1 get vkBufH VK_BUF_STAGE
+put vkFrame 2 get vkBufH VK_BUF_WT
+put vkFrame 3 1
+put vkFrame 4 add base 2656
+ign_cb = vk_call_rt VK_CMD_COPY_BUF
+if not vk_cmd_submit_wait
+ret false
+end
+done = add done chunk
+end
+ret true
+end
+
+note Load all Qwen3-VL transformer tensors (skipping token_embd which is looked up on CPU!) into WT0
+fn qw_load_weights to bool
+fd = get ggFd 0
+nt = get ggTensorCount 0
+db = get ggDataBase 0
+put qwWtPos 0 0
+ti = ulong 0
+while lt ti nt bound 8192
+put qwTensorOff ti 0
+put qwTensorType ti get ggType ti
+note Skip token_embd.weight (151936x2560 Q6_K = 319 MB, looked up per-token directly from fd!)
+is_emb = eq get ggNameLen ti len qwTokEmb
+if is_emb
+off = get ggNameOff ti
+j = ulong 0
+while lt j len qwTokEmb bound 32
+if ne get ggNames add off j get qwTokEmb j
+is_emb = false
+break
+end
+j = add j 1
+end
+end
+if not is_emb
+nb = qw_tensor_bytes ti
+pos = and add get qwWtPos 0 255 not ulong 255
+if gt add pos nb 3758096384
+ret false
+end
+if not qw_upload_file_slice fd add db get ggOff ti pos nb
+ret false
+end
+put qwTensorOff ti pos
+put qwWtPos 0 add pos nb
+end
+ti = add ti 1
+end
+ret true
+end
+
+note Dequantize 1 token row (2560 floats, 10 Q6_K super-blocks = 2100 bytes) from token_embd.weight
+fn qw_embed_token embIdx ulong tokId ulong to bool
+fd = get ggFd 0
+rowBytes = ulong 2100
+off = add add get ggDataBase 0 get ggOff embIdx mul tokId rowBytes
+done = ulong 0
+while lt done rowBytes bound 16
+r = pread fd qwIoBuf done sub rowBytes done long add off done
+if le r 0
+ret false
+end
+done = add done ulong r
+end
+for sb ulong 10
+bo = mul sb 210
+d = qw_fp16 or uint get qwIoBuf add bo 208 shl uint get qwIoBuf add bo 209 8
+for h ulong 2
+hql = add bo mul h 64
+hqh = add add bo 128 mul h 32
+hsc = add add bo 192 mul h 8
+baseOut = add mul sb 256 mul h 128
+for l ulong 32
+is = shr l 4
+ql0 = ulong get qwIoBuf add hql l
+ql1 = ulong get qwIoBuf add add hql 32 l
+qh = ulong get qwIoBuf add hqh l
+q1 = sub long or and ql0 15 shl and qh 3 4 32
+q2 = sub long or and ql1 15 shl and shr qh 2 3 4 32
+q3 = sub long or shr ql0 4 shl and shr qh 4 3 4 32
+q4 = sub long or shr ql1 4 shl and shr qh 6 3 4 32
+s0 = long get qwIoBuf add hsc is
+if ge s0 128
+s0 = sub s0 256
+end
+s2 = long get qwIoBuf add add hsc is 2
+if ge s2 128
+s2 = sub s2 256
+end
+s4 = long get qwIoBuf add add hsc is 4
+if ge s4 128
+s4 = sub s4 256
+end
+s6 = long get qwIoBuf add add hsc is 6
+if ge s6 128
+s6 = sub s6 256
+end
+put qwEmbRow add baseOut l mul d mul f32 s0 f32 q1
+put qwEmbRow add add baseOut 32 l mul d mul f32 s2 f32 q2
+put qwEmbRow add add baseOut 64 l mul d mul f32 s4 f32 q3
+put qwEmbRow add add baseOut 96 l mul d mul f32 s6 f32 q4
+end
+end
+end
+ret true
+end
+
+note Dispatch Q4_K or Q6_K GEMM automatically based on tensor's GGUF type
+fn qw_linear ti ulong M ulong offA ulong offC ulong to bool
+gty = get qwTensorType ti
+K = get ggD0 ti
+N = get ggD1 ti
+nSb = div K 256
+vk_w32 3072 uint M
+vk_w32 3076 uint N
+vk_w32 3080 uint nSb
+vk_w32 3084 uint shr offA 2
+vk_w32 3088 uint get qwTensorOff ti
+vk_w32 3092 uint shr offC 2
+gx = div add N 15 16
+gy = div add M 15 16
+if eq gty GGML_TYPE_Q4_K
+ret qw_disp 4 6 gx gy 1
+end
+if eq gty GGML_TYPE_Q6_K
+ret qw_disp 5 6 gx gy 1
+end
+ret false
+end
+
+fn qw_rmsnorm offX ulong tiW ulong offY ulong rows ulong C ulong to bool
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr get qwTensorOff tiW 2
+vk_w32 3080 uint shr offY 2
+vk_w32 3084 uint C
+vk_w32 3088 QW_EPS
+vk_w32 3092 256
+ret qw_disp 0 6 rows 1 1
+end
+
+fn qw_resadd offA ulong offB ulong offC ulong n ulong to bool
+vk_w32 3072 uint shr offA 2
+vk_w32 3076 uint shr offB 2
+vk_w32 3080 uint shr offC 2
+vk_w32 3084 uint n
+vk_w32 3088 0x3f800000
+vk_w32 3092 0x3f800000
+gx = div add n 255 256
+ret qw_disp 6 6 gx 1 1
+end
+
+note Run Qwen3-VL layers 0..31 and extract the 8 FLUX.3 conditioning layers {4,8,12,16,20,24,28,32}
+note Concatenated per-token into qwFlux3Out [T, 20480] (8 * 2560 f32 per token)!
+fn qw_forward_flux3_8layers T ulong to bool
+stg = add get vkState 14 16384
+slot = ulong 0
+lay = ulong 0
+while lt lay 32 bound 32
+t_an = ulong qw_find_blk lay qwSufAn
+t_aq = ulong qw_find_blk lay qwSufAq
+t_ak = ulong qw_find_blk lay qwSufAk
+t_av = ulong qw_find_blk lay qwSufAv
+t_aqn = ulong qw_find_blk lay qwSufAqn
+t_akn = ulong qw_find_blk lay qwSufAkn
+t_ao = ulong qw_find_blk lay qwSufAo
+t_fn = ulong qw_find_blk lay qwSufFn
+t_fg = ulong qw_find_blk lay qwSufFg
+t_fu = ulong qw_find_blk lay qwSufFu
+t_fd = ulong qw_find_blk lay qwSufFd
+
+if not qw_rmsnorm QW_W_X t_an QW_W_XN T QW_DIM
+ret false
+end
+if not qw_linear t_aq T QW_W_XN QW_W_Q
+ret false
+end
+if not qw_linear t_ak T QW_W_XN QW_W_K
+ret false
+end
+if not qw_linear t_av T QW_W_XN QW_W_V
+ret false
+end
+if not qw_rmsnorm QW_W_Q t_aqn QW_W_Q mul T QW_HQ QW_HD
+ret false
+end
+if not qw_rmsnorm QW_W_K t_akn QW_W_K mul T QW_HKV QW_HD
+ret false
+end
+vk_w32 3072 uint shr QW_W_Q 2
+vk_w32 3076 uint shr QW_W_COS 2
+vk_w32 3080 uint shr QW_W_SIN 2
+vk_w32 3084 uint T
+vk_w32 3088 uint QW_HQ
+vk_w32 3092 0
+if not qw_disp 2 6 T QW_HQ 1
+ret false
+end
+vk_w32 3072 uint shr QW_W_K 2
+vk_w32 3076 uint shr QW_W_COS 2
+vk_w32 3080 uint shr QW_W_SIN 2
+vk_w32 3084 uint T
+vk_w32 3088 uint QW_HKV
+vk_w32 3092 0
+if not qw_disp 2 6 T QW_HKV 1
+ret false
+end
+vk_w32 3072 uint shr QW_W_Q 2
+vk_w32 3076 uint shr QW_W_K 2
+vk_w32 3080 uint shr QW_W_V 2
+vk_w32 3084 uint shr QW_W_O 2
+vk_w32 3088 uint T
+vk_w32 3092 0
+vk_w32 3096 uint QW_HQ
+vk_w32 3100 uint QW_HKV
+vk_w32 3104 QW_SCALE
+if not qw_disp 3 9 T QW_HQ 1
+ret false
+end
+if not qw_linear t_ao T QW_W_O QW_W_TMP
+ret false
+end
+if not qw_resadd QW_W_X QW_W_TMP QW_W_X mul T QW_DIM
+ret false
+end
+if not qw_rmsnorm QW_W_X t_fn QW_W_XN T QW_DIM
+ret false
+end
+if not qw_linear t_fg T QW_W_XN QW_W_GATE
+ret false
+end
+if not qw_linear t_fu T QW_W_XN QW_W_UP
+ret false
+end
+vk_w32 3072 uint shr QW_W_GATE 2
+vk_w32 3076 uint shr QW_W_UP 2
+vk_w32 3080 uint shr QW_W_TMP 2
+vk_w32 3084 uint T
+vk_w32 3088 uint QW_FFN
+vk_w32 3092 uint QW_FFN
+if not qw_disp 1 6 T div add QW_FFN 255 256 1
+ret false
+end
+if not qw_linear t_fd T QW_W_TMP QW_W_XN
+ret false
+end
+if not qw_resadd QW_W_X QW_W_XN QW_W_X mul T QW_DIM
+ret false
+end
+
+note Extract after layers 3,7,11,15,19,23,27,31 (i.e. (lay+1) % 4 == 0)
+if eq rem add lay 1 4 0
+if not qw_flush
+ret false
+end
+for ti ulong T bound 128
+if not vk_download stg VK_BUF_WORK add QW_W_X mul mul ti QW_DIM 4 mul QW_DIM 4
+ret false
+end
+baseO = add mul ti 20480 mul slot QW_DIM
+for c ulong QW_DIM bound 2560
+put qwFlux3Out add baseO c bitcast f32 vk_r32 add 16384 mul c 4
+end
+end
+slot = add slot 1
+end
+
+lay = add lay 1
+end
+ret true
+end
+
+note Run all 36 Qwen3-VL 4B transformer layers on GPU for T tokens in WORK[QW_W_X]!
+fn qw_forward_36 T ulong to bool
+lay = ulong 0
+while lt lay QW_LAYERS bound 36
+t_an = ulong qw_find_blk lay qwSufAn
+t_aq = ulong qw_find_blk lay qwSufAq
+t_ak = ulong qw_find_blk lay qwSufAk
+t_av = ulong qw_find_blk lay qwSufAv
+t_aqn = ulong qw_find_blk lay qwSufAqn
+t_akn = ulong qw_find_blk lay qwSufAkn
+t_ao = ulong qw_find_blk lay qwSufAo
+t_fn = ulong qw_find_blk lay qwSufFn
+t_fg = ulong qw_find_blk lay qwSufFg
+t_fu = ulong qw_find_blk lay qwSufFu
+t_fd = ulong qw_find_blk lay qwSufFd
+
+note 1. Pre-attn RMSNorm: X -> XN
+if not qw_rmsnorm QW_W_X t_an QW_W_XN T QW_DIM
+ret false
+end
+note 2. Q, K, V projections (Q4_K / Q6_K)
+if not qw_linear t_aq T QW_W_XN QW_W_Q
+ret false
+end
+if not qw_linear t_ak T QW_W_XN QW_W_K
+ret false
+end
+if not qw_linear t_av T QW_W_XN QW_W_V
+ret false
+end
+note 3. QK-RMSNorm (head_dim=128)
+if not qw_rmsnorm QW_W_Q t_aqn QW_W_Q mul T QW_HQ QW_HD
+ret false
+end
+if not qw_rmsnorm QW_W_K t_akn QW_W_K mul T QW_HKV QW_HD
+ret false
+end
+note 4. RoPE128 (NeoX mode=0)
+vk_w32 3072 uint shr QW_W_Q 2
+vk_w32 3076 uint shr QW_W_COS 2
+vk_w32 3080 uint shr QW_W_SIN 2
+vk_w32 3084 uint T
+vk_w32 3088 uint QW_HQ
+vk_w32 3092 0
+if not qw_disp 2 6 T QW_HQ 1
+ret false
+end
+vk_w32 3072 uint shr QW_W_K 2
+vk_w32 3076 uint shr QW_W_COS 2
+vk_w32 3080 uint shr QW_W_SIN 2
+vk_w32 3084 uint T
+vk_w32 3088 uint QW_HKV
+vk_w32 3092 0
+if not qw_disp 2 6 T QW_HKV 1
+ret false
+end
+note 5. Causal GQA FlashAttention (hd=128, Hq=32, Hkv=8)
+vk_w32 3072 uint shr QW_W_Q 2
+vk_w32 3076 uint shr QW_W_K 2
+vk_w32 3080 uint shr QW_W_V 2
+vk_w32 3084 uint shr QW_W_O 2
+vk_w32 3088 uint T
+vk_w32 3092 0
+vk_w32 3096 uint QW_HQ
+vk_w32 3100 uint QW_HKV
+vk_w32 3104 QW_SCALE
+if not qw_disp 3 9 T QW_HQ 1
+ret false
+end
+note 6. Attn output projection + residual add: X = X + O @ W_o
+if not qw_linear t_ao T QW_W_O QW_W_TMP
+ret false
+end
+if not qw_resadd QW_W_X QW_W_TMP QW_W_X mul T QW_DIM
+ret false
+end
+note 7. Pre-FFN RMSNorm: X -> XN
+if not qw_rmsnorm QW_W_X t_fn QW_W_XN T QW_DIM
+ret false
+end
+note 8. FFN SwiGLU: gate, up -> SwiGLU -> down + residual add
+if not qw_linear t_fg T QW_W_XN QW_W_GATE
+ret false
+end
+if not qw_linear t_fu T QW_W_XN QW_W_UP
+ret false
+end
+vk_w32 3072 uint shr QW_W_GATE 2
+vk_w32 3076 uint shr QW_W_UP 2
+vk_w32 3080 uint shr QW_W_TMP 2
+vk_w32 3084 uint T
+vk_w32 3088 uint QW_FFN
+vk_w32 3092 uint QW_FFN
+gy = div add QW_FFN 255 256
+if not qw_disp 1 6 T gy 1
+ret false
+end
+if not qw_linear t_fd T QW_W_TMP QW_W_XN
+ret false
+end
+if not qw_resadd QW_W_X QW_W_XN QW_W_X mul T QW_DIM
+ret false
+end
+
+lay = add lay 1
+end
+
+note Final output RMSNorm: X -> OUT
+t_on = ulong qw_find_name qwOutNorm len qwOutNorm
+if not qw_rmsnorm QW_W_X t_on QW_W_OUT T QW_DIM
+ret false
+end
+ret qw_flush
+end

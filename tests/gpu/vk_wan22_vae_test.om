@@ -1,0 +1,106 @@
+note Pure-Omega Live Wan 2.2 3D Video VAE Decoder Test on RTX 4090!
+note Loads models/wan2.2/wan2.2_vae.safetensors (110 F16 decoder tensors),
+note decodes a [1, 16, 16, 48] latent -> [1, 128, 128, 12] (-> 256x256 RGB) via 3D Causal Conv + BF16 GEMM,
+note verifies 0 NaN/Inf and prints load_ms & dec_ms.
+
+text w2vtPath "models/wan2.2/wan2.2_vae.safetensors"
+text w2vtOk "PURE_OMEGA_WAN22_VAE PASS 110 tensors (256x256 RGB) load_ms="
+text w2vtDec " dec_ms="
+text w2vtFail "PURE_OMEGA_WAN22_VAE FAIL stage="
+text w2vtNl "\n"
+
+fn w2vt_p s view uchar * to void
+r = write 1 s 0 len s
+end
+
+fn w2vt_u v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+r = write 1 b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+r = write 1 b sub sub n 1 i 1
+end
+end
+
+fn w2vt_die c ulong to void
+w2vt_p w2vtFail
+w2vt_u c
+w2vt_p w2vtNl
+exit 1
+end
+
+fn main to int
+if not vk_init 536870912 1073741824 67108864 16777216
+w2vt_die 1
+end
+if not w2v_build_pipes
+w2vt_die 2
+end
+if not st_open w2vtPath len w2vtPath
+w2vt_die 3
+end
+t0 = monons
+if not w2v_load_weights
+w2vt_die 4
+end
+st_close
+t1 = monons
+load_ms = ulong div sub t1 t0 1000000
+
+note Upload [1, 16, 16, 48] = 12288 floats (49152 bytes) to W2V_W_A
+stg = add get vkState 14 16384
+for ch ulong 2
+cnt = ulong 8192
+if eq ch 1
+cnt = ulong 4096
+end
+for i ulong cnt bound 8192
+v = mul f32 sub long rem add mul ch 17 i 29 14 0.05f32
+vk_w32 add 16384 mul i 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK add W2V_W_A mul ch 32768 stg mul cnt 4
+w2vt_die 5
+end
+end
+
+t2 = monons
+if not w2v_decode 1 16 16
+w2vt_die 6
+end
+t3 = monons
+dec_ms = ulong div sub t3 t2 1000000
+
+if not vk_download stg VK_BUF_WORK W2V_W_B 32768
+w2vt_die 7
+end
+nz = ulong 0
+for i ulong 8192
+u = vk_r32 add 16384 mul i 4
+if eq and shr u 23 255 255
+w2vt_die 8
+end
+if ne and u 0x7fffffff 0
+nz = add nz 1
+end
+end
+if eq nz 0
+w2vt_die 9
+end
+
+w2vt_p w2vtOk
+w2vt_u load_ms
+w2vt_p w2vtDec
+w2vt_u dec_ms
+w2vt_p w2vtNl
+ret 0
+end

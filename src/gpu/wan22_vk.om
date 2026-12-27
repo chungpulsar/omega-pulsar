@@ -1,0 +1,361 @@
+note Pure-Omega Vulkan 1.1 Wan 2.2 TI2V-5B Video DiT (30 blocks, Q8_0 + F16 -> F32).
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
+note                 spv_gguf.om, spv_dit.om, gguf.om, vk_ops.om.
+
+const W2_DIM    ulong 3072
+const W2_FFN    ulong 14336
+const W2_HEADS  ulong 24
+const W2_DEPTH  ulong 30
+const W2_EPS    uint 0x358637bd
+const W2_SCALE  uint 0x3db504f3
+
+const W2_W_X    ulong 0x00000000
+const W2_W_CTX  ulong 0x02000000
+const W2_W_XM   ulong 0x04000000
+const W2_W_Q    ulong 0x06000000
+const W2_W_K    ulong 0x08000000
+const W2_W_V    ulong 0x0a000000
+const W2_W_O    ulong 0x0c000000
+const W2_W_TMP  ulong 0x0e000000
+const W2_W_FFN  ulong 0x10000000
+const W2_W_MOD  ulong 0x18000000
+const W2_W_COS  ulong 0x18200000
+const W2_W_SIN  ulong 0x18400000
+const W2_W_RAW  ulong 0x18600000
+const W2_W_SCR  ulong 0x19000000
+
+global w2Pipes       ulong 14
+global w2TensorOff   ulong 1024
+global w2TensorArena ulong 1024
+global w2WtPos0      ulong 1
+global w2WtPos1      ulong 1
+
+text w2PfxBlk "blocks."
+text w2SaQ    ".self_attn.q.weight"
+text w2SaK    ".self_attn.k.weight"
+text w2SaV    ".self_attn.v.weight"
+text w2SaO    ".self_attn.o.weight"
+text w2SaNq   ".self_attn.norm_q.weight"
+text w2SaNk   ".self_attn.norm_k.weight"
+text w2CaQ    ".cross_attn.q.weight"
+text w2CaK    ".cross_attn.k.weight"
+text w2CaV    ".cross_attn.v.weight"
+text w2CaO    ".cross_attn.o.weight"
+text w2N3w    ".norm3.weight"
+text w2N3b    ".norm3.bias"
+text w2F0w    ".ffn.0.weight"
+text w2F2w    ".ffn.2.weight"
+text w2PeW    "patch_embedding.weight"
+text w2PeB    "patch_embedding.bias"
+text w2HdW    "head.head.weight"
+text w2HdB    "head.head.bias"
+text w2Tx0W   "text_embedding.0.weight"
+text w2Tx0B   "text_embedding.0.bias"
+text w2Tx2W   "text_embedding.2.weight"
+text w2Tx2B   "text_embedding.2.bias"
+text w2Tm0W   "time_embedding.0.weight"
+text w2Tm0B   "time_embedding.0.bias"
+text w2Tm2W   "time_embedding.2.weight"
+text w2Tm2B   "time_embedding.2.bias"
+text w2Tp1W   "time_projection.1.weight"
+text w2Tp1B   "time_projection.1.bias"
+
+fn w2_build_pipes to bool
+put w2Pipes 0 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
+put w2Pipes 1 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 17
+put w2Pipes 2 vk_create_pipeline SPV_BASE emit_dit_rmsnorm
+put w2Pipes 3 vk_create_pipeline SPV_BASE emit_k4_layernorm
+put w2Pipes 4 vk_create_pipeline SPV_BASE emit_dit_adaln
+put w2Pipes 5 vk_create_pipeline SPV_BASE emit_dit_gate_add
+put w2Pipes 6 vk_create_pipeline SPV_BASE emit_dit_rope128
+put w2Pipes 7 vk_create_pipeline SPV_BASE emit_dit_attn_hd128
+put w2Pipes 8 vk_create_pipeline SPV_BASE emit_k13_clip_act
+put w2Pipes 9 vk_create_pipeline SPV_BASE emit_k9_res_add
+put w2Pipes 10 vk_create_pipeline SPV_BASE emit_k1_cast_bf16
+put w2Pipes 11 vk_create_pipeline SPV_BASE emit_k0_bf16_gemm
+put w2Pipes 12 vk_create_pipeline SPV_BASE emit_k12_silu
+for i ulong 13
+if eq get w2Pipes i 0
+ret false
+end
+end
+ret true
+end
+
+fn w2_load_weights to bool
+fd = get ggFd 0
+nt = get ggTensorCount 0
+db = get ggDataBase 0
+put w2WtPos0 0 0
+put w2WtPos1 0 0
+stg = add get vkState 14 16384
+ti = ulong 0
+while lt ti nt bound 1024
+gty = get ggType ti
+nel = mul mul get ggD0 ti get ggD1 ti mul get ggD2 ti get ggD3 ti
+if eq gty GGML_TYPE_Q8_0
+nb = mul div nel 32 34
+p0 = and add get w2WtPos0 0 255 not ulong 255
+if le add p0 nb 3758096384
+if not vko_upload_slice fd add db get ggOff ti VK_BUF_WT p0 nb
+ret false
+end
+put w2TensorOff ti p0
+put w2TensorArena ti VK_BUF_WT
+put w2WtPos0 0 add p0 nb
+else
+p1 = and add get w2WtPos1 0 255 not ulong 255
+if gt add p1 nb 3758096384
+ret false
+end
+if not vko_upload_slice fd add db get ggOff ti VK_BUF_LORA p1 nb
+ret false
+end
+put w2TensorOff ti p1
+put w2TensorArena ti VK_BUF_LORA
+put w2WtPos1 0 add p1 nb
+end
+else
+if and eq gty GGML_TYPE_F16 le nel 32768
+rr = pread fd vkoIoBuf 0 mul nel 2 long add db get ggOff ti
+if le rr 0
+ret false
+end
+pos = and add get w2WtPos0 0 255 not ulong 255
+done = ulong 0
+while lt done nel bound 16
+ch = sub nel done
+if gt ch 8192
+ch = ulong 8192
+end
+for k ulong ch bound 8192
+idx = add done k
+h16 = or uint get vkoIoBuf mul idx 2 shl uint get vkoIoBuf add mul idx 2 1 8
+vk_w32 add 16384 mul k 4 bitcast uint vko_fp16 h16
+end
+if not vk_upload VK_BUF_WT add pos mul done 4 stg mul ch 4
+ret false
+end
+done = add done ch
+end
+put w2TensorOff ti pos
+put w2TensorArena ti VK_BUF_WT
+put w2WtPos0 0 add pos mul nel 4
+else
+if or eq gty GGML_TYPE_F16 eq gty GGML_TYPE_F32
+note Large F16/F32 projection matrices (patch_embedding, text_embedding, time_embedding, head) -> BF16 in WT0
+pos = and add get w2WtPos0 0 255 not ulong 255
+nb_bf = vko_gguf_load_bf16 ti pos
+if eq nb_bf 0
+ret false
+end
+put w2TensorOff ti pos
+put w2TensorArena ti VK_BUF_WT
+put w2WtPos0 0 add pos nb_bf
+end
+end
+end
+ti = add ti 1
+end
+ret true
+end
+
+fn w2_bf16_proj_named wn view uchar * bn view uchar * offIn ulong offOut ulong to bool
+wti = ulong vko_gguf_find_name wn len wn
+bti = ulong vko_gguf_find_name bn len bn
+ret vko_bf16_proj get w2Pipes 10 get w2Pipes 11 W2_W_SCR offIn offOut get w2TensorOff wti get w2TensorOff bti
+end
+
+note Project UMT5 [ntok, 4096] in W2_W_RAW -> [ntok, 3072] in W2_W_CTX via text_embedding.{0,2} + GELU
+fn w2_project_text ntok ulong to bool
+put vkoLinDims 0 ntok
+put vkoLinDims 1 4096
+put vkoLinDims 2 3072
+if not w2_bf16_proj_named w2Tx0W w2Tx0B W2_W_RAW W2_W_TMP
+ret false
+end
+if not vko_gelu get w2Pipes 8 W2_W_TMP mul ntok 3072
+ret false
+end
+put vkoLinDims 1 3072
+if not w2_bf16_proj_named w2Tx2W w2Tx2B W2_W_TMP W2_W_CTX
+ret false
+end
+ret vko_flush
+end
+
+note Project 256-dim sinusoidal timestep in W2_W_RAW -> [6, 3072] in W2_W_MOD via time_embedding.{0,2} + time_projection.1
+fn w2_project_time sigma f32 to bool
+if not dm_upload_sin_t W2_W_RAW sigma
+ret false
+end
+put vkoLinDims 0 1
+put vkoLinDims 1 256
+put vkoLinDims 2 3072
+if not w2_bf16_proj_named w2Tm0W w2Tm0B W2_W_RAW W2_W_TMP
+ret false
+end
+if not vko_silu get w2Pipes 12 W2_W_TMP 3072
+ret false
+end
+put vkoLinDims 1 3072
+if not w2_bf16_proj_named w2Tm2W w2Tm2B W2_W_TMP W2_W_O
+ret false
+end
+if not vko_silu get w2Pipes 12 W2_W_O 3072
+ret false
+end
+put vkoLinDims 2 18432
+if not w2_bf16_proj_named w2Tp1W w2Tp1B W2_W_O W2_W_MOD
+ret false
+end
+ret vko_flush
+end
+
+note Patchify [Ttok, 192] in W2_W_RAW -> [Ttok, 3072] in W2_W_X via patch_embedding
+fn w2_patch_in Ttok ulong to bool
+put vkoLinDims 0 Ttok
+put vkoLinDims 1 192
+put vkoLinDims 2 3072
+if not w2_bf16_proj_named w2PeW w2PeB W2_W_RAW W2_W_X
+ret false
+end
+ret vko_flush
+end
+
+note Head [Ttok, 3072] in W2_W_X -> [Ttok, 192] in W2_W_RAW via head.head
+fn w2_head_out Ttok ulong to bool
+put vkoLinDims 0 Ttok
+put vkoLinDims 1 3072
+put vkoLinDims 2 192
+if not w2_bf16_proj_named w2HdW w2HdB W2_W_X W2_W_RAW
+ret false
+end
+ret vko_flush
+end
+
+fn w2_q8_linear ti ulong M ulong offA ulong offC ulong to bool
+vk_w32 3072 uint M
+vk_w32 3076 uint get ggD1 ti
+vk_w32 3080 uint div get ggD0 ti 32
+vk_w32 3084 uint shr offA 2
+vk_w32 3088 uint get w2TensorOff ti
+vk_w32 3092 uint shr offC 2
+pid = ulong 0
+if eq get w2TensorArena ti VK_BUF_LORA
+pid = ulong 1
+end
+ret vko_disp get w2Pipes pid 6 div add get ggD1 ti 15 16 div add M 15 16 1
+end
+
+fn w2_rope offX ulong T ulong to bool
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr W2_W_COS 2
+vk_w32 3080 uint shr W2_W_SIN 2
+vk_w32 3084 uint T
+vk_w32 3088 uint W2_HEADS
+vk_w32 3092 1
+ret vko_disp get w2Pipes 6 6 T W2_HEADS 1
+end
+
+fn w2_attn T ulong Nkv ulong to bool
+vk_w32 3072 uint shr W2_W_Q 2
+vk_w32 3076 uint shr W2_W_K 2
+vk_w32 3080 uint shr W2_W_V 2
+vk_w32 3084 uint shr W2_W_O 2
+vk_w32 3088 uint T
+vk_w32 3092 uint Nkv
+vk_w32 3096 uint W2_HEADS
+vk_w32 3100 uint W2_HEADS
+vk_w32 3104 W2_SCALE
+ret vko_disp get w2Pipes 7 9 T W2_HEADS 1
+end
+
+fn w2_forward_30 T ulong Tctx ulong to bool
+bi = ulong 0
+while lt bi W2_DEPTH bound 30
+note 1. Self-Attention
+if not vko_adaln get w2Pipes 4 W2_W_X W2_W_MOD add W2_W_MOD mul W2_DIM 4 W2_W_XM W2_DIM W2_EPS T
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2SaQ T W2_W_XM W2_W_Q
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2SaK T W2_W_XM W2_W_K
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2SaV T W2_W_XM W2_W_V
+ret false
+end
+if not vko_rmsnorm get w2Pipes 2 W2_W_Q get w2TensorOff vko_gguf_find_blk w2PfxBlk bi w2SaNq W2_W_Q W2_DIM W2_EPS T
+ret false
+end
+if not vko_rmsnorm get w2Pipes 2 W2_W_K get w2TensorOff vko_gguf_find_blk w2PfxBlk bi w2SaNk W2_W_K W2_DIM W2_EPS T
+ret false
+end
+if not w2_rope W2_W_Q T
+ret false
+end
+if not w2_rope W2_W_K T
+ret false
+end
+if not w2_attn T T
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2SaO T W2_W_O W2_W_TMP
+ret false
+end
+if not vko_gate_add get w2Pipes 5 W2_W_X W2_W_TMP add W2_W_MOD mul mul W2_DIM 2 4 T W2_DIM
+ret false
+end
+
+note 2. Cross-Attention
+vk_w32 3072 uint shr W2_W_X 2
+vk_w32 3076 uint shr get w2TensorOff vko_gguf_find_blk w2PfxBlk bi w2N3w 2
+vk_w32 3080 uint shr get w2TensorOff vko_gguf_find_blk w2PfxBlk bi w2N3b 2
+vk_w32 3084 uint shr W2_W_XM 2
+vk_w32 3088 uint W2_DIM
+vk_w32 3092 W2_EPS
+vk_w32 3096 256
+if not vko_disp get w2Pipes 3 7 T 1 1
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2CaQ T W2_W_XM W2_W_Q
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2CaK Tctx W2_W_CTX W2_W_K
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2CaV Tctx W2_W_CTX W2_W_V
+ret false
+end
+if not w2_attn T Tctx
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2CaO T W2_W_O W2_W_TMP
+ret false
+end
+if not vko_res_add get w2Pipes 9 W2_W_X W2_W_TMP W2_W_X mul T W2_DIM
+ret false
+end
+
+note 3. FFN
+if not vko_adaln get w2Pipes 4 W2_W_X add W2_W_MOD mul mul W2_DIM 3 4 add W2_W_MOD mul mul W2_DIM 4 4 W2_W_XM W2_DIM W2_EPS T
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2F0w T W2_W_XM W2_W_FFN
+ret false
+end
+if not vko_gelu get w2Pipes 8 W2_W_FFN mul T W2_FFN
+ret false
+end
+if not w2_q8_linear vko_gguf_find_blk w2PfxBlk bi w2F2w T W2_W_FFN W2_W_TMP
+ret false
+end
+if not vko_gate_add get w2Pipes 5 W2_W_X W2_W_TMP add W2_W_MOD mul mul W2_DIM 5 4 T W2_DIM
+ret false
+end
+bi = add bi 1
+end
+ret vko_flush
+end

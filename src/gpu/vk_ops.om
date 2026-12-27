@@ -1,0 +1,337 @@
+note Pure-Omega shared Vulkan 1.1 runtime helpers, GGUF lookup, and tensor op dispatchers.
+note Eliminates boilerplate across all GPU model modules (DiTs, LLMs, 3D VAEs).
+note Composes after: vk_slot.om, vk_rt.om. (GGUF helpers require gguf.om when used.)
+
+global vkoBatchOpen  ulong 1
+global vkoBatchCount ulong 1
+global vkoIoBuf      uchar 1048576
+global vkoNb         uchar 128
+global vkoNbLen      ulong 1
+
+fn vko_nb_reset to void
+put vkoNbLen 0 0
+end
+
+fn vko_nb_app s view uchar * to void
+p = get vkoNbLen 0
+for i ulong len s bound 64
+put vkoNb add p i get s i
+end
+put vkoNbLen 0 add p len s
+end
+
+fn vko_nb_app_u v ulong to void
+p = get vkoNbLen 0
+if ge v 10
+put vkoNb p uchar add 48 div v 10
+p = add p 1
+end
+put vkoNb p uchar add 48 rem v 10
+put vkoNbLen 0 add p 1
+end
+
+fn vko_nb_app_d d ulong to void
+p = get vkoNbLen 0
+put vkoNb p uchar add 48 d
+put vkoNbLen 0 add p 1
+end
+
+fn vko_fp16 h uint to f32
+s = shl and h 0x8000 16
+e = and shr h 10 31
+m = and h 1023
+if eq e 0
+if eq m 0
+ret bitcast f32 s
+end
+f = mul f32 m 0.000000059604644775390625f32
+if ne s 0
+ret neg f
+end
+ret f
+end
+e32 = shl add e 112 23
+m32 = shl m 13
+ret bitcast f32 or s or e32 m32
+end
+
+fn vko_f32_to_bf16 f f32 to uint
+u = bitcast uint f
+r = add u add 0x7fff and shr u 16 1
+ret shr r 16
+end
+
+fn vko_ensure_rec to bool
+if eq get vkoBatchOpen 0 0
+if not vk_cmd_begin
+ret false
+end
+put vkoBatchOpen 0 1
+put vkoBatchCount 0 0
+else
+vk_cmd_barrier
+end
+ret true
+end
+
+fn vko_flush to bool
+if eq get vkoBatchOpen 0 0
+ret true
+end
+put vkoBatchOpen 0 0
+if eq get vkoBatchCount 0 0
+ret true
+end
+put vkoBatchCount 0 0
+ret vk_cmd_submit_wait
+end
+
+fn vko_disp pipe_h ulong pc_words ulong gx ulong gy ulong gz ulong to bool
+if not vko_ensure_rec
+ret false
+end
+vk_cmd_dispatch pipe_h 3072 mul pc_words 4 gx gy gz
+put vkoBatchCount 0 add get vkoBatchCount 0 1
+if ge get vkoBatchCount 0 64
+ret vko_flush
+end
+ret true
+end
+
+fn vko_upload_slice fd int fileOff ulong buf_id ulong dstOff ulong nb ulong to bool
+stg = add get vkState 14 16384
+sptr = get vkState 11
+ssz = get vkState 12
+done = ulong 0
+while lt done nb bound 4096
+chunk = sub nb done
+if gt chunk ssz
+chunk = ssz
+end
+sdone = ulong 0
+while lt sdone chunk bound 512
+rlen = sub chunk sdone
+if gt rlen 49152
+rlen = ulong 49152
+end
+rr = pread fd vkoIoBuf 0 rlen long add add fileOff done sdone
+if le rr 0
+ret false
+end
+rn = ulong rr
+i = ulong 0
+while lt i rn bound 49152
+put vkIo add 16384 i get vkoIoBuf i
+i = add i 1
+end
+put vkFrame 0 add sptr sdone
+put vkFrame 1 stg
+put vkFrame 2 rn
+ign = vk_call_rt VK_MEMCPY
+sdone = add sdone rn
+end
+if not vk_cmd_begin
+ret false
+end
+base = get vkState 14
+cbuf = get vkState 10
+vk_w64 2656 0
+vk_w64 2664 add dstOff done
+vk_w64 2672 chunk
+put vkFrame 0 cbuf
+put vkFrame 1 get vkBufH VK_BUF_STAGE
+put vkFrame 2 get vkBufH buf_id
+put vkFrame 3 1
+put vkFrame 4 add base 2656
+ign_cb = vk_call_rt VK_CMD_COPY_BUF
+if not vk_cmd_submit_wait
+ret false
+end
+done = add done chunk
+end
+ret true
+end
+
+note High-level op dispatchers (save 6-8 vk_w32 lines per call)
+fn vko_rmsnorm pipe_h ulong offIn ulong offW ulong offOut ulong D ulong eps uint T ulong to bool
+vk_w32 3072 uint shr offIn 2
+vk_w32 3076 uint shr offW 2
+vk_w32 3080 uint shr offOut 2
+vk_w32 3084 uint D
+vk_w32 3088 eps
+vk_w32 3092 256
+ret vko_disp pipe_h 6 T 1 1
+end
+
+fn vko_adaln pipe_h ulong offX ulong offShift ulong offScale ulong offOut ulong D ulong eps uint T ulong to bool
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr offShift 2
+vk_w32 3080 uint shr offScale 2
+vk_w32 3084 uint shr offOut 2
+vk_w32 3088 uint D
+vk_w32 3092 eps
+ret vko_disp pipe_h 6 T 1 1
+end
+
+fn vko_gate_add pipe_h ulong offX ulong offSub ulong offGate ulong T ulong D ulong to bool
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr offSub 2
+vk_w32 3080 uint shr offGate 2
+vk_w32 3084 uint shr offX 2
+vk_w32 3088 uint T
+vk_w32 3092 uint D
+ret vko_disp pipe_h 6 T div add D 255 256 1
+end
+
+fn vko_res_add pipe_h ulong offA ulong offB ulong offOut ulong N ulong to bool
+vk_w32 3072 uint shr offA 2
+vk_w32 3076 uint shr offB 2
+vk_w32 3080 uint shr offOut 2
+vk_w32 3084 uint N
+vk_w32 3088 0x3f800000
+vk_w32 3092 0x3f800000
+ret vko_disp pipe_h 6 div add N 255 256 1 1
+end
+
+fn vko_silu pipe_h ulong offX ulong N ulong to bool
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr offX 2
+vk_w32 3080 uint N
+ret vko_disp pipe_h 3 div add N 255 256 1 1
+end
+
+fn vko_gelu pipe_h ulong offX ulong N ulong to bool
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr offX 2
+vk_w32 3080 uint N
+vk_w32 3084 1
+ret vko_disp pipe_h 4 div add N 255 256 1 1
+end
+
+note GGUF tensor lookup helpers (uses gguf.om globals)
+fn vko_gguf_find_name name view uchar * nlen ulong to long
+nt = get ggTensorCount 0
+i = ulong 0
+while lt i nt bound 8192
+if eq get ggNameLen i nlen
+off = get ggNameOff i
+ok = true
+j = ulong 0
+while lt j nlen bound 128
+if ne get ggNames add off j get name j
+ok = false
+break
+end
+j = add j 1
+end
+if ok
+ret long i
+end
+end
+i = add i 1
+end
+ret -1
+end
+
+fn vko_gguf_find_blk pfx view uchar * idx ulong suf view uchar * to ulong
+vko_nb_reset
+vko_nb_app pfx
+vko_nb_app_u idx
+vko_nb_app suf
+r = vko_gguf_find_name vkoNb get vkoNbLen 0
+if lt r 0
+ret 999999
+end
+ret ulong r
+end
+
+note Load any GGUF F32/F16/BF16 matrix into WT0 as packed BF16 (2B/el). Returns bytes written, or 0 on error.
+fn vko_gguf_load_bf16 ti ulong dstPos ulong to ulong
+if ge ti 8192
+ret 0
+end
+fd = get ggFd 0
+db = get ggDataBase 0
+gty = get ggType ti
+nel = mul mul get ggD0 ti get ggD1 ti mul get ggD2 ti get ggD3 ti
+stg = add get vkState 14 16384
+if eq gty GGML_TYPE_BF16
+nb = mul nel 2
+if not vko_upload_slice fd add db get ggOff ti VK_BUF_WT dstPos nb
+ret 0
+end
+ret nb
+end
+if eq gty GGML_TYPE_F16
+done = ulong 0
+while lt done nel bound 4096
+ch = sub nel done
+if gt ch 16384
+ch = ulong 16384
+end
+rr = pread fd vkoIoBuf 0 mul ch 2 long add add db get ggOff ti mul done 2
+if ne rr long mul ch 2
+ret 0
+end
+for k ulong div ch 2 bound 8192
+h0 = or uint get vkoIoBuf mul k 4 shl uint get vkoIoBuf add mul k 4 1 8
+h1 = or uint get vkoIoBuf add mul k 4 2 shl uint get vkoIoBuf add mul k 4 3 8
+vk_w32 add 16384 mul k 4 or vko_f32_to_bf16 vko_fp16 h0 shl vko_f32_to_bf16 vko_fp16 h1 16
+end
+if not vk_upload VK_BUF_WT add dstPos mul done 2 stg mul ch 2
+ret 0
+end
+done = add done ch
+end
+ret mul nel 2
+end
+if eq gty GGML_TYPE_F32
+done = ulong 0
+while lt done nel bound 4096
+ch = sub nel done
+if gt ch 16384
+ch = ulong 16384
+end
+rr = pread fd vkoIoBuf 0 mul ch 4 long add add db get ggOff ti mul done 4
+if ne rr long mul ch 4
+ret 0
+end
+for k ulong div ch 2 bound 8192
+o0 = mul k 8
+u0 = or uint get vkoIoBuf o0 or shl uint get vkoIoBuf add o0 1 8 or shl uint get vkoIoBuf add o0 2 16 shl uint get vkoIoBuf add o0 3 24
+u1 = or uint get vkoIoBuf add o0 4 or shl uint get vkoIoBuf add o0 5 8 or shl uint get vkoIoBuf add o0 6 16 shl uint get vkoIoBuf add o0 7 24
+vk_w32 add 16384 mul k 4 or vko_f32_to_bf16 bitcast f32 u0 shl vko_f32_to_bf16 bitcast f32 u1 16
+end
+if not vk_upload VK_BUF_WT add dstPos mul done 2 stg mul ch 2
+ret 0
+end
+done = add done ch
+end
+ret mul nel 2
+end
+ret 0
+end
+
+global vkoLinDims ulong 4
+
+fn vko_bf16_proj pCast ulong pGemm ulong scratchOff ulong offIn ulong offOut ulong wOff ulong bOff ulong to bool
+M = get vkoLinDims 0
+K = get vkoLinDims 1
+N = get vkoLinDims 2
+vk_w32 3072 uint shr offIn 2
+vk_w32 3076 uint shr scratchOff 2
+vk_w32 3080 uint mul M K
+if not vko_disp pCast 3 div add div mul M K 2 255 256 1 1
+ret false
+end
+vk_w32 3072 uint M
+vk_w32 3076 uint N
+vk_w32 3080 uint shr K 1
+vk_w32 3084 769
+vk_w32 3088 uint shr scratchOff 2
+vk_w32 3092 uint shr wOff 2
+vk_w32 3096 uint shr offOut 2
+vk_w32 3100 uint shr bOff 2
+vk_w32 3104 0
+ret vko_disp pGemm 9 div add N 15 16 div add M 15 16 1
+end

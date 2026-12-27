@@ -1,0 +1,94 @@
+note Pure-Omega Live Flux2 VAE 512x512 GPU Decode Benchmark & Sanity Test.
+note Loads models/vae/flux2-vae.safetensors (140 decoder tensors) onto Vulkan GPU,
+note decodes a 64x64x32 latent -> 512x512x3 RGB on RTX 4090, verifies 0 NaN/Inf.
+
+text f2tPath "models/vae/flux2-vae.safetensors"
+text f2tOk "PURE_OMEGA_FLUX2_VAE PASS 512x512 decode_ms="
+text f2tFail "PURE_OMEGA_FLUX2_VAE FAIL stage="
+
+fn main to int
+put dfLogFd 0 1
+if ne st_open f2tPath len f2tPath 0
+dfPrint f2tFail
+dfPrintU 1
+dfPrint dfTxtNl
+ret 1
+end
+fdl = fopen f2tPath 0 len f2tPath 0 0
+if lt fdl 0
+dfPrint f2tFail
+dfPrintU 2
+dfPrint dfTxtNl
+ret 2
+end
+fd = int fdl
+if ne dfGpuInit true 0
+dfPrint f2tFail
+dfPrintU 3
+dfPrint dfTxtNl
+ret 3
+end
+if not f2v_load_weights fd
+dfPrint f2tFail
+dfPrintU 4
+dfPrint dfTxtNl
+ret 4
+end
+
+note Upload 64x64x32 = 131072 floats into WORK[DF_W_A]
+for i ulong 131072
+put dfHostA i mul f32 sub long rem add mul i 13 7 41 20 0.05f32
+end
+if not dfWriteF32 get dfWorkMap 0 DF_W_A view dfHostA 131072
+dfPrint f2tFail
+dfPrintU 5
+dfPrint dfTxtNl
+ret 5
+end
+
+t0 = monons
+if not f2v_decode_gpu 64 64
+dfPrint f2tFail
+dfPrintU 6
+dfPrint dfTxtNl
+ret 6
+end
+t1 = monons
+ms = ulong 0
+if gt t1 t0
+ms = ulong div sub t1 t0 1000000
+end
+
+note Read back first 16384 RGB floats & verify 0 NaN/Inf and non-trivial output
+if not dfReadHostOut get dfWorkMap 0 DF_W_A 16384
+dfPrint f2tFail
+dfPrintU 7
+dfPrint dfTxtNl
+ret 7
+end
+nz = ulong 0
+for i ulong 16384
+v = get dfHostOut i
+u = bitcast uint v
+if eq and shr u 23 255 255
+dfPrint f2tFail
+dfPrintU 8
+dfPrint dfTxtNl
+ret 8
+end
+if gt dfAbsF32 v 0.0001f32
+nz = add nz 1
+end
+end
+if eq nz 0
+dfPrint f2tFail
+dfPrintU 9
+dfPrint dfTxtNl
+ret 9
+end
+
+dfPrint f2tOk
+dfPrintU ms
+dfPrint dfTxtNl
+ret 0
+end

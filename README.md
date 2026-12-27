@@ -10,8 +10,8 @@ Fast, private, offline generation, masked editing, and image-to-video on Linux. 
 
 ![SigmaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
 
-- **100% Pure-Omega studio** — static CLI, native Wayland UI, `build.om`, and Pure-Omega `.mp4` codec ([`omega-mv` v2.0.3](https://github.com/drakestapleton/omega-mv/tree/v2.0.3)); zero glibc, SDL3, ImGui, OpenGL, or `ffmpeg` runtime deps.
-- **Warm-VRAM worker over pipes** — [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp/tree/d47b15f) Vulkan GPU (or Pure-Omega CPU) worker over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
+- **100% Pure-Omega studio** — static CLI, native Wayland UI, Vulkan 1.1 + SPIR-V 1.3 GPU workers (`src/gpu/`), `build.om`, and Pure-Omega `.mp4` codec ([`omega-mv` v2.0.3](https://github.com/drakestapleton/omega-mv/tree/v2.0.3)).
+- **Warm-VRAM workers over pipes** — Pure-Omega Vulkan GPU workers (`omega-vk-worker`, `omega-flux3-worker`, `omega-wan22-worker`, `omega-ltx25-worker`) and CPU fallback (`omega-sd-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
 - **Self-contained** — models, outputs, and `recipes.tsv` live in one folder with no dotfiles or scattered state.
 
 ## Image → Mask Edit → Video (`0.5.0` Showcase)
@@ -30,14 +30,14 @@ End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → ma
 
 ## Download (Linux x86-64)
 
-Get `sigmapulsar-0.5.0-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/sigmapulsar/sigmapulsar/releases/latest), then:
+Get `sigmapulsar-0.5.0-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/chungpulsar/sigmapulsar/releases/latest), then:
 
 ```bash
 tar -xzf sigmapulsar-0.5.0-linux-x86_64.tar.gz
 cd sigmapulsar
 ```
 
-Requires any Linux x86-64 system (100% Pure-Omega static binaries — zero glibc, zero LLVM, zero runtime deps; `./sigmapulsar-ui` needs a Wayland session). Includes `./sigmapulsar`, `./sigmapulsar-ui`, `bin/spv2mp4`, `bin/omega-sd-worker` (CPU worker), and `models/*.tsv`. For Vulkan GPU acceleration (`flux3-klein`, `ltx25-22b`, `wan22-ti2v-5b`), build `bin/sd-worker` under [Build from source](#build-from-source) below.
+Requires any Linux x86-64 system (`./sigmapulsar-ui` needs a Wayland session; Vulkan GPU workers need `libvulkan.so.1`). Includes `./sigmapulsar`, `./sigmapulsar-ui`, `bin/spv2mp4`, the Pure-Omega Vulkan GPU workers (`bin/omega-*-worker`), `bin/omega-sd-worker` (CPU fallback), and `models/*.tsv`.
 
 **Verified**
 
@@ -102,33 +102,30 @@ Generated locally with `flux3-klein` (exact prompts and parameters below):
 
 ## Build from source
 
-Neither worker is needed to build `./sigmapulsar` or `./sigmapulsar-ui`; at runtime you need **one** worker in `bin/`. Keep upstream clones and CMake build directories outside the studio folder.
+Everything builds with a single `omc-x86_64` (`v2.0.3`) binary:
 
 ```bash
-git clone https://github.com/sigmapulsar/sigmapulsar.git && cd sigmapulsar
+git clone https://github.com/chungpulsar/sigmapulsar.git && cd sigmapulsar
 curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.0.3/omc-x86_64
 echo "cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819  omc-x86_64" | sha256sum -c
 chmod +x omc-x86_64
-./omc-x86_64 --out build < build.om && OMC=./omc-x86_64 ./build && OMC=./omc-x86_64 ./build test
-# Or via Makefile shim: make OMC=./omc-x86_64 && make test OMC=./omc-x86_64
+./omc-x86_64 --out build < build.om
+OMC=./omc-x86_64 ./build all
+OMC=./omc-x86_64 ./build wan22-worker
+OMC=./omc-x86_64 ./build ltx25-worker
+OMC=./omc-x86_64 ./build cpu-worker
+OMC=./omc-x86_64 ./build test
 ```
 
-**GPU worker `bin/sd-worker`** (recommended; FLUX.3 Klein, SDXL Turbo, `--ref`/`:edit`, `--neg`, `--lora`):
+**Pure-Omega GPU workers (`src/gpu/`):**
+- `bin/omega-vk-worker` — SDXL Turbo (`sdxl-turbo`)
+- `bin/omega-flux3-worker` — FLUX.3 Klein (`flux3-klein`)
+- `bin/omega-wan22-worker` — Wan 2.2 TI2V-5B video (`wan22-ti2v-5b`)
+- `bin/omega-ltx25-worker` — LTX-2.5 22B video + audio (`ltx25-22b`)
 
-```bash
-sudo pacman -S --needed cmake gcc vulkan-headers vulkan-icd-loader shaderc
-git clone --recursive https://github.com/leejet/stable-diffusion.cpp.git ../stable-diffusion.cpp
-git -C ../stable-diffusion.cpp checkout d47b15f && git -C ../stable-diffusion.cpp submodule update --init --recursive
-cmake -S ../stable-diffusion.cpp -B ../sd-cpp-build -DSD_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build ../sd-cpp-build -j
-cmake -S worker -B ../sd-worker-build -DSD_CPP_ROOT="$PWD/../stable-diffusion.cpp" -DSD_CPP_BUILD="$PWD/../sd-cpp-build" -DCMAKE_BUILD_TYPE=Release
-cmake --build ../sd-worker-build -j
-mkdir -p bin && cp ../sd-worker-build/sd-worker bin/sd-worker
-```
+**CPU worker `bin/omega-sd-worker`** (optional fallback when no GPU worker is present or via `--worker`): built with `OMC=./omc-x86_64 ./build cpu-worker`. Needs `models/clip_bpe.bin`.
 
-**CPU worker `bin/omega-sd-worker`** (optional, Pure-Omega SDXL + HyperLoRA CPU worker built directly from `omc` v2.0.3; used when `bin/sd-worker` is absent or via `--worker`): run `make cpu-worker OMC=./omc-x86_64` (see [Reference](#reference)). It needs `models/clip_bpe.bin` (packed OpenAI CLIP BPE merge table).
-
-**Desktop UI `./sigmapulsar-ui`** (native Wayland): built by the same `make OMC=./omc-x86_64` command above; no SDL3 or Dear ImGui needed.
+**Desktop UI `./sigmapulsar-ui`** (native Wayland): built by `./build all` above.
 
 UI shortcuts: `Ctrl+L` or `/` focuses the prompt, `Ctrl+Enter` generates, `Ctrl+B` toggles `Options`, `Ctrl+E` toggles `Edit` (mask / reference image), `Tab` cycles `Options` fields when focused or toggles full-screen canvas elsewhere, hover-scroll / drag / type on dials (or `Up`/`Down`/`+`/`-` when focused), `Esc` closes one layer per press (popup, field edit, generation, mask, or `Options`), `Left`/`Right` browses the filmstrip, scroll zooms (`1x–8x`), drag pans when zoomed (middle-drag in Mask mode), `0` or double-click resets zoom, right-click filmstrip thumbnails to delete, and dropping an image sets the reference.
 
@@ -164,7 +161,7 @@ With a prompt, SigmaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and e
 | Option | Meaning |
 |---|---|
 | `--model <name-or-path>` | Checkpoint or preset (see [Models](#models)). |
-| `--worker <path>` | Override the worker binary path. When omitted, SigmaPulsar uses `./bin/sd-worker` if executable, otherwise falls back to `./bin/omega-sd-worker`. |
+| `--worker <path>` | Override the worker binary path. When omitted, SigmaPulsar auto-selects the matching Pure-Omega Vulkan GPU worker (`./bin/omega-{vk,flux3,wan22,ltx25}-worker`), falling back to `./bin/omega-sd-worker`. |
 | `--size WxH` | Width and height, each 64 to 4096 (multiple of 64), max 9,437,184 px (default `512x512`; VAE tiling auto-enables above 4 MP). |
 | `--steps N` | Sampling steps, 1 to 100 (default `4`, or the preset default). |
 | `--cfg <float>` | Guidance scale, 0.0 to 30.0 (default `1.0`, or the preset default). |
@@ -220,7 +217,7 @@ sampler	euler
 <details>
 <summary>Wire protocol, <code>recipes.tsv</code>, and folder layout</summary>
 
-For each image, the CLI sends the worker one 9-column tab-separated line (or 11 columns when `--neg` or `--lora` is set; `sd-worker` accepts both):
+For each image, the CLI sends the worker one tab-separated line:
 ```
 out/<NNNN>.png	<width>	<height>	<steps>	<cfg>	<seed>	<sampler>	<ref_path>	<prompt>
 out/<NNNN>.png	<width>	<height>	<steps>	<cfg>	<seed>	<sampler>	<ref_path>	<neg>	<prompt>	<lora>
@@ -234,11 +231,12 @@ sigmapulsar/
   Makefile              builds ./sigmapulsar and ./sigmapulsar-ui from src/
   AGENTS.md             agent-first CLI and masked-edit workflow
   src/*.om              Pure-Omega CLI source modules
-  src/img/              Pure-Omega PNG/QOI image codec
+  src/gpu/              Pure-Omega Vulkan 1.1 + SPIR-V 1.3 GPU engine & workers
+  src/img/              Pure-Omega PNG/QOI/SPV1/MP4 image & video codecs
   src/ui/               Pure-Omega native Wayland UI and window icon (icon.png)
-  worker/               sd_worker.cpp, CMakeLists.txt
-  bin/sd-worker         static Vulkan worker (default when present)
-  bin/omega-sd-worker   optional Pure-Omega CPU worker (fallback or via --worker)
+  tests/                Pure-Omega CLI, UI, codec, and GPU tests (`tests/gpu/`)
+  bin/omega-*-worker    Pure-Omega Vulkan GPU workers (vk, flux3, wan22, ltx25)
+  bin/omega-sd-worker   Pure-Omega CPU worker (fallback or via --worker)
   bin/spv2mp4           Pure-Omega SPV1 (+ WAV) to MP4 (H.264 + FLAC) exporter
   bin/omav-tool         optional Pure-Omega OMAV01 / 60 fps optical-flow tool (make omav-tool)
   models/               checkpoints, .tsv presets, diffusion/, llm/, vae/, lora/
@@ -278,7 +276,7 @@ make cpu-worker OMC=./omc-x86_64
 
 SigmaPulsar is licensed under the MIT License. See [LICENSE](LICENSE).
 
-`stable-diffusion.cpp` is MIT licensed. Vendored media modules from [`drakestapleton/omega-mv`](https://github.com/drakestapleton/omega-mv/tree/v2.0.3) (`src/img/{08_sha256,09_wav,10_mp4_av}.om`) and the optional `omega-sd-worker` remain under `LicenseRef-SRCL-1.3`. Model weights are governed by each model's own license.
+Vendored media modules from [`drakestapleton/omega-mv`](https://github.com/drakestapleton/omega-mv/tree/v2.0.3) (`src/img/{08_sha256,09_wav,10_mp4_av}.om`) and `omega-sd-worker` remain under `LicenseRef-SRCL-1.3`. Model weights are governed by each model's own license.
 
 ## Contact
 

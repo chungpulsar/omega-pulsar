@@ -1,0 +1,91 @@
+note Pure-Omega Vulkan 1.1 End-to-End SDXL Turbo Image Generator on Vulkan GPUs.
+
+text vkE2eModel "models/sd_xl_turbo_1.0_fp16.safetensors"
+text vkE2eBpe "models/clip_bpe.bin"
+text vkE2eOut "/tmp/omega_vk_fox.png"
+text vkE2ePrompt "a red fox in snow, sharp photography"
+text vkE2eBanner "=== PURE-OMEGA VULKAN SDXL TURBO 512x512 E2E ===\n"
+text vkE2eOk "PURE_OMEGA_VK_SDXL PASS out=/tmp/omega_vk_fox.png total_ms="
+text vkE2eClip " clip_ms="
+text vkE2eUnet " unet_ms="
+text vkE2eVae " vae_ms="
+text vkE2eFail "PURE_OMEGA_VK_SDXL FAIL stage="
+
+fn main to int
+put dfLogFd 0 1
+dfPrint vkE2eBanner
+if ne st_open vkE2eModel len vkE2eModel 0
+dfPrint vkE2eFail
+dfPrintU 1
+dfPrint dfTxtNl
+ret 1
+end
+if ne bpe_load vkE2eBpe len vkE2eBpe 0
+dfPrint vkE2eFail
+dfPrintU 2
+dfPrint dfTxtNl
+ret 2
+end
+fdl = fopen vkE2eModel 0 len vkE2eModel 0 0
+if lt fdl 0
+dfPrint vkE2eFail
+dfPrintU 3
+dfPrint dfTxtNl
+ret 3
+end
+fd = int fdl
+put un_model_fd 0 fd
+put un_model_fd_ok 0 1
+put vae_fd 0 fd
+put cl_model_fd 0 fd
+put cl_model_fd_ok 0 1
+put cl_nworkers 0 8
+
+rcInit = gb10EnsureInit fd
+if ne rcInit 0
+dfPrint vkE2eFail
+dfPrintI long add 100 rcInit
+dfPrint dfTxtNl
+ret 4
+end
+
+t0 = monons
+put sm_sched 0 SM_SCHED_TRAILING
+put sm_method 0 SM_METH_EULER_A
+put sm_orig_res 0 1024
+put sm_freeu 0 0
+put sm_pag 0 0.0f32
+put sm_pag_steps 0 0
+put sm_scout_k 0 0
+put sm_hires 0 0
+put sm_cfg 0 1.0f32
+put sm_emit_omga 0 1
+put sm_nw 0 8
+put sm_vae_nw 0 8
+eos = bpe_encode vkE2ePrompt len vkE2ePrompt
+rc = sm_generate 0 fd eos 512 512 4 42
+if ne rc 0
+dfPrint vkE2eFail
+dfPrintI long add 200 rc
+dfPrint dfTxtNl
+ret 5
+end
+wrc = png_write_from_raw vkE2eOut len vkE2eOut 512 512
+if ne wrc 0
+dfPrint vkE2eFail
+dfPrintI long add 300 wrc
+dfPrint dfTxtNl
+ret 6
+end
+tot = vgElapsedMs t0
+dfPrint vkE2eOk
+dfPrintU tot
+dfPrint vkE2eClip
+dfPrintU get sm_ms_clip 0
+dfPrint vkE2eUnet
+dfPrintU get sm_ms_unet 0
+dfPrint vkE2eVae
+dfPrintU get sm_ms_vae 0
+dfPrint dfTxtNl
+ret 0
+end

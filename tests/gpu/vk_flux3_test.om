@@ -1,0 +1,147 @@
+note Pure-Omega Live 38-Block FLUX.3 Klein DiT GPU Execution Test on RTX 4090!
+note Loads models/diffusion/flux3-image-klein-Q8_0.gguf (5.8 GB, 359 tensors across WT0+WT1),
+note runs ALL 5 early image + 5 early text + 28 joint single-stream Q8_0/BF16 blocks + final layer
+note for a 512x512 latent (32x32=1024 image tokens + 16 text tokens), verifies 0 NaN/Inf,
+note and prints load_ms & step_ms!
+
+text f3tPath "models/diffusion/flux3-image-klein-Q8_0.gguf"
+text f3tOk "PURE_OMEGA_FLUX3_DIT PASS 38 blocks (512x512 step) load_ms="
+text f3tStep " step_ms="
+text f3tFail "PURE_OMEGA_FLUX3_DIT FAIL stage="
+text f3tNl "\n"
+
+fn f3t_p s view uchar * to void
+r = write 1 s 0 len s
+end
+
+fn f3t_u v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+r = write 1 b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+r = write 1 b sub sub n 1 i 1
+end
+end
+
+fn f3t_die c ulong to void
+f3t_p f3tFail
+f3t_u c
+f3t_p f3tNl
+exit 1
+end
+
+fn main to int
+note 512 MiB WORK, 3.5 GiB WT0, 3.5 GiB WT1, 16 MiB STAGE
+if not vk_init 536870912 3758096384 3758096384 16777216
+f3t_die 1
+end
+if not f3_build_pipes
+f3t_die 2
+end
+if not gguf_open f3tPath len f3tPath
+f3t_die 3
+end
+t0 = monons
+if not f3_load_weights
+f3t_die 4
+end
+gguf_close
+t1 = monons
+load_ms = ulong div sub t1 t0 1000000
+
+note Prepare 512x512 latent tokens (nImg = 32*32 = 1024 x 128) + nTxt = 16 x 20480
+nImg = ulong 1024
+nTxt = ulong 16
+stg = add get vkState 14 16384
+
+note Upload IMG [1024, 128] (512 KiB)
+for ch ulong 16
+for i ulong 8192
+v = mul f32 sub long rem add mul ch 17 i 31 15 0.05f32
+vk_w32 add 16384 mul i 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK add F3_W_IMG mul ch 32768 stg 32768
+f3t_die 5
+end
+end
+
+note Upload TXT [16, 20480] (1.25 MiB)
+for ch ulong 40
+for i ulong 8192
+v = mul f32 sub long rem add mul ch 13 i 29 14 0.02f32
+vk_w32 add 16384 mul i 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK add F3_W_TXT mul ch 32768 stg 32768
+f3t_die 6
+end
+end
+
+note Upload timestep embeddings [256] (t=1.0 & t=0.0) and RoPE cos/sin [1040, 64]
+for i ulong 256
+v = mul f32 rem i 17 0.05f32
+vk_w32 add 16384 mul i 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK F3_W_TVEC stg 1024
+f3t_die 7
+end
+if not vk_upload VK_BUF_WORK add F3_W_TVEC 4096 stg 1024
+f3t_die 8
+end
+for ch ulong 9
+for i ulong 8192
+vk_w32 add 16384 mul i 4 0x3f800000
+end
+if not vk_upload VK_BUF_WORK add F3_W_COS mul ch 32768 stg 32768
+f3t_die 9
+end
+for i ulong 8192
+vk_w32 add 16384 mul i 4 0
+end
+if not vk_upload VK_BUF_WORK add F3_W_SIN mul ch 32768 stg 32768
+f3t_die 10
+end
+end
+
+note Execute ALL 38 FLUX.3 Klein DiT blocks LIVE on RTX 4090!
+t2 = monons
+if not f3_forward_step nImg nTxt
+f3t_die 11
+end
+t3 = monons
+step_ms = ulong div sub t3 t2 1000000
+
+note Read back first 8192 floats of F3_W_OUT [1024, 128] & verify 0 NaN/Inf + non-zero!
+if not vk_download stg VK_BUF_WORK F3_W_OUT 32768
+f3t_die 12
+end
+nz = ulong 0
+for i ulong 8192
+u = vk_r32 add 16384 mul i 4
+if eq and shr u 23 255 255
+f3t_die 13
+end
+if ne and u 0x7fffffff 0
+nz = add nz 1
+end
+end
+if eq nz 0
+f3t_die 14
+end
+
+f3t_p f3tOk
+f3t_u load_ms
+f3t_p f3tStep
+f3t_u step_ms
+f3t_p f3tNl
+ret 0
+end

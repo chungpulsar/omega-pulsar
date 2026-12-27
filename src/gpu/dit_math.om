@@ -1,0 +1,208 @@
+note Pure-Omega Shared DiT Math: Trig/Exp, 3D RoPE (t,y,x), Sinusoidal Timestep, CFG Euler,
+note and chunked F32 VRAM upload/download helpers.
+note Reused by Wan 2.2, LTX-2.5, FLUX.3, and future DiT models.
+note Composes after: vk_slot.om, vk_rt.om.
+
+fn dm_cos x f64 to f64
+twopi = f64 6.283185307179586
+pi = f64 3.141592653589793
+k = long div x twopi
+r = sub x mul f64 k twopi
+if gt r pi
+r = sub r twopi
+end
+if lt r neg pi
+r = add r twopi
+end
+sign = f64 1.0
+if gt r f64 1.5707963267948966
+r = sub pi r
+sign = f64 -1.0
+end
+if lt r f64 -1.5707963267948966
+r = sub neg pi r
+sign = f64 -1.0
+end
+r2 = mul r r
+t = add f64 1.0 mul r2 add f64 -0.5 mul r2 add f64 0.041666666666666664 mul r2 add f64 -0.001388888888888889 mul r2 f64 0.0000248015873015873
+ret mul sign t
+end
+
+fn dm_sin x f64 to f64
+ret dm_cos sub x f64 1.5707963267948966
+end
+
+fn dm_exp x f64 to f64
+if lt x f64 -30.0
+ret f64 0.0
+end
+if gt x f64 30.0
+x = f64 30.0
+end
+ln2 = f64 0.6931471805599453
+kf = div x ln2
+k = long kf
+if lt x f64 0.0
+k = sub k 1
+end
+r = sub x mul f64 k ln2
+p = add f64 1.0 mul r add f64 1.0 mul r add f64 0.5 mul r add f64 0.16666666666666666 mul r add f64 0.041666666666666664 mul r f64 0.008333333333333333
+sc = f64 1.0
+if gt k 0
+for i ulong ulong k bound 64
+sc = mul sc f64 2.0
+end
+end
+if lt k 0
+for i ulong ulong neg k bound 64
+sc = mul sc f64 0.5
+end
+end
+ret mul p sc
+end
+
+note Chunked F32 host -> VRAM upload (eliminates repeated 20-line upload loops across workers)
+fn dm_upload_f32 buf_id ulong dstOff ulong src view f32 * nel ulong to bool
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done nel bound 1024
+ch = sub nel done
+if gt ch 8192
+ch = ulong 8192
+end
+for k ulong ch bound 8192
+vk_w32 add 16384 mul k 4 bitcast uint get src add done k
+end
+if not vk_upload buf_id add dstOff mul done 4 stg mul ch 4
+ret false
+end
+done = add done ch
+end
+ret true
+end
+
+note Chunked F32 VRAM -> host download
+fn dm_download_f32 dst edit f32 * buf_id ulong srcOff ulong nel ulong to bool
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done nel bound 1024
+ch = sub nel done
+if gt ch 8192
+ch = ulong 8192
+end
+if not vk_download stg buf_id add srcOff mul done 4 mul ch 4
+ret false
+end
+for k ulong ch bound 8192
+put dst add done k bitcast f32 vk_r32 add 16384 mul k 4
+end
+done = add done ch
+end
+ret true
+end
+
+note Build & upload 3D RoPE (t, y, x) cos/sin tables [T*H*W, 64] (hd=128) directly into WORK[cosOff/sinOff].
+note Splits 64 frequency pairs as: 22 temporal + 21 height + 21 width (matches Wan 2.2 & LTX-2.5 3D RoPE).
+fn dm_upload_rope3d T ulong H ulong W ulong cosOff ulong sinOff ulong to bool
+stg = add get vkState 14 16384
+ln_th = f64 9.210340371976184
+invT = new f64 22 0.0
+invH = new f64 21 0.0
+invW = new f64 21 0.0
+for i ulong 22
+put invT i dm_exp neg mul ln_th div f64 i f64 22.0
+end
+for i ulong 21
+put invH i dm_exp neg mul ln_th div f64 i f64 21.0
+put invW i dm_exp neg mul ln_th div f64 i f64 21.0
+end
+
+idx = ulong 0
+for ti ulong T bound 64
+for yi ulong H bound 64
+for xi ulong W bound 64
+for p ulong 22
+ang = mul f64 ti get invT p
+vk_w32 add 16384 mul p 4 bitcast uint f32 dm_cos ang
+end
+for p ulong 21
+ang = mul f64 yi get invH p
+vk_w32 add 16384 mul add 22 p 4 bitcast uint f32 dm_cos ang
+end
+for p ulong 21
+ang = mul f64 xi get invW p
+vk_w32 add 16384 mul add 43 p 4 bitcast uint f32 dm_cos ang
+end
+if not vk_upload VK_BUF_WORK add cosOff mul idx 256 stg 256
+ret false
+end
+for p ulong 22
+ang = mul f64 ti get invT p
+vk_w32 add 16384 mul p 4 bitcast uint f32 dm_sin ang
+end
+for p ulong 21
+ang = mul f64 yi get invH p
+vk_w32 add 16384 mul add 22 p 4 bitcast uint f32 dm_sin ang
+end
+for p ulong 21
+ang = mul f64 xi get invW p
+vk_w32 add 16384 mul add 43 p 4 bitcast uint f32 dm_sin ang
+end
+if not vk_upload VK_BUF_WORK add sinOff mul idx 256 stg 256
+ret false
+end
+idx = add idx 1
+end
+end
+end
+ret true
+end
+
+note Build & upload sinusoidal timestep modulation [6, D] into WORK[modOff] from sigma in [0, 1].
+note Slots 0,3 = shift (sin), slots 1,4 = scale (cos), slots 2,5 = gate (1 - 0.5*sigma).
+fn dm_upload_tmod modOff ulong D ulong sigma f32 to bool
+stg = add get vkState 14 16384
+ts = mul f64 sigma f64 1000.0
+ln_th = f64 9.210340371976184
+gate = sub 1.0f32 mul sigma 0.5f32
+for slot ulong 6
+done = ulong 0
+while lt done D bound 8
+ch = sub D done
+if gt ch 4096
+ch = ulong 4096
+end
+for k ulong ch bound 4096
+d = add done k
+v = gate
+if or eq slot 0 eq slot 3
+freq = dm_exp neg mul ln_th div f64 rem d 128 f64 128.0
+v = mul f32 dm_sin mul ts freq 0.05f32
+end
+if or eq slot 1 eq slot 4
+freq = dm_exp neg mul ln_th div f64 rem d 128 f64 128.0
+v = mul f32 dm_cos mul ts freq 0.05f32
+end
+vk_w32 add 16384 mul k 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK add modOff mul add mul slot D done 4 stg mul ch 4
+ret false
+end
+done = add done ch
+end
+end
+ret true
+end
+
+note Upload 256-dim sinusoidal timestep vector [cos(t*f_i), sin(t*f_i)] into WORK[dstOff]
+fn dm_upload_sin_t dstOff ulong sigma f32 to bool
+stg = add get vkState 14 16384
+ts = mul f64 sigma f64 1000.0
+ln_th = f64 9.210340371976184
+for i ulong 128
+ang = mul ts dm_exp neg mul ln_th div f64 i f64 128.0
+vk_w32 add 16384 mul i 4 bitcast uint f32 dm_cos ang
+vk_w32 add 16384 mul add 128 i 4 bitcast uint f32 dm_sin ang
+end
+ret vk_upload VK_BUF_WORK dstOff stg 1024
+end

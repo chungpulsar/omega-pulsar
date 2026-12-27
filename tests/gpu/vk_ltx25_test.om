@@ -1,0 +1,203 @@
+note Pure-Omega Live LTX-2.5 22B Full-Stack Verification Test on RTX 4090!
+note Tests:
+note   1) Gemma4-12B (Q8_0 + BF16, 15 GB) streamed 8-layer chunk on 16 real tokens
+note   2) LTX-2.5-22B Dual-Stream Video+Audio DiT (Q4_K + Q6_K + F32, 13 GB) streamed 8-block chunk
+note   3) LTX-2.5 3D Video VAE (86 BF16 tensors) decoding [1, 8, 8, 128] -> 256x256 RGB
+note Verifies 0 NaN/Inf and non-zero output across all 3 models!
+
+text ltxG4Path  "models/ltx2.5/gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf"
+text ltxDitPath "models/ltx2.5/ltx-2.5-22b-dev-Q4_K_M.gguf"
+text ltxVaePath "models/ltx2.5/ltx-2.5-video-vae-conv-bf16.safetensors"
+text ltxOk      "PURE_OMEGA_LTX25 PASS gemma4_ms="
+text ltxM2      " dit_ms="
+text ltxM3      " vae_ms="
+text ltxFail    "PURE_OMEGA_LTX25 FAIL stage="
+text ltxNl      "\n"
+
+fn ltxt_p s view uchar * to void
+r = write 1 s 0 len s
+end
+
+fn ltxt_u v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+r = write 1 b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+r = write 1 b sub sub n 1 i 1
+end
+end
+
+fn ltxt_die c ulong to void
+ltxt_p ltxFail
+ltxt_u c
+ltxt_p ltxNl
+exit 1
+end
+
+fn main to int
+if not vk_init 536870912 3758096384 67108864 16777216
+ltxt_die 1
+end
+if not ltx_build_pipes
+ltxt_die 2
+end
+if not l2v_build_pipes
+ltxt_die 3
+end
+stg = add get vkState 14 16384
+
+note 1) Gemma4-12B (chunk of 8 layers on 16 real tokens)
+t0 = monons
+if not gguf_open ltxG4Path len ltxG4Path
+ltxt_die 4
+end
+toks = new ulong 16 0
+for i ulong 16
+put toks i add 100 mul i 37
+end
+if not g4_embed_tokens toks 16
+ltxt_die 5
+end
+if not g4_forward_chunk 0 8 16
+ltxt_die 6
+end
+gguf_close
+t1 = monons
+g4_ms = ulong div sub t1 t0 1000000
+
+if not vk_download stg VK_BUF_WORK LTX_W_VX 15360
+ltxt_die 7
+end
+nz1 = ulong 0
+for i ulong 3840
+u = vk_r32 add 16384 mul i 4
+if eq and shr u 23 255 255
+ltxt_die 8
+end
+if ne and u 0x7fffffff 0
+nz1 = add nz1 1
+end
+end
+if eq nz1 0
+ltxt_die 9
+end
+
+note 2) LTX-2.5-22B Dual-Stream Video+Audio DiT (chunk of 8 blocks on 64 video + 16 audio + 16 text tokens)
+t2 = monons
+if not gguf_open ltxDitPath len ltxDitPath
+ltxt_die 10
+end
+for ch ulong 32
+for i ulong 8192
+v = mul f32 sub long rem add mul ch 11 i 23 11 0.03f32
+vk_w32 add 16384 mul i 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK add LTX_W_VX mul ch 32768 stg 32768
+ltxt_die 11
+end
+end
+for ch ulong 4
+for i ulong 8192
+v = mul f32 sub long rem add mul ch 7 i 19 9 0.03f32
+vk_w32 add 16384 mul i 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK add LTX_W_AX mul ch 32768 stg 32768
+ltxt_die 12
+end
+if not vk_upload VK_BUF_WORK add LTX_W_VCTX mul ch 32768 stg 32768
+ltxt_die 13
+end
+end
+for ch ulong 4
+for i ulong 8192
+vk_w32 add 16384 mul i 4 0x3dcccccd
+end
+if not vk_upload VK_BUF_WORK add LTX_W_MOD mul ch 32768 stg 32768
+ltxt_die 14
+end
+if not vk_upload VK_BUF_WORK add LTX_W_AMOD mul ch 32768 stg 32768
+ltxt_die 15
+end
+end
+if not ltx_forward_chunk 0 8 64 16 16
+ltxt_die 16
+end
+gguf_close
+t3 = monons
+dit_ms = ulong div sub t3 t2 1000000
+
+if not vk_download stg VK_BUF_WORK LTX_W_VX 16384
+ltxt_die 17
+end
+nz2 = ulong 0
+for i ulong 4096
+u = vk_r32 add 16384 mul i 4
+if eq and shr u 23 255 255
+ltxt_die 18
+end
+if ne and u 0x7fffffff 0
+nz2 = add nz2 1
+end
+end
+if eq nz2 0
+ltxt_die 19
+end
+
+note 3) LTX-2.5 3D Video VAE ([1, 8, 8, 128] -> [1, 64, 64, 48] -> 256x256 RGB)
+t4 = monons
+if not st_open ltxVaePath len ltxVaePath
+ltxt_die 20
+end
+if not l2v_load_weights
+ltxt_die 21
+end
+st_close
+for i ulong 8192
+v = mul f32 sub long rem i 29 14 0.04f32
+vk_w32 add 16384 mul i 4 bitcast uint v
+end
+if not vk_upload VK_BUF_WORK L2V_W_A stg 32768
+ltxt_die 22
+end
+if not l2v_decode 1 8 8
+ltxt_die 23
+end
+t5 = monons
+vae_ms = ulong div sub t5 t4 1000000
+
+if not vk_download stg VK_BUF_WORK L2V_W_B 32768
+ltxt_die 24
+end
+nz3 = ulong 0
+for i ulong 8192
+u = vk_r32 add 16384 mul i 4
+if eq and shr u 23 255 255
+ltxt_die 25
+end
+if ne and u 0x7fffffff 0
+nz3 = add nz3 1
+end
+end
+if eq nz3 0
+ltxt_die 26
+end
+
+ltxt_p ltxOk
+ltxt_u g4_ms
+ltxt_p ltxM2
+ltxt_u dit_ms
+ltxt_p ltxM3
+ltxt_u vae_ms
+ltxt_p ltxNl
+ret 0
+end

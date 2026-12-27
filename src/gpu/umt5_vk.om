@@ -1,0 +1,263 @@
+note Pure-Omega Vulkan 1.1 UMT5-XXL Text Encoder (24 blocks, Q8_0 + F32).
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
+note                 spv_gguf.om, spv_dit.om, gguf.om, vk_ops.om.
+
+const U5_DIM    ulong 4096
+const U5_FFN    ulong 10240
+const U5_HEADS  ulong 64
+const U5_DEPTH  ulong 24
+const U5_EPS    uint 0x358637bd
+
+const U5_W_X    ulong 0x00000000
+const U5_W_XN   ulong 0x01000000
+const U5_W_Q    ulong 0x02000000
+const U5_W_K    ulong 0x03000000
+const U5_W_V    ulong 0x04000000
+const U5_W_O    ulong 0x05000000
+const U5_W_TMP  ulong 0x06000000
+const U5_W_GATE ulong 0x07000000
+const U5_W_UP   ulong 0x09000000
+
+global u5Pipes       ulong 8
+global u5TensorOff   ulong 512
+global u5TensorArena ulong 512
+global u5WtPos0      ulong 1
+global u5WtPos1      ulong 1
+global u5TokEmbTi    ulong 1
+global u5OutNormTi   ulong 1
+
+text u5PfxBlk  "enc.blk."
+text u5Anorm   ".attn_norm.weight"
+text u5Aq      ".attn_q.weight"
+text u5Ak      ".attn_k.weight"
+text u5Av      ".attn_v.weight"
+text u5Ao      ".attn_o.weight"
+text u5Fnorm   ".ffn_norm.weight"
+text u5Fgate   ".ffn_gate.weight"
+text u5Fup     ".ffn_up.weight"
+text u5Fdown   ".ffn_down.weight"
+text u5TokEmb  "token_embd.weight"
+text u5OutNorm "enc.output_norm.weight"
+
+note Elementwise F32 multiply in WORK: out[i] = a[i] * b[i]
+fn emit_u5_mul to ulong
+spv_preamble 80 256 1 1
+spv_i3 43 6 40 3
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i4 65 24 41 25 27
+spv_i3 61 6 42 41
+spv_load_pc 43 44 27
+spv_load_pc 45 46 28
+spv_load_pc 47 48 30
+spv_load_pc 49 50 40
+spv_i4 176 9 51 42 50
+spv_i2 247 75 0
+spv_i3 250 51 52 75
+spv_i1 248 52
+spv_i4 128 6 53 44 42
+spv_i4 128 6 54 46 42
+spv_i4 128 6 55 48 42
+spv_load_f32 15 56 57 58 53
+spv_load_f32 15 59 60 61 54
+spv_i4 133 8 62 58 61
+spv_store_f32 15 63 64 55 62
+spv_i1 249 75
+spv_i1 248 75
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+fn u5_build_pipes to bool
+put u5Pipes 0 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
+put u5Pipes 1 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 17
+put u5Pipes 2 vk_create_pipeline SPV_BASE emit_dit_rmsnorm
+put u5Pipes 3 vk_create_pipeline SPV_BASE emit_k6_attn_hd64
+put u5Pipes 4 vk_create_pipeline SPV_BASE emit_k13_clip_act
+put u5Pipes 5 vk_create_pipeline SPV_BASE emit_u5_mul
+put u5Pipes 6 vk_create_pipeline SPV_BASE emit_k9_res_add
+for i ulong 7
+if eq get u5Pipes i 0
+ret false
+end
+end
+ret true
+end
+
+fn u5_load_weights to bool
+fd = get ggFd 0
+nt = get ggTensorCount 0
+db = get ggDataBase 0
+put u5WtPos0 0 4194304
+put u5WtPos1 0 0
+f32_pos = ulong 0
+emb_ti = vko_gguf_find_name u5TokEmb len u5TokEmb
+if lt emb_ti 0
+ret false
+end
+put u5TokEmbTi 0 ulong emb_ti
+on_ti = vko_gguf_find_name u5OutNorm len u5OutNorm
+if lt on_ti 0
+ret false
+end
+put u5OutNormTi 0 ulong on_ti
+
+ti = ulong 0
+while lt ti nt bound 512
+if ne ti ulong emb_ti
+gty = get ggType ti
+nel = mul mul get ggD0 ti get ggD1 ti mul get ggD2 ti get ggD3 ti
+if eq gty GGML_TYPE_F32
+nb = mul nel 4
+pf = and add f32_pos 255 not ulong 255
+if gt add pf nb 4194304
+ret false
+end
+if not vko_upload_slice fd add db get ggOff ti VK_BUF_WT pf nb
+ret false
+end
+put u5TensorOff ti pf
+put u5TensorArena ti VK_BUF_WT
+f32_pos = add pf nb
+else
+if eq gty GGML_TYPE_Q8_0
+nb = mul div nel 32 34
+p0 = and add get u5WtPos0 0 255 not ulong 255
+if le add p0 nb 3758096384
+if not vko_upload_slice fd add db get ggOff ti VK_BUF_WT p0 nb
+ret false
+end
+put u5TensorOff ti p0
+put u5TensorArena ti VK_BUF_WT
+put u5WtPos0 0 add p0 nb
+else
+p1 = and add get u5WtPos1 0 255 not ulong 255
+if gt add p1 nb 3758096384
+ret false
+end
+if not vko_upload_slice fd add db get ggOff ti VK_BUF_LORA p1 nb
+ret false
+end
+put u5TensorOff ti p1
+put u5TensorArena ti VK_BUF_LORA
+put u5WtPos1 0 add p1 nb
+end
+end
+end
+end
+ti = add ti 1
+end
+ret true
+end
+
+fn u5_embed_tokens toks view ulong * T ulong to bool
+fd = get ggFd 0
+ti = get u5TokEmbTi 0
+base_off = add get ggDataBase 0 get ggOff ti
+stg = add get vkState 14 16384
+t = ulong 0
+while lt t T bound 512
+tid = get toks t
+rr = pread fd vkoIoBuf 0 4352 long add base_off mul tid 4352
+if ne rr 4352
+ret false
+end
+for b ulong 128
+bo = mul b 34
+h16 = or uint get vkoIoBuf bo shl uint get vkoIoBuf add bo 1 8
+sc = vko_fp16 h16
+for j ulong 32
+bv = long get vkoIoBuf add add bo 2 j
+if ge bv 128
+bv = sub bv 256
+end
+vk_w32 add 16384 mul add mul b 32 j 4 bitcast uint mul f32 bv sc
+end
+end
+if not vk_upload VK_BUF_WORK add U5_W_X mul t 16384 stg 16384
+ret false
+end
+t = add t 1
+end
+ret true
+end
+
+fn u5_q8_linear ti ulong M ulong offA ulong offC ulong to bool
+vk_w32 3072 uint M
+vk_w32 3076 uint get ggD1 ti
+vk_w32 3080 uint div get ggD0 ti 32
+vk_w32 3084 uint shr offA 2
+vk_w32 3088 uint get u5TensorOff ti
+vk_w32 3092 uint shr offC 2
+pid = ulong 0
+if eq get u5TensorArena ti VK_BUF_LORA
+pid = ulong 1
+end
+ret vko_disp get u5Pipes pid 6 div add get ggD1 ti 15 16 div add M 15 16 1
+end
+
+fn u5_forward_24 T ulong to bool
+bi = ulong 0
+while lt bi U5_DEPTH bound 24
+if not vko_rmsnorm get u5Pipes 2 U5_W_X get u5TensorOff vko_gguf_find_blk u5PfxBlk bi u5Anorm U5_W_XN U5_DIM U5_EPS T
+ret false
+end
+if not u5_q8_linear vko_gguf_find_blk u5PfxBlk bi u5Aq T U5_W_XN U5_W_Q
+ret false
+end
+if not u5_q8_linear vko_gguf_find_blk u5PfxBlk bi u5Ak T U5_W_XN U5_W_K
+ret false
+end
+if not u5_q8_linear vko_gguf_find_blk u5PfxBlk bi u5Av T U5_W_XN U5_W_V
+ret false
+end
+vk_w32 3072 uint shr U5_W_Q 2
+vk_w32 3076 uint shr U5_W_K 2
+vk_w32 3080 uint shr U5_W_V 2
+vk_w32 3084 uint shr U5_W_O 2
+vk_w32 3088 uint T
+vk_w32 3092 uint T
+vk_w32 3096 uint U5_DIM
+vk_w32 3100 0x3f800000
+if not vko_disp get u5Pipes 3 8 T U5_HEADS 1
+ret false
+end
+if not u5_q8_linear vko_gguf_find_blk u5PfxBlk bi u5Ao T U5_W_O U5_W_TMP
+ret false
+end
+if not vko_res_add get u5Pipes 6 U5_W_X U5_W_TMP U5_W_X mul T U5_DIM
+ret false
+end
+if not vko_rmsnorm get u5Pipes 2 U5_W_X get u5TensorOff vko_gguf_find_blk u5PfxBlk bi u5Fnorm U5_W_XN U5_DIM U5_EPS T
+ret false
+end
+if not u5_q8_linear vko_gguf_find_blk u5PfxBlk bi u5Fgate T U5_W_XN U5_W_GATE
+ret false
+end
+if not u5_q8_linear vko_gguf_find_blk u5PfxBlk bi u5Fup T U5_W_XN U5_W_UP
+ret false
+end
+if not vko_gelu get u5Pipes 4 U5_W_GATE mul T U5_FFN
+ret false
+end
+vk_w32 3072 uint shr U5_W_GATE 2
+vk_w32 3076 uint shr U5_W_UP 2
+vk_w32 3080 uint shr U5_W_GATE 2
+vk_w32 3084 uint mul T U5_FFN
+if not vko_disp get u5Pipes 5 4 div add mul T U5_FFN 255 256 1 1
+ret false
+end
+if not u5_q8_linear vko_gguf_find_blk u5PfxBlk bi u5Fdown T U5_W_GATE U5_W_TMP
+ret false
+end
+if not vko_res_add get u5Pipes 6 U5_W_X U5_W_TMP U5_W_X mul T U5_DIM
+ret false
+end
+bi = add bi 1
+end
+if not vko_rmsnorm get u5Pipes 2 U5_W_X get u5TensorOff get u5OutNormTi 0 U5_W_X U5_DIM U5_EPS T
+ret false
+end
+ret vko_flush
+end

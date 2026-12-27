@@ -1,0 +1,120 @@
+note Pure-Omega Vulkan 1.1 SPIR-V 1.3 3D Causal Im2col Parity Test (LTX replicate + Wan zero-pad).
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_conv3d.om.
+
+text c3Ok "PURE_OMEGA_VK_CONV3D PASS (LTX causal-clamp + Wan causal-zero bit-exact on GPU!)\n"
+text c3Fail "PURE_OMEGA_VK_CONV3D FAIL step="
+
+global c3X f32 4096
+global c3Out uint 16384
+
+fn c3_die c ulong to void
+ign1 = write 1 c3Fail 0 len c3Fail
+d = new uchar 3 0
+put d 0 uchar add 48 div c 10
+put d 1 uchar add 48 rem c 10
+put d 2 10
+ign2 = write 1 d 0 3
+exit 1
+end
+
+fn c3_bf16 x f32 to uint
+u = bitcast uint x
+rb = add 0x7fff and shr u 16 1
+ret shr add u rb 16
+end
+
+fn main to int
+if not vk_init 16777216 1048576 1048576 4194304
+c3_die 1
+end
+p3d = vk_create_pipeline SPV_BASE emit_vid_im2col3d_bf16
+if eq p3d 0
+c3_die 2
+end
+T = ulong 4
+H = ulong 4
+W = ulong 4
+Cin = ulong 4
+kpp = ulong 64
+nrows = mul mul T H W
+nel = mul nrows Cin
+for i ulong nel bound 1024
+put c3X i mul f32 sub long rem add mul i 11 3 37 18 0.25f32
+end
+stg = add get vkState 14 16384
+for i ulong nel bound 1024
+vk_w32 add 16384 mul i 4 bitcast uint get c3X i
+end
+if not vk_upload VK_BUF_WORK 0 stg mul nel 4
+c3_die 3
+end
+
+note Test both mode=1 (LTX causal replicate t0) and mode=0 (Wan causal zero-pad)
+for mode ulong 2
+vk_w32 3072 0
+vk_w32 3076 4096
+vk_w32 3080 uint T
+vk_w32 3084 uint H
+vk_w32 3088 uint W
+vk_w32 3092 uint Cin
+vk_w32 3096 uint kpp
+vk_w32 3100 uint mode
+if not vk_cmd_begin
+c3_die 4
+end
+vk_cmd_dispatch p3d 3072 32 div add nrows 15 16 div add kpp 15 16 1
+if not vk_cmd_submit_wait
+c3_die 5
+end
+outN = mul nrows kpp
+if not vk_download stg VK_BUF_WORK 16384 mul outN 4
+c3_die 6
+end
+for i ulong outN bound 8192
+put c3Out i vk_r32 add 16384 mul i 4
+end
+
+note Verify bit-exact against CPU reference!
+cinp = shr Cin 1
+for ot ulong T bound 4
+for oy ulong H bound 4
+for ox ulong W bound 4
+row = add mul add mul ot H oy W ox
+for kp ulong kpp bound 64
+exp = uint 0
+if lt kp mul 27 cinp
+tap = div kp cinp
+icp = rem kp cinp
+kt = div tap 9
+r9 = rem tap 9
+ky = div r9 3
+kx = rem r9 3
+tv = ulong 1
+it = ulong 0
+if ge add ot kt 2
+it = sub add ot kt 2
+else
+it = ulong 0
+tv = mode
+end
+iy = sub add oy ky 1
+ix = sub add ox kx 1
+if and ne tv 0 and lt iy H lt ix W
+sb = add mul add mul add mul it H iy W ix Cin mul icp 2
+lo = c3_bf16 get c3X sb
+hi = c3_bf16 get c3X add sb 1
+exp = or lo shl hi 16
+end
+end
+if ne get c3Out add mul row kpp kp exp
+c3_die add 10 mode
+end
+end
+end
+end
+end
+end
+
+ign_ok = write 1 c3Ok 0 len c3Ok
+ret 0
+end
