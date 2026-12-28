@@ -56,7 +56,7 @@ make_shadow() {
   cp "$ROOT/release/CURRENT.tsv" "$dst/release/"
   cp "$ROOT/models/"*.tsv "$dst/models/"
   cp "$ROOT/docs/ROADMAP-1.0.md" "$ROOT/docs/LESSONS.tsv" "$ROOT/docs/COMPATIBILITY.md" "$ROOT/docs/ENGINEERING-HANDBOOK.md" "$dst/docs/"
-  cp "$ROOT/docs/adr/0001-worker-ipc-and-gates.md" "$ROOT/docs/adr/0002-staged-release-and-hardware-contract.md" "$dst/docs/adr/"
+  cp "$ROOT/docs/adr/0001-worker-ipc-and-gates.md" "$ROOT/docs/adr/0002-staged-release-and-hardware-contract.md" "$ROOT/docs/adr/0003-hardening-and-rc-milestones.md" "$dst/docs/adr/"
   cp "$ROOT/src/UNITS.tsv" "$ROOT/src/01_rt.om" "$dst/src/"
 }
 
