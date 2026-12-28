@@ -148,26 +148,34 @@ if [ "$SUITE" = "stills" ]; then
   log_case "12_ltx_i2v" "NOT_RUN" "$D/12_ltx_i2v.mp4"
 else
 if [ -f models/wan2.2/Wan2.2-TI2V-5B-Q8_0.gguf ]; then
-  W1=$(./sigmapulsar --agent --model wan22-ti2v-5b --size 384x256 --steps 8 --seed 47 'red fox walking in snow' | awk '/^path /{print $2}')
+  run_agent_case --model wan22-ti2v-5b --size 384x256 --steps 8 --seed 47 'red fox walking in snow'
+  W1="$LAST_PATH"
   if ./bin/spv2mp4 "$W1" "$D/09_wan_t2v.mp4" && ./bin/spv2mp4 --verify "$D/09_wan_t2v.mp4"; then v="PASS"; else v="FAIL"; fi
   log_case "09_wan_t2v" "$v" "$D/09_wan_t2v.mp4"
-  W2=$(./sigmapulsar --agent --model wan22-ti2v-5b --init "$F3B" --size 384x256 --steps 8 --seed 48 'gentle falling snow' | awk '/^path /{print $2}')
+  log_bench "wan22-ti2v-5b" "09_wan_t2v" "$LAST_MS" "$v"
+  run_agent_case --model wan22-ti2v-5b --init "$F3B" --size 384x256 --steps 8 --seed 48 'gentle falling snow'
+  W2="$LAST_PATH"
   if ./bin/spv2mp4 "$W2" "$D/10_wan_i2v.mp4" && ./bin/spv2mp4 --verify "$D/10_wan_i2v.mp4"; then v="PASS"; else v="FAIL"; fi
   log_case "10_wan_i2v" "$v" "$D/10_wan_i2v.mp4"
+  log_bench "wan22-ti2v-5b" "10_wan_i2v" "$LAST_MS" "$v"
 else
   log_case "09_wan_t2v" "BLOCKED_HARDWARE" "$D/09_wan_t2v.mp4"
   log_case "10_wan_i2v" "BLOCKED_HARDWARE" "$D/10_wan_i2v.mp4"
 fi
 
 if [ -f models/ltx2.5/ltx-2.5-22b-dev-Q4_K_M.gguf ]; then
-  L1=$(./sigmapulsar --agent --model ltx25-22b --size 384x256 --steps 4 --audio --seed 49 'red fox in winter wind' | awk '/^path /{print $2}')
+  run_agent_case --model ltx25-22b --size 384x256 --steps 4 --audio --seed 49 'red fox in winter wind'
+  L1="$LAST_PATH"
   L1W="${L1%.spv}.wav"
   if ./bin/spv2mp4 "$L1" "$D/11_ltx_t2v.mp4" && ./bin/spv2mp4 --verify "$D/11_ltx_t2v.mp4" && [ -f "$L1W" ] && [ "$(wc -c < "$L1W")" -gt 44 ]; then v="PASS"; else v="FAIL"; fi
   log_case "11_ltx_t2v" "$v" "$D/11_ltx_t2v.mp4"
-  L2=$(./sigmapulsar --agent --model ltx25-22b --init "$F3B" --size 384x256 --steps 4 --audio --seed 50 'fox looking around in wind' | awk '/^path /{print $2}')
+  log_bench "ltx25-22b" "11_ltx_t2v" "$LAST_MS" "$v"
+  run_agent_case --model ltx25-22b --init "$F3B" --size 384x256 --steps 4 --audio --seed 50 'fox looking around in wind'
+  L2="$LAST_PATH"
   L2W="${L2%.spv}.wav"
   if ./bin/spv2mp4 "$L2" "$D/12_ltx_i2v.mp4" && ./bin/spv2mp4 --verify "$D/12_ltx_i2v.mp4" && [ -f "$L2W" ] && [ "$(wc -c < "$L2W")" -gt 44 ]; then v="PASS"; else v="FAIL"; fi
   log_case "12_ltx_i2v" "$v" "$D/12_ltx_i2v.mp4"
+  log_bench "ltx25-22b" "12_ltx_i2v" "$LAST_MS" "$v"
 else
   log_case "11_ltx_t2v" "BLOCKED_HARDWARE" "$D/11_ltx_t2v.mp4"
   log_case "12_ltx_i2v" "BLOCKED_HARDWARE" "$D/12_ltx_i2v.mp4"
