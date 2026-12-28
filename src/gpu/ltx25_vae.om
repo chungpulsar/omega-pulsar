@@ -28,6 +28,101 @@ text l2vC2B  ".conv2.conv.bias"
 text l2vUpCW ".conv.conv.weight"
 text l2vUpCB ".conv.conv.bias"
 
+note Add LTX-2.5 DepthToSpaceUpsample residual skip connection directly onto offOut:
+note   offOut[ot, oy, ox, c] += offIn[it, iy, ix, (((c*st+pt)*sh+py)*sw+px) / rep]
+note Push constants:
+note   pc[0]=inOff, pc[1]=outOff, pc[2]=H_in, pc[3]=W_in, pc[4]=T_out
+note   pc[5]=C_out, pc[6]=st, pc[7]=sh, pc[8]=sw, pc[9]=tTrim, pc[10]=rep, pc[11]=C_in
+note Dispatch: (ceil(T_out*H_out*W_out/16), ceil(C_out/16), 1), LocalSize(16, 16, 1)
+fn emit_l2v_d2s_res_add to ulong
+spv_preamble 135 16 16 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i3 43 6 43 6
+spv_i3 43 6 44 7
+spv_i3 43 6 45 8
+spv_i3 43 6 46 9
+spv_i3 43 6 47 10
+spv_i3 43 6 48 11
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note thw=%50 (gid.x), c=%52 (gid.y)
+spv_i4 65 24 49 25 27
+spv_i3 61 6 50 49
+spv_i4 65 24 51 25 28
+spv_i3 61 6 52 51
+
+note inOff=%54, outOff=%56, Hin=%58, Win=%60, Tout=%62, Cout=%64, st=%66, sh=%68, sw=%70, tTrim=%72, rep=%121, Cin=%123
+spv_load_pc 53 54 27
+spv_load_pc 55 56 28
+spv_load_pc 57 58 30
+spv_load_pc 59 60 40
+spv_load_pc 61 62 41
+spv_load_pc 63 64 42
+spv_load_pc 65 66 43
+spv_load_pc 67 68 44
+spv_load_pc 69 70 45
+spv_load_pc 71 72 46
+spv_load_pc 120 121 47
+spv_load_pc 122 123 48
+
+note Hout=%73, Wout=%74, HWout=%75, THWout=%76
+spv_i4 132 6 73 58 68
+spv_i4 132 6 74 60 70
+spv_i4 132 6 75 73 74
+spv_i4 132 6 76 62 75
+spv_i4 176 9 77 50 76
+spv_i4 176 9 78 52 64
+spv_i4 167 9 79 77 78
+spv_i2 247 115 0
+spv_i3 250 79 80 115
+
+spv_i1 248 80
+spv_i4 134 6 81 50 75
+spv_i4 137 6 82 50 75
+spv_i4 134 6 83 82 74
+spv_i4 137 6 84 82 74
+spv_i4 128 6 85 81 72
+spv_i4 134 6 86 85 66
+spv_i4 137 6 87 85 66
+spv_i4 134 6 88 83 68
+spv_i4 137 6 89 83 68
+spv_i4 134 6 90 84 70
+spv_i4 137 6 91 84 70
+note flat_c = ((c*st + pt)*sh + py)*sw + px (%97), in_c = flat_c / rep (%124)
+spv_i4 132 6 92 52 66
+spv_i4 128 6 93 92 87
+spv_i4 132 6 94 93 68
+spv_i4 128 6 95 94 89
+spv_i4 132 6 96 95 70
+spv_i4 128 6 97 96 91
+spv_i4 134 6 124 97 121
+note inIdx = inOff + (((it*Hin + iy)*Win + ix)*Cin) + in_c (%107)
+spv_i4 132 6 101 86 58
+spv_i4 128 6 102 101 88
+spv_i4 132 6 103 102 60
+spv_i4 128 6 104 103 90
+spv_i4 132 6 105 104 123
+spv_i4 128 6 106 105 124
+spv_i4 128 6 107 54 106
+spv_load_f32 15 108 109 110 107
+note outIdx = outOff + thw * Cout + c (%113)
+spv_i4 132 6 111 50 64
+spv_i4 128 6 112 111 52
+spv_i4 128 6 113 56 112
+spv_load_f32 15 125 126 127 113
+spv_i4 129 8 128 127 110
+spv_store_f32 15 129 130 113 128
+spv_i1 249 115
+
+spv_i1 248 115
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
 fn l2v_build_pipes to bool
 put l2vPipes 0 vk_create_pipeline SPV_BASE emit_k0_bf16_gemm
 put l2vPipes 1 vk_create_pipeline SPV_BASE emit_vid_im2col3d_bf16
@@ -35,7 +130,8 @@ put l2vPipes 2 vk_create_pipeline SPV_BASE emit_dit_rmsnorm
 put l2vPipes 3 vk_create_pipeline SPV_BASE emit_k12_silu
 put l2vPipes 4 vk_create_pipeline SPV_BASE emit_k9_res_add
 put l2vPipes 5 vk_create_pipeline SPV_BASE emit_vid_depth_to_space
-for i ulong 6
+put l2vPipes 6 vk_create_pipeline SPV_BASE emit_l2v_d2s_res_add
+for i ulong 7
 if eq get l2vPipes i 0
 ret false
 end
@@ -206,6 +302,26 @@ vk_w32 3100 uint sh
 vk_w32 3104 uint sw
 vk_w32 3108 uint tTrim
 if not vko_disp get l2vPipes 5 10 div add thwOut 15 16 div add Cout 15 16 1
+ret false
+end
+note Add LTX-2.5 DepthToSpaceUpsample parameter-free residual skip connection
+rep = div Cmid Cin
+if eq rep 0
+rep = ulong 1
+end
+vk_w32 3072 uint shr offIn 2
+vk_w32 3076 uint shr offOut 2
+vk_w32 3080 uint H
+vk_w32 3084 uint W
+vk_w32 3088 uint tOut
+vk_w32 3092 uint Cout
+vk_w32 3096 uint st
+vk_w32 3100 uint sh
+vk_w32 3104 uint sw
+vk_w32 3108 uint tTrim
+vk_w32 3112 uint rep
+vk_w32 3116 uint Cin
+if not vko_disp get l2vPipes 6 12 div add thwOut 15 16 div add Cout 15 16 1
 ret false
 end
 put l2vDims 0 tOut
