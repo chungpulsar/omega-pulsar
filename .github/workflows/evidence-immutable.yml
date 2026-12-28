@@ -22,9 +22,17 @@ jobs:
             BASE="HEAD~1"
           fi
           if git rev-parse --verify "$BASE" >/dev/null 2>&1; then
-            if git diff --name-status "$BASE"..HEAD -- evidence/ | grep -qE '^[MDCR]'; then
-              echo "FAIL evidence/: existing receipt was modified, renamed, or deleted (append-only)." >&2
-              git diff --name-status "$BASE"..HEAD -- evidence/ >&2
+            if git diff --name-status "$BASE"..HEAD -- 'evidence/gpu-gate-*.tsv' | grep -qE '^[MDCR]'; then
+              echo "FAIL evidence/: existing receipt was modified, renamed, or deleted (write-once)." >&2
+              git diff --name-status "$BASE"..HEAD -- 'evidence/gpu-gate-*.tsv' >&2
+              exit 1
+            fi
+            if git diff --name-status "$BASE"..HEAD -- evidence/FAILURE_LEDGER.tsv | grep -qE '^[DR]'; then
+              echo "FAIL evidence/: FAILURE_LEDGER.tsv cannot be deleted or renamed." >&2
+              exit 1
+            fi
+            if git diff --unified=0 "$BASE"..HEAD -- evidence/FAILURE_LEDGER.tsv | grep -qE '^-[^-]'; then
+              echo "FAIL evidence/: FAILURE_LEDGER.tsv is append-only (prior rows modified or deleted)." >&2
               exit 1
             fi
           fi

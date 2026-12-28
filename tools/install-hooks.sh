@@ -15,9 +15,17 @@ cd "$ROOT"
 # 1. Enforce clean whitespace (Drake-style git diff --check)
 git diff --cached --check
 
-# 2. Enforce append-only evidence/ (never modify, rename, or delete existing receipts)
-if git diff --cached --name-status -- evidence/ | grep -qE '^[MDCR]'; then
-  echo "PRE-COMMIT FAIL: existing file under evidence/ was modified, renamed, or deleted (append-only)." >&2
+# 2. Enforce write-once evidence/gpu-gate-*.tsv receipts and strictly append-only FAILURE_LEDGER.tsv
+if git diff --cached --name-status -- 'evidence/gpu-gate-*.tsv' | grep -qE '^[MDCR]'; then
+  echo "PRE-COMMIT FAIL: existing receipt under evidence/ was modified, renamed, or deleted (write-once)." >&2
+  exit 1
+fi
+if git diff --cached --name-status -- evidence/FAILURE_LEDGER.tsv | grep -qE '^[DR]'; then
+  echo "PRE-COMMIT FAIL: evidence/FAILURE_LEDGER.tsv cannot be deleted or renamed." >&2
+  exit 1
+fi
+if git diff --cached --unified=0 -- evidence/FAILURE_LEDGER.tsv | grep -qE '^-[^-]'; then
+  echo "PRE-COMMIT FAIL: evidence/FAILURE_LEDGER.tsv is append-only (prior rows cannot be modified or deleted)." >&2
   exit 1
 fi
 

@@ -1,14 +1,14 @@
 # SigmaPulsar Compatibility & Qualification Matrix
 
-Status: Active contract tied to `release/CURRENT.tsv` (`0.6.0-dev` on `sigmapulsar-dev`, governed by [ADR-0002](adr/0002-staged-release-and-hardware-contract.md)).
+Status: Active contract tied to `release/CURRENT.tsv` (`0.6.0` on `sigmapulsar-dev`, governed by [ADR-0002](adr/0002-staged-release-and-hardware-contract.md); clean-commit stills receipt: `evidence/gpu-gate-61820b4.ab577a813f44.tsv`).
 Verdicts follow the 6 strict words (`PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE`, `BLOCKED_OPERATOR`, `MISSING_IMPLEMENTATION`) plus `VISUALLY_VERIFIED` only after direct inspection of rendered outputs backed by an immutable receipt in `evidence/`.
 
 ## Hardware Qualification Scope
 
 | Hardware / OS Surface | Status | Evidence / Notes |
 |---|---|---|
-| **Linux x86-64 Host (CLI, Wayland UI, codecs, IPC, governance)** | `PASS` | `./build test` (9/9 suites) + `./build release-gate` + `16/16` mutants |
-| **Single `NVIDIA GeForce RTX 4090` (`24564 MiB` VRAM, Vulkan 1.1)** | `NOT_RUN` | Only local test GPU; awaiting clean-commit `evidence/gpu-gate-*.tsv` receipt (`SM4-A` / `SM4-B`) |
+| **Linux x86-64 Host (CLI, Wayland UI, codecs, IPC, governance)** | `PASS` | `./build test` (10/10 suites) + `./build release-gate` (`checks=17`, `mutants=16/16`) |
+| **Single `NVIDIA GeForce RTX 4090` (`24564 MiB` VRAM, Vulkan 1.1)** | `VISUALLY_VERIFIED` *(stills)* | Clean-commit receipt `evidence/gpu-gate-61820b4.ab577a813f44.tsv` (`01..08` `VISUALLY_VERIFIED`; `09..12` video `NOT_RUN` until `0.7.0`) |
 | **All other GPUs, VRAM tiers (12-16 GB, 32 GB+), or multi-GPU** | `NOT_RUN` | Not available on test host; zero claims or guarantees |
 | **Non-Linux / Non-x86-64 targets** | `NOT_RUN` | Out of scope for `0.6.0`..`1.0.0` |
 
@@ -29,7 +29,7 @@ Verdicts follow the 6 strict words (`PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE
 
 | Model Preset | Target Milestone | Base Gen | Masked Edit | Image Ref (`--ref`) | `2x Crisp` Upscale | Animate (I2V) | Audio (`.wav`/MP4) |
 |---|---|---|---|---|---|---|---|
-| **`flux3-klein`** | `0.6.0` (Stills) | `NOT_RUN` | `NOT_RUN` | `NOT_RUN` | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(still model)* | `MISSING_IMPLEMENTATION` *(still model)* |
-| **`sdxl-turbo`** | `0.6.0` (Stills) | `NOT_RUN` | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(FLUX.3 only; hinted in UI)* | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(still model)* | `MISSING_IMPLEMENTATION` *(still model)* |
+| **`flux3-klein`** | `0.6.0` (Stills) | `VISUALLY_VERIFIED` | `VISUALLY_VERIFIED` | `VISUALLY_VERIFIED` | `VISUALLY_VERIFIED` | `MISSING_IMPLEMENTATION` *(still model)* | `MISSING_IMPLEMENTATION` *(still model)* |
+| **`sdxl-turbo`** | `0.6.0` (Stills) | `VISUALLY_VERIFIED` | `VISUALLY_VERIFIED` | `MISSING_IMPLEMENTATION` *(FLUX.3 only; hinted in UI)* | `VISUALLY_VERIFIED` | `MISSING_IMPLEMENTATION` *(still model)* | `MISSING_IMPLEMENTATION` *(still model)* |
 | **`wan22-ti2v-5b`** | `0.7.0` *(experimental in 0.6.0)* | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(video model)* | `MISSING_IMPLEMENTATION` | `MISSING_IMPLEMENTATION` *(video model)* | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(silent model; muted in UI)* |
 | **`ltx25-22b`** | `0.7.0` *(experimental in 0.6.0)* | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(video model)* | `MISSING_IMPLEMENTATION` | `MISSING_IMPLEMENTATION` *(video model)* | `NOT_RUN` | `NOT_RUN` *(24 kHz stereo `.wav` + MP4 mux; awaiting receipt)* |

@@ -31,10 +31,10 @@ End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → ma
 
 ## Download (Linux x86-64)
 
-Get `sigmapulsar-0.6.0-dev-linux-x86_64.tar.gz` (latest public release: `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/sigmapulsar/releases/latest)), or build from source:
+Get `sigmapulsar-0.6.0-linux-x86_64.tar.gz` (latest public release: `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/sigmapulsar/releases/latest)), or build from source:
 
 ```bash
-tar -xzf sigmapulsar-0.6.0-dev-linux-x86_64.tar.gz
+tar -xzf sigmapulsar-0.6.0-linux-x86_64.tar.gz
 cd sigmapulsar
 ```
 
@@ -179,7 +179,7 @@ With a prompt, SigmaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and e
 | `--strength F` | Edit strength, 0.0 to 1.0 (default `0.95` for masked edits, `0.75` for img2img). |
 | `--models` | List available presets and checkpoints and exit. |
 | `--pull <preset>` | Opt-in download of model weights for `sdxl-turbo`, `flux3-klein`, `wan22-ti2v-5b`, or `ltx25-22b` (zero automatic network calls; skips existing files). |
-| `--version` / `-V` | Print version (`sigmapulsar 0.6.0-dev`) and exit. |
+| `--version` / `-V` | Print version (`sigmapulsar 0.6.0`) and exit. |
 | `--recipe <id>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--notes` / `--note-done <id>` | List open UI correction notes from `notes.txt`, or mark one done. |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md`). |
@@ -275,7 +275,7 @@ make cpu-worker OMC=./omc-x86_64
 - **`0.3.1`** — Portable Linux x86-64 tarball, automatic VAE tiling above 4 MP, `9,437,184` pixel cap, default masked strength `0.95`, edit fields in `recipes.tsv`, `--help` exit `0`, UI zoom/pan, `Edit Masked` button, filmstrip delete, and `Unload VRAM`.
 - **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, hover-scroll/drag/type dials, area-preserving aspect presets, `Ctrl+B`/`Ctrl+E`/single-layer `Esc`, and crop-to-mask inpainting with seam color matching.
 - **`0.5.0`** — Video + 48 kHz stereo audio generation (`ltx25-22b`, `wan22-ti2v-5b`, one-click `Animate` I2V), native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain + zero-`make` `build.om` coordinator & test suite, live gallery auto-refresh, and sharper TTF anti-aliased text.
-- **`0.6.0-dev`** *(in progress on `sigmapulsar-dev`; see [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md))* — **100% Pure-Omega MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources; only build dependency is `omc 2.1.0+`), 5-pillar verification & release governance, clean-room Vulkan 1.1 + SPIR-V 1.3 GPU workers (`sdxl-turbo` & `flux3-klein` targeted for `0.6.0` qualification; `wan22-ti2v-5b` & `ltx25-22b` experimental until `0.7.0`), Hold-`C` / `Compare` Before/After swap, filmstrip edit-lineage badges, and opt-in `./sigmapulsar --pull <preset>`.
+- **`0.6.0`** *(Still Image Studio qualified on `sigmapulsar-dev`, receipt `evidence/gpu-gate-61820b4.ab577a813f44.tsv`)* — **100% Pure-Omega `2.1.0` MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources), 5-pillar verification & release governance, **8/8 `VISUALLY_VERIFIED`** still-image workflows (`flux3-klein` incl. 3-stream `image_cond` `--ref` & `mask+ref`, `sdxl-turbo`, masked edit, `2× Crisp` upscale), Hold-`C` / `Compare` Before/After swap, filmstrip edit-lineage badges, and opt-in `./sigmapulsar --pull <preset>` (`wan22-ti2v-5b` & `ltx25-22b` remain experimental until `0.7.0`).
 
 ## License
 
