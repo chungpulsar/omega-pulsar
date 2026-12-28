@@ -342,7 +342,7 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
 2. Confirm clean tree (`dirty=0`), `./build release-gate` (`15/15`), `./build test` (`9/9`), and `./build test-gpu` (`0 FAIL`, `12/12 VISUALLY_VERIFIED`).
 3. Run `./build report` to verify live status directly from `evidence/`.
 4. Stop immediately on any `FAIL` or `BLOCKED_HARDWARE` — never force or bypass a gate.
-5. Push to `origin` (`omega-pulsar-dev`) first; wait for explicit user confirmation before pushing to `public` (`omegapulsar`) or updating `omegapulsar.com`.
+5. Push to `origin` (`omega-pulsar-dev`) first; wait for explicit user confirmation before pushing to `public` (`omega-pulsar`) or updating `chungpulsar.com`.
 
 ---
 

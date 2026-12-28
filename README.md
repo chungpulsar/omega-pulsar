@@ -1,6 +1,6 @@
 # OmegaPulsar
 
-[omegapulsar.com](https://omegapulsar.com) · [X (@chungpulsar)](https://x.com/chungpulsar)
+[chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar)
 
 **Local AI image & video generation studio written in 100% Pure [Omega `2.1.0` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler).**
 
@@ -287,4 +287,4 @@ The only build dependency is the `omc` (`2.1.0+`) compiler binary. Optional CPU 
 ## Contact
 
 - X: [@chungpulsar](https://x.com/chungpulsar)
-- Website: [omegapulsar.com](https://omegapulsar.com)
+- Website: [chungpulsar.com](https://chungpulsar.com/)
