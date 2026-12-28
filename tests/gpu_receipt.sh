@@ -13,7 +13,7 @@ fi
 
 OMC="${OMC:-}"
 if [ -z "$OMC" ] || [ ! -x "$OMC" ]; then
-  for cand in "$ROOT/omc-x86_64" "$HOME/lab/omega-mv/seed/out/omc-x86_64" "$(command -v omc-x86_64 2>/dev/null || true)" "$(command -v omc 2>/dev/null || true)"; do
+  for cand in "$ROOT/omc-x86_64" "${HOME:-}/lab/omega-mv/seed/out/omc-x86_64" "$(command -v omc-x86_64 2>/dev/null || true)" "$(command -v omc 2>/dev/null || true)"; do
     if [ -n "$cand" ] && [ -x "$cand" ]; then
       OMC="$cand"
       break
