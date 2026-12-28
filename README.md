@@ -31,10 +31,10 @@ End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → ma
 
 ## Download (Linux x86-64)
 
-Get `omegapulsar-0.7.0-dev-linux-x86_64.tar.gz` (latest public release: `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/omegapulsar/releases/latest)), or build from source:
+Get `omegapulsar-0.7.0-linux-x86_64.tar.gz` (on [GitHub Releases](https://github.com/chungpulsar/omega-pulsar/releases/latest)), or build from source:
 
 ```bash
-tar -xzf omegapulsar-0.7.0-dev-linux-x86_64.tar.gz
+tar -xzf omegapulsar-0.7.0-linux-x86_64.tar.gz
 cd omegapulsar
 ```
 
@@ -179,7 +179,7 @@ With a prompt, OmegaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and e
 | `--strength F` | Edit strength, 0.0 to 1.0 (default `0.95` for masked edits, `0.75` for img2img). |
 | `--models` | List available presets and checkpoints and exit. |
 | `--pull <preset>` | Opt-in download of model weights for `sdxl-turbo`, `flux3-klein`, `wan22-ti2v-5b`, or `ltx25-22b` (zero automatic network calls; skips existing files). |
-| `--version` / `-V` | Print version (`omegapulsar 0.7.0-dev`) and exit. |
+| `--version` / `-V` | Print version (`omegapulsar 0.7.0`) and exit. |
 | `--recipe <id>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--notes` / `--note-done <id>` | List open UI correction notes from `notes.txt`, or mark one done. |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md`). |
