@@ -57,6 +57,7 @@ global f3PeOff ulong 2
 global f3Seg3 ulong 2
 
 text f3PfxImg "content_mode_blocks.image."
+text f3PfxCond "content_mode_blocks.image_cond."
 text f3PfxTxt "txt_mode_blocks."
 text f3PfxSgl "single_blocks."
 text f3SufQ ".q_proj.weight"
@@ -68,14 +69,17 @@ text f3SufM2 ".mlp_out.weight"
 text f3SufQn ".norm.query_norm.scale"
 text f3SufKn ".norm.key_norm.scale"
 text f3EmbImg "emb_in.image.weight"
+text f3EmbCond "emb_in.image_cond.weight"
 text f3TxtIn "txt_in.weight"
 text f3TimeIn0 "time_in.in_layer.weight"
 text f3TimeIn2 "time_in.out_layer.weight"
 text f3RefIn0 "ref_time_in.in_layer.weight"
 text f3RefIn2 "ref_time_in.out_layer.weight"
 text f3ModEImg "early_stream_modulations.image.lin.weight"
+text f3ModECond "early_stream_modulations.image_cond.lin.weight"
 text f3ModETxt "early_stream_modulations.txt.lin.weight"
 text f3ModSImg "single_stream_modulations.image.lin.weight"
+text f3ModSCond "single_stream_modulations.image_cond.lin.weight"
 text f3ModSTxt "single_stream_modulations.txt.lin.weight"
 text f3FinMod "final_layer.image.adaLN_modulation.1.weight"
 text f3FinLin "final_layer.image.linear.weight"
@@ -643,32 +647,57 @@ if not f3_linear ulong f3_find_name f3ModSTxt len f3ModSTxt 1 vTmp F3_M_STXT
 ret false
 end
 if gt nRef 0
-if not f3_linear ulong f3_find_name f3ModEImg len f3ModEImg 1 vTmp F3_M_EIMG0
+t_mec = f3_find_name f3ModECond len f3ModECond
+t_msc = f3_find_name f3ModSCond len f3ModSCond
+if or lt t_mec 0 lt t_msc 0
 ret false
 end
-if not f3_linear ulong f3_find_name f3ModSImg len f3ModSImg 1 vTmp F3_M_SIMG0
+if not f3_linear ulong t_mec 1 vTmp F3_M_EIMG0
+ret false
+end
+if not f3_linear ulong t_msc 1 vTmp F3_M_SIMG0
 ret false
 end
 end
 
-note 3. Input projections into F3_W_JOINT: [image(nImg+nRef, 3072) | txt(nTxt, 3072)]
+note 3. Input projections into F3_W_JOINT: [image(nImg, 3072) | image_cond(nRef, 3072) | txt(nTxt, 3072)]
 nImgAll = add nImg nRef
+imgOnlyBytes = mul mul nImg F3_DIM 4
 imgBytes = mul mul nImgAll F3_DIM 4
-if not f3_linear ulong f3_find_name f3EmbImg len f3EmbImg nImgAll F3_W_IMG F3_W_JOINT
+if not f3_linear ulong f3_find_name f3EmbImg len f3EmbImg nImg F3_W_IMG F3_W_JOINT
 ret false
+end
+if gt nRef 0
+t_ec = f3_find_name f3EmbCond len f3EmbCond
+if lt t_ec 0
+ret false
+end
+if not f3_linear ulong t_ec nRef add F3_W_IMG mul mul nImg F3_CH 4 add F3_W_JOINT imgOnlyBytes
+ret false
+end
 end
 if not f3_linear ulong f3_find_name f3TxtIn len f3TxtIn nTxt F3_W_TXT add F3_W_JOINT imgBytes
 ret false
 end
 
-note 4. 5 early image blocks (target t=sCur, ref t=0) + 5 early txt blocks
+note 4. 5 early image blocks (target t=sCur), 5 early image_cond blocks (ref t=0), + 5 early txt blocks
 put f3PeOff 0 F3_W_COS
 put f3PeOff 1 F3_W_SIN
 put f3Seg3 0 0
 put f3Seg3 1 0
 for bi ulong F3_DEPTH
-if not f3_block f3PfxImg bi F3_W_JOINT nImg F3_M_EIMG nRef F3_M_EIMG0
+if not f3_block f3PfxImg bi F3_W_JOINT nImg F3_M_EIMG 0 0
 ret false
+end
+end
+if gt nRef 0
+refPeOff = mul mul nImg 64 4
+put f3PeOff 0 add F3_W_COS refPeOff
+put f3PeOff 1 add F3_W_SIN refPeOff
+for bi ulong F3_DEPTH
+if not f3_block f3PfxCond bi add F3_W_JOINT imgOnlyBytes nRef F3_M_EIMG0 0 0
+ret false
+end
 end
 end
 txtPeOff = mul mul nImgAll 64 4
