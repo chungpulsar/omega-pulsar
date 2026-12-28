@@ -1,6 +1,6 @@
-# SigmaPulsar Architecture (`0.0.0 -> 1.0.0` Ground-Up Blueprint)
+# OmegaPulsar Architecture (`0.0.0 -> 1.0.0` Ground-Up Blueprint)
 
-**Complete, ground-up system architecture for SigmaPulsar — a 100% clean-room MIT Pure-Omega local AI image & video generation studio.**
+**Complete, ground-up system architecture for OmegaPulsar — a 100% clean-room MIT Pure-Omega local AI image & video generation studio.**
 
 > **Target Release:** `1.0.0` (governed by `release/CURRENT.tsv`, `docs/ROADMAP-1.0.md`, and `docs/COMPATIBILITY.md`).
 > **Pinned Compiler:** `omc-x86_64` (Omega `2.1.0`, SHA-256 `655f9131e8754cd8f59316f3570e3443588b79bec077e483abd91594012a47a2`).
@@ -10,7 +10,7 @@
 
 ## 1. Core Architectural Laws
 
-Every subsystem in SigmaPulsar obeys five standing design laws:
+Every subsystem in OmegaPulsar obeys five standing design laws:
 
 | Law | Principle | How It Is Enforced |
 |---|---|---|
@@ -47,8 +47,8 @@ flowchart TD
     end
 
     subgraph L3["Layer 3: User & Agent Surfaces"]
-        CLI["sigmapulsar (src/01..08)<br/>One-shot · --agent · --pipe · --pull · --notes · --recipe"]
-        UI["sigmapulsar-ui (src/ui/01..11)<br/>Native Wayland Studio · Draft/Balanced/Quality · 2x Crisp · Animate · Compare"]
+        CLI["omegapulsar (src/01..08)<br/>One-shot · --agent · --pipe · --pull · --notes · --recipe"]
+        UI["omegapulsar-ui (src/ui/01..11)<br/>Native Wayland Studio · Draft/Balanced/Quality · 2x Crisp · Animate · Compare"]
         PRESETS["models/*.tsv<br/>Declarative Model Presets"]
         STATE["Studio State on Disk<br/>out/ · recipes.tsv · notes.txt · cache/"]
     end
@@ -83,7 +83,7 @@ flowchart TD
 
 ## 3. Ground-Up Construction Plan (`0.0.0 -> 1.0.0`)
 
-How SigmaPulsar is constructed from an empty directory (`0.0.0`) to a fully qualified `1.0.0` studio, where **each phase must pass its own executable gate before the next phase begins**:
+How OmegaPulsar is constructed from an empty directory (`0.0.0`) to a fully qualified `1.0.0` studio, where **each phase must pass its own executable gate before the next phase begins**:
 
 | Phase | Version | What Gets Built (Exact Dependency Order) | Exit Gate Required Before Next Phase |
 |---|---|---|---|
@@ -104,7 +104,7 @@ How SigmaPulsar is constructed from an empty directory (`0.0.0`) to a fully qual
 ```mermaid
 sequenceDiagram
     participant U as User / Coding Agent
-    participant F as sigmapulsar / sigmapulsar-ui
+    participant F as omegapulsar / omegapulsar-ui
     participant W as omega-flux3-worker (Warm VRAM)
     participant GPU as Vulkan 1.1 GPU (SPIR-V 1.3)
 
@@ -134,7 +134,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant F as sigmapulsar / sigmapulsar-ui (Animate)
+    participant F as omegapulsar / omegapulsar-ui (Animate)
     participant W as omega-ltx25-worker / omega-wan22-worker
     participant GPU as Vulkan 1.1 GPU
     participant M as bin/spv2mp4

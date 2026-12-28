@@ -1,8 +1,8 @@
-# SigmaPulsar Engineering Handbook
+# OmegaPulsar Engineering Handbook
 
-Complete, self-contained operational handbook for SigmaPulsar's planning, architecture, implementation, hostile review, mutation testing, immutable receipts, automated reporting, and release governance.
+Complete, self-contained operational handbook for OmegaPulsar's planning, architecture, implementation, hostile review, mutation testing, immutable receipts, automated reporting, and release governance.
 
-This handbook adapts **100% of the engineering and verification disciplines** from the Pure-Omega `omega-mv` system to SigmaPulsar (100% clean-room MIT Pure Omega, `omc 2.1.0+`). Disciplines that belong to the compiler/OS repo or post-1.0.0 hardening are **never omitted** — they are documented in full in **Section 11 (Out-of-Scope & Inherited Disciplines)** with their exact mechanisms and dispositions.
+This handbook adapts **100% of the engineering and verification disciplines** from the Pure-Omega `omega-mv` system to OmegaPulsar (100% clean-room MIT Pure Omega, `omc 2.1.0+`). Disciplines that belong to the compiler/OS repo or post-1.0.0 hardening are **never omitted** — they are documented in full in **Section 11 (Out-of-Scope & Inherited Disciplines)** with their exact mechanisms and dispositions.
 
 ---
 
@@ -85,8 +85,8 @@ Once accepted, an ADR is frozen; later changes add a new ADR that explicitly sta
 | `IMPLEMENTED` | Code compiles cleanly in tree | Code exists (**never** "working") |
 | `EXERCISED` | Changed path ran with expected vs observed output **plus a killed negative control** | Path exercised locally |
 | `QUALIFIED` | Full repo gate passed at an exact clean commit (`dirty=0`) with immutable receipt | Gate qualified at `<sha>` |
-| `MERGED` | Landed on `origin/main` (`sigmapulsar-dev`) with CI green | Merged to dev |
-| `DEPLOYED` | Operator-approved release published to `public` (`sigmapulsar`) | Released |
+| `MERGED` | Landed on `origin/main` (`omega-pulsar-dev`) with CI green | Merged to dev |
+| `DEPLOYED` | Operator-approved release published to `public` (`omegapulsar`) | Released |
 
 ### 2.4 Strict Verdict Vocabulary
 Use **only** these 6 verdict words everywhere (receipts, `COMPATIBILITY.md`, commit bodies, reports):
@@ -150,7 +150,7 @@ Never disable safety checks. Keep all traps intact and decode them accurately wh
 
 ### 4.1 Test the Composed Binary, Not Only Helpers
 - Testing only isolated helper functions misses wiring bugs (e.g., a UI button passing the wrong mode enum, or a producer/consumer column shift).
-- Every subsystem must be tested through its **real composed entry point** (`./sigmapulsar`, `UI_OFFSCREEN_TEST`, `WORKER_IPC_TEST`, `PIXEL_VERIFY_TEST`, `./bin/spv2mp4 --verify`).
+- Every subsystem must be tested through its **real composed entry point** (`./omegapulsar`, `UI_OFFSCREEN_TEST`, `WORKER_IPC_TEST`, `PIXEL_VERIFY_TEST`, `./bin/spv2mp4 --verify`).
 
 ### 4.2 Mutation Testing of the Test Suite Itself (Negative Controls)
 - `omega-mv` hostile review (`est23`) demonstrated that **7 of 9 injected bugs still passed normal unit tests**.
@@ -328,7 +328,7 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
 - **Whitespace cleanliness:** `git diff --cached --check` must pass with zero trailing whitespace or EOF blank-line warnings.
 - **Privacy & Remotes:**
   - Always commit and tag with `TZ=UTC` (zero local timezone offset) using the repo's noreply GitHub identity.
-  - Always push to `origin` (`sigmapulsar-dev`) first. **Never** push to `public` (`sigmapulsar`) or delete files/directories without explicit user confirmation.
+  - Always push to `origin` (`omega-pulsar-dev`) first. **Never** push to `public` (`omegapulsar`) or delete files/directories without explicit user confirmation.
 
 ### 8.2 Automated Enforcement
 - **Local hook (`sh tools/install-hooks.sh`):** `.git/hooks/pre-commit` enforces (1) `git diff --cached --check`, (2) append-only `evidence/`, (3) `tests/test_release_gate.sh` (`15/15` mutants + `UNITS.tsv` + `LESSONS.tsv` + `.env`), and (4) `./build test` (9 suites).
@@ -342,7 +342,7 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
 2. Confirm clean tree (`dirty=0`), `./build release-gate` (`15/15`), `./build test` (`9/9`), and `./build test-gpu` (`0 FAIL`, `12/12 VISUALLY_VERIFIED`).
 3. Run `./build report` to verify live status directly from `evidence/`.
 4. Stop immediately on any `FAIL` or `BLOCKED_HARDWARE` — never force or bypass a gate.
-5. Push to `origin` (`sigmapulsar-dev`) first; wait for explicit user confirmation before pushing to `public` (`sigmapulsar`) or updating `sigmapulsar.com`.
+5. Push to `origin` (`omega-pulsar-dev`) first; wait for explicit user confirmation before pushing to `public` (`omegapulsar`) or updating `omegapulsar.com`.
 
 ---
 
@@ -375,7 +375,7 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
 
 ## 10. C-to-OM Migration & Parity Rules (Historical Reference From `omega-mv` Waves 29–36)
 
-Preserved here in full because SigmaPulsar has already completed its 100% Pure-Omega MIT retirement (`0` `.c`/`.cpp`/`.h`/`.cu`/`.py` files), and any future port of an external reference algorithm must respect these 5 lessons (`K1..K5`):
+Preserved here in full because OmegaPulsar has already completed its 100% Pure-Omega MIT retirement (`0` `.c`/`.cpp`/`.h`/`.cu`/`.py` files), and any future port of an external reference algorithm must respect these 5 lessons (`K1..K5`):
 
 - **K1 (Differential Before Switch):** Never switch a consumer from a reference implementation to an `.om` replacement until a real differential test compares both on a shared corpus and its negative controls fail.
 - **K2 (Update Checks When Retiring Code):** Any check whose input was an old file/format must be updated to scan the `.om` replacement, or it will keep passing while covering nothing.
@@ -387,17 +387,17 @@ Preserved here in full because SigmaPulsar has already completed its 100% Pure-O
 
 ## 11. Out-of-Scope & Inherited Disciplines (Complete `omega-mv` Reference)
 
-Every engineering and verification discipline practiced in `omega-mv` that is **outside SigmaPulsar's direct scope** is explicitly documented here (never silently ignored), with its exact mechanism and disposition:
+Every engineering and verification discipline practiced in `omega-mv` that is **outside OmegaPulsar's direct scope** is explicitly documented here (never silently ignored), with its exact mechanism and disposition:
 
-| # | `omega-mv` Discipline | Exact Mechanism in `omega-mv` | Disposition in SigmaPulsar |
+| # | `omega-mv` Discipline | Exact Mechanism in `omega-mv` | Disposition in OmegaPulsar |
 |---|---|---|---|
-| **1** | **Cold-Seed Bootstrap Fixpoint & Diverse Double Compilation (`seed0 -> omc`, `ddc650`)** | Cold-bootstraps `omc` from a 408-byte hand-written hex seed (`seed0 -> hex1 -> asm2 -> om4 -> omc`), rebuilds itself twice to byte-identical ELF/Mach-O (`omega-from-seed.sh`), and cross-checks via an independent spec-interpreter route (`ddc650`). | **OUT OF SCOPE (INHERITED)** — Owned by `omega-mv`; SigmaPulsar inherits the verified compiler chain by pinning `omc-x86_64`'s exact 64-hex SHA-256 in `release/CURRENT.tsv`. |
-| **2** | **Formal Machine-Checked Proofs (`Evidentia OMEV02`, `.evp`/`.omev2`)** | Writes formal mathematical proofs (e.g., loop-clamp interval soundness `decls=20`, `axiom_mask=0`) independently replayed by `evidentia_kernel_v2` with weakened-premise negative controls (`rc=76`), plus mandatory historical Lean 4 replay. | **OUT OF SCOPE (COMPILER-REPO)** — Compiler/kernel soundness proofs live in `omega-mv`; SigmaPulsar uses executable differential, pixel, and media invariants. |
-| **3** | **Agent-First Compiler Diagnostics & Counterexample Shrinker (`apps/om-agent-check`)** | Emits `om2.agent.check.v1` JSON with exact byte spans, maps runtime traps `101..114`, deterministically binary-searches failing scalar integer inputs toward `0` to isolate minimal counterexamples, and benchmarks frozen-model repair loops (`om-repair`, `tokens_to_green`, `attempts_to_green`). | **OUT OF SCOPE (COMPILER-REPO)** — Compiler diagnostics live in `omega-mv`; SigmaPulsar uses `omc` directly plus composed-binary negative controls. |
-| **4** | **Static Purity Scanner (`omega-inspector scan --strict --json`) & Symbol Allowlists (`nm -u`)** | Scans every `.om` file requiring `verdict: "CLEAN"`, `rc: 0`, `0` unbounded loops, `0` spill/register overruns, `0` call cycles, and enforces symbol allowlists over denylists. | **OUT OF SCOPE (FUTURE TOOLING)** — SigmaPulsar enforces static `omc` compilation + `bound N` ceilings + zero `LicenseRef-SRCL`/C/C++ audit; `omega-inspector` can be wired in once distributed standalone. |
-| **5** | **Silicon Scoreboard Hazard Checker (`test-bw-hazard`) & Exclusive GB10 Chip Qualification** | Static SASS scoreboard wait verification (`omega-mv#554`), exclusive DGX Spark GB10 hardware windows (`XID_DELTA=0`, `gpu_util_mean`, `gpu_W_mean`), and `rx_quiet_reps` undisturbed median schedstat repetitions + `cost_ns` thread CPU cost on noisy hosts. | **OUT OF SCOPE (HARDWARE-SPECIFIC)** — Specific to NVIDIA GB10/SM121 bare-metal SASS; SigmaPulsar targets portable Vulkan 1.1 / SPIR-V 1.3 Linux GPUs with `vk_rt.om` dispatch guards. |
-| **6** | **Signed Multi-Repo Judge Bundles & `BLOCKED_OPERATOR` Trust Paths (`.aien/verify.pub`, `aien-receipts`)** | Dedicated Spark judge signs bundles across 10+ repos into `aien-receipts`; heads touching `.aien/`, `tests/gates/`, or `.github/workflows/` are `BLOCKED_OPERATOR` and require `aien-local-ci --operator`. | **OUT OF SCOPE (MULTI-REPO INFRA)** — SigmaPulsar is a single repo using in-repo append-only `evidence/`, GitHub Actions `evidence-immutable.yml`, and explicit user approval before any `public` push. |
+| **1** | **Cold-Seed Bootstrap Fixpoint & Diverse Double Compilation (`seed0 -> omc`, `ddc650`)** | Cold-bootstraps `omc` from a 408-byte hand-written hex seed (`seed0 -> hex1 -> asm2 -> om4 -> omc`), rebuilds itself twice to byte-identical ELF/Mach-O (`omega-from-seed.sh`), and cross-checks via an independent spec-interpreter route (`ddc650`). | **OUT OF SCOPE (INHERITED)** — Owned by `omega-mv`; OmegaPulsar inherits the verified compiler chain by pinning `omc-x86_64`'s exact 64-hex SHA-256 in `release/CURRENT.tsv`. |
+| **2** | **Formal Machine-Checked Proofs (`Evidentia OMEV02`, `.evp`/`.omev2`)** | Writes formal mathematical proofs (e.g., loop-clamp interval soundness `decls=20`, `axiom_mask=0`) independently replayed by `evidentia_kernel_v2` with weakened-premise negative controls (`rc=76`), plus mandatory historical Lean 4 replay. | **OUT OF SCOPE (COMPILER-REPO)** — Compiler/kernel soundness proofs live in `omega-mv`; OmegaPulsar uses executable differential, pixel, and media invariants. |
+| **3** | **Agent-First Compiler Diagnostics & Counterexample Shrinker (`apps/om-agent-check`)** | Emits `om2.agent.check.v1` JSON with exact byte spans, maps runtime traps `101..114`, deterministically binary-searches failing scalar integer inputs toward `0` to isolate minimal counterexamples, and benchmarks frozen-model repair loops (`om-repair`, `tokens_to_green`, `attempts_to_green`). | **OUT OF SCOPE (COMPILER-REPO)** — Compiler diagnostics live in `omega-mv`; OmegaPulsar uses `omc` directly plus composed-binary negative controls. |
+| **4** | **Static Purity Scanner (`omega-inspector scan --strict --json`) & Symbol Allowlists (`nm -u`)** | Scans every `.om` file requiring `verdict: "CLEAN"`, `rc: 0`, `0` unbounded loops, `0` spill/register overruns, `0` call cycles, and enforces symbol allowlists over denylists. | **OUT OF SCOPE (FUTURE TOOLING)** — OmegaPulsar enforces static `omc` compilation + `bound N` ceilings + zero `LicenseRef-SRCL`/C/C++ audit; `omega-inspector` can be wired in once distributed standalone. |
+| **5** | **Silicon Scoreboard Hazard Checker (`test-bw-hazard`) & Exclusive GB10 Chip Qualification** | Static SASS scoreboard wait verification (`omega-mv#554`), exclusive DGX Spark GB10 hardware windows (`XID_DELTA=0`, `gpu_util_mean`, `gpu_W_mean`), and `rx_quiet_reps` undisturbed median schedstat repetitions + `cost_ns` thread CPU cost on noisy hosts. | **OUT OF SCOPE (HARDWARE-SPECIFIC)** — Specific to NVIDIA GB10/SM121 bare-metal SASS; OmegaPulsar targets portable Vulkan 1.1 / SPIR-V 1.3 Linux GPUs with `vk_rt.om` dispatch guards. |
+| **6** | **Signed Multi-Repo Judge Bundles & `BLOCKED_OPERATOR` Trust Paths (`.aien/verify.pub`, `aien-receipts`)** | Dedicated Spark judge signs bundles across 10+ repos into `aien-receipts`; heads touching `.aien/`, `tests/gates/`, or `.github/workflows/` are `BLOCKED_OPERATOR` and require `aien-local-ci --operator`. | **OUT OF SCOPE (MULTI-REPO INFRA)** — OmegaPulsar is a single repo using in-repo append-only `evidence/`, GitHub Actions `evidence-immutable.yml`, and explicit user approval before any `public` push. |
 | **7** | **Pinned CI Action Commit SHAs & SPDX SBOM (`sbom.yml`)** | Pins every GitHub Action (`actions/checkout`, etc.) to a 40-hex commit SHA instead of `@v4` tags and emits an SPDX SBOM artifact on build. | **OUT OF SCOPE FOR 1.0.0 (POST-1.0.0 HARDENING)** — Tracked as optional supply-chain hardening after `1.0.0` ships. |
-| **8** | **Embedded Media `oMGa` Provenance Chunks & OS-Isolated Blind Breaker (`monons`/`WNOHANG`/`SIGKILL`)** | Embeds cryptographic `oMGa` ancillary chunks inside PNG/MP4 files and evaluates untrusted candidates in OS-isolated subprocesses under a hard `SIGKILL` watchdog (`rc=78`, zero orphans, `REJECT_AGGREGATE_CHEAT` `rc=75`, `REJECT_SEALED_CASE_FAIL`). | **OUT OF SCOPE FOR 1.0.0 (POST-1.0.0)** — SigmaPulsar currently enforces SHA-256 receipts in `evidence/`, `pixel_verify.om`, and `bin/spv2mp4 --verify` 1-bit tamper rejection. |
+| **8** | **Embedded Media `oMGa` Provenance Chunks & OS-Isolated Blind Breaker (`monons`/`WNOHANG`/`SIGKILL`)** | Embeds cryptographic `oMGa` ancillary chunks inside PNG/MP4 files and evaluates untrusted candidates in OS-isolated subprocesses under a hard `SIGKILL` watchdog (`rc=78`, zero orphans, `REJECT_AGGREGATE_CHEAT` `rc=75`, `REJECT_SEALED_CASE_FAIL`). | **OUT OF SCOPE FOR 1.0.0 (POST-1.0.0)** — OmegaPulsar currently enforces SHA-256 receipts in `evidence/`, `pixel_verify.om`, and `bin/spv2mp4 --verify` 1-bit tamper rejection. |
 | **9** | **Turing Calibration Blinding & Preregistration (`calibration/`)** | Formal preregistration and blinding protocols for statistical model/hardware calibration experiments. | **OUT OF SCOPE (RESEARCH-ONLY)** — Belongs to `omega-mv` research experiments, not local image/video studio execution. |
-| **10** | **Multi-Layer `FOLDERS.md`, `CONTRIBUTORS.md` & Standalone `OMEGA-SYSTEM-PROMPT.md`** | Maintains per-folder rule ledgers across 1,575 units, per-commit contributor credit files, and a dedicated compiler prompt pack checked by CI. | **OUT OF SCOPE (SCALE-SPECIFIC)** — Covered cleanly at SigmaPulsar's 63-module scale by `AGENTS.md`, `src/UNITS.tsv`, and this Handbook. |
+| **10** | **Multi-Layer `FOLDERS.md`, `CONTRIBUTORS.md` & Standalone `OMEGA-SYSTEM-PROMPT.md`** | Maintains per-folder rule ledgers across 1,575 units, per-commit contributor credit files, and a dedicated compiler prompt pack checked by CI. | **OUT OF SCOPE (SCALE-SPECIFIC)** — Covered cleanly at OmegaPulsar's 63-module scale by `AGENTS.md`, `src/UNITS.tsv`, and this Handbook. |

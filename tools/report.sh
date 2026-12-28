@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Machine-generated SigmaPulsar readiness report (zero hand-typed metrics).
+# Machine-generated OmegaPulsar readiness report (zero hand-typed metrics).
 # Reads release/CURRENT.tsv, git HEAD/dirty state, and immutable evidence/*.tsv receipts.
 set -eu
 
@@ -16,7 +16,7 @@ HEAD_SHA=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "unknown")
 DIRTY=$(git -C "$ROOT" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
 NOW_UTC=$(TZ=UTC date '+%Y-%m-%dT%H:%M:%SZ')
 
-printf '# SigmaPulsar Machine-Generated Status Report\n\n'
+printf '# OmegaPulsar Machine-Generated Status Report\n\n'
 printf -- '- **Generated (UTC):** `%s`\n' "$NOW_UTC"
 printf -- '- **Git HEAD:** `%s` (`dirty=%s`)\n' "$HEAD_SHA" "$DIRTY"
 printf -- '- **Target Release (`release/CURRENT.tsv`):** `%s`\n' "$VER"

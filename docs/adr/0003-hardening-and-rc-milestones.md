@@ -1,7 +1,7 @@
 # ADR-0003: Hardening (0.8.0) & Release Candidate (0.9.0) Milestones
 
 - **Status:** Accepted (2026-12-28)
-- **Owner:** SigmaPulsar maintainer
+- **Owner:** OmegaPulsar maintainer
 - **Location:** `docs/adr/0003-hardening-and-rc-milestones.md`
 - **Relation to settled records:** Amends ADR-0002; expands the staged ladder in `docs/ROADMAP-1.0.md` between `0.7.0` and `1.0.0`.
 
@@ -12,7 +12,7 @@ ADR-0002 established `0.6.0` (Still Image Studio) and `0.7.0` (Video & Audio Stu
 ## Decision
 
 1. **`0.8.0` (Hardening, Supply-Chain & Studio Polish):**
-   - **Model Weight SHA-256 Pinning (§6.6.3):** Pin `.gguf` and `.safetensors` SHA-256 digests in `models/*.tsv` so `./sigmapulsar --pull` fails closed on corrupt or tampered weights (paired with a negative-control mutant).
+   - **Model Weight SHA-256 Pinning (§6.6.3):** Pin `.gguf` and `.safetensors` SHA-256 digests in `models/*.tsv` so `./omegapulsar --pull` fails closed on corrupt or tampered weights (paired with a negative-control mutant).
    - **Warm-VRAM Multi-Job Soak (§6.6.2):** Automated `--pipe` soak switching across all 4 models (`sdxl-turbo`, `flux3-klein`, `wan22-ti2v-5b`, `ltx25-22b`), verifying zero cross-job state-bleed, clean cancel, and clean VRAM release.
    - **Studio UI Guardrails:** Add explicit UI resolution/MP/step/frame limit guards, fail-closed error banners, and responsive cancel (without adding new models).
    - **Benchmark Baseline (§6.2 & §4.4):** Populate `bench/HISTORY.tsv` for all 12 GPU cases on the single qualified `NVIDIA GeForce RTX 4090` (`24564 MiB`) with per-case anti-aggregate-cheat regression checks.

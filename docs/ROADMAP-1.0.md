@@ -1,6 +1,6 @@
-# SigmaPulsar Staged Roadmap (0.6.0 -> 0.7.0 -> 0.8.0 -> 0.9.0 -> 1.0.0)
+# OmegaPulsar Staged Roadmap (0.6.0 -> 0.7.0 -> 0.8.0 -> 0.9.0 -> 1.0.0)
 
-Status: ACTIVE contract on `sigmapulsar-dev` (governed by [ADR-0001](adr/0001-worker-ipc-and-gates.md), [ADR-0002](adr/0002-staged-release-and-hardware-contract.md), and [ADR-0003](adr/0003-hardening-and-rc-milestones.md)).
+Status: ACTIVE contract on `omega-pulsar-dev` (governed by [ADR-0001](adr/0001-worker-ipc-and-gates.md), [ADR-0002](adr/0002-staged-release-and-hardware-contract.md), and [ADR-0003](adr/0003-hardening-and-rc-milestones.md)).
 Nothing in this file is a release claim. A release is reached **only** when every milestone gate below records `PASS` (and in-scope GPU cases record `VISUALLY_VERIFIED` with an immutable `evidence/` receipt + read-only Hostile Review) at **one clean commit** (`dirty=0`).
 
 ## Evidence Ladder, Verdict Words & Hardware Contract

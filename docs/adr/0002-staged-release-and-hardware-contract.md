@@ -1,7 +1,7 @@
 # ADR-0002: Staged Release Ladder (0.6.0 -> 0.7.0 -> 1.0.0) & Single-GPU Hardware Contract
 
 - **Status:** Accepted (2026-12-28)
-- **Owner:** SigmaPulsar maintainer
+- **Owner:** OmegaPulsar maintainer
 - **Location:** `docs/adr/0002-staged-release-and-hardware-contract.md`
 - **Relation to settled records:** Follows ADR-0001; refines release milestones in `docs/ROADMAP-1.0.md` and `docs/COMPATIBILITY.md`.
 
@@ -29,7 +29,7 @@ After rolling back the premature `1.0.0` release on `public` to `0.5.0` (`16bbc3
 4. **Pre-Release Hostile Review & Receipt Gate:**
    - Before pushing any `0.6.0`, `0.7.0`, or `1.0.0` release tag to `public`, a read-only Hostile Review (`BLOCKER 0, MAJOR 0`) and a 6-section `RECEIPT.md` + `SHA256SUMS.txt` must be completed at the exact clean release commit.
 5. **De-Aspiration Rule:**
-   - Active development on `origin` (`sigmapulsar-dev`) uses `0.6.0-dev` in `release/CURRENT.tsv`, `src/01_rt.om`, and `README.md`, enforced by `tests/release_gate.om` and negative-control mutants.
+   - Active development on `origin` (`omega-pulsar-dev`) uses `0.6.0-dev` in `release/CURRENT.tsv`, `src/01_rt.om`, and `README.md`, enforced by `tests/release_gate.om` and negative-control mutants.
 
 ## Ordering Rules
 

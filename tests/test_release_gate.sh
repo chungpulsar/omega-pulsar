@@ -161,7 +161,7 @@ expect_fail "plaintext_dotenv" "$W/m15" "plaintext .env secret file detected"
 # Mutant 16: drifted cli_version_line in src/01_rt.om
 make_shadow "$W/m16"
 CUR_CLI=$(awk -F'\t' '$1=="cli_version_line"{print $2}' "$ROOT/release/CURRENT.tsv")
-sed -i "s|${CUR_CLI}|sigmapulsar 0.0.0-bad|g" "$W/m16/src/01_rt.om"
+sed -i "s|${CUR_CLI}|omegapulsar 0.0.0-bad|g" "$W/m16/src/01_rt.om"
 expect_fail "drifted_cli_version" "$W/m16" "src/01_rt.om cli_version_line drift"
 
 echo "RELEASE_GATE_SELFTEST PASS positive=1 mutants=16/16"

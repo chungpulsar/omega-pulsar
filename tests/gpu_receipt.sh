@@ -70,7 +70,7 @@ log_bench() {
 }
 
 run_agent_case() {
-  out=$(./sigmapulsar --agent "$@")
+  out=$(./omegapulsar --agent "$@")
   LAST_PATH=$(printf '%s\n' "$out" | awk '/^path /{print $2}')
   LAST_MS=$(printf '%s\n' "$out" | awk '/^ms /{print $2}')
 }

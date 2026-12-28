@@ -36,7 +36,7 @@ Before tagging or pushing any release, run `./build release-gate`, `./build test
 | `2e7742a` | CLIP BPE hash table hit `bound 64` (`exit 104`). | Linear probing clustered densely across 48,894 merges. | Switched to top-bit Knuth hash (`shr mul key 2654435761 15`) + `bound 1024`. |
 | `62c0d70` | Minimal Linux containers crashed UI with `exit 103` when `g_ttf_ok == 0`. | Fallback bitmap font `t_font` had 89 glyphs (`1424 B`), while `fb_char8` indexed up to 90 (`'y'`/`'z'`). | Added bounds guard in `02_font_raster.om` and 4-distro minimal container CI (`ubuntu`, `debian`, `rockylinux`, `alpine`). |
 | `2e7742a` | Non-MIT (`LicenseRef-SRCL-1.3`) license contamination from unused `src/gpu/sdxl/`. | Leftover third-party files remained in tree without an automated license gate. | Deleted unused `src/gpu/sdxl/`; added `LicenseRef-SRCL` detection + `LICENSE` SHA-256 check + negative-control mutant in `release_gate.om`. |
-| `82c4fd6` rollback | Premature `1.0.0` public release before visual verification. | Relied on `RC=0` and file size without pixel invariants, negative-control mutants, or visual inspection. | Rolled `public` (`16bbc30`) and `sigmapulsar.com` (`0188e2a`) back to `0.5.0`; built 5-pillar governance + `./build test-gpu` + mandatory visual gate. |
+| `82c4fd6` rollback | Premature `1.0.0` public release before visual verification. | Relied on `RC=0` and file size without pixel invariants, negative-control mutants, or visual inspection. | Rolled `public` (`16bbc30`) and `omegapulsar.com` (`0188e2a`) back to `0.5.0`; built 5-pillar governance + `./build test-gpu` + mandatory visual gate. |
 
 ---
 

@@ -1,6 +1,6 @@
-# SigmaPulsar Omega (`.om`) Coding Guide
+# OmegaPulsar Omega (`.om`) Coding Guide
 
-Complete, practical coding reference for writing clean, minimal, high-performance, bug-free **Pure Omega 2.0.3 (`x86linux`)** in SigmaPulsar — distilled from Omega's normative specs (`OMEGESE.md`, `omegese-om2.md`, `omegese-om2-errata.md`, `X86-LINUX.md`, `OM2-TUTORIAL.md`, and `docs/handbook/`).
+Complete, practical coding reference for writing clean, minimal, high-performance, bug-free **Pure Omega 2.0.3 (`x86linux`)** in OmegaPulsar — distilled from Omega's normative specs (`OMEGESE.md`, `omegese-om2.md`, `omegese-om2-errata.md`, `X86-LINUX.md`, `OM2-TUTORIAL.md`, and `docs/handbook/`).
 
 ---
 
@@ -291,10 +291,10 @@ end
 
 ---
 
-## 8. Multi-File Composition & SigmaPulsar Adoption Checklist
+## 8. Multi-File Composition & OmegaPulsar Adoption Checklist
 
 - **Ordered concatenation (no hidden imports):** Units compose in explicit source order (tracked in `build.om` and `src/UNITS.tsv`), prefixed once with `target x86linux\nom2\n`. Forward function calls are automatic, but `const`, `struct`, `layout`, and `abstract` must precede the first `fn`.
-- **High-value Omega 2.0.3 upgrades available for SigmaPulsar:**
+- **High-value Omega 2.0.3 upgrades available for OmegaPulsar:**
   1. `src/img/08_sha256.om`: switch manual `sh_rotr` + rolled loops to native `rotr` + `unroll` + `layout`.
   2. Binary codecs (`03_png`, `07_spv`, `09_wav`, `10_mp4_av`, `gguf`, `st_read`): adopt `layout` for compile-time offset/endianness verification (`error 29`).
   3. CLI/build arg parsing (`build.om`, `src/03_config.om`): adopt zero-copy `argview(i)`.

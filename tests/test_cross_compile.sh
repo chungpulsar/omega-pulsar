@@ -73,16 +73,16 @@ check_file_magic() {
 }
 
 # 1. x86linux: compile, verify ELF x86-64 magic, positive run + negative controls
-compile_cli x86linux src/os/00_linux.om "$W/sigmapulsar-x86linux"
+compile_cli x86linux src/os/00_linux.om "$W/omegapulsar-x86linux"
 compile_spv2mp4 x86linux "$W/spv2mp4-x86linux"
-check_file_magic "$W/sigmapulsar-x86linux" "ELF 64-bit LSB executable, x86-64"
+check_file_magic "$W/omegapulsar-x86linux" "ELF 64-bit LSB executable, x86-64"
 check_file_magic "$W/spv2mp4-x86linux" "ELF 64-bit LSB executable, x86-64"
 
-"$W/sigmapulsar-x86linux" --version >/dev/null
-"$W/sigmapulsar-x86linux" --help >/dev/null
+"$W/omegapulsar-x86linux" --version >/dev/null
+"$W/omegapulsar-x86linux" --help >/dev/null
 
 set +e
-"$W/sigmapulsar-x86linux" --bogus-flag >/dev/null 2>&1
+"$W/omegapulsar-x86linux" --bogus-flag >/dev/null 2>&1
 rc_bad_cli=$?
 printf 'BAD!' > "$W/bad.mp4"
 "$W/spv2mp4-x86linux" --verify "$W/bad.mp4" >/dev/null 2>&1
@@ -98,15 +98,15 @@ if [ "$rc_bad_mp4" -eq 0 ]; then
 fi
 
 # 2. a64linux: compile and verify ARM64 ELF magic
-compile_cli a64linux src/os/00_linux.om "$W/sigmapulsar-a64linux"
+compile_cli a64linux src/os/00_linux.om "$W/omegapulsar-a64linux"
 compile_spv2mp4 a64linux "$W/spv2mp4-a64linux"
-check_file_magic "$W/sigmapulsar-a64linux" "ELF 64-bit LSB executable, ARM aarch64"
+check_file_magic "$W/omegapulsar-a64linux" "ELF 64-bit LSB executable, ARM aarch64"
 check_file_magic "$W/spv2mp4-a64linux" "ELF 64-bit LSB executable, ARM aarch64"
 
 # 3. a64macos: compile and verify Apple Silicon Mach-O arm64 magic
-compile_cli a64macos src/os/00_macos.om "$W/sigmapulsar-a64macos"
+compile_cli a64macos src/os/00_macos.om "$W/omegapulsar-a64macos"
 compile_spv2mp4 a64macos "$W/spv2mp4-a64macos"
-check_file_magic "$W/sigmapulsar-a64macos" "Mach-O 64-bit arm64 executable"
+check_file_magic "$W/omegapulsar-a64macos" "Mach-O 64-bit arm64 executable"
 check_file_magic "$W/spv2mp4-a64macos" "Mach-O 64-bit arm64 executable"
 
 # 4. Negative control: invalid target must fail compilation

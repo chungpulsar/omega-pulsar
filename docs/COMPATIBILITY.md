@@ -1,6 +1,6 @@
-# SigmaPulsar Compatibility & Qualification Matrix
+# OmegaPulsar Compatibility & Qualification Matrix
 
-Status: Active contract tied to `release/CURRENT.tsv` (`0.6.0` on `sigmapulsar-dev`, governed by [ADR-0002](adr/0002-staged-release-and-hardware-contract.md); clean-commit stills receipt: `evidence/gpu-gate-61820b4.ab577a813f44.tsv`).
+Status: Active contract tied to `release/CURRENT.tsv` (`0.6.0` on `omega-pulsar-dev`, governed by [ADR-0002](adr/0002-staged-release-and-hardware-contract.md); clean-commit stills receipt: `evidence/gpu-gate-61820b4.ab577a813f44.tsv`).
 Verdicts follow the 6 strict words (`PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE`, `BLOCKED_OPERATOR`, `MISSING_IMPLEMENTATION`) plus `VISUALLY_VERIFIED` only after direct inspection of rendered outputs backed by an immutable receipt in `evidence/`.
 
 ## Hardware Qualification Scope

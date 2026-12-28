@@ -1,14 +1,14 @@
-# SigmaPulsar
+# OmegaPulsar
 
-[sigmapulsar.com](https://sigmapulsar.com) · [X (@chungpulsar)](https://x.com/chungpulsar)
+[omegapulsar.com](https://omegapulsar.com) · [X (@chungpulsar)](https://x.com/chungpulsar)
 
 **Local AI image & video generation studio written in 100% Pure [Omega `2.1.0` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler).**
 
 Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
 
-![SigmaPulsar desktop UI — Mask Editing & Options](docs/ui-main.png)
+![OmegaPulsar desktop UI — Mask Editing & Options](docs/ui-main.png)
 
-![SigmaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
+![OmegaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
 
 - **100% Pure-Omega MIT studio** — static CLI, native Wayland UI, Vulkan 1.1 + SPIR-V 1.3 GPU workers (`src/gpu/`), `build.om`, and clean-room `.mp4` / H.264 + FLAC codec (`src/img/`).
 - **Warm-VRAM workers over pipes** — Pure-Omega Vulkan GPU workers (`omega-vk-worker`, `omega-flux3-worker`, `omega-wan22-worker`, `omega-ltx25-worker`) and CPU fallback (`omega-sd-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
@@ -17,7 +17,7 @@ Fast, private, offline generation, masked editing, and image-to-video on Linux. 
 
 ## Image → Mask Edit → Video Showcase
 
-End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → masked afterburner ignition → 24 fps straight-runway launch video**, saved directly as a verified Pure-Omega `.mp4` (100% `sigmapulsar`, zero external editing):
+End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → masked afterburner ignition → 24 fps straight-runway launch video**, saved directly as a verified Pure-Omega `.mp4` (100% `omegapulsar`, zero external editing):
 
 | 1. Base Image (`flux3-klein` · `1280×704` · `5.9 s`) | 2. Masked Edit (`Edit Masked` · `6.0 s`) |
 | :---: | :---: |
@@ -31,14 +31,14 @@ End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → ma
 
 ## Download (Linux x86-64)
 
-Get `sigmapulsar-0.7.0-dev-linux-x86_64.tar.gz` (latest public release: `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/sigmapulsar/releases/latest)), or build from source:
+Get `omegapulsar-0.7.0-dev-linux-x86_64.tar.gz` (latest public release: `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/omegapulsar/releases/latest)), or build from source:
 
 ```bash
-tar -xzf sigmapulsar-0.7.0-dev-linux-x86_64.tar.gz
-cd sigmapulsar
+tar -xzf omegapulsar-0.7.0-dev-linux-x86_64.tar.gz
+cd omegapulsar
 ```
 
-Requires any Linux x86-64 system (`./sigmapulsar-ui` needs a Wayland session; Vulkan GPU workers need `libvulkan.so.1`). Includes `./sigmapulsar`, `./sigmapulsar-ui`, `bin/spv2mp4`, the Pure-Omega Vulkan GPU workers (`bin/omega-*-worker`), `bin/omega-sd-worker` (CPU fallback), and `models/*.tsv`.
+Requires any Linux x86-64 system (`./omegapulsar-ui` needs a Wayland session; Vulkan GPU workers need `libvulkan.so.1`). Includes `./omegapulsar`, `./omegapulsar-ui`, `bin/spv2mp4`, the Pure-Omega Vulkan GPU workers (`bin/omega-*-worker`), `bin/omega-sd-worker` (CPU fallback), and `models/*.tsv`.
 
 **Verified**
 
@@ -52,10 +52,10 @@ Requires any Linux x86-64 system (`./sigmapulsar-ui` needs a Wayland session; Vu
 Run from the studio folder, after [downloading](#download-linux-x86-64) or [building](#build-from-source) and adding [models](#models).
 
 ```bash
-./sigmapulsar --pull flux3-klein                          # opt-in model download (or sdxl-turbo / wan22-ti2v-5b / ltx25-22b)
-./sigmapulsar-ui                                          # desktop UI
-./sigmapulsar --model sdxl-turbo "a lighthouse on a rocky coast at dusk"   # one-shot
-./sigmapulsar --model flux3-klein --size 1024x576          # interactive session
+./omegapulsar --pull flux3-klein                          # opt-in model download (or sdxl-turbo / wan22-ti2v-5b / ltx25-22b)
+./omegapulsar-ui                                          # desktop UI
+./omegapulsar --model sdxl-turbo "a lighthouse on a rocky coast at dusk"   # one-shot
+./omegapulsar --model flux3-klein --size 1024x576          # interactive session
 :edit out/0001.png make the sky purple                    # inside the interactive session
 ```
 
@@ -107,7 +107,7 @@ Generated locally with `flux3-klein` (exact prompts and parameters below):
 Everything builds with a single `omc-x86_64` (`v2.1.0`) binary:
 
 ```bash
-git clone https://github.com/chungpulsar/sigmapulsar.git && cd sigmapulsar
+git clone https://github.com/chungpulsar/omegapulsar.git && cd omegapulsar
 curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.1.0/omc-x86_64
 echo "655f9131e8754cd8f59316f3570e3443588b79bec077e483abd91594012a47a2  omc-x86_64" | sha256sum -c
 chmod +x omc-x86_64
@@ -126,7 +126,7 @@ OMC=./omc-x86_64 ./build test
 
 **CPU worker `bin/omega-sd-worker`** (optional fallback when no GPU worker is present or via `--worker`): built with `OMC=./omc-x86_64 ./build cpu-worker`. Needs `models/clip_bpe.bin`.
 
-**Desktop UI `./sigmapulsar-ui`** (native Wayland): built by `./build all` above.
+**Desktop UI `./omegapulsar-ui`** (native Wayland): built by `./build all` above.
 
 UI shortcuts: `Ctrl+L` or `/` focuses the prompt, `Ctrl+Enter` generates, `Ctrl+B` toggles `Options`, `Ctrl+E` toggles `Edit` (mask / reference image), `Hold C` (or topbar `Compare`) flashes the original `init` image before/after on masked edits, `Tab` cycles `Options` fields when focused or toggles full-screen canvas elsewhere, hover-scroll / drag / type on dials (or `Up`/`Down`/`+`/`-` when focused), `Esc` closes one layer per press (popup, field edit, generation, mask, or `Options`), `Left`/`Right` browses the filmstrip (cyan dot marks edited/animated lineage), scroll zooms (`1x–8x`), drag pans when zoomed (middle-drag in Mask mode), `0` or double-click resets zoom, right-click filmstrip thumbnails to delete, and dropping an image sets the reference.
 
@@ -158,13 +158,13 @@ Model page: [Black Forest Labs FLUX.3 Image Klein](https://huggingface.co/black-
 <summary>CLI options and interactive commands</summary>
 
 ```
-Usage: ./sigmapulsar [--model <name-or-path>] [--worker <path>] [--pull <preset>] [--cfg <float>] [--size WxH] [--steps N] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <image>] [--init <image> --mask <png>|--region x,y,w,h [--strength F]] [--agent] [--version] ["<prompt>"]
+Usage: ./omegapulsar [--model <name-or-path>] [--worker <path>] [--pull <preset>] [--cfg <float>] [--size WxH] [--steps N] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <image>] [--init <image> --mask <png>|--region x,y,w,h [--strength F]] [--agent] [--version] ["<prompt>"]
 ```
-With a prompt, SigmaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and exits `0`. Without a prompt, it starts interactive mode. An invalid option or value prints an error and exits `1`.
+With a prompt, OmegaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and exits `0`. Without a prompt, it starts interactive mode. An invalid option or value prints an error and exits `1`.
 | Option | Meaning |
 |---|---|
 | `--model <name-or-path>` | Checkpoint or preset (see [Models](#models)). |
-| `--worker <path>` | Override the worker binary path. When omitted, SigmaPulsar auto-selects the matching Pure-Omega Vulkan GPU worker (`./bin/omega-{vk,flux3,wan22,ltx25}-worker`), falling back to `./bin/omega-sd-worker`. |
+| `--worker <path>` | Override the worker binary path. When omitted, OmegaPulsar auto-selects the matching Pure-Omega Vulkan GPU worker (`./bin/omega-{vk,flux3,wan22,ltx25}-worker`), falling back to `./bin/omega-sd-worker`. |
 | `--size WxH` | Width and height, each 64 to 4096 (multiple of 64), max 9,437,184 px (default `512x512`; VAE tiling auto-enables above 4 MP). |
 | `--steps N` | Sampling steps, 1 to 100 (default `4`, or the preset default). |
 | `--cfg <float>` | Guidance scale, 0.0 to 30.0 (default `1.0`, or the preset default). |
@@ -179,12 +179,12 @@ With a prompt, SigmaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and e
 | `--strength F` | Edit strength, 0.0 to 1.0 (default `0.95` for masked edits, `0.75` for img2img). |
 | `--models` | List available presets and checkpoints and exit. |
 | `--pull <preset>` | Opt-in download of model weights for `sdxl-turbo`, `flux3-klein`, `wan22-ti2v-5b`, or `ltx25-22b` (zero automatic network calls; skips existing files). |
-| `--version` / `-V` | Print version (`sigmapulsar 0.7.0-dev`) and exit. |
+| `--version` / `-V` | Print version (`omegapulsar 0.7.0-dev`) and exit. |
 | `--recipe <id>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--notes` / `--note-done <id>` | List open UI correction notes from `notes.txt`, or mark one done. |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md`). |
-| `--pipe` | Machine-readable stdin/stdout mode used by `./sigmapulsar-ui` (`READY`, `OK\t<id>\t<path>\t<ms>\t<seed>`, `ERR <msg>`). |
-Interactive mode prints a hint line, then a status bar (e.g. `sigmapulsar · flux3-klein · 1024x576 · 16 steps · cfg 1.0 · seed random`) and a `> ` prompt before each input. Empty lines are ignored. `quit`, `exit`, or Ctrl+D ends the session. Each success prints `  out/NNNN.png (X.XXs · seed N)`, followed by an inline preview in Konsole, Kitty, Ghostty, or WezTerm.
+| `--pipe` | Machine-readable stdin/stdout mode used by `./omegapulsar-ui` (`READY`, `OK\t<id>\t<path>\t<ms>\t<seed>`, `ERR <msg>`). |
+Interactive mode prints a hint line, then a status bar (e.g. `omegapulsar · flux3-klein · 1024x576 · 16 steps · cfg 1.0 · seed random`) and a `> ` prompt before each input. Empty lines are ignored. `quit`, `exit`, or Ctrl+D ends the session. Each success prints `  out/NNNN.png (X.XXs · seed N)`, followed by an inline preview in Konsole, Kitty, Ghostty, or WezTerm.
 | Command | Effect |
 |---|---|
 | `:size WxH` | Change the size (same rules as `--size`). |
@@ -232,7 +232,7 @@ out/<NNNN>.png	<width>	<height>	<steps>	<cfg>	<seed>	<sampler>	<ref_path>	<neg>	
 <NNNN>	<model>	<width>	<height>	<steps>	<cfg>	<seed>	out/<NNNN>.png	<duration_ms>	<prompt>	<ref_path>	<sampler>	<neg>	<lora>	<ts>
 ```
 ```
-sigmapulsar/
+omegapulsar/
   build.om              Pure-Omega build, test, and release coordinator (Makefile shim included)
   AGENTS.md             agent-first CLI and masked-edit workflow
   src/*.om              Pure-Omega CLI source modules
@@ -270,20 +270,20 @@ make cpu-worker OMC=./omc-x86_64
 ## Milestones
 
 - **`0.1.0`** — Pure-Omega CLI, warm Vulkan GPU (`sd-worker`) and CPU (`omega-sd-worker`) workers over pipes, interactive REPL, `recipes.tsv`, FLUX.3 Klein & SDXL Turbo presets, `--ref` / `:edit`, `--lora`, `--neg`, and inline terminal previews.
-- **`0.2.0`** — Optional SDL3 + Dear ImGui desktop UI (`./sigmapulsar-ui`) with live step progress, keyboard-driven `Options` panel, filmstrip browsing, and reference editing.
+- **`0.2.0`** — Optional SDL3 + Dear ImGui desktop UI (`./omegapulsar-ui`) with live step progress, keyboard-driven `Options` panel, filmstrip browsing, and reference editing.
 - **`0.3.0`** — Masked editing (`--init`, `--mask`, `--region`, `--strength`, feathered blend, UI `Brush` / `Box` mask bar), agent-first plain-text block CLI (`--agent`, `--models`, `--recipe`, `--notes`, `AGENTS.md`), cancel + error banner, `4096` size cap, ratio frame preview, and UI polish.
 - **`0.3.1`** — Portable Linux x86-64 tarball, automatic VAE tiling above 4 MP, `9,437,184` pixel cap, default masked strength `0.95`, edit fields in `recipes.tsv`, `--help` exit `0`, UI zoom/pan, `Edit Masked` button, filmstrip delete, and `Unload VRAM`.
 - **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, hover-scroll/drag/type dials, area-preserving aspect presets, `Ctrl+B`/`Ctrl+E`/single-layer `Esc`, and crop-to-mask inpainting with seam color matching.
 - **`0.5.0`** — Video + 48 kHz stereo audio generation (`ltx25-22b`, `wan22-ti2v-5b`, one-click `Animate` I2V), native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain + zero-`make` `build.om` coordinator & test suite, live gallery auto-refresh, and sharper TTF anti-aliased text.
-- **`0.6.0`** *(Still Image Studio qualified on `sigmapulsar-dev`, receipt `evidence/gpu-gate-61820b4.ab577a813f44.tsv`)* — **100% Pure-Omega `2.1.0` MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources), 5-pillar verification & release governance, **8/8 `VISUALLY_VERIFIED`** still-image workflows (`flux3-klein` incl. 3-stream `image_cond` `--ref` & `mask+ref`, `sdxl-turbo`, masked edit, `2× Crisp` upscale), Hold-`C` / `Compare` Before/After swap, filmstrip edit-lineage badges, and opt-in `./sigmapulsar --pull <preset>` (`wan22-ti2v-5b` & `ltx25-22b` remain experimental until `0.7.0`).
+- **`0.6.0`** *(Still Image Studio qualified on `omega-pulsar-dev`, receipt `evidence/gpu-gate-61820b4.ab577a813f44.tsv`)* — **100% Pure-Omega `2.1.0` MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources), 5-pillar verification & release governance, **8/8 `VISUALLY_VERIFIED`** still-image workflows (`flux3-klein` incl. 3-stream `image_cond` `--ref` & `mask+ref`, `sdxl-turbo`, masked edit, `2× Crisp` upscale), Hold-`C` / `Compare` Before/After swap, filmstrip edit-lineage badges, and opt-in `./omegapulsar --pull <preset>` (`wan22-ti2v-5b` & `ltx25-22b` remain experimental until `0.7.0`).
 
 ## License
 
-SigmaPulsar's entire source tree (`src/`, `build.om`, `tests/`) is licensed under the MIT License. See [LICENSE](LICENSE).
+OmegaPulsar's entire source tree (`src/`, `build.om`, `tests/`) is licensed under the MIT License. See [LICENSE](LICENSE).
 
 The only build dependency is the `omc` (`2.1.0+`) compiler binary. Optional CPU fallback `bin/omega-sd-worker` (when built via `omc --build-app`) and downloaded model weights are governed by their own licenses.
 
 ## Contact
 
 - X: [@chungpulsar](https://x.com/chungpulsar)
-- Website: [sigmapulsar.com](https://sigmapulsar.com)
+- Website: [omegapulsar.com](https://omegapulsar.com)
