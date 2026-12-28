@@ -17,6 +17,7 @@ const U5_W_O    ulong 0x05000000
 const U5_W_TMP  ulong 0x06000000
 const U5_W_GATE ulong 0x07000000
 const U5_W_UP   ulong 0x09000000
+const U5_W_BKT  ulong 0x0b000000
 
 global u5Pipes       ulong 8
 global u5TensorOff   ulong 512
@@ -32,6 +33,7 @@ text u5Aq      ".attn_q.weight"
 text u5Ak      ".attn_k.weight"
 text u5Av      ".attn_v.weight"
 text u5Ao      ".attn_o.weight"
+text u5Arelb   ".attn_rel_b.weight"
 text u5Fnorm   ".ffn_norm.weight"
 text u5Fgate   ".ffn_gate.weight"
 text u5Fup     ".ffn_up.weight"
@@ -69,11 +71,224 @@ spv_op 1 56
 ret spv_bytes
 end
 
+note UMT5 Online FlashAttention (head_dim=64) with per-layer relative position bias WT0[offRelB + bkt*64 + h]
+note Push constants: pc[0]=offQ, pc[1]=offK, pc[2]=offV, pc[3]=offO, pc[4]=T, pc[5]=Nkv, pc[6]=D, pc[7]=scaleBits, pc[8]=offBkt, pc[9]=offRelB
+fn emit_u5_attn_hd64_relb to ulong
+spv_preamble 190 64 1 1
+spv_i3 43 6 40 64
+spv_i3 28 41 8 40
+spv_i3 32 42 4 41
+spv_i3 32 43 4 8
+spv_i3 59 42 44 4
+spv_i3 43 6 45 3
+spv_i3 43 6 46 4
+spv_i3 43 6 47 5
+spv_i3 43 6 48 6
+spv_i3 43 6 49 7
+spv_i3 43 6 50 32
+spv_i3 43 8 51 0xf149f2ca
+spv_i3 43 6 170 8
+spv_i3 43 6 171 9
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 37 52 7
+spv_i3 59 37 53 7
+spv_i3 59 37 54 7
+spv_i3 59 38 55 7
+spv_i3 59 38 56 7
+spv_i3 59 38 57 7
+
+spv_i4 65 24 58 33 27
+spv_i3 61 6 59 58
+spv_i4 65 24 60 34 27
+spv_i3 61 6 61 60
+spv_i4 65 24 62 34 28
+spv_i3 61 6 63 62
+
+spv_load_pc 64 65 27
+spv_load_pc 66 67 28
+spv_load_pc 68 69 30
+spv_load_pc 70 71 45
+spv_load_pc 72 73 46
+spv_load_pc 74 75 47
+spv_load_pc 76 77 48
+spv_load_pc 78 79 49
+spv_load_pc 172 173 170
+spv_load_pc 174 175 171
+
+spv_i3 124 8 80 79
+spv_i4 132 6 81 63 40
+spv_i4 128 6 82 81 59
+spv_i4 170 9 83 75 27
+spv_i4 128 6 84 61 28
+spv_i5 169 6 85 83 84 75
+spv_i2 62 57 85
+
+spv_i4 132 6 86 61 77
+spv_i4 128 6 87 86 82
+spv_i4 128 6 88 65 87
+spv_load_f32 15 89 90 91 88
+
+spv_i2 62 52 31
+spv_i2 62 53 51
+spv_i2 62 54 31
+spv_i2 62 55 27
+spv_i4 65 43 92 44 59
+spv_i4 65 43 93 44 27
+spv_i1 249 94
+
+spv_i1 248 94
+spv_i3 246 155 153 0
+spv_i1 249 95
+spv_i1 248 95
+spv_i3 61 6 96 55
+spv_i3 61 6 97 57
+spv_i4 176 9 98 96 97
+spv_i3 250 98 99 155
+
+spv_i1 248 99
+spv_i4 132 6 100 96 77
+spv_i4 128 6 101 100 82
+spv_i4 128 6 102 67 101
+spv_load_f32 15 103 104 105 102
+spv_i4 133 8 106 91 105
+spv_i2 62 92 106
+spv_wg_barrier
+
+spv_i2 62 56 50
+spv_i1 249 107
+spv_i1 248 107
+spv_i3 246 123 121 0
+spv_i1 249 108
+spv_i1 248 108
+spv_i3 61 6 109 56
+spv_i4 171 9 110 109 27
+spv_i3 250 110 111 123
+spv_i1 248 111
+spv_i4 176 9 112 59 109
+spv_i2 247 120 0
+spv_i3 250 112 113 120
+spv_i1 248 113
+spv_i4 128 6 114 59 109
+spv_i4 65 43 115 44 114
+spv_i3 61 8 116 115
+spv_i3 61 8 117 92
+spv_i4 129 8 118 117 116
+spv_i2 62 92 118
+spv_i1 249 120
+spv_i1 248 120
+spv_wg_barrier
+spv_i1 249 121
+spv_i1 248 121
+spv_i4 194 6 122 109 28
+spv_i2 62 56 122
+spv_i1 249 107
+
+note %123: score = sh[0]*scale + WT0[offRelB + WORK_u32[offBkt + t*T + kj]*64 + h]
+spv_i1 248 123
+spv_i3 61 8 124 93
+spv_i4 133 8 176 124 80
+spv_i4 132 6 177 61 73
+spv_i4 128 6 178 177 96
+spv_i4 128 6 179 173 178
+spv_load_u32 15 180 181 179
+spv_i4 132 6 182 181 40
+spv_i4 128 6 183 182 63
+spv_i4 128 6 184 175 183
+spv_load_f32 16 185 186 187 184
+spv_i4 129 8 125 176 187
+
+spv_i3 61 8 126 53
+spv_glsl2 127 40 126 125
+spv_i4 131 8 128 126 127
+spv_glsl1 129 27 128
+spv_i4 131 8 130 125 127
+spv_glsl1 131 27 130
+spv_i3 61 8 132 54
+spv_i4 133 8 133 132 129
+spv_i4 129 8 134 133 131
+spv_i2 62 53 127
+spv_i2 62 54 134
+spv_i4 128 6 135 69 101
+spv_load_f32 15 136 137 138 135
+spv_i3 61 8 139 52
+spv_i4 133 8 140 139 129
+spv_i4 133 8 141 131 138
+spv_i4 129 8 142 140 141
+spv_i2 62 52 142
+spv_wg_barrier
+spv_i1 249 153
+
+spv_i1 248 153
+spv_i4 128 6 154 96 28
+spv_i2 62 55 154
+spv_i1 249 94
+
+spv_i1 248 155
+spv_i3 61 8 156 52
+spv_i3 61 8 157 54
+spv_i4 136 8 158 156 157
+spv_i4 128 6 159 71 87
+spv_store_f32 15 160 161 159 158
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+fn u5_rel_bucket rel long to uint
+bkt = ulong 0
+n = ulong 0
+if gt rel 0
+bkt = ulong 16
+n = ulong rel
+else
+n = ulong neg rel
+end
+if lt n 8
+ret uint add bkt n
+end
+note Exact T5 log bucket for num_buckets=32, max_distance=128:
+note 8 + floor(log(n/8) / log(16) * 8) => 8..11->8, 12..15->9, 16..22->10, 23..31->11, 32..45->12, 46..63->13, 64..90->14, 91+->15
+if lt n 12
+ret uint add bkt 8
+end
+if lt n 16
+ret uint add bkt 9
+end
+if lt n 23
+ret uint add bkt 10
+end
+if lt n 32
+ret uint add bkt 11
+end
+if lt n 46
+ret uint add bkt 12
+end
+if lt n 64
+ret uint add bkt 13
+end
+if lt n 91
+ret uint add bkt 14
+end
+ret uint add bkt 15
+end
+
+fn u5_upload_buckets T ulong to bool
+stg = add get vkState 14 16384
+for q ulong T bound 64
+for k ulong T bound 64
+vk_w32 add 16384 mul add mul q T k 4 u5_rel_bucket sub long k long q
+end
+end
+ret vk_upload VK_BUF_WORK U5_W_BKT stg mul mul T T 4
+end
+
 fn u5_build_pipes to bool
 put u5Pipes 0 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
 put u5Pipes 1 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 17
 put u5Pipes 2 vk_create_pipeline SPV_BASE emit_dit_rmsnorm
-put u5Pipes 3 vk_create_pipeline SPV_BASE emit_k6_attn_hd64
+put u5Pipes 3 vk_create_pipeline SPV_BASE emit_u5_attn_hd64_relb
 put u5Pipes 4 vk_create_pipeline SPV_BASE emit_k13_clip_act
 put u5Pipes 5 vk_create_pipeline SPV_BASE emit_u5_mul
 put u5Pipes 6 vk_create_pipeline SPV_BASE emit_k9_res_add
@@ -198,6 +413,9 @@ ret vko_disp get u5Pipes pid 6 div add get ggD1 ti 15 16 div add M 15 16 1
 end
 
 fn u5_forward_24 T ulong to bool
+if not u5_upload_buckets T
+ret false
+end
 bi = ulong 0
 while lt bi U5_DEPTH bound 24
 if not vko_rmsnorm get u5Pipes 2 U5_W_X get u5TensorOff vko_gguf_find_blk u5PfxBlk bi u5Anorm U5_W_XN U5_DIM U5_EPS T
@@ -220,7 +438,9 @@ vk_w32 3088 uint T
 vk_w32 3092 uint T
 vk_w32 3096 uint U5_DIM
 vk_w32 3100 0x3f800000
-if not vko_disp get u5Pipes 3 8 T U5_HEADS 1
+vk_w32 3104 uint shr U5_W_BKT 2
+vk_w32 3108 uint shr get u5TensorOff vko_gguf_find_blk u5PfxBlk bi u5Arelb 2
+if not vko_disp get u5Pipes 3 10 T U5_HEADS 1
 ret false
 end
 if not u5_q8_linear vko_gguf_find_blk u5PfxBlk bi u5Ao T U5_W_O U5_W_TMP

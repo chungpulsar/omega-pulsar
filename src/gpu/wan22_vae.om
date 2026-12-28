@@ -4,13 +4,13 @@ note                 spv_dit.om, spv_conv3d.om, st_read.om, vk_ops.om.
 
 const W2V_EPS   uint 0x358637bd
 const W2V_W_A    ulong 0x00000000
-const W2V_W_B    ulong 0x0a000000
-const W2V_W_R    ulong 0x14000000
-const W2V_W_TMP  ulong 0x1e000000
-const W2V_W_SKIP ulong 0x28000000
-const W2V_W_IM   ulong 0x32000000
+const W2V_W_B    ulong 0x20000000
+const W2V_W_R    ulong 0x40000000
+const W2V_W_TMP  ulong 0x60000000
+const W2V_W_SKIP ulong 0x80000000
+const W2V_W_IM   ulong 0xa0000000
 
-global w2vPipes     ulong 12
+global w2vPipes     ulong 14
 global w2vTensorOff ulong 4096
 global w2vWtPos     ulong 1
 global w2vDims      ulong 4
@@ -20,6 +20,11 @@ text w2vConv2B "conv2.bias"
 text w2vInW    "decoder.conv1.weight"
 text w2vInB    "decoder.conv1.bias"
 text w2vMid0   "decoder.middle.0."
+text w2vMid1G  "decoder.middle.1.norm.gamma"
+text w2vMid1QW "decoder.middle.1.to_qkv.weight"
+text w2vMid1QB "decoder.middle.1.to_qkv.bias"
+text w2vMid1PW "decoder.middle.1.proj.weight"
+text w2vMid1PB "decoder.middle.1.proj.bias"
 text w2vMid2   "decoder.middle.2."
 text w2vHeadG  "decoder.head.0.gamma"
 text w2vHeadW  "decoder.head.2.weight"
@@ -37,6 +42,357 @@ text w2vScW    "shortcut.weight"
 text w2vScB    "shortcut.bias"
 text w2vRs1W   ".upsamples.3.resample.1.weight"
 text w2vRs1B   ".upsamples.3.resample.1.bias"
+text w2vTcW    ".upsamples.3.time_conv.weight"
+text w2vTcB    ".upsamples.3.time_conv.bias"
+
+note Wan 2.2 VAE 1-head 1024-dim spatial self-attention on packed QKV [HW, 3072] -> O [HW, 1024]
+note Push constants: pc[0]=offQKV, pc[1]=offO, pc[2]=HW, pc[3]=scaleBits (0x3d000000 = 1/32)
+note LocalSize(256, 1, 1), dispatch gx=HW (thread d handles d, d+256, d+512, d+768)
+fn emit_w2v_attn_hd1024 to ulong
+spv_preamble 235 256 1 1
+spv_i3 28 40 8 35
+spv_i3 32 41 4 40
+spv_i3 32 42 4 8
+spv_i3 59 41 43 4
+spv_i3 43 6 44 3
+spv_i3 43 6 45 512
+spv_i3 43 6 46 768
+spv_i3 43 6 47 1024
+spv_i3 43 6 48 2048
+spv_i3 43 6 49 3072
+spv_i3 43 6 50 128
+spv_i3 43 8 51 0xf149f2ca
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note Locals: %52..%55=acc0..3, %56=mx, %57=sm, %58=kj, %59=st
+spv_i3 59 37 52 7
+spv_i3 59 37 53 7
+spv_i3 59 37 54 7
+spv_i3 59 37 55 7
+spv_i3 59 37 56 7
+spv_i3 59 37 57 7
+spv_i3 59 38 58 7
+spv_i3 59 38 59 7
+
+note d=%61 (lid.x), t=%63 (wgid.x)
+spv_i4 65 24 60 33 27
+spv_i3 61 6 61 60
+spv_i4 65 24 62 34 27
+spv_i3 61 6 63 62
+
+note offQKV=%65, offO=%67, HW=%69, scU=%71, scale=%72
+spv_load_pc 64 65 27
+spv_load_pc 66 67 28
+spv_load_pc 68 69 30
+spv_load_pc 70 71 44
+spv_i3 124 8 72 71
+
+note Load q0..q3 from offQKV + t*3072 + d + {0, 256, 512, 768}
+spv_i4 132 6 73 63 49
+spv_i4 128 6 74 65 73
+spv_i4 128 6 75 74 61
+spv_load_f32 15 76 77 78 75
+spv_i4 128 6 79 75 35
+spv_load_f32 15 80 81 82 79
+spv_i4 128 6 83 75 45
+spv_load_f32 15 84 85 86 83
+spv_i4 128 6 87 75 46
+spv_load_f32 15 88 89 90 87
+
+spv_i2 62 52 31
+spv_i2 62 53 31
+spv_i2 62 54 31
+spv_i2 62 55 31
+spv_i2 62 56 51
+spv_i2 62 57 31
+spv_i2 62 58 27
+spv_i4 65 42 91 43 61
+spv_i4 65 42 92 43 27
+spv_i1 249 93
+
+note Loop kj = 0..HW-1
+spv_i1 248 93
+spv_i3 246 210 208 0
+spv_i1 249 94
+spv_i1 248 94
+spv_i3 61 6 95 58
+spv_i4 176 9 96 95 69
+spv_i3 250 96 97 210
+
+spv_i1 248 97
+note kBase = offQKV + kj*3072 + 1024 + d (%101)
+spv_i4 132 6 98 95 49
+spv_i4 128 6 99 65 98
+spv_i4 128 6 100 99 47
+spv_i4 128 6 101 100 61
+spv_load_f32 15 102 103 104 101
+spv_i4 128 6 105 101 35
+spv_load_f32 15 106 107 108 105
+spv_i4 128 6 109 101 45
+spv_load_f32 15 110 111 112 109
+spv_i4 128 6 113 101 46
+spv_load_f32 15 114 115 116 113
+note dot = q0*k0 + q1*k1 + q2*k2 + q3*k3 -> sh[d]
+spv_i4 133 8 117 78 104
+spv_i4 133 8 118 82 108
+spv_i4 133 8 119 86 112
+spv_i4 133 8 120 90 116
+spv_i4 129 8 121 117 118
+spv_i4 129 8 122 119 120
+spv_i4 129 8 123 121 122
+spv_i2 62 91 123
+spv_wg_barrier
+
+note Tree reduce sh[256] -> sh[0]
+spv_i2 62 59 50
+spv_i1 249 124
+spv_i1 248 124
+spv_i3 246 140 138 0
+spv_i1 249 125
+spv_i1 248 125
+spv_i3 61 6 126 59
+spv_i4 171 9 127 126 27
+spv_i3 250 127 128 140
+spv_i1 248 128
+spv_i4 176 9 129 61 126
+spv_i2 247 137 0
+spv_i3 250 129 130 137
+spv_i1 248 130
+spv_i4 128 6 131 61 126
+spv_i4 65 42 132 43 131
+spv_i3 61 8 133 132
+spv_i3 61 8 134 91
+spv_i4 129 8 135 134 133
+spv_i2 62 91 135
+spv_i1 249 137
+spv_i1 248 137
+spv_wg_barrier
+spv_i1 249 138
+spv_i1 248 138
+spv_i4 194 6 139 126 28
+spv_i2 62 59 139
+spv_i1 249 124
+
+note %140: online softmax + V accumulation
+spv_i1 248 140
+spv_i3 61 8 141 92
+spv_i4 133 8 142 141 72
+spv_i3 61 8 143 56
+spv_glsl2 144 40 143 142
+spv_i4 131 8 145 143 144
+spv_glsl1 146 27 145
+spv_i4 131 8 147 142 144
+spv_glsl1 148 27 147
+spv_i3 61 8 149 57
+spv_i4 133 8 150 149 146
+spv_i4 129 8 151 150 148
+spv_i2 62 56 144
+spv_i2 62 57 151
+note vBase = offQKV + kj*3072 + 2048 + d (%153)
+spv_i4 128 6 152 99 48
+spv_i4 128 6 153 152 61
+spv_load_f32 15 154 155 156 153
+spv_i3 61 8 157 52
+spv_i4 133 8 158 157 146
+spv_i4 133 8 159 148 156
+spv_i4 129 8 160 158 159
+spv_i2 62 52 160
+
+spv_i4 128 6 161 153 35
+spv_load_f32 15 162 163 164 161
+spv_i3 61 8 165 53
+spv_i4 133 8 166 165 146
+spv_i4 133 8 167 148 164
+spv_i4 129 8 168 166 167
+spv_i2 62 53 168
+
+spv_i4 128 6 169 153 45
+spv_load_f32 15 170 171 172 169
+spv_i3 61 8 173 54
+spv_i4 133 8 174 173 146
+spv_i4 133 8 175 148 172
+spv_i4 129 8 176 174 175
+spv_i2 62 54 176
+
+spv_i4 128 6 177 153 46
+spv_load_f32 15 178 179 180 177
+spv_i3 61 8 181 55
+spv_i4 133 8 182 181 146
+spv_i4 133 8 183 148 180
+spv_i4 129 8 184 182 183
+spv_i2 62 55 184
+spv_wg_barrier
+spv_i1 249 208
+
+spv_i1 248 208
+spv_i4 128 6 209 95 28
+spv_i2 62 58 209
+spv_i1 249 93
+
+note %210: store O[offO + t*1024 + d + {0,256,512,768}] = acc / sm
+spv_i1 248 210
+spv_i3 61 8 211 57
+spv_i4 132 6 212 63 47
+spv_i4 128 6 213 67 212
+spv_i4 128 6 214 213 61
+spv_i3 61 8 215 52
+spv_i4 136 8 216 215 211
+spv_store_f32 15 217 218 214 216
+spv_i4 128 6 219 214 35
+spv_i3 61 8 220 53
+spv_i4 136 8 221 220 211
+spv_store_f32 15 222 223 219 221
+spv_i4 128 6 224 214 45
+spv_i3 61 8 225 54
+spv_i4 136 8 226 225 211
+spv_store_f32 15 227 228 224 226
+spv_i4 128 6 229 214 46
+spv_i3 61 8 230 55
+spv_i4 136 8 231 230 211
+spv_store_f32 15 232 233 229 231
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note Causal 1x1x3 temporal im2col (f32 -> BF16 u32 pairs) for Wan 2.2 time_conv at frame ft
+note Push constants: pc[0]=offIn, pc[1]=offIm, pc[2]=HW, pc[3]=C, pc[4]=ft, pc[5]=Kp (3*C/2)
+note LocalSize(16, 16, 1): gid.x = kp (0..Kp-1), gid.y = p (0..HW-1)
+fn emit_w2v_im2col_t3_bf16 to ulong
+spv_preamble 130 16 16 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i3 43 6 43 32767
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 38 44 7
+spv_i3 59 38 45 7
+
+note kp=%47 (gid.x), p=%49 (gid.y)
+spv_i4 65 24 46 25 27
+spv_i3 61 6 47 46
+spv_i4 65 24 48 25 28
+spv_i3 61 6 49 48
+
+note offIn=%51, offIm=%53, HW=%55, C=%57, ft=%59, Kp=%61
+spv_load_pc 50 51 27
+spv_load_pc 52 53 28
+spv_load_pc 54 55 30
+spv_load_pc 56 57 40
+spv_load_pc 58 59 41
+spv_load_pc 60 61 42
+
+spv_i4 176 9 62 47 61
+spv_i4 176 9 63 49 55
+spv_i4 167 9 64 62 63
+spv_i2 247 125 0
+spv_i3 250 64 65 125
+
+spv_i1 248 65
+note k0 = kp * 2 (%66), kt = k0 / C (%67), c0 = k0 % C (%68), fStride = HW * C (%69)
+spv_i4 196 6 66 47 28
+spv_i4 134 6 67 66 57
+spv_i4 137 6 68 66 57
+spv_i4 132 6 69 55 57
+note Causal frame index: ft + kt >= 2 => srcF = ft + kt - 2
+spv_i4 128 6 70 59 67
+spv_i4 175 9 71 70 30
+spv_i2 62 44 27
+spv_i2 62 45 27
+spv_i2 247 95 0
+spv_i3 250 71 72 95
+spv_i1 248 72
+spv_i4 130 6 73 70 30
+spv_i4 132 6 74 73 69
+spv_i4 132 6 75 49 57
+spv_i4 128 6 76 74 75
+spv_i4 128 6 77 76 68
+spv_i4 128 6 78 51 77
+spv_load_u32 15 79 80 78
+spv_i4 128 6 81 78 28
+spv_load_u32 15 82 83 81
+spv_i2 62 44 80
+spv_i2 62 45 83
+spv_i1 249 95
+
+spv_i1 248 95
+spv_i3 61 6 96 44
+spv_i3 61 6 97 45
+note Pack (u0, u1) -> BF16 pair
+spv_i4 194 6 98 96 29
+spv_i4 199 6 99 98 28
+spv_i4 128 6 100 96 43
+spv_i4 128 6 101 100 99
+spv_i4 194 6 102 101 29
+spv_i4 194 6 103 97 29
+spv_i4 199 6 104 103 28
+spv_i4 128 6 105 97 43
+spv_i4 128 6 106 105 104
+spv_i4 199 6 107 106 39
+spv_i4 197 6 108 102 107
+spv_i4 132 6 109 49 61
+spv_i4 128 6 110 109 47
+spv_i4 128 6 111 53 110
+spv_store_u32 15 112 111 108
+spv_i1 249 125
+
+spv_i1 248 125
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note Split [HW, 2*C] in offIn -> frame0 [HW, C] at offOut0 and frame1 [HW, C] at offOut1
+note Push constants: pc[0]=offIn, pc[1]=offOut0, pc[2]=offOut1, pc[3]=HW, pc[4]=C
+note LocalSize(1, 256, 1): gid.x = p (0..HW-1), gid.y = c (0..C-1)
+fn emit_w2v_split_t2 to ulong
+spv_preamble 95 1 256 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i4 65 24 42 25 28
+spv_i3 61 6 43 42
+spv_i4 65 24 44 25 27
+spv_i3 61 6 45 44
+
+spv_load_pc 46 47 27
+spv_load_pc 48 49 28
+spv_load_pc 50 51 30
+spv_load_pc 52 53 40
+spv_load_pc 54 55 41
+
+spv_i4 176 9 56 43 55
+spv_i4 176 9 57 45 53
+spv_i4 167 9 58 56 57
+spv_i2 247 90 0
+spv_i3 250 58 59 90
+
+spv_i1 248 59
+spv_i4 196 6 60 55 28
+spv_i4 132 6 61 45 60
+spv_i4 128 6 62 61 43
+spv_i4 128 6 63 47 62
+spv_load_u32 15 64 65 63
+spv_i4 128 6 66 63 55
+spv_load_u32 15 67 68 66
+spv_i4 132 6 69 45 55
+spv_i4 128 6 70 69 43
+spv_i4 128 6 71 49 70
+spv_store_u32 15 72 71 65
+spv_i4 128 6 73 51 70
+spv_store_u32 15 74 73 68
+spv_i1 249 90
+
+spv_i1 248 90
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
 
 fn w2v_build_pipes to bool
 put w2vPipes 0 vk_create_pipeline SPV_BASE emit_k0_bf16_gemm
@@ -45,11 +401,14 @@ put w2vPipes 2 vk_create_pipeline SPV_BASE emit_k2_im2col3x3_bf16
 put w2vPipes 3 vk_create_pipeline SPV_BASE emit_vid_im2col3d_bf16
 put w2vPipes 4 vk_create_pipeline SPV_BASE emit_dit_rmsnorm
 put w2vPipes 5 vk_create_pipeline SPV_BASE emit_k12_silu
+put w2vPipes 6 vk_create_pipeline SPV_BASE emit_w2v_attn_hd1024
 put w2vPipes 7 vk_create_pipeline SPV_BASE emit_k9_res_add
 put w2vPipes 8 vk_create_pipeline SPV_BASE emit_k11_upsample2x
 put w2vPipes 9 vk_create_pipeline SPV_BASE emit_vid_upsample_t2x
 put w2vPipes 10 vk_create_pipeline SPV_BASE emit_wan_dupup_s2c2
-if or eq get w2vPipes 0 0 or eq get w2vPipes 1 0 or eq get w2vPipes 2 0 or eq get w2vPipes 3 0 or eq get w2vPipes 4 0 or eq get w2vPipes 5 0 or eq get w2vPipes 7 0 or eq get w2vPipes 8 0 or eq get w2vPipes 9 0 eq get w2vPipes 10 0
+put w2vPipes 11 vk_create_pipeline SPV_BASE emit_w2v_im2col_t3_bf16
+put w2vPipes 12 vk_create_pipeline SPV_BASE emit_w2v_split_t2
+if or eq get w2vPipes 0 0 or eq get w2vPipes 1 0 or eq get w2vPipes 2 0 or eq get w2vPipes 3 0 or eq get w2vPipes 4 0 or eq get w2vPipes 5 0 or eq get w2vPipes 6 0 or eq get w2vPipes 7 0 or eq get w2vPipes 8 0 or eq get w2vPipes 9 0 or eq get w2vPipes 10 0 or eq get w2vPipes 11 0 eq get w2vPipes 12 0
 ret false
 end
 ret true
@@ -278,6 +637,29 @@ end
 if not w2v_resblock w2vMid0 len w2vMid0 W2V_W_A W2V_W_B 1024 1024
 ret false
 end
+note decoder.middle.1: 1-head 1024-dim spatial self-attention per frame
+if not vko_rmsnorm get w2vPipes 4 W2V_W_B get w2vTensorOff ulong st_find w2vMid1G len w2vMid1G W2V_W_R 1024 W2V_EPS THW
+ret false
+end
+if not w2v_conv1x1 W2V_W_R W2V_W_TMP ulong st_find w2vMid1QW len w2vMid1QW ulong st_find w2vMid1QB len w2vMid1QB THW 1024 3072
+ret false
+end
+midHW = mul H W
+for mf ulong T bound 64
+vk_w32 3072 uint shr add W2V_W_TMP mul mul mf midHW 12288 2
+vk_w32 3076 uint shr add W2V_W_R mul mul mf midHW 4096 2
+vk_w32 3080 uint midHW
+vk_w32 3084 0x3d000000
+if not vko_disp get w2vPipes 6 4 midHW 1 1
+ret false
+end
+end
+if not w2v_conv1x1 W2V_W_R W2V_W_TMP ulong st_find w2vMid1PW len w2vMid1PW ulong st_find w2vMid1PB len w2vMid1PB THW 1024 1024
+ret false
+end
+if not vko_res_add get w2vPipes 7 W2V_W_B W2V_W_TMP W2V_W_B mul THW 1024
+ret false
+end
 if not w2v_resblock w2vMid2 len w2vMid2 W2V_W_B W2V_W_A 1024 1024
 ret false
 end
@@ -343,14 +725,54 @@ if and lt st 2 gt get w2vDims 0 1
 tIn = get w2vDims 0
 tOut = sub mul tIn 2 1
 hw0 = mul curH curW
+fBytes = mul mul hw0 curC 4
+note Copy frame 0 unchanged: altBuf[0] = curBuf[0]
 vk_w32 3072 uint shr curBuf 2
-vk_w32 3076 uint shr altBuf 2
-vk_w32 3080 uint tIn
-vk_w32 3084 uint tOut
-vk_w32 3088 uint hw0
-vk_w32 3092 uint curC
-if not vko_disp get w2vPipes 9 6 mul tOut hw0 div add curC 255 256 1
+vk_w32 3076 uint shr curBuf 2
+vk_w32 3080 uint shr altBuf 2
+vk_w32 3084 uint mul hw0 curC
+vk_w32 3088 0x3f800000
+vk_w32 3092 0
+if not vko_disp get w2vPipes 7 6 div add mul hw0 curC 255 256 1 1
 ret false
+end
+note Learned causal time_conv [2048, 1024, 3, 1, 1] for frames ft = 1..tIn-1 -> frames (2*ft-1, 2*ft)
+vko_nb_reset
+vko_nb_app w2vUpPfx
+vko_nb_app_d st
+vko_nb_app w2vTcW
+tcw = ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app w2vUpPfx
+vko_nb_app_d st
+vko_nb_app w2vTcB
+tcb = ulong st_find vkoNb get vkoNbLen 0
+tcKp = shr mul 3 curC 1
+ftc = ulong 1
+while lt ftc tIn bound 32
+vk_w32 3072 uint shr curBuf 2
+vk_w32 3076 uint shr W2V_W_IM 2
+vk_w32 3080 uint hw0
+vk_w32 3084 uint curC
+vk_w32 3088 uint ftc
+vk_w32 3092 uint tcKp
+if not vko_disp get w2vPipes 11 6 div add tcKp 15 16 div add hw0 15 16 1
+ret false
+end
+if not w2v_bf16_gemm hw0 mul curC 2 tcKp W2V_W_TMP tcw tcb
+ret false
+end
+oF0 = add altBuf mul sub mul ftc 2 1 fBytes
+oF1 = add altBuf mul mul ftc 2 fBytes
+vk_w32 3072 uint shr W2V_W_TMP 2
+vk_w32 3076 uint shr oF0 2
+vk_w32 3080 uint shr oF1 2
+vk_w32 3084 uint hw0
+vk_w32 3088 uint curC
+if not vko_disp get w2vPipes 12 5 hw0 div add curC 255 256 1
+ret false
+end
+ftc = add ftc 1
 end
 put w2vDims 0 tOut
 tmpBt = curBuf

@@ -4,6 +4,7 @@ note   spv_gguf.om, spv_dit.om, spv_conv3d.om, gguf.om, st_read.om, spv_out.om,
 note   vk_ops.om, worker_io.om, umt5_vk.om, wan22_vk.om, wan22_vae.om.
 
 global w2wCtx       f32 262144
+global w2wUncond    f32 262144
 global w2wLat       f32 262144
 global w2wVc        f32 262144
 global w2wVu        f32 262144
@@ -117,7 +118,7 @@ end
 
 fn w2w_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong to bool
 if eq get w2wGpuInit 0 0
-if not vk_init 1610612736 3758096384 3758096384 16777216
+if not vk_init 4026531840 3758096384 3758096384 16777216
 ret false
 end
 if or not u5_build_pipes or not w2_build_pipes not w2v_build_pipes
@@ -151,7 +152,9 @@ if ge frames 4
 tLat = ulong 2
 end
 if ge frames 9
+if le mul w h 131072
 tLat = ulong 3
+end
 end
 hLat = div h 16
 wLat = div w 16
@@ -173,17 +176,38 @@ if or not u5_load_weights not u5_embed_tokens wioToks ntok
 gguf_close
 ret false
 end
-gguf_close
 if not u5_forward_24 ntok
+gguf_close
 ret false
 end
-for t ulong ntok bound 32
+for i ulong 262144
+put w2wCtx i 0.0f32
+put w2wUncond i 0.0f32
+end
+for t ulong ntok bound 64
 if not vk_download stg VK_BUF_WORK add U5_W_X mul t 16384 16384
+gguf_close
 ret false
 end
 for d ulong 4096
 put w2wCtx add mul t 4096 d bitcast f32 vk_r32 add 16384 mul d 4
 end
+end
+note Also encode empty prompt [</s>] (token 1) for real Wan 2.2 CFG unconditional context
+put wioToks 0 1
+if not u5_embed_tokens wioToks 1
+gguf_close
+ret false
+end
+gguf_close
+if not u5_forward_24 1
+ret false
+end
+if not vk_download stg VK_BUF_WORK U5_W_X 16384
+ret false
+end
+for d ulong 4096
+put w2wUncond d bitcast f32 vk_r32 add 16384 mul d 4
 end
 put w2wLastPrH 0 prH
 put w2wLastNtok 0 ntok
@@ -206,10 +230,14 @@ end
 if gt Ttok 512
 Ttok = ulong 512
 end
-if not dm_upload_f32 VK_BUF_WORK W2_W_RAW w2wCtx mul ntok 4096
+ctxN = ulong 64
+if gt ntok ctxN
+ctxN = ntok
+end
+if not dm_upload_f32 VK_BUF_WORK W2_W_RAW w2wCtx mul ctxN 4096
 ret false
 end
-if not w2_project_text ntok
+if not w2_project_text ctxN
 ret false
 end
 pH = div hLat 2
@@ -258,7 +286,7 @@ end
 if not w2_patch_in Ttok
 ret false
 end
-if not w2_forward_30 Ttok ntok
+if not w2_forward_30 Ttok ctxN
 ret false
 end
 if not w2_head_out Ttok
@@ -276,14 +304,11 @@ end
 end
 end
 if gt cfg 1.01f32
-note Unconditional pass (1 zero UMT5 token projected through text_embedding) for CFG
-for i ulong 4096
-vk_w32 add 16384 mul i 4 0
-end
-if not vk_upload VK_BUF_WORK W2_W_RAW stg 16384
+note Unconditional pass (real UMT5 [""] + zero padding to ctxN) for CFG
+if not dm_upload_f32 VK_BUF_WORK W2_W_RAW w2wUncond mul ctxN 4096
 ret false
 end
-if not w2_project_text 1
+if not w2_project_text ctxN
 ret false
 end
 for tk ulong Ttok bound 512
@@ -300,7 +325,7 @@ end
 if not w2_patch_in Ttok
 ret false
 end
-if not w2_forward_30 Ttok 1
+if not w2_forward_30 Ttok ctxN
 ret false
 end
 if not w2_head_out Ttok
@@ -317,10 +342,10 @@ put w2wVu li bitcast f32 vk_r32 add 16384 mul d 4
 end
 end
 end
-if not dm_upload_f32 VK_BUF_WORK W2_W_RAW w2wCtx mul ntok 4096
+if not dm_upload_f32 VK_BUF_WORK W2_W_RAW w2wCtx mul ctxN 4096
 ret false
 end
-if not w2_project_text ntok
+if not w2_project_text ctxN
 ret false
 end
 end
