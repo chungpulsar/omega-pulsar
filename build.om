@@ -139,6 +139,7 @@ text t_m_relok "RELEASE OK dist/sigmapulsar-linux-x86_64.tar.gz\n"
 text t_m_tgpuok "GPU_FEATURE_MATRIX_TEST PASS\n"
 text t_tgpu_cmd "sh tests/gpu_receipt.sh"
 text t_rgate_cmd "OMC=\"$1\" sh tests/test_release_gate.sh"
+text t_xcomp_cmd "OMC=\"$1\" sh tests/test_cross_compile.sh"
 text t_rlock_cmd "if [ \"${ALLOW_HOST_ONLY_RELEASE:-0}\" = \"1\" ]; then echo 'RELEASE_LOCK HOST_VERIFIED (ALLOW_HOST_ONLY_RELEASE=1)'; exit 0; fi; H=$(git rev-parse --short HEAD 2>/dev/null || echo unknown); D=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' '); if [ \"$D\" != \"0\" ]; then echo \"RELEASE_LOCK FAIL dirty tree (dirty=$D)\" >&2; exit 1; fi; F=$(ls evidence/gpu-gate-${H}.*.tsv 2>/dev/null | head -n 1 || true); if [ -z \"$F\" ]; then echo \"RELEASE_LOCK FAIL missing clean-commit GPU receipt evidence/gpu-gate-${H}.*.tsv (run ./build test-gpu on clean tree or set ALLOW_HOST_ONLY_RELEASE=1)\" >&2; exit 1; fi; NF=$(awk -F'\t' '$1==\"case\" && ($3==\"FAIL\" || $3==\"NOT_RUN\"){n++} END{print n+0}' \"$F\"); if [ \"$NF\" -gt 0 ]; then echo \"RELEASE_LOCK FAIL receipt $F has $NF FAIL/NOT_RUN cases\" >&2; exit 1; fi; echo \"RELEASE_LOCK PASS receipt=$F\""
 text t_rep_cmd "sh tools/report.sh"
 
@@ -149,6 +150,7 @@ text t_out_cpu "bin/omega-sd-worker"
 text t_out_omav "bin/omav-tool"
 
 text t_s_01 "src/01_rt.om"
+text t_os_lin "src/os/00_linux.om"
 text t_s_02 "src/02_buf.om"
 text t_s_03 "src/03_config.om"
 text t_s_04 "src/04_recipes.om"
@@ -514,6 +516,9 @@ put_s 2 t_m_fail
 ret -1
 end
 if lt tmp_append t_s_01 0
+ret -1
+end
+if lt tmp_append t_os_lin 0
 ret -1
 end
 if lt tmp_append t_s_02 0
@@ -1133,6 +1138,17 @@ av_push_t t_tmp_wst
 rc_ws = spawn_cmd -1 -1
 z18 = unlink t_tmp_wst 0 len t_tmp_wst
 if ne rc_ws 0
+ret -1
+end
+
+note 5h. Cross-platform OS target compile gate (x86linux, a64linux, a64macos)
+av_reset
+av_push_t t_sh
+av_push_t t_sh_c
+av_push_t t_xcomp_cmd
+av_push_t t_sh
+av_push g_omc get g_omc_n 0
+if ne spawn_cmd -1 -1 0
 ret -1
 end
 

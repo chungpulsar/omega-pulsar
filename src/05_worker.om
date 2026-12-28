@@ -110,7 +110,7 @@ base = M_ENV
 if eq which 0
 put g_envpos 0 2
 put g_envnum 0 0
-cr = cwd g_m M_PWD 4096
+cr = os_cwd_pwd
 if gt cr 1
 pn = sub ulong cr 1
 ign = makedir t_cache 0 len t_cache MODE_0755
@@ -155,9 +155,9 @@ end
 end
 
 fn reap_pid pid long to void
-wr = waitpid int pid g_st 0 4 0
+wr = os_waitpid_st int pid 0
 while eq wr -4 bound 1000
-wr = waitpid int pid g_st 0 4 0
+wr = os_waitpid_st int pid 0
 end
 end
 
@@ -165,13 +165,13 @@ fn child_stdio to int
 rd = fd_le g_pin 0
 wr = fd_le g_pout 4
 if ne rd 0
-d = dupfd rd 0 0
+d = os_dupfd rd 0 0
 if lt d 0
 ret 1
 end
 end
 if ne wr 1
-d2 = dupfd wr 1 0
+d2 = os_dupfd wr 1 0
 if lt d2 0
 ret 1
 end
@@ -179,7 +179,7 @@ end
 if eq get g_agent 0 1
 dnul = fopen t_devnull 0 len t_devnull O_WRONLY 0
 if ge dnul 0
-ign = dupfd int dnul 2 0
+ign = os_dupfd int dnul 2 0
 close_if int dnul
 end
 end
@@ -209,12 +209,7 @@ global g_lim uchar 32
 text t_efmt "sigmapulsar: unsupported or unsafe model format (only .gguf and .safetensors allowed): "
 
 fn no_core to void
-i = ulong 0
-while lt i 32 bound 32
-put g_lim i uchar 0
-i = add i 1
-end
-ign = prlimit 0 4 g_lim 0 32
+os_no_core
 end
 
 fn fmt_suffix a view uchar * off ulong n ulong t view uchar * to int
@@ -360,11 +355,11 @@ ret 1
 end
 
 fn spawn_wrk to long
-p1 = pipefds g_pin 0 8 0
+p1 = os_pipe_in
 if lt p1 0
 ret p1
 end
-p2 = pipefds g_pout 0 8 0
+p2 = os_pipe_out
 if lt p2 0
 close_if fd_le g_pin 0
 close_if fd_le g_pin 4
@@ -382,7 +377,7 @@ ret -1
 end
 plen = pkt_finish
 elen = env_build 0
-pid = fork
+pid = os_fork
 if lt pid 0
 close_if fd_le g_pin 0
 close_if fd_le g_pin 4
@@ -396,9 +391,9 @@ if ne ok 0
 exit 127
 end
 if eq get g_envnum 0 0
-ex = execprog g_m add M_PKT 0 plen
+ex = os_execprog g_m add M_PKT 0 plen
 else
-ex = execenv g_m add M_PKT 0 plen g_m add M_ENV 0 elen
+ex = os_execenv_m add M_PKT 0 plen add M_ENV 0 elen
 end
 exit 127
 end
@@ -660,7 +655,7 @@ end
 pid = get g_wpid 0
 i = ulong 0
 while lt i 40 bound 64
-wr = waitpid int pid g_st 0 4 WNOHANG
+wr = os_waitpid_st int pid WNOHANG
 if eq wr pid
 put g_wpid 0 0
 rfd = get g_rfd 0

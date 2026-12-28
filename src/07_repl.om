@@ -515,13 +515,13 @@ pkt_add t_xdg
 pkt_add_buf M_LAST 12
 plen = pkt_finish
 elen = env_build 1
-pid = fork
+pid = os_fork
 if lt pid 0
 ign = write 2 t_eopen 0 len t_eopen
 ret
 end
 if eq pid 0
-pid2 = fork
+pid2 = os_fork
 if lt pid2 0
 exit 127
 end
@@ -530,19 +530,19 @@ exit 0
 end
 nul = fopen t_devnull 0 len t_devnull O_WRONLY 0
 if ge nul 0
-d1 = dupfd int nul 1 0
-d2 = dupfd int nul 2 0
+d1 = os_dupfd int nul 1 0
+d2 = os_dupfd int nul 2 0
 end
 if eq get g_oenvnum 0 0
-ex = execprog g_m add M_PKT 0 plen
+ex = os_execprog g_m add M_PKT 0 plen
 else
-ex = execenv g_m add M_PKT 0 plen g_m add M_OENV 0 elen
+ex = os_execenv_m add M_PKT 0 plen add M_OENV 0 elen
 end
 exit 127
 end
-wr = waitpid int pid g_openst 0 4 0
+wr = os_waitpid_openst int pid 0
 while eq wr -4 bound 1000
-wr = waitpid int pid g_openst 0 4 0
+wr = os_waitpid_openst int pid 0
 end
 end
 
@@ -855,7 +855,7 @@ put g_plen 0 pn
 rn = h_copy_field fls flen 10 M_REF 4096
 put g_refn 0 rn
 if gt rn 0
-cr = cwd g_m M_PWD 4096
+cr = os_cwd_pwd
 bn = ulong 0
 if gt cr 1
 bn = sub ulong cr 1
@@ -931,7 +931,11 @@ if eq cmd_eq t_c_size 1
 arg2_to_val
 ok = parse_size
 if eq ok 0
+if eq get g_pipe 0 1
+ign = write 1 t_err_size 0 len t_err_size
+else
 ign = write 2 t_e_size 0 len t_e_size
+end
 end
 ret 0
 end
@@ -941,7 +945,11 @@ good = steps_ok
 if eq good 1
 put g_cs 0 get g_num 0
 else
+if eq get g_pipe 0 1
+ign = write 1 t_err_steps 0 len t_err_steps
+else
 ign = write 2 t_e_steps 0 len t_e_steps
+end
 end
 ret 0
 end
@@ -949,7 +957,11 @@ if eq cmd_eq t_c_cfg 1
 arg2_to_val
 ok = parse_cfg
 if eq ok 0
+if eq get g_pipe 0 1
+ign = write 1 t_err_cfg 0 len t_err_cfg
+else
 ign = write 2 t_e_cfg 0 len t_e_cfg
+end
 end
 ret 0
 end
@@ -964,7 +976,11 @@ if eq ok 1
 put g_cz 0 get g_num 0
 put g_fixed 0 1
 else
+if eq get g_pipe 0 1
+ign = write 1 t_err_seed 0 len t_err_seed
+else
 ign = write 2 t_e_seed 0 len t_e_seed
+end
 end
 ret 0
 end
@@ -979,7 +995,11 @@ ret 0
 end
 end
 end
+if eq get g_pipe 0 1
+ign = write 1 t_err_n 0 len t_err_n
+else
 ign = write 2 t_en 0 len t_en
+end
 ret 0
 end
 if eq cmd_eq t_c_neg 1
@@ -1073,7 +1093,18 @@ end
 copy_bytes M_ARG2 M_MASK nn
 put g_maskn 0 nn
 if eq readable 6 0 nn 0
+mok = int 0
 if eq text_prefix M_MASK nn t_region 1
+rlen = sub nn len t_region
+if gt rlen 0
+copy_bytes add M_MASK len t_region M_VAL rlen
+put g_valn 0 rlen
+if eq region_ok 1
+mok = 1
+end
+end
+end
+if eq mok 1
 put g_maskn 0 nn
 else
 put g_maskn 0 0
@@ -1115,7 +1146,11 @@ ret do_replay
 end
 if eq cmd_eq t_c_model 1
 if eq get g_arg2n 0 0
+if eq get g_pipe 0 1
+ign = write 1 t_err_model 0 len t_err_model
+else
 ign = write 2 t_e_model 0 len t_e_model
+end
 ret 0
 end
 sm = swap_model
@@ -1124,6 +1159,10 @@ ret 2
 end
 ret 0
 end
+if eq get g_pipe 0 1
+ign = write 1 t_err_cmd 0 len t_err_cmd
+else
 ign = write 1 t_unknown 0 len t_unknown
+end
 ret 0
 end

@@ -1,16 +1,19 @@
 target x86linux
 om2
 
-note Pure-Omega regression test for the right-panel Agent pipe protocol (CTX / USER -> TEXT / ACT / DONE).
+note Pure-Omega regression test for:
+note 1. Right-panel Agent pipe protocol (CTX / USER -> TEXT / ACT / DONE).
+note 2. CLI --pipe warm-VRAM contract (READY, fail-closed ERR on invalid :cmd, state clearing, quit).
 
 const O_RDONLY int 0
 const O_WRONLY int 1
 const O_CREAT int 64
 const O_TRUNC int 512
 const MODE_0644 int 420
+const MODE_0755 int 493
 
-global g_buf uchar 4096
-global g_av uchar 1024
+global g_buf uchar 8192
+global g_av uchar 2048
 global g_av_n ulong 1
 global g_av_c ulong 1
 global g_st uchar 4
@@ -20,40 +23,57 @@ text t_in "/tmp/sp_agent_in.txt"
 text t_out "/tmp/sp_agent_out.txt"
 text t_req "CTX\tmode=img\tmask=1\nUSER\tgolden sunrise sky\n"
 text t_exp "TEXT\tReady to run: golden sunrise sky\nACT\tedit\tgolden sunrise sky\nDONE\n"
+
+text t_cli "./sigmapulsar"
+text t_fpipe "--pipe"
+text t_fwrk "--worker"
+text t_fmdl "--model"
+text t_mock "/tmp/sp_pipe_mock_worker.sh"
+text t_mock_src "#!/bin/sh\nprintf 'READY\\n'\nwhile IFS= read -r l; do\n  case \"$l\" in\n    quit) exit 0 ;;\n  esac\n  printf 'OK\\n'\ndone\n"
+text t_dmdl "/tmp/sp_pipe_dummy.safetensors"
+text t_dmdl_json "{}  "
+text t_pin "/tmp/sp_pipe_in.txt"
+text t_pout "/tmp/sp_pipe_out.txt"
+text t_preq ":model\n:model /tmp/sp_no_such_model.safetensors\n:size 13x13\n:steps 0\n:cfg 99.0\n:seed -1\n:n 99\n:ref /tmp/sp_no_such_ref.png\n:init /tmp/sp_no_such_init.png\n:mask /tmp/sp_no_such_mask.png\n:mask region:bad\n:strength 2.5\n:bogus\n:mask region:0,0,64,64\n:mask\n:init\n:ref\n:strength 0.85\n:strength\nquit\n"
+text t_pexp "READY\nERR model not found or invalid\nERR model not found or invalid\nERR invalid size\nERR invalid steps\nERR invalid cfg\nERR invalid seed\nERR invalid n\nERR reference image not found\nERR init image not found\nERR mask image not found\nERR mask image not found\nERR invalid strength\nERR unknown command\n"
+
 text t_ok "AGENT_PIPE_TEST PASS\n"
 text t_fail "AGENT_PIPE_TEST FAIL\n"
 
-fn main to int
-fl = or or O_WRONLY O_CREAT O_TRUNC
-fdi = fopen t_in 0 len t_in fl MODE_0644
-if lt fdi 0
-ret 1
-end
-ign1 = write int fdi t_req 0 len t_req
-ign2 = fclose int fdi
-
-fdir = fopen t_in 0 len t_in O_RDONLY 0
-fdo = fopen t_out 0 len t_out fl MODE_0644
-if or lt fdir 0 lt fdo 0
-ret 2
+fn av_reset to void
+put g_av_n 0 2
+put g_av_c 0 0
 end
 
-note Build execprog argv for /tmp/sp_agent_echo_test
-n = len t_bin
-put g_av 0 1
-put g_av 1 0
-put g_av 2 uchar and n 255
-put g_av 3 uchar and shr n 8 255
+fn av_push s view uchar * to void
+p = get g_av_n 0
+n = len s
+put g_av p uchar and n 255
+put g_av add p 1 uchar and shr n 8 255
 i = ulong 0
 while lt i n bound 256
-put g_av add 4 i get t_bin i
+put g_av add add p 2 i get s i
 i = add i 1
 end
-put g_av_n 0 add 4 n
+put g_av_n 0 add add p 2 n
+c = add get g_av_c 0 1
+put g_av_c 0 c
+put g_av 0 uchar and c 255
+put g_av 1 uchar and shr c 8 255
+end
 
+fn run_io in_path view uchar * out_path view uchar * to int
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdir = fopen in_path 0 len in_path O_RDONLY 0
+fdo = fopen out_path 0 len out_path fl MODE_0644
+if or lt fdir 0 lt fdo 0
+ret -1
+end
 pid = fork
 if lt pid 0
-ret 3
+ign0 = fclose int fdir
+ign1 = fclose int fdo
+ret -2
 end
 if eq pid 0
 if ne dupfd int fdir 0 0 0
@@ -68,30 +88,121 @@ end
 ign3 = fclose int fdir
 ign4 = fclose int fdo
 w = waitpid int pid g_st 0 4 0
-if or ne w pid ne get g_st 1 0
-ret 4
+if ne w pid
+ret -3
+end
+ret int get g_st 1
 end
 
-fdor = fopen t_out 0 len t_out O_RDONLY 0
+fn check_out path view uchar * exp view uchar * to int
+fdor = fopen path 0 len path O_RDONLY 0
 if lt fdor 0
-ret 5
+ret -1
 end
-rd = read int fdor g_buf 0 4090
-ign5 = fclose int fdor
-z1 = unlink t_in 0 len t_in
-z2 = unlink t_out 0 len t_out
-
-if ne ulong rd len t_exp
-ign6 = write 2 t_fail 0 len t_fail
-ret 6
+tot = ulong 0
+while lt tot 8190 bound 64
+rd = read int fdor g_buf tot sub 8190 tot
+if le rd 0
+break
+end
+tot = add tot ulong rd
+end
+ign = fclose int fdor
+if ne tot len exp
+ret -2
 end
 j = ulong 0
-while lt j len t_exp bound 256
-if ne get g_buf j get t_exp j
-ign7 = write 2 t_fail 0 len t_fail
-ret 7
+while lt j len exp bound 4096
+if ne get g_buf j get exp j
+ret -3
 end
 j = add j 1
+end
+ret 0
+end
+
+fn main to int
+fl = or or O_WRONLY O_CREAT O_TRUNC
+
+note Part 1: Right-panel Agent pipe protocol (CTX / USER -> TEXT / ACT / DONE)
+fdi = fopen t_in 0 len t_in fl MODE_0644
+if lt fdi 0
+ret 1
+end
+ign1 = write int fdi t_req 0 len t_req
+ign2 = fclose int fdi
+
+av_reset
+av_push t_bin
+rc1 = run_io t_in t_out
+z1 = unlink t_in 0 len t_in
+if ne rc1 0
+z2 = unlink t_out 0 len t_out
+ignf1 = write 2 t_fail 0 len t_fail
+ret 4
+end
+ck1 = check_out t_out t_exp
+z3 = unlink t_out 0 len t_out
+if ne ck1 0
+ignf2 = write 2 t_fail 0 len t_fail
+ret 6
+end
+
+note Part 2: CLI --pipe fail-closed ERR + state clear contract
+fdm = fopen t_mock 0 len t_mock fl MODE_0755
+if lt fdm 0
+ret 10
+end
+ignm1 = write int fdm t_mock_src 0 len t_mock_src
+ignm2 = fclose int fdm
+
+fdd = fopen t_dmdl 0 len t_dmdl fl MODE_0644
+if lt fdd 0
+zm1 = unlink t_mock 0 len t_mock
+ret 11
+end
+put g_buf 0 uchar 2
+put g_buf 1 uchar 0
+put g_buf 2 uchar 0
+put g_buf 3 uchar 0
+put g_buf 4 uchar 0
+put g_buf 5 uchar 0
+put g_buf 6 uchar 0
+put g_buf 7 uchar 0
+ignd1 = write int fdd g_buf 0 8
+ignd2 = write int fdd t_dmdl_json 0 len t_dmdl_json
+ignd3 = fclose int fdd
+
+fdp = fopen t_pin 0 len t_pin fl MODE_0644
+if lt fdp 0
+zm2 = unlink t_mock 0 len t_mock
+zd2 = unlink t_dmdl 0 len t_dmdl
+ret 12
+end
+ignp1 = write int fdp t_preq 0 len t_preq
+ignp2 = fclose int fdp
+
+av_reset
+av_push t_cli
+av_push t_fpipe
+av_push t_fwrk
+av_push t_mock
+av_push t_fmdl
+av_push t_dmdl
+rc2 = run_io t_pin t_pout
+zm3 = unlink t_mock 0 len t_mock
+zd3 = unlink t_dmdl 0 len t_dmdl
+zp3 = unlink t_pin 0 len t_pin
+if ne rc2 0
+zpo1 = unlink t_pout 0 len t_pout
+ignf3 = write 2 t_fail 0 len t_fail
+ret 13
+end
+ck2 = check_out t_pout t_pexp
+zpo2 = unlink t_pout 0 len t_pout
+if ne ck2 0
+ignf4 = write 2 t_fail 0 len t_fail
+ret 14
 end
 
 ign8 = write 1 t_ok 0 len t_ok
