@@ -2,7 +2,7 @@
 
 Complete, self-contained operational handbook for SigmaPulsar's planning, architecture, implementation, hostile review, mutation testing, immutable receipts, automated reporting, and release governance.
 
-This handbook adapts **100% of the engineering and verification disciplines** from the Pure-Omega `omega-mv` system to SigmaPulsar (100% clean-room MIT Pure Omega, `omc 2.0.3+`). Disciplines that belong to the compiler/OS repo or post-1.0.0 hardening are **never omitted** — they are documented in full in **Section 11 (Out-of-Scope & Inherited Disciplines)** with their exact mechanisms and dispositions.
+This handbook adapts **100% of the engineering and verification disciplines** from the Pure-Omega `omega-mv` system to SigmaPulsar (100% clean-room MIT Pure Omega, `omc 2.1.0+`). Disciplines that belong to the compiler/OS repo or post-1.0.0 hardening are **never omitted** — they are documented in full in **Section 11 (Out-of-Scope & Inherited Disciplines)** with their exact mechanisms and dispositions.
 
 ---
 
@@ -29,7 +29,7 @@ This handbook adapts **100% of the engineering and verification disciplines** fr
 8. **Never Substitute a Targeted Pass for the Full Gate:**
    - Running one targeted unit test or lowering check does not replace `./build test`, `./build release-gate`, or `./build test-gpu`.
 9. **100% Clean-Room MIT Pure Omega:**
-   - Only build dependency is `omc 2.0.3+` (pinned by exact 64-hex SHA-256 in `release/CURRENT.tsv`). Zero C, C++, CUDA, Python runtime deps, or `LicenseRef-SRCL` sources.
+   - Only build dependency is `omc 2.1.0+` (pinned by exact 64-hex SHA-256 in `release/CURRENT.tsv`). Zero C, C++, CUDA, Python runtime deps, or `LicenseRef-SRCL` sources.
 
 ---
 
@@ -114,7 +114,7 @@ Before running a qualification sweep:
 ## 3. Implementation & Pure-Omega Static Hygiene
 
 ### 3.1 Compiler Pinning & Zero-Orphan Module Ledger
-- Pin `omc-x86_64` by exact 64-hex SHA-256 in `release/CURRENT.tsv` (`cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819` for Omega `2.0.3`).
+- Pin `omc-x86_64` by exact 64-hex SHA-256 in `release/CURRENT.tsv` (`655f9131e8754cd8f59316f3570e3443588b79bec077e483abd91594012a47a2` for Omega `2.1.0`).
 - Register **every** `.om` source file under `src/` in `src/UNITS.tsv` (`unit | role | owning_gate`). `tests/test_release_gate.sh` audits `find src -name '*.om'` against `src/UNITS.tsv` and fails if any module is unregistered (*"merged but runs nowhere"*).
 - Separate declarative model presets (`models/*.tsv`) from backend GPU worker codegen (`src/gpu/*.om`).
 - Install binaries atomically (`compile -> .new -> chmod 0755 -> mv -f`) so running UI sessions never fail with `Text file busy`.

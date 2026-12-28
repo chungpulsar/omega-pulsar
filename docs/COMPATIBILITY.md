@@ -16,7 +16,7 @@ Verdicts follow the 6 strict words (`PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE
 
 | Surface | Supported Subset | Explicitly Rejected (Fail-Closed) |
 |---|---|---|
-| **Compiler** | Pure Omega `2.0.3` (`omc-x86_64`, SHA-256 pinned in `release/CURRENT.tsv`) | Unpinned compiler binaries or C/C++/CUDA/SRCL sources |
+| **Compiler** | Pure Omega `2.1.0` (`omc-x86_64`, SHA-256 pinned in `release/CURRENT.tsv`) | Unpinned compiler binaries or C/C++/CUDA/SRCL sources |
 | **Dimensions (`--size`, `--init`)** | `64..4096` (multiples of 64), up to `9,437,184` px (9.4 MP) | Out-of-range, non-multiple-of-64, or `> 9.4 MP` -> exits non-zero, writes zero output |
 | **Steps (`--steps`)** | `1..100` (UI offers per-model `Draft` / `Balanced` / `Quality` pills + manual input) | `0` or `> 100` -> exits non-zero |
 | **Worker IPC (`worker_io.om`)** | Both 9-column and 10+-column TSV lines, `init=`, `frames=`, `fps=`, `audio=` | Empty output path or empty prompt (except unmasked `2x` upscale with `init`) -> `ERR` |

@@ -93,7 +93,8 @@ expect_fail "tampered_license" "$W/m2" "LICENSE sha256 mismatch"
 
 # Mutant 3: drifted omc_sha256 in AGENTS.md
 make_shadow "$W/m3"
-sed -i 's/cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819/0000000000000000000000000000000000000000000000000000000000000000/g' "$W/m3/AGENTS.md"
+CUR_OMC=$(awk -F'\t' '$1=="omc_sha256"{print $2}' "$ROOT/release/CURRENT.tsv")
+sed -i "s|${CUR_OMC}|0000000000000000000000000000000000000000000000000000000000000000|g" "$W/m3/AGENTS.md"
 expect_fail "drifted_omc_sha256" "$W/m3" "AGENTS.md omc_sha256 drift"
 
 # Mutant 4: missing model preset

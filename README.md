@@ -2,7 +2,7 @@
 
 [sigmapulsar.com](https://sigmapulsar.com) · [X (@chungpulsar)](https://x.com/chungpulsar)
 
-**Local AI image & video generation studio written in 100% Pure [Omega `2.0.3` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler).**
+**Local AI image & video generation studio written in 100% Pure [Omega `2.1.0` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler).**
 
 Fast, private, offline generation, masked editing, and image-to-video on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
 
@@ -104,12 +104,12 @@ Generated locally with `flux3-klein` (exact prompts and parameters below):
 
 ## Build from source
 
-Everything builds with a single `omc-x86_64` (`v2.0.3`) binary:
+Everything builds with a single `omc-x86_64` (`v2.1.0`) binary:
 
 ```bash
 git clone https://github.com/chungpulsar/sigmapulsar.git && cd sigmapulsar
-curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.0.3/omc-x86_64
-echo "cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819  omc-x86_64" | sha256sum -c
+curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.1.0/omc-x86_64
+echo "655f9131e8754cd8f59316f3570e3443588b79bec077e483abd91594012a47a2  omc-x86_64" | sha256sum -c
 chmod +x omc-x86_64
 ./omc-x86_64 --out build < build.om
 OMC=./omc-x86_64 ./build all
@@ -256,7 +256,7 @@ sigmapulsar/
 <summary>CPU worker build (<code>bin/omega-sd-worker</code>)</summary>
 
 ```bash
-# Built directly from omc-x86_64 (v2.0.3+, no omega-mv checkout needed):
+# Built directly from omc-x86_64 (v2.1.0+, no omega-mv checkout needed):
 mkdir -p bin
 ./omc-x86_64 --build-app diffusion-cpu --target x86linux --out bin/omega-sd-worker && chmod +x bin/omega-sd-worker
 # Or via Makefile:
@@ -275,13 +275,13 @@ make cpu-worker OMC=./omc-x86_64
 - **`0.3.1`** — Portable Linux x86-64 tarball, automatic VAE tiling above 4 MP, `9,437,184` pixel cap, default masked strength `0.95`, edit fields in `recipes.tsv`, `--help` exit `0`, UI zoom/pan, `Edit Masked` button, filmstrip delete, and `Unload VRAM`.
 - **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, hover-scroll/drag/type dials, area-preserving aspect presets, `Ctrl+B`/`Ctrl+E`/single-layer `Esc`, and crop-to-mask inpainting with seam color matching.
 - **`0.5.0`** — Video + 48 kHz stereo audio generation (`ltx25-22b`, `wan22-ti2v-5b`, one-click `Animate` I2V), native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain + zero-`make` `build.om` coordinator & test suite, live gallery auto-refresh, and sharper TTF anti-aliased text.
-- **`0.6.0-dev`** *(in progress on `sigmapulsar-dev`; see [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md))* — **100% Pure-Omega MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources; only build dependency is `omc 2.0.3+`), 5-pillar verification & release governance, clean-room Vulkan 1.1 + SPIR-V 1.3 GPU workers (`sdxl-turbo` & `flux3-klein` targeted for `0.6.0` qualification; `wan22-ti2v-5b` & `ltx25-22b` experimental until `0.7.0`), Hold-`C` / `Compare` Before/After swap, filmstrip edit-lineage badges, and opt-in `./sigmapulsar --pull <preset>`.
+- **`0.6.0-dev`** *(in progress on `sigmapulsar-dev`; see [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md))* — **100% Pure-Omega MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources; only build dependency is `omc 2.1.0+`), 5-pillar verification & release governance, clean-room Vulkan 1.1 + SPIR-V 1.3 GPU workers (`sdxl-turbo` & `flux3-klein` targeted for `0.6.0` qualification; `wan22-ti2v-5b` & `ltx25-22b` experimental until `0.7.0`), Hold-`C` / `Compare` Before/After swap, filmstrip edit-lineage badges, and opt-in `./sigmapulsar --pull <preset>`.
 
 ## License
 
 SigmaPulsar's entire source tree (`src/`, `build.om`, `tests/`) is licensed under the MIT License. See [LICENSE](LICENSE).
 
-The only build dependency is the `omc` (`2.0.3+`) compiler binary. Optional CPU fallback `bin/omega-sd-worker` (when built via `omc --build-app`) and downloaded model weights are governed by their own licenses.
+The only build dependency is the `omc` (`2.1.0+`) compiler binary. Optional CPU fallback `bin/omega-sd-worker` (when built via `omc --build-app`) and downloaded model weights are governed by their own licenses.
 
 ## Contact
 

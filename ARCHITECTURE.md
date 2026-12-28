@@ -3,7 +3,7 @@
 **Complete, ground-up system architecture for SigmaPulsar — a 100% clean-room MIT Pure-Omega local AI image & video generation studio.**
 
 > **Target Release:** `1.0.0` (governed by `release/CURRENT.tsv`, `docs/ROADMAP-1.0.md`, and `docs/COMPATIBILITY.md`).
-> **Pinned Compiler:** `omc-x86_64` (Omega `2.0.3`, SHA-256 `cc47de7a34216324f027cf91e2a12b1f0cda1e9f598622cd82c685b08f7cf819`).
+> **Pinned Compiler:** `omc-x86_64` (Omega `2.1.0`, SHA-256 `655f9131e8754cd8f59316f3570e3443588b79bec077e483abd91594012a47a2`).
 > **Normative Precedence:** Where this architecture document summarizes an interface, gate, or rule, `release/CURRENT.tsv`, `docs/adr/`, `docs/ENGINEERING-HANDBOOK.md`, `docs/OM-CODING-GUIDE.md`, and the executable gates (`./build test`, `./build release-gate`, `./build test-gpu`) are authoritative.
 
 ---
@@ -14,7 +14,7 @@ Every subsystem in SigmaPulsar obeys five standing design laws:
 
 | Law | Principle | How It Is Enforced |
 |---|---|---|
-| **1. Single Inspectable Chain** | One pinned compiler (`omc 2.0.3`), one Pure-Omega build coordinator (`build.om`), zero C/C++/CUDA/Python runtime dependencies, zero `LicenseRef-SRCL`. | `release/CURRENT.tsv` + `./build release-gate` (`checks=14`, `mutants=15/15`). |
+| **1. Single Inspectable Chain** | One pinned compiler (`omc 2.1.0`), one Pure-Omega build coordinator (`build.om`), zero C/C++/CUDA/Python runtime dependencies, zero `LicenseRef-SRCL`. | `release/CURRENT.tsv` + `./build release-gate` (`checks=17`, `mutants=16/16`). |
 | **2. Explicit Unit Composition** | Every binary is built by explicit ordered concatenation of `.om` units (zero hidden `#include`/imports, zero `libc`, zero external linker). | `build.om` build recipes + `src/UNITS.tsv` (63/63 modules mapped to owning gates). |
 | **3. Declarative Config vs. Codegen** | Model weights, defaults, and release truth live in plain `.tsv` manifests (`models/*.tsv`, `release/CURRENT.tsv`), never hardcoded inside workers or UI. | Preset loader (`src/06_presets.om`, `src/ui/09_sd_worker.om`) + `release_gate.om`. |
 | **4. Fail-Closed Boundaries** | Invalid dimensions, missing prompts, 0-stroke masked edits, tampered MP4s, or mismatched GPU dispatches exit non-zero and write zero corrupt bytes. | `wio_validate_req`, `vk_rt.om` dispatch guards, `UI_OFFSCREEN_TEST`, `WORKER_IPC_TEST`, `PIXEL_VERIFY_TEST`. |
@@ -27,7 +27,7 @@ Every subsystem in SigmaPulsar obeys five standing design laws:
 ```mermaid
 flowchart TD
     subgraph L0["Layer 0: Trust Anchor & Build Coordinator"]
-        OMC["Pinned omc-x86_64 (Omega 2.0.3)<br/>SHA-256 in release/CURRENT.tsv"]
+        OMC["Pinned omc-x86_64 (Omega 2.1.0)<br/>SHA-256 in release/CURRENT.tsv"]
         BLD["build.om (Pure-Omega Builder)<br/>all · gpu-workers · test · release-gate · test-gpu · report · release"]
         OMC --> BLD
     end
