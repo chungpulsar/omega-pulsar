@@ -1,0 +1,92 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Model Weight Supply-Chain SHA-256 Verifier & Negative-Control Test.
+note Composes after src/img/08_sha256.om.
+
+global wsBuf uchar 65536
+text wsPathOk  "/tmp/sp_wsha_ok.bin"
+text wsPathBad "/tmp/sp_wsha_bad.bin"
+text wsPathMis "/tmp/sp_wsha_missing.bin"
+text wsDataOk  "SIGMAPULSAR_WEIGHT_SHARD_V1_CLEAN_PAYLOAD"
+text wsDataBad "SIGMAPULSAR_WEIGHT_SHARD_V1_CLEAN_PAYLOAX"
+text wsHexBad  "0000000000000000"
+text wsOkMsg   "WEIGHT_SHA_TEST PASS checks=4\n"
+
+fn ws_write_file path view uchar * data view uchar * to bool
+fdl = fopen path 0 len path 577 420
+if lt fdl 0
+ret false
+end
+w = write int fdl data 0 len data
+ign = fclose int fdl
+ret eq w long len data
+end
+
+fn ws_verify_file path view uchar * expHex view uchar * to bool
+if ne len expHex 64
+ret false
+end
+fdl = fopen path 0 len path 0 0
+if lt fdl 0
+ret false
+end
+fd = int fdl
+sh_begin
+while true bound 65536
+r = read fd wsBuf 0 65536
+if lt r 0
+ign0 = fclose fd
+ret false
+end
+if eq r 0
+break
+end
+sh_feed wsBuf 0 ulong r
+end
+ign1 = fclose fd
+sh_finish
+for i ulong 64
+if ne get sh_hex i get expHex i
+ret false
+end
+end
+ret true
+end
+
+fn main to int
+if or not ws_write_file wsPathOk wsDataOk not ws_write_file wsPathBad wsDataBad
+ret 10
+end
+note Compute exact expected SHA-256 of clean payload
+sh_begin
+sh_feed wsDataOk 0 len wsDataOk
+sh_finish
+exp = new uchar 64 0
+for i ulong 64
+put exp i get sh_hex i
+end
+
+note Check 1 (Positive): clean weight file matches pinned 64-hex SHA-256
+if not ws_verify_file wsPathOk exp
+ret 1
+end
+
+note Check 2 (Negative control mutant): 1-byte tampered weight file MUST fail closed
+if ws_verify_file wsPathBad exp
+ret 2
+end
+
+note Check 3 (Negative control mutant): truncated digest (< 64 hex) MUST fail closed
+if ws_verify_file wsPathOk wsHexBad
+ret 3
+end
+
+note Check 4 (Negative control mutant): missing weight file MUST fail closed
+if ws_verify_file wsPathMis exp
+ret 4
+end
+
+ignU1 = unlink wsPathOk 0 len wsPathOk
+ignU2 = unlink wsPathBad 0 len wsPathBad
+ignP = write 1 wsOkMsg 0 len wsOkMsg
+ret 0
+end

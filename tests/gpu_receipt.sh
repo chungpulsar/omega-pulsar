@@ -63,6 +63,18 @@ log_case() {
   printf 'case\t%s\t%s\t%s\t%s\t%s\n' "$cid" "$verdict" "$sz" "$h" "$(basename "$fpath")" >> "$REC"
 }
 
+log_bench() {
+  if [ "$DIRTY" = "0" ]; then
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$NOW_UTC" "$HEAD_SHA" "$1" "$2" "${3:-0}" "$4" >> "$ROOT/bench/HISTORY.tsv"
+  fi
+}
+
+run_agent_case() {
+  out=$(./sigmapulsar --agent "$@")
+  LAST_PATH=$(printf '%s\n' "$out" | awk '/^path /{print $2}')
+  LAST_MS=$(printf '%s\n' "$out" | awk '/^ms /{print $2}')
+}
+
 check_nonflat() {
   if "$D/pixel_verify" --nonflat "$1" >/dev/null 2>&1; then echo "PASS"; else echo "FAIL"; fi
 }
@@ -73,37 +85,61 @@ check_up() {
   if "$D/pixel_verify" --upscale "$1" "$2" >/dev/null 2>&1; then echo "PASS"; else echo "FAIL"; fi
 }
 
-F3B=$(./sigmapulsar --agent --model flux3-klein --size 512x512 --steps 12 --seed 42 'a red fox sitting in fresh white snow, natural daylight, sharp wildlife photography' | awk '/^path /{print $2}')
+run_agent_case --model flux3-klein --size 512x512 --steps 12 --seed 42 'a red fox sitting in fresh white snow, natural daylight, sharp wildlife photography'
+F3B="$LAST_PATH"
 cp "$F3B" "$D/01_f3_base.png"
-log_case "01_f3_base" "$(check_nonflat "$D/01_f3_base.png")" "$D/01_f3_base.png"
+v=$(check_nonflat "$D/01_f3_base.png")
+log_case "01_f3_base" "$v" "$D/01_f3_base.png"
+log_bench "flux3-klein" "01_f3_base" "$LAST_MS" "$v"
 
-F3R=$(./sigmapulsar --agent --model flux3-klein --size 512x512 --ref "$F3B" --steps 12 --seed 43 'the same red fox wearing a blue scarf on a sunny beach' | awk '/^path /{print $2}')
+run_agent_case --model flux3-klein --size 512x512 --ref "$F3B" --steps 12 --seed 43 'the same red fox wearing a blue scarf on a sunny beach'
+F3R="$LAST_PATH"
 cp "$F3R" "$D/02_f3_ref.png"
-log_case "02_f3_ref" "$(check_nonflat "$D/02_f3_ref.png")" "$D/02_f3_ref.png"
+v=$(check_nonflat "$D/02_f3_ref.png")
+log_case "02_f3_ref" "$v" "$D/02_f3_ref.png"
+log_bench "flux3-klein" "02_f3_ref" "$LAST_MS" "$v"
 
-F3M=$(./sigmapulsar --agent --model flux3-klein --init "$F3B" --region 140,40,232,160 --strength 0.95 --steps 12 --seed 44 'wearing a bright green wool beanie hat' | awk '/^path /{print $2}')
+run_agent_case --model flux3-klein --init "$F3B" --region 140,40,232,160 --strength 0.95 --steps 12 --seed 44 'wearing a bright green wool beanie hat'
+F3M="$LAST_PATH"
 cp "$F3M" "$D/03_f3_mask.png"
-log_case "03_f3_mask" "$(check_mask "$D/01_f3_base.png" "$D/03_f3_mask.png" 140 40 232 160)" "$D/03_f3_mask.png"
+v=$(check_mask "$D/01_f3_base.png" "$D/03_f3_mask.png" 140 40 232 160)
+log_case "03_f3_mask" "$v" "$D/03_f3_mask.png"
+log_bench "flux3-klein" "03_f3_mask" "$LAST_MS" "$v"
 
-F3MR=$(./sigmapulsar --agent --model flux3-klein --init "$F3B" --region 140,40,232,160 --ref "$F3R" --strength 0.90 --steps 12 --seed 45 'blue scarf wrapped on head' | awk '/^path /{print $2}')
+run_agent_case --model flux3-klein --init "$F3B" --region 140,40,232,160 --ref "$F3R" --strength 0.90 --steps 12 --seed 45 'blue scarf wrapped on head'
+F3MR="$LAST_PATH"
 cp "$F3MR" "$D/04_f3_mask_ref.png"
-log_case "04_f3_mask_ref" "$(check_mask "$D/01_f3_base.png" "$D/04_f3_mask_ref.png" 140 40 232 160)" "$D/04_f3_mask_ref.png"
+v=$(check_mask "$D/01_f3_base.png" "$D/04_f3_mask_ref.png" 140 40 232 160)
+log_case "04_f3_mask_ref" "$v" "$D/04_f3_mask_ref.png"
+log_bench "flux3-klein" "04_f3_mask_ref" "$LAST_MS" "$v"
 
-F3U=$(./sigmapulsar --agent --model flux3-klein --init "$F3B" --size 1024x1024 --strength 0.35 --steps 4 --seed 46 'crisp details' | awk '/^path /{print $2}')
+run_agent_case --model flux3-klein --init "$F3B" --size 1024x1024 --strength 0.35 --steps 4 --seed 46 'crisp details'
+F3U="$LAST_PATH"
 cp "$F3U" "$D/05_f3_up2x.png"
-log_case "05_f3_up2x" "$(check_up "$D/01_f3_base.png" "$D/05_f3_up2x.png")" "$D/05_f3_up2x.png"
+v=$(check_up "$D/01_f3_base.png" "$D/05_f3_up2x.png")
+log_case "05_f3_up2x" "$v" "$D/05_f3_up2x.png"
+log_bench "flux3-klein" "05_f3_up2x" "$LAST_MS" "$v"
 
-SXB=$(./sigmapulsar --agent --model sdxl-turbo --size 512x512 --steps 4 --seed 42 'a red fox sitting in fresh white snow, sharp photo' | awk '/^path /{print $2}')
+run_agent_case --model sdxl-turbo --size 512x512 --steps 4 --seed 42 'a red fox sitting in fresh white snow, sharp photo'
+SXB="$LAST_PATH"
 cp "$SXB" "$D/06_sdxl_base.png"
-log_case "06_sdxl_base" "$(check_nonflat "$D/06_sdxl_base.png")" "$D/06_sdxl_base.png"
+v=$(check_nonflat "$D/06_sdxl_base.png")
+log_case "06_sdxl_base" "$v" "$D/06_sdxl_base.png"
+log_bench "sdxl-turbo" "06_sdxl_base" "$LAST_MS" "$v"
 
-SXM=$(./sigmapulsar --agent --model sdxl-turbo --init "$SXB" --region 128,128,256,256 --strength 0.95 --steps 4 --seed 43 'a blue lake' | awk '/^path /{print $2}')
+run_agent_case --model sdxl-turbo --init "$SXB" --region 128,128,256,256 --strength 0.95 --steps 4 --seed 43 'a blue lake'
+SXM="$LAST_PATH"
 cp "$SXM" "$D/07_sdxl_mask.png"
-log_case "07_sdxl_mask" "$(check_mask "$D/06_sdxl_base.png" "$D/07_sdxl_mask.png" 128 128 256 256)" "$D/07_sdxl_mask.png"
+v=$(check_mask "$D/06_sdxl_base.png" "$D/07_sdxl_mask.png" 128 128 256 256)
+log_case "07_sdxl_mask" "$v" "$D/07_sdxl_mask.png"
+log_bench "sdxl-turbo" "07_sdxl_mask" "$LAST_MS" "$v"
 
-SXU=$(./sigmapulsar --agent --model sdxl-turbo --init "$SXB" --size 1024x1024 --strength 0.35 --steps 4 --seed 44 'sharp' | awk '/^path /{print $2}')
+run_agent_case --model sdxl-turbo --init "$SXB" --size 1024x1024 --strength 0.35 --steps 4 --seed 44 'sharp'
+SXU="$LAST_PATH"
 cp "$SXU" "$D/08_sdxl_up2x.png"
-log_case "08_sdxl_up2x" "$(check_up "$D/06_sdxl_base.png" "$D/08_sdxl_up2x.png")" "$D/08_sdxl_up2x.png"
+v=$(check_up "$D/06_sdxl_base.png" "$D/08_sdxl_up2x.png")
+log_case "08_sdxl_up2x" "$v" "$D/08_sdxl_up2x.png"
+log_bench "sdxl-turbo" "08_sdxl_up2x" "$LAST_MS" "$v"
 
 if [ "$SUITE" = "stills" ]; then
   log_case "09_wan_t2v" "NOT_RUN" "$D/09_wan_t2v.mp4"

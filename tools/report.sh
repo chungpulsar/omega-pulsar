@@ -24,10 +24,10 @@ printf -- '- **Compiler Pin:** Omega `%s` (`%s`)\n' "$OMC_VER" "$OMC_SHA"
 printf -- '- **License SHA-256:** `%s`\n\n' "$LIC_SHA"
 
 printf '## Immutable Qualification Receipts (`evidence/`)\n\n'
-if [ -d "$ROOT/evidence" ] && ls "$ROOT/evidence/"*.tsv >/dev/null 2>&1; then
+if [ -d "$ROOT/evidence" ] && ls "$ROOT/evidence/gpu-gate-"*.tsv >/dev/null 2>&1; then
   printf '| Receipt File | Commit | Dirty | Pass | Fail | Not Run | Visually Verified |\n'
   printf '|---|---|---|---:|---:|---:|---:|\n'
-  for f in "$ROOT/evidence/"*.tsv; do
+  for f in "$ROOT/evidence/gpu-gate-"*.tsv; do
     bn=$(basename "$f")
     csha=$(awk -F'\t' '$1=="git_head"{print $2; exit}' "$f")
     cdty=$(awk -F'\t' '$1=="dirty"{print $2; exit}' "$f")
