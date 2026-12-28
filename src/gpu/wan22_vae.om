@@ -3,13 +3,14 @@ note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b
 note                 spv_dit.om, spv_conv3d.om, st_read.om, vk_ops.om.
 
 const W2V_EPS   uint 0x358637bd
-const W2V_W_A   ulong 0x00000000
-const W2V_W_B   ulong 0x06000000
-const W2V_W_R   ulong 0x0c000000
-const W2V_W_IM  ulong 0x12000000
-const W2V_W_TMP ulong 0x24000000
+const W2V_W_A    ulong 0x00000000
+const W2V_W_B    ulong 0x0a000000
+const W2V_W_R    ulong 0x14000000
+const W2V_W_TMP  ulong 0x1e000000
+const W2V_W_SKIP ulong 0x28000000
+const W2V_W_IM   ulong 0x32000000
 
-global w2vPipes     ulong 10
+global w2vPipes     ulong 12
 global w2vTensorOff ulong 4096
 global w2vWtPos     ulong 1
 global w2vDims      ulong 4
@@ -47,7 +48,8 @@ put w2vPipes 5 vk_create_pipeline SPV_BASE emit_k12_silu
 put w2vPipes 7 vk_create_pipeline SPV_BASE emit_k9_res_add
 put w2vPipes 8 vk_create_pipeline SPV_BASE emit_k11_upsample2x
 put w2vPipes 9 vk_create_pipeline SPV_BASE emit_vid_upsample_t2x
-if or eq get w2vPipes 0 0 or eq get w2vPipes 1 0 or eq get w2vPipes 2 0 or eq get w2vPipes 3 0 or eq get w2vPipes 4 0 or eq get w2vPipes 5 0 or eq get w2vPipes 7 0 or eq get w2vPipes 8 0 eq get w2vPipes 9 0
+put w2vPipes 10 vk_create_pipeline SPV_BASE emit_wan_dupup_s2c2
+if or eq get w2vPipes 0 0 or eq get w2vPipes 1 0 or eq get w2vPipes 2 0 or eq get w2vPipes 3 0 or eq get w2vPipes 4 0 or eq get w2vPipes 5 0 or eq get w2vPipes 7 0 or eq get w2vPipes 8 0 or eq get w2vPipes 9 0 eq get w2vPipes 10 0
 ret false
 end
 ret true
@@ -143,8 +145,11 @@ fn w2v_conv3d offIn ulong offOut ulong wTi ulong bTi ulong Cin ulong Cout ulong 
 T = get w2vDims 0
 H = get w2vDims 1
 W = get w2vDims 2
-THW = mul T mul H W
+HW = mul H W
 Kp = shr mul 27 Cin 1
+fStride = mul mul HW Cout 4
+ft = ulong 0
+while lt ft T bound 64
 vk_w32 3072 uint shr offIn 2
 vk_w32 3076 uint shr W2V_W_IM 2
 vk_w32 3080 uint T
@@ -152,11 +157,16 @@ vk_w32 3084 uint H
 vk_w32 3088 uint W
 vk_w32 3092 uint Cin
 vk_w32 3096 uint Kp
-vk_w32 3100 0
-if not vko_disp get w2vPipes 3 8 div add THW 15 16 div add Kp 15 16 1
+vk_w32 3100 uint or 4 shl ft 8
+if not vko_disp get w2vPipes 3 8 div add HW 15 16 div add Kp 15 16 1
 ret false
 end
-ret w2v_bf16_gemm THW Cout Kp offOut wTi bTi
+if not w2v_bf16_gemm HW Cout Kp add offOut mul ft fStride wTi bTi
+ret false
+end
+ft = add ft 1
+end
+ret true
 end
 
 fn w2v_conv2d offIn ulong offOut ulong wTi ulong bTi ulong C ulong to bool
@@ -287,6 +297,19 @@ end
 if eq st 3
 nextC = ulong 256
 end
+note Save input of Up_ResidualBlock stage (st=0,1,2) for Wan 2.2 DupUp3D skip connection
+if lt st 3
+inNel = mul get w2vDims 0 mul mul curH curW curC
+vk_w32 3072 uint shr curBuf 2
+vk_w32 3076 uint shr curBuf 2
+vk_w32 3080 uint shr W2V_W_SKIP 2
+vk_w32 3084 uint inNel
+vk_w32 3088 0x3f800000
+vk_w32 3092 0
+if not vko_disp get w2vPipes 7 6 div add inNel 255 256 1 1
+ret false
+end
+end
 bi = ulong 0
 while lt bi 3 bound 3
 vko_nb_reset
@@ -313,7 +336,10 @@ bi = add bi 1
 end
 curC = nextC
 if lt st 3
-if and eq st 0 gt get w2vDims 0 1
+skipT0 = get w2vDims 0
+skipH0 = curH
+skipW0 = curW
+if and lt st 2 gt get w2vDims 0 1
 tIn = get w2vDims 0
 tOut = sub mul tIn 2 1
 hw0 = mul curH curW
@@ -339,6 +365,62 @@ curBuf = altBuf
 altBuf = tmpB2
 curH = mul curH 2
 curW = mul curW 2
+if lt st 2
+note Add Wan 2.2 DupUp3D skip connection (temporal + 2x spatial nearest upsample)
+skipSrc = W2V_W_SKIP
+if gt skipT0 1
+tOutS = get w2vDims 0
+hwS = mul skipH0 skipW0
+vk_w32 3072 uint shr W2V_W_SKIP 2
+vk_w32 3076 uint shr W2V_W_R 2
+vk_w32 3080 uint skipT0
+vk_w32 3084 uint tOutS
+vk_w32 3088 uint hwS
+vk_w32 3092 uint curC
+if not vko_disp get w2vPipes 9 6 mul tOutS hwS div add curC 255 256 1
+ret false
+end
+skipSrc = W2V_W_R
+end
+tNow = get w2vDims 0
+hwOld = mul skipH0 skipW0
+hwNew = mul curH curW
+fs = ulong 0
+while lt fs tNow bound 64
+vk_w32 3072 uint shr add skipSrc mul mul fs hwOld mul curC 4 2
+vk_w32 3076 uint shr add W2V_W_TMP mul mul fs hwNew mul curC 4 2
+vk_w32 3080 uint skipH0
+vk_w32 3084 uint skipW0
+vk_w32 3088 uint curC
+if not vko_disp get w2vPipes 8 5 hwNew div add curC 255 256 1
+ret false
+end
+fs = add fs 1
+end
+if not vko_res_add get w2vPipes 7 curBuf W2V_W_TMP curBuf mul mul tNow hwNew curC
+ret false
+end
+else
+note st=2: Wan 2.2 DupUp3D(1024->512, s=2) skip connection
+tNow2 = get w2vDims 0
+hwOld2 = mul skipH0 skipW0
+hwNew2 = mul curH curW
+fs2 = ulong 0
+while lt fs2 tNow2 bound 64
+vk_w32 3072 uint shr add W2V_W_SKIP mul mul fs2 hwOld2 mul mul curC 2 4 2
+vk_w32 3076 uint shr add W2V_W_TMP mul mul fs2 hwNew2 mul curC 4 2
+vk_w32 3080 uint skipH0
+vk_w32 3084 uint skipW0
+vk_w32 3088 uint curC
+if not vko_disp get w2vPipes 10 5 hwNew2 div add curC 255 256 1
+ret false
+end
+fs2 = add fs2 1
+end
+if not vko_res_add get w2vPipes 7 curBuf W2V_W_TMP curBuf mul mul tNow2 hwNew2 curC
+ret false
+end
+end
 end
 st = add st 1
 end
