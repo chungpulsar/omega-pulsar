@@ -1,9 +1,12 @@
-note om-ui 05_plat_web.om: pure-Omega localhost HTTP server for the browser Wasm build.
+note om-ui 05_plat_web.om: Pure-Omega opt-in localhost/LAN HTTP transport for cross-OS UI.
+note Supports legacy --web (Wasm static server) and --serve [port] [--bind 0.0.0.0]
+note (RGBA framebuffer PNG transport + pointer/wheel/keyboard/touch POST /ev).
+note Normal Wayland invocation opens zero listening sockets.
 
 global g_arg uchar 64
 global g_req uchar 8192
 global g_req_n ulong 1
-global g_hdr uchar 256
+global g_hdr uchar 512
 global g_hdr_n ulong 1
 global g_file uchar 1048576
 global g_file_n ulong 1
@@ -11,20 +14,51 @@ global g_one uchar 4
 global g_addr uchar 16
 global g_port uint 1
 global g_ld int 1
+global g_srv_bind_all uint 1
+global g_srv_w uint 1
+global g_srv_h uint 1
+global g_srv_ev uchar 256
+global g_srv_ev_n ulong 1
+global g_srv_pos ulong 1
 
 text t_web "--web"
+text t_serve "--serve"
+text t_bind "--bind"
+text t_ip_lo "127.0.0.1"
+text t_ip_all "0.0.0.0"
 text t_html "index.html"
 text t_wasm "om-ui.wasm"
 text t_url_a "om-ui web: http://127.0.0.1:"
+text t_srv_url_lo "sigmapulsar-ui serve: http://127.0.0.1:"
+text t_srv_url_all "sigmapulsar-ui serve: http://0.0.0.0:"
 text t_url_b "/\n"
 text t_err_port "om-ui: invalid --web port\n"
+text t_err_srv_port "sigmapulsar-ui: invalid --serve port\n"
+text t_err_srv_bind "sigmapulsar-ui: invalid --bind address (use 127.0.0.1 or 0.0.0.0)\n"
+text t_err_srv_arg "sigmapulsar-ui: unknown --serve argument\n"
 text t_err_bind "om-ui: failed to bind web port\n"
 text t_err_arg "om-ui: unknown argument\n"
 text h_html "HTTP/1.1 200 OK"
 text h_ct_html "\nContent-Type: text/html; charset=utf-8\nContent-Length: "
 text h_ct_wasm "\nContent-Type: application/wasm\nContent-Length: "
+text h_ct_png "\nContent-Type: image/png\nCache-Control: no-store\nContent-Length: "
+text h_ct_txt "\nContent-Type: text/plain; charset=utf-8\nCache-Control: no-store\nContent-Length: "
 text h_end "\nConnection: close\n\n"
 text h_404 "HTTP/1.1 404 Not Found\nContent-Type: text/plain; charset=utf-8\nContent-Length: 10\nConnection: close\n\nNot Found\n"
+text h_200_ok "HTTP/1.1 200 OK\nContent-Type: text/plain; charset=utf-8\nCache-Control: no-store\nContent-Length: 3\nConnection: close\n\nok\n"
+
+text t_p_root "/"
+text t_p_frame "/frame"
+text t_p_ev "/ev"
+
+text t_srv_h1 "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1,user-scalable=no\"><title>SigmaPulsar</title><style>html,body{margin:0;height:100%;background:#111;display:flex;align-items:center;justify-content:center;overflow:hidden}canvas{max-width:100vw;max-height:100vh;width:auto;height:auto;touch-action:none}</style></head><body><canvas id=c width=1280 height=800></canvas><script>"
+text t_srv_h2 "const c=document.getElementById('c'),x=c.getContext('2d');let busy=0,need=1,lm=0;function pos(e){const r=c.getBoundingClientRect();return[Math.max(0,Math.min(1279,Math.round((e.clientX-r.left)*1280/r.width))),Math.max(0,Math.min(799,Math.round((e.clientY-r.top)*800/r.height)))]}function mods(e){return(e.shiftKey?1:0)|(e.ctrlKey?4:0)|(e.altKey?8:0)}"
+text t_srv_h3 "function send(s){fetch('/ev',{method:'POST',body:s}).then(()=>{need=1;tick()}).catch(()=>{})}function tick(){if(busy)return;busy=1;need=0;const i=new Image();i.onload=()=>{x.drawImage(i,0,0);busy=0;if(need)tick()};i.onerror=()=>{busy=0};i.src='/frame?t='+Date.now()}setInterval(tick,250);tick();"
+text t_srv_h4 "c.addEventListener('mousemove',e=>{const n=Date.now();if(n-lm<35)return;lm=n;const[a,b]=pos(e);send('M '+a+' '+b)});c.addEventListener('mousedown',e=>{e.preventDefault();const[a,b]=pos(e);send('D '+a+' '+b+' '+(e.button===2?273:272)+' '+mods(e))});c.addEventListener('mouseup',e=>{const[a,b]=pos(e);send('U '+a+' '+b+' '+(e.button===2?273:272)+' '+mods(e))});"
+text t_srv_h5 "c.addEventListener('contextmenu',e=>e.preventDefault());c.addEventListener('wheel',e=>{e.preventDefault();const[a,b]=pos(e);send('W '+a+' '+b+' '+(e.deltaY>0?1:-1)+' '+mods(e))},{passive:false});"
+text t_srv_h5b "c.addEventListener('touchstart',e=>{e.preventDefault();const[a,b]=pos(e.touches[0]);send('D '+a+' '+b+' 272 0')},{passive:false});c.addEventListener('touchmove',e=>{e.preventDefault();const[a,b]=pos(e.touches[0]);send('M '+a+' '+b)},{passive:false});c.addEventListener('touchend',e=>{e.preventDefault();const t=e.changedTouches[0];const[a,b]=pos(t);send('U '+a+' '+b+' 272 0')},{passive:false});"
+text t_srv_h6 "const KM={Escape:1,Digit1:2,Digit2:3,Digit3:4,Digit4:5,Digit5:6,Digit6:7,Digit7:8,Digit8:9,Digit9:10,Digit0:11,Minus:12,Equal:13,Backspace:14,Tab:15,KeyQ:16,KeyW:17,KeyE:18,KeyR:19,KeyT:20,KeyY:21,KeyU:22,KeyI:23,KeyO:24,KeyP:25,BracketLeft:26,BracketRight:27,Enter:28,KeyA:30,KeyS:31,KeyD:32,KeyF:33,KeyG:34,KeyH:35,KeyJ:36,KeyK:37,KeyL:38};"
+text t_srv_h7 "Object.assign(KM,{Semicolon:39,Quote:40,Backquote:41,Backslash:43,KeyZ:44,KeyX:45,KeyC:46,KeyV:47,KeyB:48,KeyN:49,KeyM:50,Comma:51,Period:52,Slash:53,Space:57,Home:102,ArrowUp:103,ArrowLeft:105,ArrowRight:106,End:107,ArrowDown:108,Delete:111});window.addEventListener('keydown',e=>{const k=KM[e.code];if(!k)return;e.preventDefault();send('K '+k+' '+mods(e))});</script></body></html>\n"
 
 fn arg_eq i ulong s view uchar * to uint
 n = argread i g_arg 0 63
@@ -41,8 +75,8 @@ end
 ret 1
 end
 
-fn parse_port to int
-n = argread 2 g_arg 0 63
+fn parse_port_idx idx ulong to int
+n = argread idx g_arg 0 63
 if le n 0
 ret -1
 end
@@ -65,6 +99,10 @@ end
 ret int v
 end
 
+fn parse_port to int
+ret parse_port_idx 2
+end
+
 fn hdr_byte b uchar to void
 p = get g_hdr_n 0
 put g_hdr p b
@@ -73,7 +111,7 @@ end
 
 fn hdr_push s view uchar * to void
 i = ulong 0
-while lt i len s bound 256
+while lt i len s bound 512
 b = get s i
 if eq b 10
 hdr_byte uchar 13
@@ -108,11 +146,10 @@ i = add i 1
 end
 end
 
-fn send_hdr fd int to int
-n = get g_hdr_n 0
+fn send_buf fd int buf view uchar * n ulong to int
 p = ulong 0
-while lt p n bound 100000
-w = send fd g_hdr p sub n p 0
+while lt p n bound 1000000
+w = send fd buf p sub n p 0
 if le w 0
 ret -1
 end
@@ -121,17 +158,25 @@ end
 ret 0
 end
 
-fn send_file fd int to int
-n = get g_file_n 0
+fn send_out_png fd int to int
+n = get g_out_len 0
 p = ulong 0
-while lt p n bound 100000
-w = send fd g_file p sub n p 0
+while lt p n bound 1000000
+w = write fd g_out p sub n p
 if le w 0
 ret -1
 end
 p = add p ulong w
 end
 ret 0
+end
+
+fn send_hdr fd int to int
+ret send_buf fd g_hdr get g_hdr_n 0
+end
+
+fn send_file fd int to int
+ret send_buf fd g_file get g_file_n 0
 end
 
 fn send_404 fd int to int
@@ -235,7 +280,35 @@ ret 0
 end
 i = add i 1
 end
-if eq get g_req add 4 plen 32
+b = get g_req add 4 plen
+if or eq b 32 eq b 63
+ret 1
+end
+ret 0
+end
+
+fn req_post_is s view uchar * to uint
+n = get g_req_n 0
+if lt n 6
+ret 0
+end
+if or ne get g_req 0 80 or ne get g_req 1 79 or ne get g_req 2 83 or ne get g_req 3 84 ne get g_req 4 32
+ret 0
+end
+plen = len s
+need = add 6 plen
+if lt n need
+ret 0
+end
+i = ulong 0
+while lt i plen bound 64
+if ne get g_req add 5 i get s i
+ret 0
+end
+i = add i 1
+end
+b = get g_req add 5 plen
+if or eq b 32 eq b 63
 ret 1
 end
 ret 0
@@ -383,4 +456,354 @@ ign = write 2 t_err_arg 0 len t_err_arg
 ret 1
 end
 ret web_main port
+end
+
+note ========================================================================
+note Opt-in --serve [port] [--bind 0.0.0.0] RGBA framebuffer display transport
+note ========================================================================
+
+fn serve_encode_frame_png to int
+w = ulong get g_fb_w 0
+h = ulong get g_fb_h 0
+if or eq w 0 eq h 0
+ret -1
+end
+if lt rgba_alloc w h 0
+ret -1
+end
+tot = mul mul w h 4
+i = ulong 0
+while lt i tot bound 16777216
+put g_rgba i get g_fb add i 2
+put g_rgba add i 1 get g_fb add i 1
+put g_rgba add i 2 get g_fb i
+put g_rgba add i 3 uchar 255
+i = add i 4
+end
+ret png_encode
+end
+
+fn serve_ui_tick_render to int
+lw = get g_srv_w 0
+lh = get g_srv_h 0
+if or eq lw 0 eq lh 0
+lw = 1280
+lh = 800
+put g_srv_w 0 lw
+put g_srv_h 0 lh
+end
+ign1 = sd_poll lw lh
+ign2 = ag_poll
+ign3 = sd_watch_recipes lw lh
+sp_emit_frame lw lh
+ign4 = dl_replay_fb lw lh lw lh 120
+ret serve_encode_frame_png
+end
+
+fn serve_next_int to long
+n = get g_srv_ev_n 0
+p = get g_srv_pos 0
+while and lt p n le get g_srv_ev p 32 bound 256
+p = add p 1
+end
+if ge p n
+put g_srv_pos 0 p
+ret 0
+end
+is_neg = int 0
+if eq get g_srv_ev p 45
+is_neg = 1
+p = add p 1
+end
+v = long 0
+while lt p n bound 64
+c = get g_srv_ev p
+if or lt c 48 gt c 57
+break
+end
+v = add mul v 10 long sub c 48
+p = add p 1
+end
+put g_srv_pos 0 p
+if eq is_neg 1
+ret sub 0 v
+end
+ret v
+end
+
+fn serve_dispatch_ev buf view uchar * n ulong to int
+if eq n 0
+ret 0
+end
+cn = n
+if gt cn 255
+cn = 255
+end
+i = ulong 0
+while lt i cn bound 256
+put g_srv_ev i get buf i
+i = add i 1
+end
+put g_srv_ev_n 0 cn
+put g_srv_pos 0 1
+kind = get g_srv_ev 0
+lw = get g_srv_w 0
+lh = get g_srv_h 0
+if or eq lw 0 eq lh 0
+lw = 1280
+lh = 800
+end
+if eq kind 77
+mx = uint serve_next_int
+my = uint serve_next_int
+put g_sp_mx 0 mx
+put g_sp_my 0 my
+ignm = sp_handle_move mx my lw lh
+ret 1
+end
+if or eq kind 68 eq kind 85
+mx = uint serve_next_int
+my = uint serve_next_int
+btn = uint serve_next_int
+mods = uint serve_next_int
+if eq btn 0
+btn = 272
+end
+bst = uint 0
+if eq kind 68
+bst = 1
+end
+put g_sp_mx 0 mx
+put g_sp_my 0 my
+ignb = sp_handle_btn btn bst mx my lw lh mods
+ret 1
+end
+if eq kind 87
+mx = uint serve_next_int
+my = uint serve_next_int
+step = int serve_next_int
+mods = uint serve_next_int
+put g_sp_mx 0 mx
+put g_sp_my 0 my
+ignw = sp_handle_wheel mx my lw lh step mods
+ret 1
+end
+if eq kind 75
+code = uint serve_next_int
+mods = uint serve_next_int
+kr = sp_handle_key code mods lw lh
+if eq kr 0
+if eq get g_sp_focus 0 FOC_PROMPT
+if ne get g_ed_foc 0 0
+ignk = ed_handle_key code mods
+end
+end
+end
+ret 1
+end
+ret 0
+end
+
+fn serve_find_body to ulong
+n = get g_req_n 0
+if lt n 4
+ret n
+end
+lim = sub n 3
+i = ulong 0
+while lt i lim bound 8192
+if and eq get g_req i 13 and eq get g_req add i 1 10 and eq get g_req add i 2 13 eq get g_req add i 3 10
+ret add i 4
+end
+i = add i 1
+end
+ret n
+end
+
+fn serve_handle_client cfd int to void
+tmp = new uchar 256 0
+put g_req_n 0 0
+go = true
+while go bound 32
+cur = get g_req_n 0
+if ge cur 8192
+go = false
+else
+n = recv cfd g_req cur sub 8192 cur 0
+if le n 0
+go = false
+else
+put g_req_n 0 add cur ulong n
+bpos = serve_find_body
+if lt bpos get g_req_n 0
+if eq get g_req 0 71
+go = false
+else
+if gt sub get g_req_n 0 bpos 0
+go = false
+end
+end
+end
+end
+end
+end
+if eq req_path_is t_p_root 1
+put g_hdr_n 0 0
+hdr_push h_html
+hdr_push h_ct_html
+htot = add add add len t_srv_h1 len t_srv_h2 len t_srv_h3 len t_srv_h4
+htot = add add add add htot len t_srv_h5 len t_srv_h5b len t_srv_h6 len t_srv_h7
+hdr_u32 htot
+hdr_push h_end
+ign1 = send_hdr cfd
+ign2a = send_buf cfd t_srv_h1 len t_srv_h1
+ign2b = send_buf cfd t_srv_h2 len t_srv_h2
+ign2c = send_buf cfd t_srv_h3 len t_srv_h3
+ign2d = send_buf cfd t_srv_h4 len t_srv_h4
+ign2e = send_buf cfd t_srv_h5 len t_srv_h5
+ign2e2 = send_buf cfd t_srv_h5b len t_srv_h5b
+ign2f = send_buf cfd t_srv_h6 len t_srv_h6
+ign2g = send_buf cfd t_srv_h7 len t_srv_h7
+else
+if eq req_path_is t_p_frame 1
+if eq serve_ui_tick_render 0
+put g_hdr_n 0 0
+hdr_push h_html
+hdr_push h_ct_png
+hdr_u32 get g_out_len 0
+hdr_push h_end
+ign3 = send_hdr cfd
+ign4 = send_out_png cfd
+else
+ign5 = send_404 cfd
+end
+else
+if eq req_post_is t_p_ev 1
+bpos = serve_find_body
+tot = get g_req_n 0
+if lt bpos tot
+blen = sub tot bpos
+if gt blen 255
+blen = 255
+end
+j = ulong 0
+while lt j blen bound 256
+put tmp j get g_req add bpos j
+j = add j 1
+end
+ignd = serve_dispatch_ev tmp blen
+ignr = serve_ui_tick_render
+end
+put g_hdr_n 0 0
+hdr_push h_200_ok
+ign6 = send_hdr cfd
+else
+ign7 = send_404 cfd
+end
+end
+end
+ignc = fclose cfd
+end
+
+fn serve_cli_main to int
+port = int 8787
+put g_srv_bind_all 0 0
+ac = ulong argcnt
+ai = ulong 2
+while lt ai ac bound 16
+if eq arg_eq ai t_bind 1
+if ge add ai 1 ac
+ign = write 2 t_err_srv_bind 0 len t_err_srv_bind
+ret 1
+end
+if eq arg_eq add ai 1 t_ip_all 1
+put g_srv_bind_all 0 1
+else
+if eq arg_eq add ai 1 t_ip_lo 1
+put g_srv_bind_all 0 0
+else
+ign2 = write 2 t_err_srv_bind 0 len t_err_srv_bind
+ret 1
+end
+end
+ai = add ai 2
+else
+p = parse_port_idx ai
+if lt p 0
+ign3 = write 2 t_err_srv_port 0 len t_err_srv_port
+ret 1
+end
+port = p
+ai = add ai 1
+end
+end
+
+ign_f = ttf_load_default
+put g_srv_w 0 1280
+put g_srv_h 0 800
+put g_scale 0 120
+ed_init
+cv_init
+sd_init
+ag_init
+cv_try_cwd_gallery 1280 800
+if gt get g_gal_dlen 0 0
+sd_set_studio_dir g_gal_dir 0 get g_gal_dlen 0
+end
+if lt fb_ensure 1280 800 0
+ret 1
+end
+ign_r0 = serve_ui_tick_render
+
+sfd = socknew 2 1 0
+if lt sfd 0
+ign4 = write 2 t_err_bind 0 len t_err_bind
+ret 1
+end
+put g_one 0 uchar 1
+ignr = sockopt int sfd 1 2 g_one 0 4
+put g_addr 0 uchar 2
+put g_addr 1 uchar 0
+put g_addr 2 uchar shr uint port 8
+put g_addr 3 uchar and uint port 255
+if eq get g_srv_bind_all 0 1
+put g_addr 4 uchar 0
+put g_addr 5 uchar 0
+put g_addr 6 uchar 0
+put g_addr 7 uchar 0
+else
+put g_addr 4 uchar 127
+put g_addr 5 uchar 0
+put g_addr 6 uchar 0
+put g_addr 7 uchar 1
+end
+br = bind int sfd g_addr 0 16
+if lt br 0
+ign5 = write 2 t_err_bind 0 len t_err_bind
+ignc = fclose int sfd
+ret 1
+end
+lr = listen int sfd 16
+if lt lr 0
+ign6 = write 2 t_err_bind 0 len t_err_bind
+ignc2 = fclose int sfd
+ret 1
+end
+if eq get g_srv_bind_all 0 1
+ignw1 = write 1 t_srv_url_all 0 len t_srv_url_all
+else
+ignw1 = write 1 t_srv_url_lo 0 len t_srv_url_lo
+end
+put g_hdr_n 0 0
+hdr_u32 ulong port
+ignw2 = write 1 g_hdr 0 get g_hdr_n 0
+ignw3 = write 1 t_url_b 0 len t_url_b
+loop = true
+while loop bound 100000000
+cfd = accept int sfd 0
+if ge cfd 0
+serve_handle_client int cfd
+end
+end
+ret 0
 end
