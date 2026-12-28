@@ -9,6 +9,10 @@ text mt_out1 "/tmp/sp_me_out1.png"
 text mt_out2 "/tmp/sp_me_out2.png"
 text mt_out3 "/tmp/sp_me_out3.png"
 text mt_out4 "/tmp/sp_me_out4.png"
+text mt_einit "/tmp/sp_me_edge_init.png"
+text mt_emask "/tmp/sp_me_edge_mask.png"
+text mt_eout "/tmp/sp_me_edge_out.png"
+text mt_badm "/tmp/sp_me_missing_mask.png"
 text mt_ref  "/tmp/sp_me_ref.png"
 text mt_reg  "region:160,128,192,192"
 text mt_ok   "MASK_EDIT_TEST PASS\n"
@@ -191,6 +195,79 @@ if lt get png_raw o1 120
 ret 45
 end
 
+note 5. Left-edge mask (x < 64 on 512x512): tight crop (256x256 at cx=0) + both left & right sides edited
+W5 = ulong 512
+H5 = ulong 512
+rs5 = add 1 mul W5 3
+if not png_ensure_raw mul H5 rs5
+ret 50
+end
+for y ulong H5 bound 1024
+ro = mul y rs5
+put png_raw ro 0
+for x ulong W5 bound 1024
+di = add add ro 1 mul x 3
+put png_raw di 40
+put png_raw add di 1 40
+put png_raw add di 2 40
+end
+end
+if ne png_write_from_raw mt_einit len mt_einit W5 H5 0
+ret 51
+end
+for y ulong H5 bound 1024
+ro = mul y rs5
+put png_raw ro 0
+for x ulong W5 bound 1024
+di = add add ro 1 mul x 3
+v = uchar 0
+if and and ge x 14 lt x 214 and ge y 165 lt y 360
+v = uchar 255
+end
+put png_raw di v
+put png_raw add di 1 v
+put png_raw add di 2 v
+end
+end
+if ne png_write_from_raw mt_emask len mt_emask W5 H5 0
+ret 52
+end
+me_reset
+mt_set_init mt_einit
+mt_set_mask mt_emask
+put meStrength 0 0.90f32
+if not me_prepare W5 H5
+ret 53
+end
+cw5 = get meCropW 0
+ch5 = get meCropH 0
+if or ne get meCropX 0 0 or ne cw5 256 ne ch5 256
+ret 54
+end
+mt_fill_solid cw5 ch5 20 120 250
+if ne me_composite_write mt_eout len mt_eout cw5 ch5 0
+ret 55
+end
+note Left edge of mask (x=30, y=260) and right side (x=190, y=260) must both be strongly blue (> 200)
+ol = add add mul ulong 260 rs5 1 mul ulong 30 3
+orr = add add mul ulong 260 rs5 1 mul ulong 190 3
+oo = add add mul ulong 260 rs5 1 mul ulong 320 3
+if or lt get png_raw add ol 2 200 lt get png_raw add orr 2 200
+ret 56
+end
+note Outside mask (x=320, y=260) must remain bit-exact unchanged (40)
+if ne get png_raw add oo 2 40
+ret 57
+end
+
+note 6. Negative control: missing mask PNG must fail closed (me_prepare returns false)
+me_reset
+mt_set_init mt_einit
+mt_set_mask mt_badm
+if me_prepare W5 H5
+ret 58
+end
+
 z1 = unlink mt_init 0 len mt_init
 z2 = unlink mt_mask 0 len mt_mask
 z3 = unlink mt_out1 0 len mt_out1
@@ -198,6 +275,9 @@ z4 = unlink mt_out2 0 len mt_out2
 z5 = unlink mt_out3 0 len mt_out3
 z6 = unlink mt_out4 0 len mt_out4
 z7 = unlink mt_ref 0 len mt_ref
+z8 = unlink mt_einit 0 len mt_einit
+z9 = unlink mt_emask 0 len mt_emask
+z10 = unlink mt_eout 0 len mt_eout
 ign = write 1 mt_ok 0 len mt_ok
 ret 0
 end
