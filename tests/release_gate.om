@@ -25,6 +25,11 @@ text rgBuild   "build.om"
 text rgRoad    "docs/ROADMAP-1.0.md"
 text rgAdr     "docs/adr/0001-worker-ipc-and-gates.md"
 text rgLessons "REVIEW-LESSONS.md"
+text rgLesTsv  "docs/LESSONS.tsv"
+text rgCompat  "docs/COMPATIBILITY.md"
+text rgHand    "docs/ENGINEERING-HANDBOOK.md"
+text rgUnits   "src/UNITS.tsv"
+text rgDotEnv  ".env"
 text rgP1      "models/sdxl-turbo.tsv"
 text rgP2      "models/flux3-klein.tsv"
 text rgP3      "models/wan22-ti2v-5b.tsv"
@@ -34,14 +39,17 @@ text rgKOmc    "omc_sha256"
 text rgKLic    "license_sha256"
 text rgSrcl    "LicenseRef-SRCL"
 text rgHome    "/home/"
-text rgOkMsg   "RELEASE_GATE PASS checks=8\n"
+text rgOkMsg   "RELEASE_GATE PASS checks=14\n"
 text rgErrTsv  "RELEASE_GATE FAIL missing or invalid release/CURRENT.tsv\n"
 text rgErrLic  "RELEASE_GATE FAIL LICENSE sha256 mismatch\n"
 text rgErrOmc  "RELEASE_GATE FAIL AGENTS.md omc_sha256 drift\n"
+text rgErrVer  "RELEASE_GATE FAIL README.md release_version drift\n"
 text rgErrPre  "RELEASE_GATE FAIL missing model preset\n"
 text rgErrDoc  "RELEASE_GATE FAIL missing governance doc\n"
+text rgErrLes  "RELEASE_GATE FAIL malformed docs/LESSONS.tsv\n"
 text rgErrSrcl "RELEASE_GATE FAIL SRCL license string detected\n"
 text rgErrHome "RELEASE_GATE FAIL /home/ path leak detected\n"
+text rgErrEnv  "RELEASE_GATE FAIL plaintext .env secret file detected\n"
 
 fn rg_puts s view uchar * to void
 ign = write 1 s 0 len s
@@ -223,14 +231,93 @@ rg_puts rgErrPre
 ret 1
 end
 
-note Check 5: Governance docs exist
-if or not rg_read_file rgRoad or not rg_read_file rgAdr not rg_read_file rgLessons
+note Check 5: Governance docs exist (ROADMAP, ADR, REVIEW-LESSONS, COMPATIBILITY, HANDBOOK, UNITS)
+if or not rg_read_file rgRoad or not rg_read_file rgAdr or not rg_read_file rgLessons or not rg_read_file rgCompat or not rg_read_file rgHand not rg_read_file rgUnits
 rg_puts rgErrDoc
 ret 1
 end
 
-note Check 6 & 7: Zero SRCL and zero /home/ leaks in README.md, LICENSE, build.om
+note Check 5b: Zero /home/ leak in ADR and ENGINEERING-HANDBOOK
+if rg_read_file rgAdr
+if rg_contains rgBuf get rgLen 0 rgHome len rgHome
+rg_puts rgErrHome
+ret 1
+end
+end
+if rg_read_file rgHand
+if rg_contains rgBuf get rgLen 0 rgHome len rgHome
+rg_puts rgErrHome
+ret 1
+end
+end
+
+note Check 5d: Zero-disk-secrets (refuse plaintext .env at repo root)
+rg_join rgDotEnv
+fdEnv = fopen rgPath 0 get rgPathLen 0 0 0
+if ge fdEnv 0
+ignEnv = fclose int fdEnv
+rg_puts rgErrEnv
+ret 1
+end
+
+note Check 5c: docs/LESSONS.tsv has >= 1 data row and every row has 4 non-empty tab fields
+if not rg_read_file rgLesTsv
+rg_puts rgErrDoc
+ret 1
+end
+lnLen = get rgLen 0
+lp = ulong 0
+lrows = ulong 0
+while lt lp lnLen bound 1024
+ls = lp
+while and lt lp lnLen ne get rgBuf lp 10 bound 2048
+lp = add lp 1
+end
+le0 = lp
+if lt lp lnLen
+lp = add lp 1
+end
+if eq le0 ls
+continue
+end
+tabs = ulong 0
+fc = ulong 0
+for k ulong sub le0 ls bound 2048
+ch = get rgBuf add ls k
+if eq ch 9
+if eq fc 0
+rg_puts rgErrLes
+ret 1
+end
+tabs = add tabs 1
+fc = ulong 0
+else
+if ne ch 13
+fc = add fc 1
+end
+end
+end
+if or ne tabs 3 eq fc 0
+rg_puts rgErrLes
+ret 1
+end
+lrows = add lrows 1
+end
+if lt lrows 2
+rg_puts rgErrLes
+ret 1
+end
+
+note Check 6 & 7: README.md contains release_version + zero SRCL and zero /home/ leaks
+if not rg_tsv_get rgKVer
+rg_puts rgErrTsv
+ret 1
+end
 if rg_read_file rgReadme
+if not rg_contains rgBuf get rgLen 0 rgVal get rgValLen 0
+rg_puts rgErrVer
+ret 1
+end
 if rg_contains rgBuf get rgLen 0 rgSrcl len rgSrcl
 rg_puts rgErrSrcl
 ret 1

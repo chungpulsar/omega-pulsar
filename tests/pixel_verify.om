@@ -1,0 +1,456 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Pixel & Mask Invariant Verifier (composes after src/img/{01_io,02_deflate,03_png}.om).
+note Modes:
+note   pixel_verify --self-test
+note   pixel_verify --nonflat <png>
+note   pixel_verify --mask <init.png> <out.png> <x> <y> <w> <h>
+note   pixel_verify --upscale <init.png> <up2x.png>
+
+global pvImgA  uchar 16777216
+global pvAW    ulong 1
+global pvAH    ulong 1
+global pvRect  ulong 4
+global pvArg   uchar 512
+
+text pvMTest "--self-test"
+text pvMFlat "--nonflat"
+text pvMMask "--mask"
+text pvMUp   "--upscale"
+text pvMMet  "--metrics"
+text pvOkT   "PIXEL_VERIFY_TEST PASS checks=6\n"
+text pvOk    "PIXEL_VERIFY PASS\n"
+text pvFail  "PIXEL_VERIFY FAIL\n"
+text pvSp    " "
+text pvNl    "\n"
+
+fn pv_puts s view uchar * to void
+ign = write 1 s 0 len s
+end
+
+fn pv_putu v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+ign = write 1 b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+ign = write 1 b sub sub n 1 i 1
+end
+end
+
+fn pv_print_metrics w ulong h ulong to void
+np = mul w h
+if eq np 0
+ret
+end
+sR = ulong 0
+sG = ulong 0
+sB = ulong 0
+mnR = ulong 255
+mxR = ulong 0
+mnG = ulong 255
+mxG = ulong 0
+mnB = ulong 255
+mxB = ulong 0
+for p ulong np bound 4194304
+o = mul p 4
+r = ulong get g_rgba o
+g = ulong get g_rgba add o 1
+b = ulong get g_rgba add o 2
+sR = add sR r
+sG = add sG g
+sB = add sB b
+if lt r mnR
+mnR = r
+end
+if gt r mxR
+mxR = r
+end
+if lt g mnG
+mnG = g
+end
+if gt g mxG
+mxG = g
+end
+if lt b mnB
+mnB = b
+end
+if gt b mxB
+mxB = b
+end
+end
+pv_putu w
+pv_puts pvSp
+pv_putu h
+pv_puts pvSp
+pv_putu div sR np
+pv_puts pvSp
+pv_putu div sG np
+pv_puts pvSp
+pv_putu div sB np
+pv_puts pvSp
+pv_putu sub mxR mnR
+pv_puts pvSp
+pv_putu sub mxG mnG
+pv_puts pvSp
+pv_putu sub mxB mnB
+pv_puts pvNl
+end
+
+fn pv_arg_eq idx ulong s view uchar * to bool
+n = argread idx pvArg 0 510
+if ne n long len s
+ret false
+end
+for i ulong len s bound 64
+if ne get pvArg i get s i
+ret false
+end
+end
+ret true
+end
+
+fn pv_parse_u64 idx ulong to ulong
+n = argread idx pvArg 0 64
+if le n 0
+ret 0
+end
+v = ulong 0
+for i ulong ulong n bound 32
+c = get pvArg i
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+else
+break
+end
+end
+ret v
+end
+
+fn pv_load_png idx ulong to bool
+n = argread idx pvArg 0 510
+if le n 0
+ret false
+end
+for i ulong ulong n bound 512
+put g_path1 i get pvArg i
+end
+put g_path1_n 0 ulong n
+if lt file_read_all 1 0
+ret false
+end
+if lt png_decode 0
+ret false
+end
+ret and gt get g_w 0 0 gt get g_h 0 0
+end
+
+fn pv_save_a to bool
+w = get g_w 0
+h = get g_h 0
+nb = mul mul w h 4
+if gt nb 16777216
+ret false
+end
+for i ulong nb bound 16777216
+put pvImgA i get g_rgba i
+end
+put pvAW 0 w
+put pvAH 0 h
+ret true
+end
+
+fn pv_abs_diff a uchar b uchar to ulong
+if ge a b
+ret ulong sub a b
+end
+ret ulong sub b a
+end
+
+fn pv_check_nonflat useA ulong w ulong h ulong to bool
+if or lt w 8 lt h 8
+ret false
+end
+np = mul w h
+mnR = ulong 255
+mxR = ulong 0
+mnG = ulong 255
+mxG = ulong 0
+mnB = ulong 255
+mxB = ulong 0
+for p ulong np bound 4194304
+o = mul p 4
+r = ulong get g_rgba o
+g = ulong get g_rgba add o 1
+b = ulong get g_rgba add o 2
+if ne useA 0
+r = ulong get pvImgA o
+g = ulong get pvImgA add o 1
+b = ulong get pvImgA add o 2
+end
+if lt r mnR
+mnR = r
+end
+if gt r mxR
+mxR = r
+end
+if lt g mnG
+mnG = g
+end
+if gt g mxG
+mxG = g
+end
+if lt b mnB
+mnB = b
+end
+if gt b mxB
+mxB = b
+end
+end
+cnt = ulong 0
+if ge sub mxR mnR 20
+cnt = add cnt 1
+end
+if ge sub mxG mnG 20
+cnt = add cnt 1
+end
+if ge sub mxB mnB 20
+cnt = add cnt 1
+end
+ret ge cnt 2
+end
+
+fn pv_check_mask w ulong h ulong to bool
+rx = get pvRect 0
+ry = get pvRect 1
+rw = get pvRect 2
+rh = get pvRect 3
+inSum = ulong 0
+inCnt = ulong 0
+outMax = ulong 0
+x0 = ulong 0
+if gt rx 16
+x0 = sub rx 16
+end
+y0 = ulong 0
+if gt ry 16
+y0 = sub ry 16
+end
+x1 = add add rx rw 16
+y1 = add add ry rh 16
+for y ulong h bound 2048
+for x ulong w bound 2048
+o = mul add mul y w x 4
+dr = pv_abs_diff get pvImgA o get g_rgba o
+dg = pv_abs_diff get pvImgA add o 1 get g_rgba add o 1
+db = pv_abs_diff get pvImgA add o 2 get g_rgba add o 2
+dm = dr
+if gt dg dm
+dm = dg
+end
+if gt db dm
+dm = db
+end
+if and ge x rx and lt x add rx rw and ge y ry lt y add ry rh
+inSum = add inSum dm
+inCnt = add inCnt 1
+else
+if or lt x x0 or ge x x1 or lt y y0 ge y y1
+if gt dm outMax
+outMax = dm
+end
+end
+end
+end
+end
+if ne outMax 0
+ret false
+end
+if eq inCnt 0
+ret false
+end
+ret gt div inSum inCnt 5
+end
+
+fn pv_check_upscale aw ulong ah ulong bw ulong bh ulong to bool
+if or ne bw mul aw 2 ne bh mul ah 2
+ret false
+end
+tot = ulong 0
+for y ulong ah bound 2048
+for x ulong aw bound 2048
+oa = mul add mul y aw x 4
+ob = mul add mul mul y 2 bw mul x 2 4
+tot = add tot pv_abs_diff get pvImgA oa get g_rgba ob
+tot = add tot pv_abs_diff get pvImgA add oa 1 get g_rgba add ob 1
+tot = add tot pv_abs_diff get pvImgA add oa 2 get g_rgba add ob 2
+end
+end
+mae = div tot mul mul aw ah 3
+ret lt mae 25
+end
+
+fn pv_self_test to int
+note Build 64x64 synthetic gradient image in pvImgA and g_rgba
+erc = enlarge g_rgba 65536
+if lt erc 0
+ret 9
+end
+w = ulong 64
+h = ulong 64
+for y ulong h bound 64
+for x ulong w bound 64
+o = mul add mul y w x 4
+put pvImgA o uchar mul x 4
+put pvImgA add o 1 uchar mul y 4
+put pvImgA add o 2 uchar mul add x y 2
+put pvImgA add o 3 255
+put g_rgba o uchar mul x 4
+put g_rgba add o 1 uchar mul y 4
+put g_rgba add o 2 uchar mul add x y 2
+put g_rgba add o 3 255
+end
+end
+note 1. Positive nonflat
+if not pv_check_nonflat 1 w h
+ret 1
+end
+note 2. Negative nonflat: flat black image MUST fail
+for i ulong mul mul w h 4 bound 16384
+put g_rgba i 0
+end
+if pv_check_nonflat 0 w h
+ret 2
+end
+note 3. Positive mask: modify inside (24,24,16,16), keep outside identical
+for i ulong mul mul w h 4 bound 16384
+put g_rgba i get pvImgA i
+end
+for y ulong 16
+for x ulong 16
+o = mul add mul add 24 y w add 24 x 4
+put g_rgba o 250
+end
+end
+put pvRect 0 24
+put pvRect 1 24
+put pvRect 2 16
+put pvRect 3 16
+if not pv_check_mask w h
+ret 3
+end
+note 4. Negative mask: 1-pixel bleed at (0,0) outside 16px margin MUST fail
+put g_rgba 0 255
+if pv_check_mask w h
+ret 4
+end
+note 5. Positive upscale: exact 2x copy (128x128) passes
+for y ulong 128
+for x ulong 128
+oa = mul add mul div y 2 w div x 2 4
+ob = mul add mul y 128 x 4
+put g_rgba ob get pvImgA oa
+put g_rgba add ob 1 get pvImgA add oa 1
+put g_rgba add ob 2 get pvImgA add oa 2
+put g_rgba add ob 3 255
+end
+end
+if not pv_check_upscale w h 128 128
+ret 5
+end
+note 6. Negative upscale: color-inverted 2x image MUST fail
+for y ulong 128
+for x ulong 128
+ob = mul add mul y 128 x 4
+put g_rgba ob sub 255 get g_rgba ob
+put g_rgba add ob 1 sub 255 get g_rgba add ob 1
+put g_rgba add ob 2 sub 255 get g_rgba add ob 2
+end
+end
+if pv_check_upscale w h 128 128
+ret 6
+end
+pv_puts pvOkT
+ret 0
+end
+
+fn main to int
+ac = ulong argcnt
+if lt ac 2
+pv_puts pvFail
+ret 2
+end
+if pv_arg_eq 1 pvMTest
+ret pv_self_test
+end
+if and pv_arg_eq 1 pvMFlat ge ac 3
+if not pv_load_png 2
+pv_puts pvFail
+ret 1
+end
+if pv_check_nonflat 0 get g_w 0 get g_h 0
+pv_puts pvOk
+ret 0
+end
+pv_puts pvFail
+ret 1
+end
+if and pv_arg_eq 1 pvMMet ge ac 3
+if not pv_load_png 2
+pv_puts pvFail
+ret 1
+end
+pv_print_metrics get g_w 0 get g_h 0
+ret 0
+end
+if and pv_arg_eq 1 pvMMask ge ac 8
+if or not pv_load_png 2 not pv_save_a
+pv_puts pvFail
+ret 1
+end
+if not pv_load_png 3
+pv_puts pvFail
+ret 1
+end
+if or ne get pvAW 0 get g_w 0 ne get pvAH 0 get g_h 0
+pv_puts pvFail
+ret 1
+end
+put pvRect 0 pv_parse_u64 4
+put pvRect 1 pv_parse_u64 5
+put pvRect 2 pv_parse_u64 6
+put pvRect 3 pv_parse_u64 7
+if pv_check_mask get pvAW 0 get pvAH 0
+pv_puts pvOk
+ret 0
+end
+pv_puts pvFail
+ret 1
+end
+if and pv_arg_eq 1 pvMUp ge ac 4
+if or not pv_load_png 2 not pv_save_a
+pv_puts pvFail
+ret 1
+end
+if not pv_load_png 3
+pv_puts pvFail
+ret 1
+end
+if pv_check_upscale get pvAW 0 get pvAH 0 get g_w 0 get g_h 0
+pv_puts pvOk
+ret 0
+end
+pv_puts pvFail
+ret 1
+end
+pv_puts pvFail
+ret 2
+end

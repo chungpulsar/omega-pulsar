@@ -1,0 +1,31 @@
+name: Evidence Immutable Guard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  evidence-immutable:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Enforce append-only evidence/ receipts
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="origin/${{ github.base_ref }}"
+          else
+            BASE="HEAD~1"
+          fi
+          if git rev-parse --verify "$BASE" >/dev/null 2>&1; then
+            if git diff --name-status "$BASE"..HEAD -- evidence/ | grep -qE '^[MDCR]'; then
+              echo "FAIL evidence/: existing receipt was modified, renamed, or deleted (append-only)." >&2
+              git diff --name-status "$BASE"..HEAD -- evidence/ >&2
+              exit 1
+            fi
+          fi
+          echo "evidence/: additions only PASS"

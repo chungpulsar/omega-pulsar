@@ -40,6 +40,10 @@ text t_tmp_cct "/tmp/sp_build_cli_contract_test"
 text t_tmp_age "/tmp/sp_agent_echo_test"
 text t_tmp_agt "/tmp/sp_build_agent_pipe_test"
 text t_tmp_met "/tmp/sp_build_mask_edit_test"
+text t_tmp_wit "/tmp/sp_build_worker_ipc_test"
+text t_tmp_pvt "/tmp/sp_build_pixel_verify_test"
+text t_pv_st   "--self-test"
+text t_om2_hdr "target x86linux\nom2\n"
 text t_tmp_bad "/tmp/sp_build_bad.spv"
 text t_tmp_badm "/tmp/sp_build_bad.mp4"
 text t_devnull "/dev/null"
@@ -50,6 +54,9 @@ text t_t_cct "tests/cli_contract_test.om"
 text t_t_age "examples/agent-echo.om"
 text t_t_agt "tests/agent_pipe_test.om"
 text t_t_met "tests/mask_edit_test.om"
+text t_t_wit "tests/worker_ipc_test.om"
+text t_t_pvt "tests/pixel_verify.om"
+text t_g_wio "src/gpu/worker_io.om"
 text t_g_png "src/gpu/png_out.om"
 text t_g_me  "src/gpu/mask_edit.om"
 text t_fn_main "fn main to int"
@@ -130,6 +137,7 @@ text t_m_relok "RELEASE OK dist/sigmapulsar-linux-x86_64.tar.gz\n"
 text t_m_tgpuok "GPU_FEATURE_MATRIX_TEST PASS\n"
 text t_tgpu_cmd "sh tests/gpu_receipt.sh"
 text t_rgate_cmd "OMC=\"$1\" sh tests/test_release_gate.sh"
+text t_rlock_cmd "if [ \"${ALLOW_HOST_ONLY_RELEASE:-0}\" = \"1\" ]; then echo 'RELEASE_LOCK HOST_VERIFIED (ALLOW_HOST_ONLY_RELEASE=1)'; exit 0; fi; H=$(git rev-parse --short HEAD 2>/dev/null || echo unknown); D=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' '); if [ \"$D\" != \"0\" ]; then echo \"RELEASE_LOCK FAIL dirty tree (dirty=$D)\" >&2; exit 1; fi; F=$(ls evidence/gpu-gate-${H}.*.tsv 2>/dev/null | head -n 1 || true); if [ -z \"$F\" ]; then echo \"RELEASE_LOCK FAIL missing clean-commit GPU receipt evidence/gpu-gate-${H}.*.tsv (run ./build test-gpu on clean tree or set ALLOW_HOST_ONLY_RELEASE=1)\" >&2; exit 1; fi; NF=$(awk -F'\t' '$1==\"case\" && ($3==\"FAIL\" || $3==\"NOT_RUN\"){n++} END{print n+0}' \"$F\"); if [ \"$NF\" -gt 0 ]; then echo \"RELEASE_LOCK FAIL receipt $F has $NF FAIL/NOT_RUN cases\" >&2; exit 1; fi; echo \"RELEASE_LOCK PASS receipt=$F\""
 text t_rep_cmd "sh tools/report.sh"
 
 text t_out_cli "sigmapulsar"
@@ -1054,6 +1062,56 @@ if ne rc_me 0
 ret -1
 end
 
+note 5e. Pure-Omega Worker IPC contract + fail-closed negative control
+if lt tmp_begin 0
+ret -1
+end
+ign_om2 = write get g_tmp_fd 0 t_om2_hdr 0 len t_om2_hdr
+if lt tmp_append t_g_wio 0
+ret -1
+end
+if lt tmp_append t_t_wit 0
+ret -1
+end
+if ne tmp_compile t_tmp_wit 0
+ret -1
+end
+av_reset
+av_push_t t_tmp_wit
+rc_wi = spawn_cmd -1 -1
+z16 = unlink t_tmp_wit 0 len t_tmp_wit
+if ne rc_wi 0
+ret -1
+end
+
+note 5f. Pure-Omega Pixel & Mask Verifier self-test (positive + negative controls)
+if lt tmp_begin 0
+ret -1
+end
+if lt tmp_append t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_t_pvt 0
+ret -1
+end
+if ne tmp_compile t_tmp_pvt 0
+ret -1
+end
+av_reset
+av_push_t t_tmp_pvt
+av_push_t t_pv_st
+rc_pv = spawn_cmd -1 -1
+z17 = unlink t_tmp_pvt 0 len t_tmp_pvt
+if ne rc_pv 0
+ret -1
+end
+
 note 6. Optional Pure-Omega CPU worker handshake + missing-model NC
 if and eq file_exists t_out_cpu len t_out_cpu 1 eq file_exists t_sdxl_mdl len t_sdxl_mdl 1
 in_dn = fopen t_devnull 0 len t_devnull O_RDONLY 0
@@ -1394,6 +1452,13 @@ av_push_t t_sh_c
 av_push_t t_rgate_cmd
 av_push_t t_sh
 av_push g_omc get g_omc_n 0
+if ne spawn_cmd -1 -1 0
+ret 1
+end
+av_reset
+av_push_t t_sh
+av_push_t t_sh_c
+av_push_t t_rlock_cmd
 if ne spawn_cmd -1 -1 0
 ret 1
 end

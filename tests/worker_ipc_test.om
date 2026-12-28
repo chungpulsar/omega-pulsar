@@ -1,0 +1,79 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Worker IPC Contract Test (composes after src/gpu/worker_io.om).
+note Tests 9-column txt2img, 10+-column video/I2V, and fail-closed negative controls.
+
+text wt9   "out/0001.png\t512\t512\t4\t1.0\t42\teuler\t\ta red fox"
+text wt10  "out/0002.spv\t384\t256\t8\t3.0\t43\teuler\t\tbad blur\tfox in snow\t\tvid\tframes=16\tfps=24\taudio=1\tinit=out/0001.png"
+text wtEmp "out/0003.png\t512\t512\t4\t1.0\t42\teuler\t\t"
+text wtNoO "\t512\t512\t4\t1.0\t42\teuler\t\ta red fox"
+text wtP1  "a red fox"
+text wtP2  "fox in snow"
+text wtI2  "out/0001.png"
+text wtOk  "WORKER_IPC_TEST PASS checks=6\n"
+
+fn wt_load s view uchar * to ulong
+n = len s
+for i ulong n bound 512
+put wioLine i get s i
+end
+ret n
+end
+
+fn wt_eq buf view uchar * blen ulong want view uchar * to bool
+if ne blen len want
+ret false
+end
+for i ulong blen bound 256
+if ne get buf i get want i
+ret false
+end
+end
+ret true
+end
+
+fn main to int
+note Check 1 (Positive): 9-column plain txt2img places prompt in col 8
+n1 = wt_load wt9
+wio_parse_tsv n1 4 16 0
+if or not wio_validate_req 0 not wt_eq wioPrompt get wioPromptLen 0 wtP1
+ret 1
+end
+
+note Check 2 (Positive): 10+-column video/I2V places prompt in col 9 + parses init=, frames=, fps=, audio=
+n2 = wt_load wt10
+wio_parse_tsv n2 4 16 0
+if or not wio_validate_req 1 or not wt_eq wioPrompt get wioPromptLen 0 wtP2 or not wt_eq wioInitPath get wioInitLen 0 wtI2 or ne get wioReqFr 0 16 or ne get wioReqFps 0 24 ne get wioReqAud 0 1
+ret 2
+end
+
+note Check 3 (Negative control): empty prompt on plain txt2img MUST fail closed
+n3 = wt_load wtEmp
+wio_parse_tsv n3 4 16 0
+if wio_validate_req 0
+ret 3
+end
+
+note Check 4 (Positive): empty prompt with init (unmasked 2x upscale) succeeds
+if not wio_validate_req 1
+ret 4
+end
+
+note Check 5 (Negative control): empty output path MUST fail closed even with init
+n4 = wt_load wtNoO
+wio_parse_tsv n4 4 16 0
+if wio_validate_req 1
+ret 5
+end
+
+note Check 6 (Warm-VRAM state-bleed): video/I2V job followed by plain 9-col txt2img MUST reset init/frames/audio
+n5 = wt_load wt10
+wio_parse_tsv n5 4 16 0
+n6 = wt_load wt9
+wio_parse_tsv n6 4 16 0
+if or not wio_validate_req 0 or ne get wioInitLen 0 0 or ne get wioReqFr 0 1 or ne get wioReqAud 0 0 not wt_eq wioPrompt get wioPromptLen 0 wtP1
+ret 6
+end
+
+ign = write 1 wtOk 0 len wtOk
+ret 0
+end
