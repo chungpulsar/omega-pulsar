@@ -24,6 +24,8 @@ text rgAgents  "AGENTS.md"
 text rgBuild   "build.om"
 text rgRoad    "docs/ROADMAP-1.0.md"
 text rgAdr     "docs/adr/0001-worker-ipc-and-gates.md"
+text rgAdr2    "docs/adr/0002-staged-release-and-hardware-contract.md"
+text rgRtOm    "src/01_rt.om"
 text rgLessons "REVIEW-LESSONS.md"
 text rgLesTsv  "docs/LESSONS.tsv"
 text rgCompat  "docs/COMPATIBILITY.md"
@@ -35,15 +37,17 @@ text rgP2      "models/flux3-klein.tsv"
 text rgP3      "models/wan22-ti2v-5b.tsv"
 text rgP4      "models/ltx25-22b.tsv"
 text rgKVer    "release_version"
+text rgKCli    "cli_version_line"
 text rgKOmc    "omc_sha256"
 text rgKLic    "license_sha256"
 text rgSrcl    "LicenseRef-SRCL"
 text rgHome    "/home/"
-text rgOkMsg   "RELEASE_GATE PASS checks=14\n"
+text rgOkMsg   "RELEASE_GATE PASS checks=16\n"
 text rgErrTsv  "RELEASE_GATE FAIL missing or invalid release/CURRENT.tsv\n"
 text rgErrLic  "RELEASE_GATE FAIL LICENSE sha256 mismatch\n"
 text rgErrOmc  "RELEASE_GATE FAIL AGENTS.md omc_sha256 drift\n"
 text rgErrVer  "RELEASE_GATE FAIL README.md release_version drift\n"
+text rgErrCli  "RELEASE_GATE FAIL src/01_rt.om cli_version_line drift\n"
 text rgErrPre  "RELEASE_GATE FAIL missing model preset\n"
 text rgErrDoc  "RELEASE_GATE FAIL missing governance doc\n"
 text rgErrLes  "RELEASE_GATE FAIL malformed docs/LESSONS.tsv\n"
@@ -183,7 +187,7 @@ for i ulong tl bound 8192
 put rgTsv i get rgBuf i
 end
 put rgTsvLen 0 tl
-if or not rg_tsv_get rgKVer or not rg_tsv_get rgKOmc not rg_tsv_get rgKLic
+if or not rg_tsv_get rgKVer or not rg_tsv_get rgKCli or not rg_tsv_get rgKOmc not rg_tsv_get rgKLic
 rg_puts rgErrTsv
 ret 1
 end
@@ -231,14 +235,20 @@ rg_puts rgErrPre
 ret 1
 end
 
-note Check 5: Governance docs exist (ROADMAP, ADR, REVIEW-LESSONS, COMPATIBILITY, HANDBOOK, UNITS)
-if or not rg_read_file rgRoad or not rg_read_file rgAdr or not rg_read_file rgLessons or not rg_read_file rgCompat or not rg_read_file rgHand not rg_read_file rgUnits
+note Check 5: Governance docs exist (ROADMAP, ADR-0001, ADR-0002, REVIEW-LESSONS, COMPATIBILITY, HANDBOOK, UNITS)
+if or not rg_read_file rgRoad or not rg_read_file rgAdr or not rg_read_file rgAdr2 or not rg_read_file rgLessons or not rg_read_file rgCompat or not rg_read_file rgHand not rg_read_file rgUnits
 rg_puts rgErrDoc
 ret 1
 end
 
-note Check 5b: Zero /home/ leak in ADR and ENGINEERING-HANDBOOK
+note Check 5b: Zero /home/ leak in ADRs and ENGINEERING-HANDBOOK
 if rg_read_file rgAdr
+if rg_contains rgBuf get rgLen 0 rgHome len rgHome
+rg_puts rgErrHome
+ret 1
+end
+end
+if rg_read_file rgAdr2
 if rg_contains rgBuf get rgLen 0 rgHome len rgHome
 rg_puts rgErrHome
 ret 1
@@ -337,6 +347,21 @@ ret 1
 end
 if rg_contains rgBuf get rgLen 0 rgHome len rgHome
 rg_puts rgErrHome
+ret 1
+end
+else
+rg_puts rgErrDoc
+ret 1
+end
+
+note Check 6b: src/01_rt.om contains exact cli_version_line from CURRENT.tsv
+if not rg_tsv_get rgKCli
+rg_puts rgErrTsv
+ret 1
+end
+if rg_read_file rgRtOm
+if not rg_contains rgBuf get rgLen 0 rgVal get rgValLen 0
+rg_puts rgErrCli
 ret 1
 end
 else

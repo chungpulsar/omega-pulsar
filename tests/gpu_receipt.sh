@@ -6,6 +6,11 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+SUITE="full"
+if [ "${1:-}" = "--stills" ]; then
+  SUITE="stills"
+fi
+
 OMC="${OMC:-}"
 if [ -z "$OMC" ] || [ ! -x "$OMC" ]; then
   for cand in "$ROOT/omc-x86_64" "$HOME/lab/omega-mv/seed/out/omc-x86_64" "$(command -v omc-x86_64 2>/dev/null || true)" "$(command -v omc 2>/dev/null || true)"; do
@@ -35,6 +40,7 @@ REC="$D/gpu-gate-${HEAD_SHA}.tsv"
 {
   printf 'git_head\t%s\n' "$HEAD_SHA"
   printf 'dirty\t%s\n' "$DIRTY"
+  printf 'suite\t%s\n' "$SUITE"
   printf 'timestamp_utc\t%s\n' "$NOW_UTC"
   printf 'record_type\tid\tverdict\tbytes\tsha256\tartifact\n'
 } > "$REC"
@@ -99,6 +105,12 @@ SXU=$(./sigmapulsar --agent --model sdxl-turbo --init "$SXB" --size 1024x1024 --
 cp "$SXU" "$D/08_sdxl_up2x.png"
 log_case "08_sdxl_up2x" "$(check_up "$D/06_sdxl_base.png" "$D/08_sdxl_up2x.png")" "$D/08_sdxl_up2x.png"
 
+if [ "$SUITE" = "stills" ]; then
+  log_case "09_wan_t2v" "NOT_RUN" "$D/09_wan_t2v.mp4"
+  log_case "10_wan_i2v" "NOT_RUN" "$D/10_wan_i2v.mp4"
+  log_case "11_ltx_t2v" "NOT_RUN" "$D/11_ltx_t2v.mp4"
+  log_case "12_ltx_i2v" "NOT_RUN" "$D/12_ltx_i2v.mp4"
+else
 if [ -f models/wan2.2/Wan2.2-TI2V-5B-Q8_0.gguf ]; then
   W1=$(./sigmapulsar --agent --model wan22-ti2v-5b --size 384x256 --steps 8 --seed 47 'red fox walking in snow' | awk '/^path /{print $2}')
   if ./bin/spv2mp4 "$W1" "$D/09_wan_t2v.mp4" && ./bin/spv2mp4 --verify "$D/09_wan_t2v.mp4"; then v="PASS"; else v="FAIL"; fi
@@ -123,6 +135,7 @@ if [ -f models/ltx2.5/ltx-2.5-22b-dev-Q4_K_M.gguf ]; then
 else
   log_case "11_ltx_t2v" "BLOCKED_HARDWARE" "$D/11_ltx_t2v.mp4"
   log_case "12_ltx_i2v" "BLOCKED_HARDWARE" "$D/12_ltx_i2v.mp4"
+fi
 fi
 
 if [ "$DIRTY" = "0" ]; then

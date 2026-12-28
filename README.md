@@ -31,10 +31,10 @@ End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → ma
 
 ## Download (Linux x86-64)
 
-Get `sigmapulsar-1.0.0-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/chungpulsar/sigmapulsar/releases/latest), then:
+Get `sigmapulsar-0.6.0-dev-linux-x86_64.tar.gz` (latest public release: `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/sigmapulsar/releases/latest)), or build from source:
 
 ```bash
-tar -xzf sigmapulsar-1.0.0-linux-x86_64.tar.gz
+tar -xzf sigmapulsar-0.6.0-dev-linux-x86_64.tar.gz
 cd sigmapulsar
 ```
 
@@ -44,8 +44,8 @@ Requires any Linux x86-64 system (`./sigmapulsar-ui` needs a Wayland session; Vu
 
 | | Tested |
 |---|---|
-| Distros | Linux x86-64 (live Vulkan GPU, UI, masked editing, and video); CI-verified across `Ubuntu 24.04`, `Debian 12`, `Rocky Linux 9`, and `Alpine 3.20` (musl) |
-| Models | `flux3-klein` (txt2img, `--ref`, masked edits, up to `3072×3072` / `3840×2176`); `sdxl-turbo` (txt2img, fast 4-step); `ltx25-22b` (video + 48 kHz stereo audio, T2V & I2V); `wan22-ti2v-5b` (video, T2V & I2V) |
+| Distros & Hardware | Linux x86-64 host CI (`Ubuntu 24.04`, `Debian 12`, `Rocky Linux 9`, `Alpine 3.20`); single tested Vulkan GPU target: `NVIDIA GeForce RTX 4090` (24 GB) — see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
+| Models | `0.6.0` target (stills): `flux3-klein`, `sdxl-turbo`; `0.7.0` target (experimental video): `wan22-ti2v-5b`, `ltx25-22b` — see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for current receipt-backed verdicts |
 
 ## Quick Start
 
@@ -179,7 +179,7 @@ With a prompt, SigmaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and e
 | `--strength F` | Edit strength, 0.0 to 1.0 (default `0.95` for masked edits, `0.75` for img2img). |
 | `--models` | List available presets and checkpoints and exit. |
 | `--pull <preset>` | Opt-in download of model weights for `sdxl-turbo`, `flux3-klein`, `wan22-ti2v-5b`, or `ltx25-22b` (zero automatic network calls; skips existing files). |
-| `--version` / `-V` | Print version (`sigmapulsar 1.0.0`) and exit. |
+| `--version` / `-V` | Print version (`sigmapulsar 0.6.0-dev`) and exit. |
 | `--recipe <id>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--notes` / `--note-done <id>` | List open UI correction notes from `notes.txt`, or mark one done. |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md`). |
@@ -275,7 +275,7 @@ make cpu-worker OMC=./omc-x86_64
 - **`0.3.1`** — Portable Linux x86-64 tarball, automatic VAE tiling above 4 MP, `9,437,184` pixel cap, default masked strength `0.95`, edit fields in `recipes.tsv`, `--help` exit `0`, UI zoom/pan, `Edit Masked` button, filmstrip delete, and `Unload VRAM`.
 - **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, hover-scroll/drag/type dials, area-preserving aspect presets, `Ctrl+B`/`Ctrl+E`/single-layer `Esc`, and crop-to-mask inpainting with seam color matching.
 - **`0.5.0`** — Video + 48 kHz stereo audio generation (`ltx25-22b`, `wan22-ti2v-5b`, one-click `Animate` I2V), native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain + zero-`make` `build.om` coordinator & test suite, live gallery auto-refresh, and sharper TTF anti-aliased text.
-- **`1.0.0`** — **100% Pure-Omega MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources; only build dependency is `omc 2.0.3+`): clean-room Vulkan 1.1 + SPIR-V 1.3 GPU workers for all 4 presets (`sdxl-turbo`, `flux3-klein`, `wan22-ti2v-5b`, `ltx25-22b`), shared GPU dispatch guards & 16 MiB LUT staging, frame-accurate scrub-synced WAV audio playback, Hold-`C` / `Compare` Before/After swap + filmstrip edit-lineage badges, opt-in `./sigmapulsar --pull <preset>` downloader, and frozen v1.0.0 CLI/agent contract (`--version`).
+- **`0.6.0-dev`** *(in progress on `sigmapulsar-dev`; see [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md))* — **100% Pure-Omega MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources; only build dependency is `omc 2.0.3+`), 5-pillar verification & release governance, clean-room Vulkan 1.1 + SPIR-V 1.3 GPU workers (`sdxl-turbo` & `flux3-klein` targeted for `0.6.0` qualification; `wan22-ti2v-5b` & `ltx25-22b` experimental until `0.7.0`), Hold-`C` / `Compare` Before/After swap, filmstrip edit-lineage badges, and opt-in `./sigmapulsar --pull <preset>`.
 
 ## License
 

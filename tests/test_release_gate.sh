@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# Self-testing Release Governance Gate (positive check + 12 shadow-copy negative-control mutants).
+# Self-testing Release Governance Gate (positive check + 16 shadow-copy negative-control mutants).
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -56,8 +56,8 @@ make_shadow() {
   cp "$ROOT/release/CURRENT.tsv" "$dst/release/"
   cp "$ROOT/models/"*.tsv "$dst/models/"
   cp "$ROOT/docs/ROADMAP-1.0.md" "$ROOT/docs/LESSONS.tsv" "$ROOT/docs/COMPATIBILITY.md" "$ROOT/docs/ENGINEERING-HANDBOOK.md" "$dst/docs/"
-  cp "$ROOT/docs/adr/0001-worker-ipc-and-gates.md" "$dst/docs/adr/"
-  cp "$ROOT/src/UNITS.tsv" "$dst/src/"
+  cp "$ROOT/docs/adr/0001-worker-ipc-and-gates.md" "$ROOT/docs/adr/0002-staged-release-and-hardware-contract.md" "$dst/docs/adr/"
+  cp "$ROOT/src/UNITS.tsv" "$ROOT/src/01_rt.om" "$dst/src/"
 }
 
 expect_fail() {
@@ -133,7 +133,8 @@ expect_fail "missing_units_tsv" "$W/m10" "missing governance doc"
 
 # Mutant 11: drifted release_version in README.md
 make_shadow "$W/m11"
-sed -i 's/1\.0\.0/0.0.0/g' "$W/m11/README.md"
+CUR_VER=$(awk -F'\t' '$1=="release_version"{print $2}' "$ROOT/release/CURRENT.tsv")
+sed -i "s|${CUR_VER}|0.0.0-bad|g" "$W/m11/README.md"
 expect_fail "drifted_readme_version" "$W/m11" "README.md release_version drift"
 
 # Mutant 12: leaked /home/ path in ADR
@@ -156,4 +157,10 @@ make_shadow "$W/m15"
 printf 'API_KEY=secret\n' > "$W/m15/.env"
 expect_fail "plaintext_dotenv" "$W/m15" "plaintext .env secret file detected"
 
-echo "RELEASE_GATE_SELFTEST PASS positive=1 mutants=15/15"
+# Mutant 16: drifted cli_version_line in src/01_rt.om
+make_shadow "$W/m16"
+CUR_CLI=$(awk -F'\t' '$1=="cli_version_line"{print $2}' "$ROOT/release/CURRENT.tsv")
+sed -i "s|${CUR_CLI}|sigmapulsar 0.0.0-bad|g" "$W/m16/src/01_rt.om"
+expect_fail "drifted_cli_version" "$W/m16" "src/01_rt.om cli_version_line drift"
+
+echo "RELEASE_GATE_SELFTEST PASS positive=1 mutants=16/16"
