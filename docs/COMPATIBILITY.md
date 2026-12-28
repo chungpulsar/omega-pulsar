@@ -1,6 +1,6 @@
 # OmegaPulsar Compatibility & Qualification Matrix
 
-Status: Active contract tied to `release/CURRENT.tsv` (`0.6.0` on `omega-pulsar-dev`, governed by [ADR-0002](adr/0002-staged-release-and-hardware-contract.md); clean-commit stills receipt: `evidence/gpu-gate-61820b4.ab577a813f44.tsv`).
+Status: Active contract tied to `release/CURRENT.tsv` (`0.7.0` on `omega-pulsar`, governed by [ADR-0002](adr/0002-staged-release-and-hardware-contract.md) and [ADR-0005](adr/0005-video-scope-wan22-first.md); clean-commit 0.7.0 receipt: `evidence/gpu-gate-bccae14.2bab8b5381bb.tsv`).
 Verdicts follow the 6 strict words (`PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE`, `BLOCKED_OPERATOR`, `MISSING_IMPLEMENTATION`) plus `VISUALLY_VERIFIED` only after direct inspection of rendered outputs backed by an immutable receipt in `evidence/`.
 
 ## Hardware Qualification Scope
@@ -8,7 +8,7 @@ Verdicts follow the 6 strict words (`PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE
 | Hardware / OS Surface | Status | Evidence / Notes |
 |---|---|---|
 | **Linux x86-64 Host (CLI, Wayland UI, codecs, IPC, governance)** | `PASS` | `./build test` (10/10 suites) + `./build release-gate` (`checks=17`, `mutants=16/16`) |
-| **Single `NVIDIA GeForce RTX 4090` (`24564 MiB` VRAM, Vulkan 1.1)** | `VISUALLY_VERIFIED` *(stills)* | Clean-commit receipt `evidence/gpu-gate-61820b4.ab577a813f44.tsv` (`01..08` `VISUALLY_VERIFIED`; `09..12` video `NOT_RUN` until `0.7.0`) |
+| **Single `NVIDIA GeForce RTX 4090` (`24564 MiB` VRAM, Vulkan 1.1)** | `VISUALLY_VERIFIED` *(stills + Wan 2.2 video)* | Clean-commit receipt `evidence/gpu-gate-bccae14.2bab8b5381bb.tsv` (`01..10` `VISUALLY_VERIFIED`; `11..12` `ltx25-22b` `NOT_RUN` / experimental per ADR-0005) |
 | **All other GPUs, VRAM tiers (12-16 GB, 32 GB+), or multi-GPU** | `NOT_RUN` | Not available on test host; zero claims or guarantees |
 | **Non-Linux / Non-x86-64 targets** | `NOT_RUN` | Out of scope for `0.6.0`..`1.0.0` |
 
@@ -31,5 +31,5 @@ Verdicts follow the 6 strict words (`PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE
 |---|---|---|---|---|---|---|---|
 | **`flux3-klein`** | `0.6.0` (Stills) | `VISUALLY_VERIFIED` | `VISUALLY_VERIFIED` | `VISUALLY_VERIFIED` | `VISUALLY_VERIFIED` | `MISSING_IMPLEMENTATION` *(still model)* | `MISSING_IMPLEMENTATION` *(still model)* |
 | **`sdxl-turbo`** | `0.6.0` (Stills) | `VISUALLY_VERIFIED` | `VISUALLY_VERIFIED` | `MISSING_IMPLEMENTATION` *(FLUX.3 only; hinted in UI)* | `VISUALLY_VERIFIED` | `MISSING_IMPLEMENTATION` *(still model)* | `MISSING_IMPLEMENTATION` *(still model)* |
-| **`wan22-ti2v-5b`** | `0.7.0` *(experimental in 0.6.0)* | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(video model)* | `MISSING_IMPLEMENTATION` | `MISSING_IMPLEMENTATION` *(video model)* | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(silent model; muted in UI)* |
-| **`ltx25-22b`** | `0.7.0` *(experimental in 0.6.0)* | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(video model)* | `MISSING_IMPLEMENTATION` | `MISSING_IMPLEMENTATION` *(video model)* | `NOT_RUN` | `NOT_RUN` *(24 kHz stereo `.wav` + MP4 mux; awaiting receipt)* |
+| **`wan22-ti2v-5b`** | `0.7.0` (Video Studio) | `VISUALLY_VERIFIED` | `MISSING_IMPLEMENTATION` *(video model)* | `MISSING_IMPLEMENTATION` | `MISSING_IMPLEMENTATION` *(video model)* | `VISUALLY_VERIFIED` | `MISSING_IMPLEMENTATION` *(silent model; muted in UI)* |
+| **`ltx25-22b`** | `0.8.0` *(experimental in 0.7.0 per ADR-0005)* | `NOT_RUN` | `MISSING_IMPLEMENTATION` *(video model)* | `MISSING_IMPLEMENTATION` | `MISSING_IMPLEMENTATION` *(video model)* | `NOT_RUN` | `NOT_RUN` *(24 kHz stereo `.wav` + MP4 mux; deferred per ADR-0005)* |
