@@ -27,7 +27,7 @@ End-to-end offline workflow on a single 24 GB Vulkan GPU — **base still → ma
 
 > **1. Base (`#0224`):** `flux3-klein` · `1280×704` · `20 steps` · `cfg 1.0` · `seed 957248504` (`5.9 s` warm)<br>
 > **2. Mask Edit (`#0237`):** `--init out/0224.png --region 0,385,385,205 --strength 0.95` · `seed 1520138549` (`6.0 s` warm)<br>
-> **3. Animate (`#0238`):** `ltx25-22b` · `832×480` · `73 frames @ 24 fps` · `8 steps` · `cfg 3.0` · `seed 42420231` (`36.2 s` warm, Pure-Omega `bin/spv2mp4` `VERIFY PASS`)
+> **3. Animate (`#0238`):** `ltx25-22b` *(experimental / `NOT_RUN` in `0.7.0` per [ADR-0005](docs/adr/0005-video-scope-wan22-first.md))* · `832×480` · `73 frames @ 24 fps` · `8 steps` · `cfg 3.0` · `seed 42420231` (`36.2 s` warm, Pure-Omega `bin/spv2mp4` `VERIFY PASS`)
 
 ## Download (Linux x86-64)
 
@@ -45,7 +45,7 @@ Requires any Linux x86-64 system (`./omegapulsar-ui` needs a Wayland session; Vu
 | | Tested |
 |---|---|
 | Distros & Hardware | Linux x86-64 host CI (`Ubuntu 24.04`, `Debian 12`, `Rocky Linux 9`, `Alpine 3.20`); single tested Vulkan GPU target: `NVIDIA GeForce RTX 4090` (24 GB) — see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
-| Models | `0.6.0` target (stills): `flux3-klein`, `sdxl-turbo`; `0.7.0` target (experimental video): `wan22-ti2v-5b`, `ltx25-22b` — see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for current receipt-backed verdicts |
+| Models | `0.7.0` qualified (`10/10 VISUALLY_VERIFIED` on RTX 4090): `flux3-klein`, `sdxl-turbo`, `wan22-ti2v-5b` (T2V & I2V); `experimental` / `NOT_RUN` in `0.7.0`: `ltx25-22b` (per [ADR-0005](docs/adr/0005-video-scope-wan22-first.md)) — see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
 
 ## Quick Start
 
@@ -138,7 +138,7 @@ Layout: `models/{diffusion,llm,vae,lora}` for split weights and LoRAs, plus `.ts
 |---|---|
 | `models/sdxl-turbo.tsv` | `models/sd_xl_turbo_1.0_fp16.safetensors` (steps 4, cfg 1.0, sampler `euler_a`) |
 | `models/flux3-klein.tsv` | [`flux3-image-klein-Q8_0.gguf`](https://huggingface.co/leejet/flux-3-image-klein-GGUF) → `models/diffusion/`, [`Qwen3VL-4B-Instruct-Q4_K_M.gguf`](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF) → `models/llm/`, [`flux2-vae.safetensors`](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B) → `models/vae/` (steps 16, cfg 1.0, sampler `euler`) |
-| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-dev-Q4_K_M.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs; 24 fps video + 48 kHz stereo audio, steps 8, cfg 3.0) |
+| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-dev-Q4_K_M.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs; 24 fps video + 24 kHz stereo audio, steps 8, cfg 3.0 — *experimental / `NOT_RUN` in `0.7.0` per ADR-0005*) |
 | `models/wan22-ti2v-5b.tsv` | `models/wan2.2/` (`Wan2.2-TI2V-5B-Q8_0.gguf`, `umt5-xxl-encoder-Q8_0.gguf`, `wan2.2_vae.safetensors`; 16 fps silent T2V & I2V, steps 16, cfg 5.0) |
 
 Model page: [Black Forest Labs FLUX.3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein).
@@ -149,7 +149,7 @@ Model page: [Black Forest Labs FLUX.3 Image Klein](https://huggingface.co/black-
 - **Image Ref only** (no mask): Set a reference from **Edit** (`Ctrl+E`) with **Use current as reference** or **Choose reference image...**, or drop an image onto the window, to guide a new generation's subject, character, or style — or run whole-image instruction edits on models that support them (such as FLUX.3 Klein). Uses your current Options `Width` and `Height`.
 - **Both (Mask + Image Ref)**: Edit only the masked region using the reference image for what goes inside the mask.
 - **Before/After & Lineage**: Hold **`C`** (or click **`Compare`**) on any masked edit to flash between the original `init` image and the edited result. Edited and animated thumbnails carry a cyan lineage dot in the filmstrip so you can branch from any step.
-- **Video & Scrub-Synced Audio**: Click **`Animate`** to run I2V (`ltx25-22b` with 48 kHz stereo audio or `wan22-ti2v-5b`), scrub frame-by-frame with synced `.wav` playback, and export verified `.mp4` (H.264 + FLAC) with 1 click.
+- **Video & Scrub-Synced Audio**: Click **`Animate`** to run I2V (`wan22-ti2v-5b` qualified in `0.7.0`, or `ltx25-22b` with 24 kHz stereo audio — *experimental / `NOT_RUN` in `0.7.0`*), scrub frame-by-frame with synced `.wav` playback, and export verified `.mp4` (H.264 + FLAC) with 1 click.
 - **Options persistence**: All Options (`steps`, `cfg`, `seed`, `batch`, `neg`, `lora`, `Image Ref`) apply to every run until you change or clear them. Zoom with the mouse wheel (`1x–8x`), pan with left-drag (or middle-drag while masking), and reset with `0` or double-click.
 
 ## Reference
@@ -276,6 +276,7 @@ make cpu-worker OMC=./omc-x86_64
 - **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, hover-scroll/drag/type dials, area-preserving aspect presets, `Ctrl+B`/`Ctrl+E`/single-layer `Esc`, and crop-to-mask inpainting with seam color matching.
 - **`0.5.0`** — Video + 48 kHz stereo audio generation (`ltx25-22b`, `wan22-ti2v-5b`, one-click `Animate` I2V), native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain + zero-`make` `build.om` coordinator & test suite, live gallery auto-refresh, and sharper TTF anti-aliased text.
 - **`0.6.0`** *(Still Image Studio qualified on `omega-pulsar-dev`, receipt `evidence/gpu-gate-61820b4.ab577a813f44.tsv`)* — **100% Pure-Omega `2.1.0` MIT** across the entire codebase (zero C/C++/CUDA, zero third-party `SRCL` sources), 5-pillar verification & release governance, **8/8 `VISUALLY_VERIFIED`** still-image workflows (`flux3-klein` incl. 3-stream `image_cond` `--ref` & `mask+ref`, `sdxl-turbo`, masked edit, `2× Crisp` upscale), Hold-`C` / `Compare` Before/After swap, filmstrip edit-lineage badges, and opt-in `./omegapulsar --pull <preset>` (`wan22-ti2v-5b` & `ltx25-22b` remain experimental until `0.7.0`).
+- **`0.7.0`** *(Video Studio — Wan 2.2, per [ADR-0005](docs/adr/0005-video-scope-wan22-first.md), receipt `evidence/gpu-gate-bccae14.2bab8b5381bb.tsv`)* — **10/10 `VISUALLY_VERIFIED`** on RTX 4090: adds Pure-Omega `wan22-ti2v-5b` Text-to-Video & separated-timestep Image-to-Video (UMT5-XXL GGUF SentencePiece tokenizer, 30-block Vulkan DiT, 3D Video VAE encoder & decoder, verified `bin/spv2mp4` export), `omega-pulsar` rename, tri-target cross-compile shims (`x86linux`, `a64linux`, `a64macos`), and `mask_edit.om` edge-crop fix (`ltx25-22b` explicitly deferred to `experimental` / `NOT_RUN` per ADR-0005).
 
 ## License
 
