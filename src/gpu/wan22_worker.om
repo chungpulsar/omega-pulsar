@@ -1,14 +1,16 @@
 note Pure-Omega Vulkan 1.1 Wan 2.2 TI2V-5B Drop-In TSV Video Worker (bin/omega-wan22-worker).
 note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
 note   spv_gguf.om, spv_dit.om, spv_conv3d.om, gguf.om, st_read.om, spv_out.om,
-note   vk_ops.om, worker_io.om, umt5_vk.om, wan22_vk.om, wan22_vae.om.
+note   vk_ops.om, worker_io.om, gguf_tok.om, dit_math.om, umt5_vk.om, wan22_vk.om, wan22_vae.om.
 
-global w2wCtx       f32 262144
-global w2wUncond    f32 262144
+global w2wCtx       f32 2097152
+global w2wUncond    f32 2097152
 global w2wLat       f32 262144
+global w2wInitLat   f32 131072
 global w2wVc        f32 262144
 global w2wVu        f32 262144
 global w2wDec       f32 1048576
+global w2wFullRgb uchar 1048576
 global w2wRgb     uchar 1048576
 global w2wGpuInit   ulong 1
 global w2wTokLoaded ulong 1
@@ -116,6 +118,133 @@ put w2wStd 46 0.7468f32
 put w2wStd 47 0.7744f32
 end
 
+note Encode optional --init PNG through GPU Wan 2.2 VAE Encoder into normalized patchified w2wInitLat[0..T0*192-1]
+fn w2w_encode_init_png genW ulong genH ulong pW ulong pH ulong to bool
+if not spvo_load_init wioInitPath get wioInitLen 0
+ret false
+end
+put spvoHasInit 0 0
+iw = get spvoInitW 0
+ih = get spvoInitH 0
+decH = shr genH 1
+decW = shr genW 1
+
+note Bilinear resize g_rgba [iw, ih] -> w2wFullRgb [genW, genH], then patchify 2x2 into w2wDec [decH, decW, 12]
+for oy ulong genH bound 512
+sy256 = div mul add mul oy 2 1 mul ih 128 genH
+iy0 = ulong 0
+fy = ulong 0
+if gt sy256 128
+s = sub sy256 128
+iy0 = shr s 8
+fy = and s 255
+end
+iy1 = add iy0 1
+if ge iy1 ih
+iy1 = sub ih 1
+end
+for ox ulong genW bound 512
+sx256 = div mul add mul ox 2 1 mul iw 128 genW
+ix0 = ulong 0
+fx = ulong 0
+if gt sx256 128
+s2 = sub sx256 128
+ix0 = shr s2 8
+fx = and s2 255
+end
+ix1 = add ix0 1
+if ge ix1 iw
+ix1 = sub iw 1
+end
+p00 = mul add mul iy0 iw ix0 4
+p01 = mul add mul iy0 iw ix1 4
+p10 = mul add mul iy1 iw ix0 4
+p11 = mul add mul iy1 iw ix1 4
+w00 = mul sub 256 fy sub 256 fx
+w01 = mul sub 256 fy fx
+w10 = mul fy sub 256 fx
+w11 = mul fy fx
+doff = mul add mul oy genW ox 3
+for ch3 ulong 3
+acc = add add mul ulong get g_rgba add p00 ch3 w00 mul ulong get g_rgba add p01 ch3 w01 add mul ulong get g_rgba add p10 ch3 w10 mul ulong get g_rgba add p11 ch3 w11
+put w2wFullRgb add doff ch3 uchar shr add acc 32768 16
+end
+end
+end
+
+for y ulong decH bound 256
+for x ulong decW bound 512
+base = mul add mul y decW x 12
+for py ulong 2
+for px ulong 2
+po = mul add mul add mul y 2 py genW add mul x 2 px 3
+subi = add mul px 2 py
+put w2wDec add base subi sub div f32 get w2wFullRgb po 127.5f32 1.0f32
+put w2wDec add base add 4 subi sub div f32 get w2wFullRgb add po 1 127.5f32 1.0f32
+put w2wDec add base add 8 subi sub div f32 get w2wFullRgb add po 2 127.5f32 1.0f32
+end
+end
+end
+end
+
+if not st_open wioVaePath get wioVaeLen 0
+ret false
+end
+if not w2v_load_enc_weights
+st_close
+ret false
+end
+st_close
+
+inNel = mul mul decH decW 12
+if not dm_upload_f32 VK_BUF_WORK W2V_W_A w2wDec inNel
+ret false
+end
+if not w2v_encode_t1 decH decW
+ret false
+end
+
+hLat = mul pH 2
+wLat = mul pW 2
+outNel = mul mul hLat wLat 96
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done outNel bound 32
+ch = sub outNel done
+if gt ch 8192
+ch = ulong 8192
+end
+if not vk_download stg VK_BUF_WORK add W2V_W_B mul done 4 mul ch 4
+ret false
+end
+for k ulong ch bound 8192
+put w2wDec add done k bitcast f32 vk_r32 add 16384 mul k 4
+end
+done = add done ch
+end
+
+w2w_init_vae_stats
+for py ulong pH bound 32
+for px ulong pW bound 32
+tk = add mul py pW px
+sb = mul tk 192
+for dy ulong 2
+for dx ulong 2
+oy = add mul py 2 dy
+ox = add mul px 2 dx
+srcBase = mul add mul oy wLat ox 96
+pi = add mul dy 2 dx
+for c ulong 48
+mu = get w2wDec add srcBase c
+put w2wInitLat add sb add mul pi 48 c div sub mu get w2wMean c get w2wStd c
+end
+end
+end
+end
+end
+ret true
+end
+
 fn w2w_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong to bool
 if eq get w2wGpuInit 0 0
 if not vk_init 4026531840 3758096384 3758096384 16777216
@@ -139,8 +268,40 @@ end
 if gt h 512
 h = ulong 512
 end
-w = and w not ulong 15
-h = and h not ulong 15
+reqW = and w not ulong 15
+reqH = and h not ulong 15
+
+note Wan 2.2 TI2V-5B uses 16x VAE + 2x2 DiT patchify (32px/token) trained at 720p.
+note Enforce minimum 11-token-per-axis native DiT grid (>=352px, multiple of 32) within 3.75 GiB WORK budget,
+note then bilinearly resample decoded RGB frames to exact requested (reqW, reqH).
+genW = and add reqW 31 not ulong 31
+genH = and add reqH 31 not ulong 31
+if ge reqW reqH
+if or lt genW 512 lt genH 352
+genW = ulong 512
+genH = ulong 352
+end
+else
+if or lt genH 512 lt genW 352
+genW = ulong 352
+genH = ulong 512
+end
+end
+if gt mul genW genH 180224
+if eq genW genH
+genW = ulong 416
+genH = ulong 416
+else
+if gt genW genH
+genW = ulong 512
+genH = ulong 352
+else
+genW = ulong 352
+genH = ulong 512
+end
+end
+end
+
 if eq steps 0
 steps = ulong 4
 end
@@ -152,15 +313,36 @@ if ge frames 4
 tLat = ulong 2
 end
 if ge frames 9
-if le mul w h 131072
+if le mul genW genH 131072
 tLat = ulong 3
 end
 end
-hLat = div h 16
-wLat = div w 16
+hLat = div genH 16
+wLat = div genW 16
+pH = div hLat 2
+pW = div wLat 2
+if eq pH 0
+pH = ulong 1
+end
+if eq pW 0
+pW = ulong 1
+end
 stg = add get vkState 14 16384
 
-note Stage 1: UMT5-XXL Real GGUF SentencePiece Tokenizer + Warm Prompt Cache
+note Stage 0: Optional TI2V-5B first-frame VAE encoding when --init is supplied
+hasI2v = false
+T0 = ulong 0
+if gt get wioInitLen 0 0
+if w2w_encode_init_png genW genH pW pH
+hasI2v = true
+T0 = mul pH pW
+if lt tLat 2
+tLat = ulong 2
+end
+end
+end
+
+note Stage 1: UMT5-XXL Real GGUF SentencePiece Unigram Viterbi Tokenizer + 512-Token Context Cache
 if eq get w2wTokLoaded 0 0
 ign_t = gt_load_from_gguf wioT5Path get wioT5Len 0
 put w2wTokLoaded 0 1
@@ -180,7 +362,7 @@ if not u5_forward_24 ntok
 gguf_close
 ret false
 end
-for i ulong 262144
+for i ulong 2097152
 put w2wCtx i 0.0f32
 put w2wUncond i 0.0f32
 end
@@ -193,7 +375,7 @@ for d ulong 4096
 put w2wCtx add mul t 4096 d bitcast f32 vk_r32 add 16384 mul d 4
 end
 end
-note Also encode empty prompt [</s>] (token 1) for real Wan 2.2 CFG unconditional context
+note Encode empty prompt [</s>] (token 1) + zero-pad to 512 for Wan 2.2 CFG unconditional context
 put wioToks 0 1
 if not u5_embed_tokens wioToks 1
 gguf_close
@@ -223,33 +405,30 @@ ret false
 end
 gguf_close
 
-Ttok = mul tLat mul div hLat 2 div wLat 2
+Ttok = mul tLat mul pH pW
 if eq Ttok 0
 Ttok = ulong 1
 end
 if gt Ttok 512
 Ttok = ulong 512
 end
-ctxN = ulong 64
-if gt ntok ctxN
-ctxN = ntok
-end
+ctxN = ulong 512
 if not dm_upload_f32 VK_BUF_WORK W2_W_RAW w2wCtx mul ctxN 4096
 ret false
 end
 if not w2_project_text ctxN
 ret false
 end
-pH = div hLat 2
-pW = div wLat 2
-if eq pH 0
-pH = ulong 1
-end
-if eq pW 0
-pW = ulong 1
-end
 if not dm_upload_rope3d tLat pH pW W2_W_COS W2_W_SIN
 ret false
+end
+
+put w2FixedT0 0 0
+if hasI2v
+put w2FixedT0 0 T0
+if not w2_project_time0
+ret false
+end
 end
 
 if eq seed 0
@@ -257,8 +436,14 @@ seed = ulong 42
 end
 put wioRng 0 xor seed 0x9e3779b97f4a7c15
 latNel = mul mul tLat mul hLat wLat 48
+initNel = mul T0 192
 for i ulong latNel bound 262144
 put w2wLat i wio_randn
+end
+if hasI2v
+for i ulong initNel bound 131072
+put w2wLat i get w2wInitLat i
+end
 end
 
 cfg = get wioReqCfg 0
@@ -266,8 +451,8 @@ st = ulong 0
 while lt st steps bound 64
 u0 = sub 1.0f32 div f32 st f32 steps
 u1 = sub 1.0f32 div f32 add st 1 f32 steps
-sigma = div mul 5.0f32 u0 add 1.0f32 mul 4.0f32 u0
-sNxt = div mul 5.0f32 u1 add 1.0f32 mul 4.0f32 u1
+sigma = div mul 3.0f32 u0 add 1.0f32 mul 2.0f32 u0
+sNxt = div mul 3.0f32 u1 add 1.0f32 mul 2.0f32 u1
 dt = sub sigma sNxt
 if not w2_project_time sigma
 ret false
@@ -304,7 +489,6 @@ end
 end
 end
 if gt cfg 1.01f32
-note Unconditional pass (real UMT5 [""] + zero padding to ctxN) for CFG
 if not dm_upload_f32 VK_BUF_WORK W2_W_RAW w2wUncond mul ctxN 4096
 ret false
 end
@@ -350,6 +534,7 @@ ret false
 end
 end
 for i ulong latNel bound 262144
+if or not hasI2v ge i initNel
 v = get w2wVc i
 if gt cfg 1.01f32
 u = get w2wVu i
@@ -357,11 +542,12 @@ v = add u mul cfg sub v u
 end
 put w2wLat i sub get w2wLat i mul dt v
 end
+end
 st = add st 1
 wio_prog st steps
 end
 
-note Stage 3: Wan 2.2 3D Video VAE -> SPV1
+note Stage 3: Wan 2.2 3D Video VAE Decoder -> SPV1
 if not st_open wioVaePath get wioVaeLen 0
 ret false
 end
@@ -371,7 +557,6 @@ ret false
 end
 st_close
 
-note Unpatchify w2wLat [tLat, pH, pW, 2, 2, 48] -> w2wVc [tLat, hLat, wLat, 48] with Wan 2.2 48-ch denorm (z*std + mean)
 w2w_init_vae_stats
 for ft ulong tLat bound 16
 for py ulong pH bound 64
@@ -402,11 +587,11 @@ end
 tOut = get w2vDims 0
 decH = mul hLat 8
 decW = mul wLat 8
-outH = mul hLat 16
-outW = mul wLat 16
+fullH = mul hLat 16
+fullW = mul wLat 16
 frameNel = mul mul decH decW 12
-ign_i2v = spvo_load_init wioInitPath get wioInitLen 0
-if not spvo_begin outW outH fps tOut 0
+put spvoHasInit 0 0
+if not spvo_begin reqW reqH fps tOut 0
 ret false
 end
 fr = ulong 0
@@ -431,17 +616,64 @@ for x ulong decW bound 512
 base = mul add mul y decW x 12
 for py ulong 2
 for px ulong 2
-po = mul add mul add mul y 2 py outW add mul x 2 px 3
+po = mul add mul add mul y 2 py fullW add mul x 2 px 3
 subi = add mul px 2 py
-put w2wRgb po wio_clamp_u8 get w2wDec add base subi
-put w2wRgb add po 1 wio_clamp_u8 get w2wDec add base add 4 subi
-put w2wRgb add po 2 wio_clamp_u8 get w2wDec add base add 8 subi
+put w2wFullRgb po wio_clamp_u8 get w2wDec add base subi
+put w2wFullRgb add po 1 wio_clamp_u8 get w2wDec add base add 4 subi
+put w2wFullRgb add po 2 wio_clamp_u8 get w2wDec add base add 8 subi
 end
+end
+end
+end
+if and eq fullW reqW eq fullH reqH
+if not spvo_add_frame fr w2wFullRgb
+ret false
+end
+else
+for oy ulong reqH bound 512
+sy256 = div mul add mul oy 2 1 mul fullH 128 reqH
+iy0 = ulong 0
+fy = ulong 0
+if gt sy256 128
+s = sub sy256 128
+iy0 = shr s 8
+fy = and s 255
+end
+iy1 = add iy0 1
+if ge iy1 fullH
+iy1 = sub fullH 1
+end
+for ox ulong reqW bound 512
+sx256 = div mul add mul ox 2 1 mul fullW 128 reqW
+ix0 = ulong 0
+fx = ulong 0
+if gt sx256 128
+s2 = sub sx256 128
+ix0 = shr s2 8
+fx = and s2 255
+end
+ix1 = add ix0 1
+if ge ix1 fullW
+ix1 = sub fullW 1
+end
+p00 = mul add mul iy0 fullW ix0 3
+p01 = mul add mul iy0 fullW ix1 3
+p10 = mul add mul iy1 fullW ix0 3
+p11 = mul add mul iy1 fullW ix1 3
+w00 = mul sub 256 fy sub 256 fx
+w01 = mul sub 256 fy fx
+w10 = mul fy sub 256 fx
+w11 = mul fy fx
+doff = mul add mul oy reqW ox 3
+for ch3 ulong 3
+acc = add add mul ulong get w2wFullRgb add p00 ch3 w00 mul ulong get w2wFullRgb add p01 ch3 w01 add mul ulong get w2wFullRgb add p10 ch3 w10 mul ulong get w2wFullRgb add p11 ch3 w11
+put w2wRgb add doff ch3 uchar shr add acc 32768 16
 end
 end
 end
 if not spvo_add_frame fr w2wRgb
 ret false
+end
 end
 fr = add fr 1
 end
