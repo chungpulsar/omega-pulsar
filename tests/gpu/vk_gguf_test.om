@@ -6,9 +6,9 @@ note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_gguf.om.
 text ggtOk "PURE_OMEGA_VK_GGUF PASS (Q8_0 + Q4_K verified on GPU!)\n"
 text ggtFail "PURE_OMEGA_VK_GGUF FAIL step="
 
-global ggtA f32 16384
-global ggtC f32 4096
-global ggtQ8 uchar 16384
+global ggtA f32 32768
+global ggtC f32 8192
+global ggtQ8 uchar 32768
 global ggtQ4 uchar 16384
 
 fn ggt_die code ulong to void
@@ -107,7 +107,7 @@ vk_w32 3092 8192
 if not vk_cmd_begin
 ggt_die 6
 end
-vk_cmd_dispatch p_q8 3072 24 1 1 1
+vk_cmd_dispatch p_q8 3072 24 div add N1 63 64 div add M1 63 64 1
 if not vk_cmd_submit_wait
 ggt_die 7
 end
@@ -244,6 +244,101 @@ end
 end
 if gt ggt_abs sub get ggtC add mul r N2 c acc 0.005f32
 ggt_die 15
+end
+end
+end
+
+note ===== TEST 3: GGUF Q8_0 Odd/Multi-Tile Edge GEMMs (M=1, 17, 65 x N=65, K=160 => odd nBlk=5) =====
+nBlk3 = ulong 5
+K3 = ulong 160
+maxM3 = ulong 65
+N3 = ulong 65
+nelA3 = mul maxM3 K3
+for i ulong nelA3 bound 16384
+put ggtA i mul f32 sub long rem add mul i 7 3 23 11 0.125f32
+end
+done3 = ulong 0
+while lt done3 nelA3 bound 8
+ch3 = sub nelA3 done3
+if gt ch3 8192
+ch3 = ulong 8192
+end
+for i ulong ch3 bound 8192
+vk_w32 add 16384 mul i 4 bitcast uint get ggtA add done3 i
+end
+if not vk_upload VK_BUF_WORK mul done3 4 stg mul ch3 4
+ggt_die 16
+end
+done3 = add done3 ch3
+end
+totQ8_3 = mul mul N3 nBlk3 34
+for b ulong mul N3 nBlk3 bound 512
+bo = mul b 34
+d16 = uint 0x3400
+if eq and b 1 1
+d16 = uint 0x3600
+end
+put ggtQ8 bo uchar and d16 255
+put ggtQ8 add bo 1 uchar and shr d16 8 255
+for j ulong 32
+sv = sub long rem add mul b 13 mul j 7 19 9
+put ggtQ8 add add bo 2 j uchar and sv 255
+end
+end
+for i ulong totQ8_3 bound 16384
+put vkIo add 16384 i get ggtQ8 i
+end
+if not vk_upload VK_BUF_WT 0 stg totQ8_3
+ggt_die 17
+end
+
+for tc ulong 3
+M3 = ulong 1
+if eq tc 1
+M3 = ulong 17
+end
+if eq tc 2
+M3 = ulong 65
+end
+vk_w32 3072 uint M3
+vk_w32 3076 uint N3
+vk_w32 3080 uint nBlk3
+vk_w32 3084 0
+vk_w32 3088 0
+vk_w32 3092 32768
+if not vk_cmd_begin
+ggt_die 18
+end
+vk_cmd_dispatch p_q8 3072 24 div add N3 63 64 div add M3 63 64 1
+if not vk_cmd_submit_wait
+ggt_die 19
+end
+if not vk_download stg VK_BUF_WORK 131072 mul mul M3 N3 4
+ggt_die 20
+end
+for i ulong mul M3 N3 bound 8192
+put ggtC i bitcast f32 vk_r32 add 16384 mul i 4
+end
+for r ulong M3 bound 65
+for c ulong N3 bound 65
+acc = 0.0f32
+for b ulong nBlk3 bound 5
+bo = mul add mul c nBlk3 b 34
+d16 = or uint get ggtQ8 bo shl uint get ggtQ8 add bo 1 8
+df = ggt_fp16_to_f32 d16
+bacc = 0.0f32
+for j ulong 32
+qb = long get ggtQ8 add add bo 2 j
+if ge qb 128
+qb = sub qb 256
+end
+bacc = add bacc mul get ggtA add add mul r K3 mul b 32 j f32 qb
+end
+acc = add acc mul df bacc
+end
+if gt ggt_abs sub get ggtC add mul r N3 c acc 0.002f32
+ggt_die 21
+end
 end
 end
 end

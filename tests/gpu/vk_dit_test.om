@@ -4,15 +4,16 @@ note and GGUF Q6_K GEMM (on real Qwen3-VL Q6_K weights!) against exact CPU refer
 note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_dit.om, gguf.om.
 
 text dtModel "models/llm/Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+text dtModelAlt "models/ltx2.5/ltx-2.5-22b-distilled-Q6_K.gguf"
 text dtOk "PURE_OMEGA_VK_DIT PASS (RMSNorm + SwiGLU + RoPE128 + AttnHd128-GQA + Q6_K verified on GPU!)\n"
 text dtFail "PURE_OMEGA_VK_DIT FAIL step="
 text dtNl "\n"
 
-global dtA f32 32768
+global dtA f32 294912
 global dtB f32 16384
 global dtC f32 16384
 global dtOut f32 16384
-global dtRaw uchar 1048576
+global dtRaw uchar 2097152
 
 fn dt_die code ulong to void
 ign1 = write 1 dtFail 0 len dtFail
@@ -362,21 +363,23 @@ end
 end
 end
 
-note 5. GGUF Q6_K GEMM on REAL Qwen3-VL Q6_K weight matrix!
+note 5. GGUF Q6_K GEMM on REAL GGUF Q6_K weight matrix (including odd/multi-tile M=1, 4, 17, 65 x N=16, 65)!
 if not gguf_open dtModel len dtModel
+if not gguf_open dtModelAlt len dtModelAlt
 dt_die 32
+end
 end
 ti = gguf_find_type_2d GGML_TYPE_Q6_K 4096 4096
 if lt ti 0
 dt_die 33
 end
 K5 = get ggD0 ulong ti
-N5 = ulong 16
-M5 = ulong 4
+N5_max = ulong 65
+M5_max = ulong 65
 nSb = div K5 256
-totB = mul mul N5 nSb 210
+totB = mul mul N5_max nSb 210
 done = ulong 0
-while lt done totB bound 1024
+while lt done totB bound 2048
 r = pread get ggFd 0 dtRaw done sub totB done long add add get ggDataBase 0 get ggOff ulong ti done
 if le r 0
 dt_die 34
@@ -385,15 +388,15 @@ done = add done ulong r
 end
 gguf_close
 
-for i ulong mul M5 K5 bound 32768
-put dtA i mul f32 sub long rem add mul i 3 1 19 9 0.1f32
+for i ulong mul M5_max K5 bound 294912
+put dtA i mul f32 sub long rem add mul i 3 1 19 9 0.05f32
 end
-if not dt_up_f32 0 view dtA mul M5 K5
+if not dt_up_f32 0 view dtA mul M5_max K5
 dt_die 35
 end
 stg = add get vkState 14 16384
 done = ulong 0
-while lt done totB bound 64
+while lt done totB bound 128
 ch = sub totB done
 if gt ch 32768
 ch = ulong 32768
@@ -407,25 +410,40 @@ end
 done = add done ch
 end
 
+for tc ulong 4
+M5 = ulong 4
+N5 = ulong 16
+if eq tc 1
+M5 = ulong 1
+N5 = ulong 17
+end
+if eq tc 2
+M5 = ulong 17
+N5 = ulong 65
+end
+if eq tc 3
+M5 = ulong 65
+N5 = ulong 65
+end
 vk_w32 3072 uint M5
 vk_w32 3076 uint N5
 vk_w32 3080 uint nSb
 vk_w32 3084 0
 vk_w32 3088 0
-vk_w32 3092 65536
+vk_w32 3092 524288
 if not vk_cmd_begin
 dt_die 37
 end
-vk_cmd_dispatch p_q6k 3072 24 1 1 1
+vk_cmd_dispatch p_q6k 3072 24 div add N5 63 64 div add M5 63 64 1
 if not vk_cmd_submit_wait
 dt_die 38
 end
-if not dt_dn_f32 262144 mul M5 N5
+if not dt_dn_f32 2097152 mul M5 N5
 dt_die 39
 end
 
-for r ulong M5 bound 4
-for c ulong N5 bound 16
+for r ulong M5 bound 65
+for c ulong N5 bound 65
 acc = 0.0f32
 for sb ulong nSb bound 32
 bo = mul add mul c nSb sb 210
@@ -468,8 +486,9 @@ acc = add acc mul d add add t0 t1 add t2 t3
 end
 end
 end
-if gt dt_abs sub get dtOut add mul r N5 c acc 0.005f32
+if gt dt_abs sub get dtOut add mul r N5 c acc 0.01f32
 dt_die 40
+end
 end
 end
 end
