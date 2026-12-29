@@ -384,7 +384,7 @@ Complete inventory of all **14 exact-parity** optimizations plus **1 optional ap
 | **10** | **`BF16` intermediate activations & KV cache** | Shaders + Workers | **Med–High** | Full `FP32` activations double VRAM traffic & limit clip length | **`~10–15%`** speed + **`2×`** higher max frames/res in VRAM |
 | **11** | **Flux2 VAE + LTX `Conv3D` tiling & multi-thread PNG/`spv2mp4`** | VAE ([spv_conv3d.om](../src/gpu/spv_conv3d.om)) + Export | **Med–High** | Untuned VAEs (`0.62s` at `512²`, scaling `4–16×` at `1024²`/`2048²`/long clips) | **`2–4×`** faster VAE & export on high-res stills and long videos |
 | **12** | **Ada Uniform Datapath (`UR0..UR63`, `ULDC`, `UIADD3`)** | Compiler ([vk_rt.om](../src/gpu/vk_rt.om)) | **High** *(5–6 opcodes)* | Uniform loop/address/CB math burns warp `R` regs & issue slots | **`~10–20%`** global + frees `10–15` `R` regs (major Tier 2/3 enabler) |
-| **13** | **`4×4` Register-Blocked GEMM (`64×64`) + `LDG.128`/`LDS.128`** *(Tier 2)* | Shader + Compiler | **High** *(vec opcodes)* | `2×2` tile FMA:LDS ratio & scalar `32-bit` load count | `flux3` warm **`→ ~1.8–2.5s`**, `ltx25` **`→ ~30–40s`** (`25–35 TFLOPs`) |
+| **13** | **`4×4` Register-Blocked GEMM (`64×64`) + `LDG.128`/`LDS.128`** *(Tier 2 · `DONE` · `e886a6a`)* | Shader + Compiler ([vk_rt.om](../src/gpu/vk_rt.om), [spv_gguf.om](../src/gpu/spv_gguf.om), [spv_dit.om](../src/gpu/spv_dit.om)) | **High** *(vec opcodes)* | `2×2` tile FMA:LDS ratio & scalar `32-bit` load count | **Verified (Sec. 9):** `Q8_9K` **`28.99 TF` (peak `30.52`)**, `Q6K_4K` **`26.43 TF` (`12×` vs S0)**, `flux3` warm **`3.48s`**, `ltx25` **`39.36s` (`3.96×` vs ICD!)** |
 | **14** | **Direct `SM_89` Tensor Cores (`HMMA.16816` + `LDSM`)** *(Tier 3)* | Compiler + Shader | **Very High** *(warp-matrix ISA)* | FP32 CUDA pipe (`82.6 TFLOPs`) vs Tensor Core pipe (`330 TFLOPs`) | **Max ceiling:** `flux3` warm **`→ ~1.0–1.5s`**, `ltx25` **`→ ~18–25s`** |
 | **15** | **TeaCache / First-Block Residual Caching** *(Optional · Approximate)* | Worker ([ltx25_worker.om](../src/gpu/ltx25_worker.om)) | **Low–Med** *(non-bit-exact)* | Recomputing transformer blocks across low-delta denoising steps | **`~1.3–1.6×`** faster `ltx25` video DiT *(slight visual drift vs exact parity; opt-in)* |
 
@@ -437,38 +437,42 @@ Run the exact same 4 probes on every commit (`seed=42`, clean GPU, `n=3` warm me
 
 ---
 
-## 9. Post-`d1b7aaf` Pure-Omega `SM_89` Kernel & Compiler Study (`Step 0 → Step 3`)
+## 9. Post-`d1b7aaf` Pure-Omega `SM_89` Kernel & Compiler Study (`Step 0 → Step 4`)
 
-All measurements below were recorded on clean commits (`dirty=0`) rebuilt with `omc 2.1.2` (`db88a7b3...`) using a 100% Pure-Omega static ELF benchmark & PSNR runner (zero Python, zero C, zero libc), `0 Xid` verified via `journalctl -k`, and `5/5` static ELFs (`not a dynamic executable`).
+All measurements below were recorded on clean commits (`dirty=0`) rebuilt with `omc 2.1.2` (`db88a7b3...`) using a 100% Pure-Omega static ELF benchmark & PSNR runner (zero Python, zero C, zero libc), `0 Xid` verified via `journalctl -k`, and `5/5` static ELFs (`not a dynamic executable`). Still **`0%` Tensor Cores used** through Step 4 — all throughput below is purely Ada FP32 CUDA cores (`82.6 TF` pipe).
 
-### 9.1 Verified Apples-to-Apples Progression (`Step 0 → Step 3`, RTX 4090)
+### 9.1 Verified Apples-to-Apples Progression (`Step 0 → Step 4`, RTX 4090)
 
-| Step | Backlog ID | Commit | `Q8_3K` (`TF`) | `Q8_9K` | `Q6K_4K` (`TF`) | `ATTN` (`33×`) | `F3 512²` Cold | `F3 512²` Warm (`step` / `vae`) | `F3 1024²` Warm (`step` / `vae`) | `LTX 512² 9f` Cold | `PSNR` vs `0405.png` (`maxd`) | `Xid` |
+| Step | Backlog ID | Commit | `Q8_3K` (`TF`) | `Q8_9K` (`TF`) | `Q6K_4K` (`TF`) | `ATTN` (`33×`) | `F3 512²` Cold | `F3 512²` Warm (`step` / `vae`) | `F3 1024²` Warm (`step` / `vae`) | `LTX 512² 9f` Cold | `PSNR` vs `0405.png` (`maxd`) | `Xid` |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **0** | `BASE` | `73d1d1e` | `68 ms` (`5.68`) | `70 ms` | `156 ms` (`2.20`) | `500 ms` | `10,418 ms` | `6,851 ms` (`1,549` / `623`) | `47,999 ms` (`11,292` / `2,654`) | `93.97s` | `59.99 dB` (`4`) | `0` |
-| **1** | `#1` | `f705ae0` | `46 ms` (`8.42`) | `62 ms` | `105 ms` (`3.27`) | `502 ms` | `10,212 ms` | `6,612 ms` (`1,488` / `618`) | `47,202 ms` (`11,086` / `2,676`) | — | `59.99 dB` (`4`) | `0` |
-| **2** | `#4` | `7517cc8` | `44 ms` (`8.79`) | `62 ms` | `105 ms` (`3.27`) | **`275 ms`** | `9,415 ms` | **`5,676 ms`** (`1,252` / `611`) | `34,214 ms` (`7,839` / `2,709`) | **`72.42s`** *(`VERIFY PASS`)* | `59.93 dB` (`3`) | `0` |
-| **3** | **`#5`** | **`e770053`** | **`43 ms` (`8.99`)** | **`62 ms`** | **`101 ms` (`3.40`)** | **`276 ms`** | **`9,337 ms`** | **`5,779 ms`** (`1,281` / `616`) | **`34,064 ms`** (`7,813` / `2,652`) | — | **`59.93 dB` (`3`)** | **`0`** |
+| **0** | `BASE` | `73d1d1e` | `68 ms` (`5.68`) | `70 ms` (`8.28`) | `156 ms` (`2.20`) | `500 ms` | `10,418 ms` | `6,851 ms` (`1,549` / `623`) | `47,999 ms` (`11,292` / `2,654`) | `93.97s` | `59.99 dB` (`4`) | `0` |
+| **1** | `#1` | `f705ae0` | `46 ms` (`8.42`) | `62 ms` (`9.35`) | `105 ms` (`3.27`) | `502 ms` | `10,212 ms` | `6,612 ms` (`1,488` / `618`) | `47,202 ms` (`11,086` / `2,676`) | — | `59.99 dB` (`4`) | `0` |
+| **2** | `#4` | `7517cc8` | `44 ms` (`8.79`) | `62 ms` (`9.35`) | `105 ms` (`3.27`) | `275 ms` | `9,415 ms` | `5,676 ms` (`1,252` / `611`) | `34,214 ms` (`7,839` / `2,709`) | `72.42s` *(`PASS`)* | `59.93 dB` (`3`) | `0` |
+| **3** | `#5` | `e770053` | `43 ms` (`8.99`) | `62 ms` (`9.35`) | `101 ms` (`3.40`) | `276 ms` | `9,337 ms` | `5,779 ms` (`1,281` / `616`) | `34,064 ms` (`7,813` / `2,652`) | — | `59.93 dB` (`3`) | `0` |
+| **4** | **`#13`** | **`e886a6a`** | **`16 ms` (`24.16`)** | **`20 ms` (`28.99`)** | **`13 ms` (`26.43`)** | **`275 ms`** | **`7,033 ms`** | **`3,476 ms` (`704` / `624`)** | **`25,031 ms` (`5,556` / `2,653`)** | **`39.36s` *(`PASS`)*** | **`59.93 dB` (`3`)** | **`0`** |
 
-- **Cumulative vs Stage 1 NVIDIA Vulkan ICD (`eafab26`):** `flux3-klein` `512²` cold `18.43s → 9.34s` (**`1.97×` faster**); `ltx25-22b` 9f I2V cold `155.88s → 72.42s` (**`2.15×` faster**).
-- **Cumulative vs `d1b7aaf` (`73d1d1e`) Base:** `Q8_3K` **`1.58×`** (`5.68 → 8.99 TFLOPs`), `Q6K_4K` **`1.54×`** (`2.20 → 3.40 TFLOPs`), `AttnHd128` **`1.82×`** (`500 → 275 ms`), `flux3` `1024²` warm **`1.41×`** (`48.00s → 34.06s`, `-13.94s`), `ltx25-22b` cold **`1.30×`** (`93.97s → 72.42s`, `-21.55s`).
+- **Cumulative vs Stage 1 NVIDIA Vulkan ICD (`eafab26`):** `flux3-klein` `512²` cold `18.43s → 7.03s` (**`2.62×` faster**, warm **`3.48s`** = `704 ms/step`); `ltx25-22b` 9f I2V cold `155.88s → 39.36s` (**`3.96×` faster than NVIDIA's Vulkan ICD!**).
+- **Cumulative vs `d1b7aaf` (`73d1d1e`) Base:** `Q8_3K` **`4.25×`** (`5.68 → 24.16 TFLOPs`, `56r`), `Q8_9K` **`3.50×`** (`8.28 → 28.99 TFLOPs`, peak `19 ms = 30.52 TF`), `Q6K_4K` **`12.00×`** (`2.20 → 26.43 TFLOPs`, `64r`), `AttnHd128` **`1.82×`** (`500 → 275 ms`, `32r`), `flux3` `512²` warm **`1.97×`** (`6.85s → 3.48s`, `6.50×` vs `0.8.0` warm), `flux3` `1024²` warm **`1.92×`** (`48.00s → 25.03s`, `-22.97s`), `ltx25-22b` cold **`2.39×`** (`93.97s → 39.36s`, `-54.61s`).
 
-### 9.2 Pure-Compiler Register & Occupancy Drop (`e770053`, Zero Shader Edits)
+### 9.2 Register, Occupancy & Vector-Tile Progression (`e770053` → `e886a6a`)
 
-Editing only [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) (`0` lines modified in `spv_*.om`) added dynamic scratch/CB0 base packing (`R14 → R10`), loop-aware `OpVariable` live-range recycling, Pass 1.75 shared-memory affine constant-offset folding + `sc_get_saddr` caching, loop-cold rematerialization, dying-source early release with occupancy-quantum anti-WAR selection (`sc_pick_free_reg`), and 3-way batched `IMAD.WIDE + LDG`:
+In **Step 3 (`e770053`)**, editing only [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) (`0` lines modified in `spv_*.om`) added dynamic scratch/CB0 base packing (`R14 → R10`), loop-aware `OpVariable` live-range recycling, Pass 1.75 shared-memory affine constant-offset folding + `sc_get_saddr` caching, loop-cold rematerialization, dying-source early release with occupancy-quantum anti-WAR selection (`sc_pick_free_reg`), and 3-way batched `IMAD.WIDE + LDG`. **Step 4 (`e886a6a`)** then spent Step 3's freed GPR headroom on `4×4` register-blocked `64×64` tiles (`16` FP32 accumulators + double-buffered `LDS.128` quads, `82.1%` pure `FFMA` inner loop, `0` branch stalls) while staying cleanly `≤ 64` regs (`4 CTAs/SM`, `66.7%` occ):
 
-| Kernel | CTA Threads | Step 2 `scMax → regs` (`Occ`) | **Step 3 `scMax → regs` (`Occ`)** | Freed Regs / Thread |
-|---|---:|---|---|---:|
-| **`Q8_0` GEMM** | `256` | `57 → 64` (`66.7%`, `4 CTAs/SM`) | **`35 → 40` (`100.0%`, `6 CTAs/SM`)** | **`-24`** |
-| **`Q6_K` GEMM** | `256` | `53 → 56` (`66.7%`, `4 CTAs/SM`) | **`37 → 40` (`100.0%`, `6 CTAs/SM`)** | **`-16`** |
-| **`K0_BF16` GEMM** (VAE) | `256` | `44 → 48` (`83.3%`, `5 CTAs/SM`) | **`32 → 40` (`100.0%`, `6 CTAs/SM`)** | **`-8`** |
-| **`Q4_K` GEMM** | `256` | `58 → 64` (`66.7%`, `4 CTAs/SM`) | **`40 → 48` (`83.3%`, `5 CTAs/SM`)** | **`-16`** |
-| **`AttnHd128`** | `128` | `33 → 40` (`100%`, `12 CTAs/SM`) | **`29 → 32` (`100%`, `12 CTAs/SM`)** | **`-8`** |
-| **`RMSNorm` / `AdaLN`** | `256` | `34 → 40` (`100%`, `6 CTAs/SM`) | **`29 → 32` (`100%`, `6 CTAs/SM`)** | **`-8`** |
-| **`Conv3DIm2`** | `256` | `36 → 40` (`100%`, `6 CTAs/SM`) | **`21 → 24` (`100%`, `6 CTAs/SM`)** | **`-16`** |
+| Kernel | CTA Threads | Step 2 `regs` (`Occ`) | Step 3 `regs` (`Occ`) | **Step 4 `regs` (`Occ` · SMEM · `ip`)** |
+|---|---:|---|---|---|
+| **`Q8_0` GEMM** | `256` | `64` (`66.7%`, `4 CTAs/SM`) | `40` (`100.0%`, `6 CTAs/SM`) | **`56` (`66.7%`, `4 CTAs/SM` · `16 KiB` `cfg=26` · `488` insns)** |
+| **`Q6_K` GEMM** | `256` | `56` (`66.7%`, `4 CTAs/SM`) | `40` (`100.0%`, `6 CTAs/SM`) | **`64` (`66.7%`, `4 CTAs/SM` · `16 KiB` `cfg=26` · `595` insns)** |
+| **`K0_BF16` GEMM** (VAE) | `256` | `48` (`83.3%`, `5 CTAs/SM`) | `40` (`100.0%`, `6 CTAs/SM`) | `40` (`100.0%`, `6 CTAs/SM`) |
+| **`Q4_K` GEMM** | `256` | `64` (`66.7%`, `4 CTAs/SM`) | `48` (`83.3%`, `5 CTAs/SM`) | `48` (`83.3%`, `5 CTAs/SM`) |
+| **`AttnHd128`** | `128` | `40` (`100%`, `12 CTAs/SM`) | `32` (`100%`, `12 CTAs/SM`) | **`32` (`100%`, `12 CTAs/SM` · `1 KiB` `cfg=9` · `187` insns)** |
+| **`RMSNorm` / `AdaLN`** | `256` | `40` (`100%`, `6 CTAs/SM`) | `32` (`100%`, `6 CTAs/SM`) | `32` (`100%`, `6 CTAs/SM`) |
+| **`Conv3DIm2`** | `256` | `40` (`100%`, `6 CTAs/SM`) | `24` (`100%`, `6 CTAs/SM`) | `24` (`100%`, `6 CTAs/SM`) |
 
-### 9.3 Silicon-Verified Ada `SM_89` Hardware Findings (Steps 1–3)
+### 9.3 Silicon-Verified Ada `SM_89` Hardware Findings (Steps 1–4)
 
 1. **`SHFL.BFLY` 128-Bit Encodings (`7517cc8`):** Verified both imm-imm (`0x7f89`, `w1 = ((c_imm & 0x1fff) << 8) | ((b_imm & 0x1f) << 21) | (3 << 26)`, `w2 = 0x000e0000`) and reg-reg (`0x7389`, `Rb` in `w1[0..7]`, `Rc` in `w2[0..7]`) on RTX 4090 (`0 Xid`), cutting barriers from **9 → 1 `BAR.SYNC`/KV token** in `AttnHd128` (ping-pong `sh[256]` = `1024 B`, 0 bank conflicts), **9 → 1** in `RMSNorm`, and **19 → 2** in `AdaLN`.
 2. **`BAR.SYNC 0x0` (`0x7b1d`) 6-Cycle Activation Threshold (`7517cc8`):** Sweeping `delay = 0..15` with `yield = 0 / 0x2000` proved `BAR.SYNC` requires `delay = 6..11` with `yield = 0x2000` (`0x000fec00`) on Ada `SM_89` when `LDS [RZ+imm]` follows immediately (`d=1..5` failed `0/5`; `d=6..11` passed `20/20` up to `C=2080`). Updating `sc_bar` `delay 5 → 6` closed the race at 0 extra instructions.
-3. **Ada `128 KiB` Unified L1/SMEM Carveout Trade-Off (`e770053`):** Raising `Q8_0` from `4 → 6 CTAs/SM` (`66.7% → 100.0%` occupancy) improved `Q6_K` (`105 → 101 ms`), `Q8_3K` (`44 → 43 ms`), `flux3` cold (`9,415 → 9,337 ms`), and `1024²` warm (`34,214 → 34,064 ms`, `VAE 2,709 → 2,652 ms`), while `512²` warm moved `5,676 → 5,779 ms` (`+103 ms`) because `6 CTAs × 8,448 B = 50.7 KiB` SMEM carves `17 KiB/SM` out of unified L1 data cache (`94 → 77 KiB` remaining L1). This proves `2×2` `Q8_0` is no longer occupancy-bound and unlocks **`+24` free GPRs/thread** before the `64-reg` cliff for Tier 2 (`4×4` register blocking) and Tier 3 (`HMMA.16816` Tensor Cores).
+3. **Ada `128 KiB` Unified L1/SMEM Carveout Trade-Off (`e770053`):** Raising `2×2` `Q8_0` from `4 → 6 CTAs/SM` (`66.7% → 100.0%` occupancy) improved `Q6_K` (`105 → 101 ms`), `Q8_3K` (`44 → 43 ms`), `flux3` cold (`9,415 → 9,337 ms`), and `1024²` warm (`34,214 → 34,064 ms`, `VAE 2,709 → 2,652 ms`), while `512²` warm moved `5,676 → 5,779 ms` (`+103 ms`) because `6 CTAs × 8,448 B = 50.7 KiB` SMEM carves `17 KiB/SM` out of unified L1 data cache (`94 → 77 KiB` remaining L1). This proved `2×2` `Q8_0` was arithmetic-intensity bound and unlocked **`+24` free GPRs/thread** before the `64-reg` cliff.
+4. **Verified `SM_89` 128-Bit Vector ISA (`e886a6a`):** Silicon-verified `LDG.E.128` (`0x7381`, `w2=0x001e0d00`, honors signed 24-bit byte offsets `+0`/`+16` in `w1[31:8]`), `LDS.128` (`0x7984`, `w2=0x00000c00`), and `STS.128` (`0x7388`, `w2=0x00000c00`) with 4-aligned GPR quads (`Rd % 4 == 0`, 16-byte address alignment, `wr_bar`/`rd_bar` spanning `Rd..Rd+3`). Unpadded transposed `[K=32][N=64]` (`16,384 B`) achieves **zero `LDS.128` bank conflicts** (`8` FMAs/`LDS.128`, `82.1%` pure `FFMA` inner loop with hoisted `ISETP` hiding all 13 cycles of predicate latency).
+5. **Hidden Ada `1 KiB` System Shared-Memory Reservation (`e886a6a`):** Ada `SM_89` reserves **`1,024 B` (`1 KiB`) of system SMEM per SM**, so QMD `sm_cfg = 17` (`64 KiB`) exposes only `63 KiB` (`64,512 B`) of user CTA SMEM — silently throttling `4 × 16,384 B = 65,536 B` down to `3 CTAs/SM` (and earlier hardcoded `sm_cfg = 9` / `32 KiB` had silently throttled `Q6_K`'s `16,512 B` to **1 CTA/SM**!). Selecting `sm_cfg = 26` (`100 KiB` = `99 KiB` usable user SMEM) dynamically when `sm * reg_max_ctas > 64,512` (while preserving `sm_cfg = 9` / `96 KiB` L1 for low-SMEM kernels like `AttnHd128`/`VAE`) unlocked all `4 CTAs/SM`, dropping `Q8_3K` `22 → 16 ms`, `Q8_9K` `30 → 20 ms`, and `Q6K_4K` `19 → 13 ms`.
+6. **Next Exposed Bottlenecks (Post-Step 4):** On `flux3 512²` warm (`704 ms/step`), `33× AttnHd128` now accounts for `~275 ms` (`~39%` of DiT) and `Flux2 VAE` takes `624 ms`; on `flux3 1024²` (`25.03s`), `O(T²)` attention dominates `5,556 ms/step` — putting **Direct `SM_89` Tensor Cores (`HMMA.16816` + `LDSM`, waking up all 512 idle Tensor Cores)** and **Tiled FlashAttention-2 (`#9`)** squarely at the top of the remaining roofline.
