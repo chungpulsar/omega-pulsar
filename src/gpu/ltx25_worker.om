@@ -17,6 +17,10 @@ text lxwDbgStep "ltx step "
 text lxwDbgVae "ltx vae"
 text lxwDbgOut "ltx written"
 text lxwDbgFail "ltx fail generation"
+text lxwVramPfx "VRAM "
+text lxwErrVram "ERR insufficient VRAM or Vulkan init failed\n"
+
+global lxwOom ulong 1
 
 global lxwWavPath uchar 512
 global lxwStatMean f32 128
@@ -29,8 +33,8 @@ global lxwLat     f32 262144
 global lxwVc      f32 262144
 global lxwVu      f32 262144
 global lxwALat    f32 65536
-global lxwDec     f32 1048576
-global lxwRgb       uchar 1048576
+global lxwDec     f32 1572864
+global lxwRgb       uchar 1572864
 global lxwGpuInit   ulong 1
 global lxwTokLoaded ulong 1
 global lxwLastPrH   ulong 1
@@ -52,14 +56,25 @@ put lxwWavLen 0 add base 4
 end
 
 fn lxw_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong wantAud ulong to bool
+put lxwOom 0 0
 if eq get lxwGpuInit 0 0
 if not vk_init 1073741824 3758096384 67108864 16777216
+put lxwOom 0 1
 ret false
 end
 if or not ltx_build_pipes or not l2v_build_pipes not l2a_build_pipes
 ret false
 end
 put lxwGpuInit 0 1
+totMb = div get vkState 15 1048576
+allocMb = div get vkState 16 1048576
+if gt totMb 0
+ign_v1 = write 1 lxwVramPfx 0 len lxwVramPfx
+wio_putu_fd 1 allocMb
+ign_v2 = write 1 wioSp 0 1
+wio_putu_fd 1 totMb
+ign_v3 = write 1 wioNl 0 1
+end
 end
 
 if lt w 256
@@ -68,8 +83,8 @@ end
 if lt h 256
 h = ulong 256
 end
-if gt w 512
-w = ulong 512
+if gt w 832
+w = ulong 832
 end
 if gt h 512
 h = ulong 512
@@ -86,14 +101,14 @@ tLat = ulong 1
 if gt frames 1
 tLat = add div sub frames 1 8 1
 end
-if gt tLat 4
-tLat = ulong 4
-end
-while and gt tLat 1 gt mul add mul sub tLat 1 8 1 mul mul w h 3 12000000 bound 8
-tLat = sub tLat 1
+if gt tLat 7
+tLat = ulong 7
 end
 hLat = div h 32
 wLat = div w 32
+while and gt tLat 1 gt mul mul tLat hLat wLat 2048 bound 8
+tLat = sub tLat 1
+end
 stg = add get vkState 14 16384
 if eq get wioDebug 0 1
 wio_dbg_ts
@@ -470,7 +485,7 @@ if ne wantAud 0
 flags = ulong 1
 end
 ign_i2v = spvo_load_init wioInitPath get wioInitLen 0
-if not spvo_begin outW outH fps tOut flags
+if not spvo_begin_stream wioOutPath get wioOutLen 0 outW outH fps tOut flags
 ret false
 end
 fr = ulong 0
@@ -505,12 +520,13 @@ end
 end
 end
 if not spvo_add_frame fr lxwRgb
+ign_f = spvo_finish_stream
 ret false
 end
 fr = add fr 1
 end
 
-if not spvo_write_file wioOutPath get wioOutLen 0
+if not spvo_finish_stream
 ret false
 end
 if ne wantAud 0
@@ -576,7 +592,11 @@ wio_dbg lxwDbgOut
 wio_puts wioOk
 else
 wio_dbg lxwDbgFail
+if ne get lxwOom 0 0
+wio_puts lxwErrVram
+else
 wio_puts wioErrG
+end
 end
 end
 end

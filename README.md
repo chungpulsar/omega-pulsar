@@ -11,8 +11,8 @@ Fast, private, offline generation on Linux. No node graphs, no config or UI maze
 >
 > | Preset | Worker | Status on RTX 4090 (24 GB) |
 > |---|---|---|
-> | `flux3-klein` (FLUX.3 Image Klein `Q8_0` + Qwen3-VL-4B + FLUX.2 VAE) | `bin/omega-flux3-worker` | **VISUALLY_VERIFIED** |
-> | `ltx25-22b` (LTX-2.5 22B Distilled `Q4_K_M` + Gemma-4 12B) | `bin/omega-ltx25-worker` | **VISUALLY_VERIFIED** |
+> | `flux3-klein` (FLUX.3 Image Klein `Q8_0` + Qwen3-VL-4B `Q8_0` + FLUX.2 VAE) | `bin/omega-flux3-worker` | **VISUALLY_VERIFIED** |
+> | `ltx25-22b` (LTX-2.5 22B Distilled `Q6_K` + Gemma-4 12B `Q8_0`) | `bin/omega-ltx25-worker` | **VISUALLY_VERIFIED** |
 
 **Documentation:** [Project & Codebase Guide (`docs/PROJECT-GUIDE.md`)](docs/PROJECT-GUIDE.md) · [App-to-Kernel Stack Map (`docs/STACK-MAP.md`)](docs/STACK-MAP.md) · [Compatibility Matrix (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md)
 
@@ -60,15 +60,15 @@ Layout: `models/{diffusion,llm,vae,ltx2.5}` for split weights, plus `.tsv` prese
 
 | Preset | Weights | Defaults | Status |
 |---|---|---|---|
-| `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q4_K_M.gguf`, `flux2-vae.safetensors` | `16 steps`, `cfg 1.0`, `euler` | **VISUALLY_VERIFIED** |
-| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q4_K_M.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `8 steps`, `cfg 1.0`, 24 fps | **VISUALLY_VERIFIED** |
+| `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q8_0.gguf`, `flux2-vae.safetensors` | `16 steps`, `cfg 1.0`, `euler` | **VISUALLY_VERIFIED** |
+| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q6_K.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `8 steps`, `cfg 1.0`, 24 fps | **VISUALLY_VERIFIED** |
 
 Recorded 2026-12-29. Steps and CFG defaults are the current preset values, except removed models, which use their last preset. The CLI default size is `512x512`. "4090 max today" is the cap this repo enforces now, not the publisher's advertised maximum. A steps or CFG maximum is listed only where the publisher states one.
 
 | Model | Steps default | Steps max | CFG default | CFG max | Default resolution | Advertised max resolution | 4090 max today |
 |---|---|---|---|---|---|---|---|
-| `flux3-klein` | 16 | not stated | 1.0 | not stated | `512x512` | up to 4K | `1024x1024` |
-| `ltx25-22b` distilled | 8 | fixed 8-step schedule | 1.0 | 1.0 | `512x512`, 1 frame unless `--frames` is set | up to 4K; open-weights 4K is `3840x2176`; distilled example uses 121 frames | `512x512`, 25 frames |
+| `flux3-klein` | 16 | not stated | 1.0 | not stated | `512x512` | up to 4K | `2048x2048` |
+| `ltx25-22b` distilled | 8 | fixed 8-step schedule | 1.0 | 1.0 | `512x512`, 1 frame unless `--frames` is set | up to 4K; open-weights 4K is `3840x2176`; distilled example uses 121 frames | `832x512`, 49 frames |
 | `ltx-2.5-22b-dev-Q4_K_M` | 8 | not stated | 3.0 | not stated | `512x512` | same LTX-2.5 claim, up to 4K | removed; saved run `832x480`, 73 frames |
 | Wan 2.2 TI2V-5B | 16 | not stated | 5.0 | not stated | `512x512` | 720P at 24 fps, `1280x704` or `704x1280`, 5-second clip | removed; saved run `832x480`, 49 frames at 16 fps |
 

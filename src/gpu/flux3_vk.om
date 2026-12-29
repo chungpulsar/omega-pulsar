@@ -14,38 +14,46 @@ const F3_SDEPTH  ulong 28
 const F3_EPS     uint 0x358637bd
 const F3_SCALE   uint 0x3db504f3
 
-note WORK arena offsets (in bytes, 256B aligned; fits in 512 MiB!)
+note WORK arena offsets (in bytes, 256B aligned; supports up to 2048x2048 = 16384+128 tokens inside 3.5 GiB WORK!)
 const F3_W_IMG   ulong 0x00000000
-const F3_W_TXT   ulong 0x02000000
-const F3_W_JOINT ulong 0x04000000
-const F3_W_XMOD  ulong 0x08000000
-const F3_W_Q     ulong 0x0c000000
-const F3_W_K     ulong 0x10000000
-const F3_W_V     ulong 0x14000000
-const F3_W_O     ulong 0x18000000
-const F3_W_UPD   ulong 0x1c000000
-const F3_W_MLP1  ulong 0x20000000
-const F3_W_MLP2  ulong 0x38000000
-const F3_W_BF16  ulong 0x48000000
-const F3_W_COS   ulong 0x50000000
-const F3_W_SIN   ulong 0x50400000
-const F3_W_MODS  ulong 0x50800000
-const F3_W_TVEC  ulong 0x50c00000
-const F3_W_OUT   ulong 0x52000000
+const F3_W_TXT   ulong 0x01000000
+const F3_W_JOINT ulong 0x02000000
+const F3_W_XMOD  ulong 0x10000000
+const F3_W_Q     ulong 0x1e000000
+const F3_W_K     ulong 0x2c000000
+const F3_W_V     ulong 0x3a000000
+const F3_W_O     ulong 0x48000000
+const F3_W_UPD   ulong 0x56000000
+const F3_W_MLP1  ulong 0x64000000
+const F3_W_MLP2  ulong 0xb4000000
+const F3_W_BF16  ulong 0x64000000
+const F3_W_COS   ulong 0xdc000000
+const F3_W_SIN   ulong 0xdc800000
+const F3_W_MODS  ulong 0xdd000000
+const F3_W_TVEC  ulong 0xdd400000
+const F3_W_OUT   ulong 0xdd800000
+const F3_W_LTMP  ulong 0xde000000
+const F3_W_LOUT  ulong 0xdf000000
 
 note Modulation offsets inside F3_W_MODS (each 3*3072 f32 = 36864 bytes; 64 KiB stride):
-const F3_M_EIMG  ulong 0x50800000
-const F3_M_ETXT  ulong 0x50810000
-const F3_M_SIMG  ulong 0x50820000
-const F3_M_STXT  ulong 0x50830000
-const F3_M_FINAL ulong 0x50840000
-const F3_M_EIMG0 ulong 0x50850000
-const F3_M_SIMG0 ulong 0x50860000
+const F3_M_EIMG  ulong 0xdd000000
+const F3_M_ETXT  ulong 0xdd010000
+const F3_M_SIMG  ulong 0xdd020000
+const F3_M_STXT  ulong 0xdd030000
+const F3_M_FINAL ulong 0xdd040000
+const F3_M_EIMG0 ulong 0xdd050000
+const F3_M_SIMG0 ulong 0xdd060000
 
 global f3Pipes ulong 12
 global f3TensorOff ulong 1024
 global f3TensorArena ulong 1024
 global f3TensorType uint 1024
+global f3LoraOffA ulong 1024
+global f3LoraOffB ulong 1024
+global f3LoraRank ulong 1024
+global f3LoraScale f32 1024
+global f3LoraPos ulong 1
+global f3LoraCnt ulong 1
 global f3WtPos0 ulong 1
 global f3WtPos1 ulong 1
 global f3BatchOpen ulong 1
@@ -230,16 +238,11 @@ rlen = sub chunk sdone
 if gt rlen 49152
 rlen = ulong 49152
 end
-rr = pread fd f3IoBuf 0 rlen long add add fileOff done sdone
+rr = pread fd vkIo 16384 rlen long add add fileOff done sdone
 if le rr 0
 ret false
 end
 rn = ulong rr
-i = ulong 0
-while lt i rn bound 49152
-put vkIo add 16384 i get f3IoBuf i
-i = add i 1
-end
 put vkFrame 0 add sptr sdone
 put vkFrame 1 stg
 put vkFrame 2 rn
@@ -274,7 +277,7 @@ fn f3_load_weights to bool
 fd = get ggFd 0
 nt = get ggTensorCount 0
 db = get ggDataBase 0
-put f3WtPos0 0 0
+put f3WtPos0 0 33554432
 put f3WtPos1 0 0
 stg = add get vkState 14 16384
 ti = ulong 0
@@ -329,12 +332,194 @@ end
 ret true
 end
 
-note Linear layer supporting both Q8_0 (WT0/WT1) and BF16 (WT0/WT1)
+fn f3_clear_lora to void
+for i ulong 1024
+put f3LoraRank i 0
+end
+put f3LoraCnt 0 0
+put f3LoraPos 0 3221225472
+end
+
+note Match LoRA safetensors key against GGUF DiT tensor name (ignoring leading prefixes and trailing .weight / .lora_A.weight / .lora_down.weight)
+fn f3_lora_find_dit baseOff ulong baseLen ulong to long
+nt = get ggTensorCount 0
+i = ulong 0
+while lt i nt bound 1024
+gnl = get ggNameLen i
+if gt gnl 7
+gn0 = get ggNameOff i
+trimLen = sub gnl 7
+if and ge baseLen trimLen eq sub baseLen trimLen 0
+ok = true
+for j ulong trimLen bound 128
+if ne get st_hdr_buf add baseOff j get ggNames add gn0 j
+ok = false
+break
+end
+end
+if ok
+ret long i
+end
+else
+if gt baseLen trimLen
+offDiff = sub baseLen trimLen
+if eq get st_hdr_buf add baseOff sub offDiff 1 46
+ok2 = true
+for j ulong trimLen bound 128
+if ne get st_hdr_buf add add baseOff offDiff j get ggNames add gn0 j
+ok2 = false
+break
+end
+end
+if ok2
+ret long i
+end
+end
+end
+end
+end
+i = add i 1
+end
+ret -1
+end
+
+fn f3_lora_upload_mat fd int stIdx ulong sc f32 to ulong
+nb = sub get st_doff_end stIdx get st_doff_start stIdx
+off0 = add get st_data_base 0 get st_doff_start stIdx
+nel = mul get st_s0 stIdx get st_s1 stIdx
+if eq nel 0
+ret 0
+end
+elemSz = div nb nel
+if and ne elemSz 2 ne elemSz 4
+ret 0
+end
+dstBytes = mul nel 2
+pos = and add get f3LoraPos 0 255 not ulong 255
+if gt add pos dstBytes 3758096384
+ret 0
+end
+stg = add get vkState 14 16384
+done = ulong 0
+while lt done nel bound 16384
+ch = sub nel done
+if gt ch 16384
+ch = ulong 16384
+end
+rbytes = mul ch elemSz
+rr = pread fd f3IoBuf 0 rbytes long add off0 mul done elemSz
+if le rr 0
+ret 0
+end
+for k ulong ch bound 16384
+v = f32 0.0
+if eq elemSz 4
+p4 = mul k 4
+u = or or uint get f3IoBuf p4 shl uint get f3IoBuf add p4 1 8 or shl uint get f3IoBuf add p4 2 16 shl uint get f3IoBuf add p4 3 24
+v = bitcast f32 u
+else
+p2 = mul k 2
+h = or uint get f3IoBuf p2 shl uint get f3IoBuf add p2 1 8
+v = bitcast f32 shl h 16
+end
+v = mul v sc
+uv = bitcast uint v
+bf = shr add uv add 0x7fff and shr uv 16 1 16
+put vkIo add 16384 mul k 2 uchar and bf 255
+put vkIo add 16384 add mul k 2 1 uchar and shr bf 8 255
+end
+if not vk_upload VK_BUF_LORA add pos mul done 2 stg mul ch 2
+ret 0
+end
+done = add done ch
+end
+put f3LoraPos 0 add pos dstBytes
+ret pos
+end
+
+note Load safetensors LoRA weights matching FLUX.3 Klein DiT linear layers into WT1[3.0..3.5 GiB)
+fn f3_load_lora path view uchar * plen ulong scale f32 to bool
+f3_clear_lora
+if eq plen 0
+ret true
+end
+if not st_open path plen
+ret false
+end
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+fd = int fdl
+ns = get st_count 0
+for i ulong ns bound 4096
+no = get st_name_off i
+nl = get st_name_len i
+if lt nl 14
+continue
+end
+note Check suffix ".lora_A.weight" (14) or ".lora_down.weight" (17)
+isA = false
+isB = false
+sufLen = ulong 0
+if and eq get st_hdr_buf add no sub nl 14 46 and eq get st_hdr_buf add no sub nl 13 108 and eq get st_hdr_buf add no sub nl 8 65 eq get st_hdr_buf add no sub nl 7 46
+isA = true
+sufLen = ulong 14
+end
+if and not isA and eq get st_hdr_buf add no sub nl 14 46 and eq get st_hdr_buf add no sub nl 13 108 and eq get st_hdr_buf add no sub nl 8 66 eq get st_hdr_buf add no sub nl 7 46
+isB = true
+sufLen = ulong 14
+end
+if and not isA and not isB ge nl 17
+if and eq get st_hdr_buf add no sub nl 17 46 and eq get st_hdr_buf add no sub nl 11 100 eq get st_hdr_buf add no sub nl 7 46
+isA = true
+sufLen = ulong 17
+end
+end
+if and not isA and not isB ge nl 15
+if and eq get st_hdr_buf add no sub nl 15 46 and eq get st_hdr_buf add no sub nl 9 117 eq get st_hdr_buf add no sub nl 7 46
+isB = true
+sufLen = ulong 15
+end
+end
+if or isA isB
+dti = f3_lora_find_dit no sub nl sufLen
+if ge dti 0
+ti = ulong dti
+if isA
+rk = get st_s0 i
+if and gt rk 0 le rk 128
+offA = f3_lora_upload_mat fd i 1.0f32
+if ne offA 0
+put f3LoraOffA ti offA
+put f3LoraRank ti rk
+put f3LoraScale ti scale
+end
+end
+else
+rk = get st_s1 i
+if and gt rk 0 le rk 128
+offB = f3_lora_upload_mat fd i scale
+if ne offB 0
+put f3LoraOffB ti offB
+put f3LoraCnt 0 add get f3LoraCnt 0 1
+end
+end
+end
+end
+end
+end
+ign_lc = fclose fd
+ret true
+end
+
+note Linear layer supporting Q8_0 (WT0/WT1), BF16 (WT0/WT1), and optional LoRA residual add
 fn f3_linear ti ulong M ulong offA ulong offC ulong to bool
 gty = get f3TensorType ti
 ar = get f3TensorArena ti
 K = get ggD0 ti
 N = get ggD1 ti
+ok = false
 if eq gty GGML_TYPE_Q8_0
 nBlk = div K 32
 vk_w32 3072 uint M
@@ -349,10 +534,9 @@ pid = ulong 0
 if eq ar VK_BUF_LORA
 pid = ulong 1
 end
-ret f3_disp pid 6 gx gy 1
-end
+ok = f3_disp pid 6 gx gy 1
+else
 if eq gty GGML_TYPE_BF16
-note Cast A -> BF16 into F32_W_BF16, then dispatch k0 BF16 GEMM
 npairs = div mul M K 2
 vk_w32 3072 uint shr offA 2
 vk_w32 3076 uint shr F3_W_BF16 2
@@ -375,9 +559,65 @@ vk_w32 3100 0
 vk_w32 3104 0
 gx = div add N 15 16
 gy = div add M 15 16
-ret f3_disp 2 9 gx gy 1
+ok = f3_disp 2 9 gx gy 1
 end
+end
+if not ok
 ret false
+end
+rk = get f3LoraRank ti
+if and gt rk 0 ne get f3LoraOffB ti 0
+note Striped LoRA residual add: C[m0..m0+mc] += (A[m0..m0+mc] @ LoRA_A^T) @ (scale * LoRA_B)^T
+m0 = ulong 0
+while lt m0 M bound 128
+mc = sub M m0
+if gt mc 256
+mc = ulong 256
+end
+aCur = add offA mul mul m0 K 4
+cCur = add offC mul mul m0 N 4
+np1 = div mul mc K 2
+vk_w32 3072 uint shr aCur 2
+vk_w32 3076 uint shr F3_W_LTMP 2
+vk_w32 3080 uint np1
+if not f3_disp 3 3 div add np1 255 256 1 1
+ret false
+end
+vk_w32 3072 uint mc
+vk_w32 3076 uint rk
+vk_w32 3080 uint shr K 1
+vk_w32 3084 1024
+vk_w32 3088 uint shr F3_W_LTMP 2
+vk_w32 3092 uint shr get f3LoraOffA ti 2
+vk_w32 3096 uint shr F3_W_LOUT 2
+vk_w32 3100 0
+vk_w32 3104 0
+if not f3_disp 2 9 div add rk 15 16 div add mc 15 16 1
+ret false
+end
+np2 = div mul mc rk 2
+vk_w32 3072 uint shr F3_W_LOUT 2
+vk_w32 3076 uint shr F3_W_LTMP 2
+vk_w32 3080 uint np2
+if not f3_disp 3 3 div add np2 255 256 1 1
+ret false
+end
+vk_w32 3072 uint mc
+vk_w32 3076 uint N
+vk_w32 3080 uint shr rk 1
+vk_w32 3084 1026
+vk_w32 3088 uint shr F3_W_LTMP 2
+vk_w32 3092 uint shr get f3LoraOffB ti 2
+vk_w32 3096 uint shr cCur 2
+vk_w32 3100 0
+vk_w32 3104 uint shr cCur 2
+if not f3_disp 2 9 div add N 15 16 div add mc 15 16 1
+ret false
+end
+m0 = add m0 mc
+end
+end
+ret true
 end
 
 fn f3_adaln offX ulong offMod ulong offY ulong T ulong to bool

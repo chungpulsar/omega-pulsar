@@ -110,6 +110,12 @@ global g_sd_rchunk uchar 512
 
 global g_sd_prog_cur uint 1
 global g_sd_prog_tot uint 1
+global g_sd_vram_used uint 1
+global g_sd_vram_tot uint 1
+global g_sd_ram_used uint 1
+global g_sd_ram_tot uint 1
+global g_sd_ram_ts long 1
+global g_sd_membuf uchar 1024
 global g_sd_mp4_ok_ns long 1
 global g_sd_rec_sz long 1
 global g_sd_rec_chk long 1
@@ -163,6 +169,8 @@ text t_sd_erun "XDG_RUNTIME_DIR="
 
 text t_sd_ready "READY"
 text t_sd_prog "PROG "
+text t_sd_vram "VRAM "
+text t_sd_meminfo "/proc/meminfo"
 text t_sd_ok "OK"
 text t_sd_err "ERR"
 
@@ -910,7 +918,67 @@ put g_sd_env 1 uchar and shr c 8 255
 ret get g_sd_env_n 0
 end
 
+fn sd_mem_parse_kb buf view uchar * n ulong key0 uchar key1 uchar key2 uchar key3 uchar to ulong
+i = ulong 0
+while lt add i 14 n bound 1024
+if and eq get buf i key0 and eq get buf add i 1 key1 and eq get buf add i 2 key2 eq get buf add i 3 key3
+p = add i 4
+while and lt p n ne get buf p 58 bound 32
+p = add p 1
+end
+p = add p 1
+while and lt p n eq get buf p 32 bound 32
+p = add p 1
+end
+v = ulong 0
+while lt p n bound 24
+c = get buf p
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+else
+break
+end
+p = add p 1
+end
+ret v
+end
+while and lt i n ne get buf i 10 bound 128
+i = add i 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn sd_poll_mem to void
+now = monons
+lt0 = get g_sd_ram_ts 0
+if and gt lt0 0 lt sub now lt0 2000000000
+ret
+end
+put g_sd_ram_ts 0 now
+fd = fopen t_sd_meminfo 0 len t_sd_meminfo 0 0
+if lt fd 0
+ret
+end
+rn = read int fd g_sd_membuf 0 1020
+ign_c = fclose int fd
+if le rn 0
+ret
+end
+un = ulong rn
+tkb = sd_mem_parse_kb g_sd_membuf un 77 101 109 84
+akb = sd_mem_parse_kb g_sd_membuf un 77 101 109 65
+if gt tkb 0
+put g_sd_ram_tot 0 uint div tkb 1024
+if le akb tkb
+put g_sd_ram_used 0 uint div sub tkb akb 1024
+end
+end
+end
+
 fn sd_stop_worker to void
+put g_sd_vram_used 0 0
 wfd = get g_sd_wfd 0
 if ge wfd 0
 ign = fclose wfd
@@ -2504,6 +2572,40 @@ end
 else
 put g_sd_state 0 SD_ST_IDLE
 sd_set_status t_sd_idle
+end
+ret 1
+end
+if eq sd_line_pfx g_sd_rbuf n t_sd_vram 1
+vu = uint 0
+vt = uint 0
+p = ulong 5
+while lt p n bound 32
+c = get g_sd_rbuf p
+if and ge c 48 le c 57
+vu = add mul vu 10 uint sub c 48
+else
+break
+end
+p = add p 1
+end
+while lt p n bound 16
+if ne get g_sd_rbuf p 32
+break
+end
+p = add p 1
+end
+while lt p n bound 32
+c = get g_sd_rbuf p
+if and ge c 48 le c 57
+vt = add mul vt 10 uint sub c 48
+else
+break
+end
+p = add p 1
+end
+put g_sd_vram_used 0 vu
+if gt vt 0
+put g_sd_vram_tot 0 vt
 end
 ret 1
 end

@@ -3,21 +3,22 @@ note Powers FLUX.3 Klein (Q8_0), Qwen3-VL (Q4_K), Gemma4 (Q8_0), LTX-2.5 (Q4_K),
 note Composes after: vk_slot.om, vk_rt.om, spv_asm.om.
 
 note =========================================================================
-note GGUF Q8_0 Tiled GEMM: C[m, n] = sum_{blk=0..K/32-1} fp16(d) * sum_{j=0..31} A[m, 32*blk+j] * s8(qs[j])
-note Uses Workgroup shared memory shA[16*32] (16x less A traffic) + 2-byte-per-load inner loop (2x fewer WT loads).
+note GGUF Q8_0 Tiled GEMM: C[m, n] = sum_{blk=0..K/32-1} sum_{j=0..31} A[m, 32*blk+j] * (fp16(d) * s8(qs[j]))
+note Uses Workgroup shared memory shA[16*32] + shB[16*32] (16x less A traffic, 16x less WT traffic & dequant!).
 note Push constants:
 note   pc[0]=M, pc[1]=N, pc[2]=nBlocks (K/32), pc[3]=offA (f32 idx in WORK)
 note   pc[4]=offB_bytes (byte offset in WT0/WT1), pc[5]=offC (f32 idx in WORK)
 note LocalSize(16, 16, 1): gid.x = n (col), gid.y = m (row)
 note =========================================================================
 fn emit_gguf_q8_0_gemm_buf buf_var uint to ulong
-spv_preamble 235 16 16 1
-note Shared memory: %190=uint 512, %191=float[512], %192=Ptr Wg %191, %193=Ptr Wg %8, %194=Var shA[512]
+spv_preamble 260 16 16 1
+note Shared memory: %190=uint 512, %191=float[512], %192=Ptr Wg %191, %193=Ptr Wg %8, %194=shA[512], %230=shB[512]
 spv_i3 43 6 190 512
 spv_i3 28 191 8 190
 spv_i3 32 192 4 191
 spv_i3 32 193 4 8
 spv_i3 59 192 194 4
+spv_i3 59 192 230 4
 note %40=vec2(float), %41=16, %42=4, %43=5, %44=32, %45=34, %46=8, %47=24, %48=3, %49=0xFFFF
 spv_i3 23 40 8 2
 spv_i3 43 6 41 16
@@ -32,11 +33,10 @@ spv_i3 43 6 49 65535
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
-note Locals: %50=acc(f32), %51=blk(u32), %52=hi(u32), %53=bacc(f32)
+note Locals: %50=acc(f32), %51=blk(u32), %52=hi(u32)
 spv_i3 59 37 50 7
 spv_i3 59 38 51 7
 spv_i3 59 38 52 7
-spv_i3 59 37 53 7
 
 note col=%55 (gid.x), row=%57 (gid.y), lx=%196 (lid.x), ly=%198 (lid.y)
 spv_i4 65 24 54 25 27
@@ -64,6 +64,7 @@ spv_i2 62 50 31
 spv_i2 62 51 27
 note K = nBlk * 32 (%74), rowA = offA + row * K (%76), rowB_bytes = offB_bytes + col * nBlk * 34 (%79)
 note ly32 = ly * 32 (%199), shIdx0 = ly32 + lx (%200), shIdx1 = shIdx0 + 16 (%201)
+note lx32 = lx * 32 (%231), ly2 = ly * 2 (%232), shBIdx0 = lx32 + ly2 (%233), shBIdx1 = shBIdx0 + 1 (%234)
 spv_i4 132 6 74 63 44
 spv_i4 132 6 75 57 74
 spv_i4 128 6 76 65 75
@@ -73,6 +74,10 @@ spv_i4 128 6 79 67 78
 spv_i4 132 6 199 198 44
 spv_i4 128 6 200 199 196
 spv_i4 128 6 201 200 41
+spv_i4 132 6 231 196 44
+spv_i4 196 6 232 198 28
+spv_i4 128 6 233 231 232
+spv_i4 128 6 234 233 28
 spv_i1 249 80
 
 note Outer loop over blk = 0..nBlk-1 (merge %165, cont %163) — ALL threads participate in barriers!
@@ -85,7 +90,7 @@ spv_i4 176 9 83 82 63
 spv_i3 250 83 84 165
 
 spv_i1 248 84
-note Cooperatively load A[row, blk*32 + lx] and A[row, blk*32 + lx + 16] into shA
+note 1. Cooperatively load A[row, blk*32 + lx] and +16 into shA
 spv_i4 132 6 96 82 44
 spv_i4 128 6 97 76 96
 spv_i2 247 210 0
@@ -100,14 +105,12 @@ spv_load_f32 15 209 211 212 208
 spv_i4 65 193 213 194 201
 spv_i2 62 213 212
 spv_i1 249 210
-spv_i1 248 210
-spv_wg_barrier
 
-note Only valid threads (row < M && col < N) compute dot product for this block
-spv_i2 247 162 0
-spv_i3 250 72 85 162
-spv_i1 248 85
-note blkByte = rowB_bytes + blk * 34 (%86)
+spv_i1 248 210
+note 2. Cooperatively load & dequant B[col, blk*32 + ly*2 .. +1] into shB (16x fewer WT loads!)
+spv_i2 247 240 0
+spv_i3 250 71 235 240
+spv_i1 248 235
 spv_i4 132 6 214 82 45
 spv_i4 128 6 86 79 214
 note Read 16-bit FP16 scale d at blkByte (always 2-byte aligned!)
@@ -119,11 +122,41 @@ spv_i4 194 6 92 91 89
 spv_i4 199 6 93 92 49
 spv_i5 12 40 94 1 62 93
 spv_i4 81 8 95 94 0
-
-note Inner loop hi = 0..15 (2 signed int8 quants per 32-bit WT load, reading A from shA!)
-spv_i2 62 53 31
-spv_i2 62 52 27
+note Read 2 signed int8 quants at blkByte + 2 + ly*2 (always 2-byte aligned!)
 spv_i4 128 6 98 86 30
+spv_i4 128 6 105 98 232
+spv_i4 194 6 106 105 30
+spv_i4 199 6 107 105 30
+spv_i4 132 6 108 107 46
+spv_load_u32 buf_var 109 110 106
+spv_i4 194 6 111 110 108
+note Byte 0 -> w0 = d * s8(b0) -> shB[shBIdx0]
+spv_i4 196 6 112 111 47
+spv_i3 124 7 113 112
+spv_i4 195 7 114 113 47
+spv_i3 111 8 115 114
+spv_i4 133 8 236 95 115
+spv_i4 65 193 237 230 233
+spv_i2 62 237 236
+note Byte 1 -> w1 = d * s8(b1) -> shB[shBIdx1]
+spv_i4 194 6 216 111 46
+spv_i4 196 6 217 216 47
+spv_i3 124 7 218 217
+spv_i4 195 7 219 218 47
+spv_i3 111 8 220 219
+spv_i4 133 8 238 95 220
+spv_i4 65 193 239 230 234
+spv_i2 62 239 238
+spv_i1 249 240
+
+spv_i1 248 240
+spv_wg_barrier
+
+note 3. Only valid threads (row < M && col < N) compute pure shared-memory dot product
+spv_i2 247 162 0
+spv_i3 250 72 85 162
+spv_i1 248 85
+spv_i2 62 52 27
 spv_i1 249 100
 
 spv_i1 248 100
@@ -135,39 +168,26 @@ spv_i4 176 9 103 102 41
 spv_i3 250 103 104 155
 
 spv_i1 248 104
-note j2 = hi * 2 (%215), qByte = blkByte + 2 + j2 (%105, always 2-byte aligned!)
+note j2 = hi * 2 (%215): acc += shA[ly32+j2]*shB[lx32+j2] + shA[ly32+j2+1]*shB[lx32+j2+1]
 spv_i4 196 6 215 102 28
-spv_i4 128 6 105 98 215
-spv_i4 194 6 106 105 30
-spv_i4 199 6 107 105 30
-spv_i4 132 6 108 107 46
-spv_load_u32 buf_var 109 110 106
-spv_i4 194 6 111 110 108
-note Byte 0: sign-extend low 8 bits of %111
-spv_i4 196 6 112 111 47
-spv_i3 124 7 113 112
-spv_i4 195 7 114 113 47
-spv_i3 111 8 115 114
-note Byte 1: sign-extend bits 8..15 of %111
-spv_i4 194 6 216 111 46
-spv_i4 196 6 217 216 47
-spv_i3 124 7 218 217
-spv_i4 195 7 219 218 47
-spv_i3 111 8 220 219
-note Load a0 = shA[ly32 + j2], a1 = shA[ly32 + j2 + 1]
 spv_i4 128 6 116 199 215
 spv_i4 65 193 117 194 116
 spv_i3 61 8 119 117
 spv_i4 128 6 221 116 28
 spv_i4 65 193 222 194 221
 spv_i3 61 8 223 222
-note bacc += a0 * q0 + a1 * q1
-spv_i3 61 8 120 53
-spv_i4 133 8 121 119 115
-spv_i4 133 8 224 223 220
+spv_i4 128 6 241 231 215
+spv_i4 65 193 242 230 241
+spv_i3 61 8 243 242
+spv_i4 128 6 244 241 28
+spv_i4 65 193 245 230 244
+spv_i3 61 8 246 245
+spv_i3 61 8 120 50
+spv_i4 133 8 121 119 243
+spv_i4 133 8 224 223 246
 spv_i4 129 8 225 121 224
 spv_i4 129 8 122 120 225
-spv_i2 62 53 122
+spv_i2 62 50 122
 spv_i1 249 153
 
 spv_i1 248 153
@@ -175,13 +195,7 @@ spv_i4 128 6 154 102 28
 spv_i2 62 52 154
 spv_i1 249 100
 
-note %155: acc += d_f32 * bacc
 spv_i1 248 155
-spv_i3 61 8 156 53
-spv_i4 133 8 157 95 156
-spv_i3 61 8 158 50
-spv_i4 129 8 159 158 157
-spv_i2 62 50 159
 spv_i1 249 162
 
 spv_i1 248 162
@@ -227,13 +241,14 @@ note   pc[4]=offB_bytes (byte offset in WT0, 4-byte aligned since 144%4==0!), pc
 note LocalSize(16, 16, 1): gid.x = n (col), gid.y = m (row)
 note =========================================================================
 fn emit_gguf_q4_k_gemm to ulong
-spv_preamble 320 16 16 1
-note Shared memory: %250=uint 1024, %251=float[1024], %252=Ptr Wg %251, %253=Ptr Wg %8, %254=Var shA[1024]
+spv_preamble 345 16 16 1
+note Shared memory: %250=uint 1024, %251=float[1024], %252=Ptr Wg %251, %253=Ptr Wg %8, %254=shA[1024], %291=shB[1024]
 spv_i3 43 6 250 1024
 spv_i3 28 251 8 250
 spv_i3 32 252 4 251
 spv_i3 32 253 4 8
 spv_i3 59 252 254 4
+spv_i3 59 252 291 4
 spv_i3 43 6 260 16
 spv_i3 43 6 261 48
 note %40=vec2(float), %41=3, %42=4, %43=5, %44=32, %45=144, %46=8, %47=63, %48=15, %49=6
@@ -289,7 +304,8 @@ spv_i4 176 9 75 59 65
 spv_i4 167 9 76 74 75
 spv_i2 62 50 31
 spv_i2 62 51 27
-note K = nSb * 256 (%78), rowA = offA + row * K (%80), rowB_w = (offB_bytes >> 2) + col * nSb * 36 (%84), ly64 = ly * 64 (%259)
+note K = nSb * 256 (%78), rowA = offA + row * K (%80), rowB_w = (offB_bytes >> 2) + col * nSb * 36 (%84)
+note ly64 = ly * 64 (%259), lx64 = lx * 64 (%292), ly_hi = ly + 16 (%293)
 spv_i4 132 6 78 67 35
 spv_i4 132 6 79 61 78
 spv_i4 128 6 80 69 79
@@ -298,6 +314,8 @@ spv_i4 132 6 82 59 67
 spv_i4 132 6 83 82 193
 spv_i4 128 6 84 81 83
 spv_i4 132 6 259 258 190
+spv_i4 132 6 292 256 190
+spv_i4 128 6 293 258 260
 spv_i1 249 85
 
 note Outer loop sb = 0..nSb-1 (merge %230, cont %228)
@@ -341,15 +359,7 @@ spv_i4 176 9 113 112 42
 spv_i3 250 113 114 226
 
 spv_i1 248 114
-note Decode 6-bit (sc0, m0) for sub-block j0 = 2*g and (sc1, m1) for j1 = 2*g+1:
-note   For g < 2 (j0=0,2; j1=1,3):
-note     j0: sc0 = byte[j0] & 63, m0 = byte[j0+4] & 63
-note     j1: sc1 = byte[j1] & 63, m1 = byte[j1+4] & 63
-note   For g >= 2 (j0=4,6; j1=5,7):
-note     j0: sc0 = (byte[j0+4] & 15) | ((byte[j0-4] >> 6) << 4), m0 = (byte[j0+4] >> 4) | ((byte[j0] >> 6) << 4)
-note     j1: sc1 = (byte[j1+4] & 15) | ((byte[j1-4] >> 6) << 4), m1 = (byte[j1+4] >> 4) | ((byte[j1] >> 6) << 4)
-note   Since sw0=bytes[0..3], sw1=bytes[4..7], sw2=bytes[8..11]:
-note     sh0 = (g & 1) * 16 (%116), sh1 = sh0 + 8 (%117)
+note Decode 6-bit (sc0, m0) and (sc1, m1)
 spv_i4 199 6 115 112 28
 spv_i4 132 6 116 115 29
 spv_i4 128 6 117 116 46
@@ -357,7 +367,6 @@ spv_i4 176 9 118 112 30
 spv_i2 247 160 0
 spv_i3 250 118 119 135
 
-note g < 2 (%119): read directly from sw0 (bytes 0..3) and sw1 (bytes 4..7)
 spv_i1 248 119
 spv_i4 194 6 120 99 116
 spv_i4 199 6 121 120 47
@@ -373,7 +382,6 @@ spv_i4 199 6 127 126 47
 spv_i2 62 57 127
 spv_i1 249 160
 
-note g >= 2 (%135): combine sw2 (bytes 8..11) with high 2 bits of sw0 (bytes 0..3) and sw1 (bytes 4..7)
 spv_i1 248 135
 spv_i4 194 6 136 105 116
 spv_i4 199 6 137 136 48
@@ -433,7 +441,7 @@ spv_i4 128 6 174 107 173
 spv_i4 132 6 175 112 46
 spv_i4 128 6 176 108 175
 
-note Cooperatively load 16x64 tile of A into shA[ly64 + lx + 0/16/32/48]
+note 1. Cooperatively load 16x64 tile of A into shA[ly64 + lx + 0/16/32/48]
 spv_i2 247 280 0
 spv_i3 250 74 262 280
 spv_i1 248 262
@@ -458,10 +466,62 @@ spv_i4 128 6 286 264 261
 spv_i4 65 253 287 254 286
 spv_i2 62 287 285
 spv_i1 249 280
+
 spv_i1 248 280
+note 2. Cooperatively dequant 16x64 tile of B into shB[lx64 + ly/{ly+16}/{ly+32}/{ly+48}] (16x fewer WT loads!)
+spv_i2 247 325 0
+spv_i3 250 75 294 325
+spv_i1 248 294
+note l0 = ly (0..15): qbyte0 -> shB[lx64 + ly] and shB[lx64 + 32 + ly]
+spv_i4 194 6 182 258 30
+spv_i4 128 6 183 176 182
+spv_load_u32 16 184 185 183
+spv_i4 199 6 186 258 41
+spv_i4 132 6 187 186 46
+spv_i4 194 6 188 185 187
+spv_i4 199 6 189 188 48
+spv_i3 112 8 198 189
+spv_i4 194 6 199 188 42
+spv_i4 199 6 200 199 48
+spv_i3 112 8 201 200
+spv_i4 133 8 202 163 198
+spv_i4 131 8 203 202 166
+spv_i4 133 8 204 169 201
+spv_i4 131 8 205 204 172
+spv_i4 128 6 295 292 258
+spv_i4 65 253 296 291 295
+spv_i2 62 296 203
+spv_i4 128 6 297 295 44
+spv_i4 65 253 298 291 297
+spv_i2 62 298 205
+note l1 = ly + 16 (16..31): qbyte1 -> shB[lx64 + ly + 16] and shB[lx64 + ly + 48]
+spv_i4 194 6 299 293 30
+spv_i4 128 6 300 176 299
+spv_load_u32 16 301 302 300
+spv_i4 199 6 303 293 41
+spv_i4 132 6 304 303 46
+spv_i4 194 6 305 302 304
+spv_i4 199 6 306 305 48
+spv_i3 112 8 307 306
+spv_i4 194 6 308 305 42
+spv_i4 199 6 309 308 48
+spv_i3 112 8 310 309
+spv_i4 133 8 311 163 307
+spv_i4 131 8 312 311 166
+spv_i4 133 8 313 169 310
+spv_i4 131 8 314 313 172
+spv_i4 128 6 315 292 293
+spv_i4 65 253 316 291 315
+spv_i2 62 316 312
+spv_i4 128 6 317 315 44
+spv_i4 65 253 318 291 317
+spv_i2 62 318 314
+spv_i1 249 325
+
+spv_i1 248 325
 spv_wg_barrier
 
-note Inner loop l = 0..31: guarded by valid (row < M && col < N)
+note 3. Inner loop l = 0..31: pure shared-memory shA * shB dot product!
 spv_i2 247 288 0
 spv_i3 250 76 289 288
 spv_i1 248 289
@@ -476,36 +536,24 @@ spv_i4 176 9 180 179 44
 spv_i3 250 180 181 221
 
 spv_i1 248 181
-note qbyte = (WT[gQ_w + (l>>2)] >> ((l&3)*8)) & 0xFF
-spv_i4 194 6 182 179 30
-spv_i4 128 6 183 176 182
-spv_load_u32 16 184 185 183
-spv_i4 199 6 186 179 41
-spv_i4 132 6 187 186 46
-spv_i4 194 6 188 185 187
-note qlo = qbyte & 15, qhi = (qbyte >> 4) & 15
-spv_i4 199 6 189 188 48
-spv_i3 112 8 198 189
-spv_i4 194 6 199 188 42
-spv_i4 199 6 200 199 48
-spv_i3 112 8 201 200
-note wlo = d1 * qlo - dm1 (%203), whi = d2 * qhi - dm2 (%205)
-spv_i4 133 8 202 163 198
-spv_i4 131 8 203 202 166
-spv_i4 133 8 204 169 201
-spv_i4 131 8 205 204 172
-note Load a0 = shA[ly64 + l], a1 = shA[ly64 + 32 + l]
+note Load a0 = shA[ly64 + l], a1 = shA[ly64 + 32 + l], w0 = shB[lx64 + l], w1 = shB[lx64 + 32 + l]
 spv_i4 128 6 206 259 179
 spv_i4 65 253 207 254 206
 spv_i3 61 8 209 207
 spv_i4 128 6 210 206 44
 spv_i4 65 253 211 254 210
 spv_i3 61 8 213 211
-note acc += a0*wlo + a1*whi
+spv_i4 128 6 326 292 179
+spv_i4 65 253 327 291 326
+spv_i3 61 8 328 327
+spv_i4 128 6 329 326 44
+spv_i4 65 253 330 291 329
+spv_i3 61 8 331 330
+note acc += a0*w0 + a1*w1
 spv_i3 61 8 214 50
-spv_i4 133 8 215 209 203
+spv_i4 133 8 215 209 328
 spv_i4 129 8 216 214 215
-spv_i4 133 8 217 213 205
+spv_i4 133 8 217 213 331
 spv_i4 129 8 218 216 217
 spv_i2 62 50 218
 spv_i1 249 222

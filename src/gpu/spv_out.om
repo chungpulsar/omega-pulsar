@@ -5,6 +5,10 @@ const SPVO_HDR_SZ ulong 32
 const SPVO_FT_ENT ulong 12
 
 global spvoOut  uchar 16777216
+global spvoHdr  uchar 16384
+global spvoFd   int 1
+global spvoStream ulong 1
+global spvoHdrSz ulong 1
 global spvoPos  ulong 1
 global spvoNf   ulong 1
 global spvoW    ulong 1
@@ -57,7 +61,85 @@ spvo_u32_le pos and v 0xffffffff
 spvo_u32_le add pos 4 shr v 32
 end
 
+fn spvo_hdr_u32_le pos ulong v ulong to void
+put spvoHdr pos uchar and v 255
+put spvoHdr add pos 1 uchar and shr v 8 255
+put spvoHdr add pos 2 uchar and shr v 16 255
+put spvoHdr add pos 3 uchar and shr v 24 255
+end
+
+fn spvo_hdr_u64_le pos ulong v ulong to void
+spvo_hdr_u32_le pos and v 0xffffffff
+spvo_hdr_u32_le add pos 4 shr v 32
+end
+
+fn spvo_write_fd fd int buf view uchar * tot ulong to bool
+done = ulong 0
+while lt done tot bound 4096
+ch = sub tot done
+if gt ch 1048576
+ch = ulong 1048576
+end
+wr = write fd buf done ch
+if le wr 0
+ret false
+end
+done = add done ulong wr
+end
+ret true
+end
+
+fn spvo_begin_stream path view uchar * plen ulong w ulong h ulong fps ulong nframes ulong flags ulong to bool
+if or eq w 0 or eq h 0 or eq nframes 0 gt nframes 1024
+ret false
+end
+fdl = fopen path 0 plen 577 420
+if lt fdl 0
+ret false
+end
+hdr_end = add SPVO_HDR_SZ mul nframes SPVO_FT_ENT
+put spvoHdr 0 83
+put spvoHdr 1 80
+put spvoHdr 2 86
+put spvoHdr 3 49
+spvo_hdr_u32_le 4 w
+spvo_hdr_u32_le 8 h
+spvo_hdr_u32_le 12 fps
+spvo_hdr_u32_le 16 1
+spvo_hdr_u32_le 20 nframes
+spvo_hdr_u32_le 24 flags
+spvo_hdr_u32_le 28 0
+for i ulong mul nframes SPVO_FT_ENT bound 16384
+put spvoHdr add SPVO_HDR_SZ i 0
+end
+if not spvo_write_fd int fdl spvoHdr hdr_end
+ign_c0 = fclose int fdl
+ret false
+end
+put spvoFd 0 int fdl
+put spvoStream 0 1
+put spvoHdrSz 0 hdr_end
+put spvoPos 0 hdr_end
+put spvoNf 0 nframes
+put spvoW 0 w
+put spvoH 0 h
+ret true
+end
+
+fn spvo_finish_stream to bool
+if eq get spvoStream 0 0
+ret true
+end
+fd = get spvoFd 0
+put spvoStream 0 0
+ign_sk = fseek fd 0 0
+ok = spvo_write_fd fd spvoHdr get spvoHdrSz 0
+ign_cl = fclose fd
+ret ok
+end
+
 fn spvo_begin w ulong h ulong fps ulong nframes ulong flags ulong to bool
+put spvoStream 0 0
 if or eq w 0 or eq h 0 or eq nframes 0 gt nframes 1024
 ret false
 end
@@ -83,13 +165,17 @@ put spvoH 0 h
 ret true
 end
 
-note Encode one RGB frame (rgb[w*h*3]) as spec-compliant QOI (channels=3, colorspace=0) into spvoOut
+note Encode one RGB frame (rgb[w*h*3]) as spec-compliant QOI (channels=3, colorspace=0) — streams directly to disk when spvoStream!=0!
 fn spvo_add_frame idx ulong rgb view uchar * to bool
 w = get spvoW 0
 h = get spvoH 0
 npix = mul w h
+isSt = get spvoStream 0
 fo = get spvoPos 0
 p = fo
+if ne isSt 0
+p = ulong 0
+end
 if gt add p add mul npix 4 64 16777216
 ret false
 end
@@ -172,6 +258,17 @@ end
 put spvoOut add p 7 1
 p = add p 8
 
+if ne isSt 0
+fl = p
+if not spvo_write_fd get spvoFd 0 spvoOut fl
+ret false
+end
+ep = add SPVO_HDR_SZ mul idx SPVO_FT_ENT
+spvo_hdr_u64_le ep fo
+spvo_hdr_u32_le add ep 8 fl
+put spvoPos 0 add fo fl
+ret true
+end
 fl = sub p fo
 ep = add SPVO_HDR_SZ mul idx SPVO_FT_ENT
 spvo_u64_le ep fo

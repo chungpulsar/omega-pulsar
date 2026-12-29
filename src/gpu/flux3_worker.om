@@ -8,8 +8,10 @@ note   vk_diff_rt.om, flux2_vae.om, qwen3_vk.om, flux3_vk.om.
 text fwReady "READY\n"
 text fwOk "OK\n"
 text fwProgPfx "PROG "
+text fwVramPfx "VRAM "
 text fwErrParse "ERR parse\n"
 text fwErrDim "ERR invalid dimensions\n"
+text fwErrVram "ERR insufficient VRAM or Vulkan init failed\n"
 text fwErrGen "ERR generation failed\n"
 text fwErrPng "ERR png write failed\n"
 text fwKDiff "diffusion_model_path="
@@ -31,20 +33,29 @@ global fwOutPath  uchar 512
 global fwOutLen   ulong 1
 global fwPrompt   uchar 4096
 global fwPromptLen ulong 1
+global fwLoraPath uchar 512
+global fwLoraLen  ulong 1
+global fwLoraScale f32 1
+global fwLastLoraH ulong 1
 
-note Max latent: 1024x1024 -> 64x64 patches = 4096 tokens x 128 ch = 524288 f32!
-global fwLat      f32 524288
-global fwUnp      f32 524288
-global fwInitLat  f32 524288
-global fwRefLat   f32 524288
-global fwNoise    f32 524288
-global fwLatMask  f32 4096
+note Max latent: 2048x2048 -> 128x128 patches = 16384 tokens x 128 ch = 2097152 f32!
+global fwLat      f32 2097152
+global fwUnp      f32 2097152
+global fwInitLat  f32 2097152
+global fwRefLat   f32 2097152
+global fwNoise    f32 2097152
+global fwLatMask  f32 16384
+global fwTileBuf  f32 262144
 global fwHasInitL ulong 1
 global fwHasRefL  ulong 1
 global fwBnMean f32 128
 global fwBnStd  f32 128
 global fwRng    ulong 1
 global fwGpuOk  ulong 1
+global fwLastPrH ulong 1
+global fwLastT   ulong 1
+global fwDitOk   ulong 1
+global fwVaeOk   ulong 1
 
 fn fw_cos x f64 to f64
 twopi = f64 6.283185307179586
@@ -285,6 +296,20 @@ put fwByte 0 10
 ign3 = write 1 fwByte 0 1
 end
 
+fn fw_emit_vram to void
+allocMb = div get vkState 16 1048576
+totMb = div get vkState 15 1048576
+if gt totMb 0
+ign1 = write 1 fwVramPfx 0 len fwVramPfx
+fw_put_u64 allocMb
+put fwByte 0 32
+ign2 = write 1 fwByte 0 1
+fw_put_u64 totMb
+put fwByte 0 10
+ign3 = write 1 fwByte 0 1
+end
+end
+
 fn fw_parse_u64 start ulong endp ulong to ulong
 v = ulong 0
 p = start
@@ -323,6 +348,55 @@ end
 ret long n
 end
 
+fn fw_fnv64 buf view uchar * n ulong to ulong
+h = ulong 14695981039346656037
+for i ulong n bound 4096
+h = mul xor h ulong get buf i 1099511628211
+end
+if eq h 0
+h = ulong 1
+end
+ret h
+end
+
+fn fw_flow_shift nImg ulong to f32
+t = div sub f32 nImg 1024.0f32 3072.0f32
+if lt t 0.0f32
+t = f32 0.0
+end
+if gt t 1.5f32
+t = f32 1.5
+end
+ret add 4.20f32 mul 2.73f32 t
+end
+
+fn fw_ensure_vae to bool
+if ne get fwVaeOk 0 0
+ret true
+end
+put dfWtPosF32 0 0
+put dfWtPos0 0 DF_WT0_SZ
+put dfWtPos1 0 2684354560
+if not st_open fwVaePath get fwVaeLen 0
+ret false
+end
+fdv = fopen fwVaePath 0 get fwVaeLen 0 0 0
+if lt fdv 0
+ret false
+end
+if not f2v_load_weights int fdv
+ign_vc0 = fclose int fdv
+ret false
+end
+if not fw_load_bn int fdv
+ign_vc1 = fclose int fdv
+ret false
+end
+ign_vc2 = fclose int fdv
+put fwVaeOk 0 1
+ret true
+end
+
 fn fw_load_bn fd int to bool
 im = st_find fwBnM len fwBnM
 iv = st_find fwBnV len fwBnV
@@ -348,12 +422,14 @@ end
 ret true
 end
 
-note Encode RGB image (srcMode: 0=meInitRgb cropped at meCropX/Y, 1=meRefRgb resized to WxH) via Flux2 VAE Encoder -> dst (0=fwInitLat, 1=fwRefLat)
-fn fw_encode_vae_lat W ulong H ulong srcMode ulong dstMode ulong to bool
+note Sample 1 RGB pixel rect for srcMode 0 (crop), 1 (ref), 2 (bilinear resize of meInitRgb)
+fn fw_upload_rgb_rect W ulong H ulong srcMode ulong x0p ulong y0p ulong rw ulong rh ulong to bool
 stg = add get vkState 14 16384
-rowF = mul W 4
-for y ulong H bound 1024
-for xx ulong W bound 1024
+rowF = mul rw 4
+for ry ulong rh bound 1024
+y = add y0p ry
+for rx ulong rw bound 1024
+xx = add x0p rx
 r = f32 0.0
 g = f32 0.0
 b = f32 0.0
@@ -406,23 +482,33 @@ g = f32 get meRefRgb add sp 1
 b = f32 get meRefRgb add sp 2
 end
 end
-li = mul xx 4
+li = mul rx 4
 vk_w32 add 16384 mul li 4 bitcast uint sub div r 127.5f32 1.0f32
 vk_w32 add 16384 mul add li 1 4 bitcast uint sub div g 127.5f32 1.0f32
 vk_w32 add 16384 mul add li 2 4 bitcast uint sub div b 127.5f32 1.0f32
 vk_w32 add 16384 mul add li 3 4 0
 end
-if not vk_upload VK_BUF_WORK add DF_W_A mul mul y rowF 4 stg mul rowF 4
+if not vk_upload VK_BUF_WORK add DF_W_A mul mul ry rowF 4 stg mul rowF 4
 ret false
 end
 end
-if not f2v_encode_gpu H W
-ret false
+ret true
 end
+
+note Encode RGB image (supports up to 2048x2048 via halo-cropped 512px tiling!) -> dst (0=fwInitLat, 1=fwRefLat)
+fn fw_encode_vae_lat W ulong H ulong srcMode ulong dstMode ulong to bool
+stg = add get vkState 14 16384
 hLat = div H 8
 wLat = div W 8
 hP = div H 16
 wP = div W 16
+if and le W 1024 le H 1024
+if not fw_upload_rgb_rect W H srcMode 0 0 W H
+ret false
+end
+if not f2v_encode_gpu H W
+ret false
+end
 row64 = mul wLat 64
 for y ulong hLat bound 256
 if not vk_download stg VK_BUF_WORK add DF_W_A mul mul y row64 4 mul row64 4
@@ -449,6 +535,76 @@ end
 end
 ret true
 end
+ty0 = ulong 0
+while lt ty0 hLat bound 8
+ty1 = add ty0 64
+if gt ty1 hLat
+ty1 = hLat
+end
+sy0 = ulong 0
+if ge ty0 8
+sy0 = sub ty0 8
+end
+sy1 = add ty1 8
+if gt sy1 hLat
+sy1 = hLat
+end
+th = sub sy1 sy0
+tx0 = ulong 0
+while lt tx0 wLat bound 8
+tx1 = add tx0 64
+if gt tx1 wLat
+tx1 = wLat
+end
+sx0 = ulong 0
+if ge tx0 8
+sx0 = sub tx0 8
+end
+sx1 = add tx1 8
+if gt sx1 wLat
+sx1 = wLat
+end
+tw = sub sx1 sx0
+if not fw_upload_rgb_rect W H srcMode mul sx0 8 mul sy0 8 mul tw 8 mul th 8
+ret false
+end
+if not f2v_encode_gpu mul th 8 mul tw 8
+ret false
+end
+row64 = mul tw 64
+for ly ulong sub ty1 ty0 bound 64
+gy = add ty0 ly
+ry = sub gy sy0
+if not vk_download stg VK_BUF_WORK add DF_W_A mul mul ry row64 4 mul row64 4
+ret false
+end
+for lx ulong sub tx1 tx0 bound 64
+gx = add tx0 lx
+rx = sub gx sx0
+py = shr gy 1
+px = shr gx 1
+dy = and gy 1
+dx = and gx 1
+tok = add mul py wP px
+sb = mul tok 128
+for c ulong 32
+ch = add add mul c 4 mul dy 2 dx
+rawv = bitcast f32 vk_r32 add 16384 mul add mul rx 64 c 4
+nv = div sub rawv get fwBnMean ch get fwBnStd ch
+if eq dstMode 0
+put fwInitLat add sb ch nv
+else
+put fwRefLat add sb ch nv
+end
+end
+end
+end
+tx0 = add tx0 64
+end
+ty0 = add ty0 64
+end
+ret true
+end
 
 fn fw_generate W ulong H ulong steps ulong seed ulong to int
 if eq get fwGpuOk 0 0
@@ -462,32 +618,17 @@ if not f3_build_pipes
 ret 3
 end
 put fwGpuOk 0 1
+fw_emit_vram
 end
 stg = add get vkState 14 16384
 
-note 0. If masked edit (meActive==2) or Image Ref (meHasRef!=0), run Flux2 VAE Encoder BEFORE DiT!
+note 0. If img2img (meActive==1), masked edit (meActive==2), or Image Ref (meHasRef!=0), run Flux2 VAE Encoder BEFORE DiT!
 put fwHasInitL 0 0
 put fwHasRefL 0 0
 if or or eq get meActive 0 1 eq get meActive 0 2 ne get meHasRef 0 0
-put dfWtPosF32 0 0
-put dfWtPos0 0 33554432
-put dfWtPos1 0 0
-if not st_open fwVaePath get fwVaeLen 0
-ret 5
-end
-fdv0 = fopen fwVaePath 0 get fwVaeLen 0 0 0
-if lt fdv0 0
-ret 6
-end
-if not f2v_load_weights int fdv0
-ignc0 = fclose int fdv0
+if not fw_ensure_vae
 ret 7
 end
-if not fw_load_bn int fdv0
-ignc1 = fclose int fdv0
-ret 8
-end
-ignc2 = fclose int fdv0
 if eq get meActive 0 1
 if not fw_encode_vae_lat W H 2 0
 ret 9
@@ -495,7 +636,7 @@ end
 put fwHasInitL 0 1
 hPm1 = div H 16
 wPm1 = div W 16
-for tok1 ulong mul hPm1 wPm1 bound 4096
+for tok1 ulong mul hPm1 wPm1 bound 16384
 put fwLatMask tok1 1.0f32
 end
 end
@@ -529,7 +670,12 @@ put meRefNative 0 1
 end
 end
 
-note 1. Tokenize prompt & run Qwen3-VL 4B (8 layers -> qwFlux3Out[T, 20480])
+note 1. Tokenize prompt & run Qwen3-VL 4B (cached when prompt unchanged!)
+prH = fw_fnv64 fwPrompt get fwPromptLen 0
+T = get fwLastT 0
+if or ne prH get fwLastPrH 0 eq T 0
+put fwDitOk 0 0
+put fwVaeOk 0 0
 T = qb_encode_flux3 fwPrompt get fwPromptLen 0
 if gt T 128
 T = ulong 128
@@ -583,8 +729,12 @@ end
 if not qw_forward_flux3_8layers T
 ret 11
 end
+put fwLastPrH 0 prH
+put fwLastT 0 T
+end
 
-note 2. Load FLUX.3 Klein DiT & run N-step Euler Flow-Map
+note 2. Load FLUX.3 Klein DiT (stays warm in VRAM across prompts!) + optional LoRA
+if eq get fwDitOk 0 0
 if not gguf_open fwDiffPath get fwDiffLen 0
 ret 12
 end
@@ -593,6 +743,28 @@ gguf_close
 ret 13
 end
 gguf_close
+put fwDitOk 0 1
+put fwLastLoraH 0 0
+end
+lrH = ulong 0
+if gt get fwLoraLen 0 0
+lrH = xor fw_fnv64 fwLoraPath get fwLoraLen 0 ulong bitcast uint get fwLoraScale 0
+end
+if ne lrH get fwLastLoraH 0
+if eq get fwLoraLen 0 0
+f3_clear_lora
+else
+if not gguf_open fwDiffPath get fwDiffLen 0
+ret 12
+end
+ok_lr = f3_load_lora fwLoraPath get fwLoraLen 0 get fwLoraScale 0
+gguf_close
+if not ok_lr
+ret 13
+end
+end
+put fwLastLoraH 0 lrH
+end
 
 hP = div H 16
 wP = div W 16
@@ -627,7 +799,7 @@ if eq sInit 0
 sInit = ulong 0x9e3779b97f4a7c15
 end
 put fwRng 0 sInit
-for i ulong latN bound 524288
+for i ulong latN bound 2097152
 nv0 = fw_randn
 put fwLat i nv0
 put fwNoise i nv0
@@ -636,6 +808,8 @@ end
 if not fw_upload_temb add F3_W_TVEC 4096 0.0f32
 ret 16
 end
+fsh = fw_flow_shift nImg
+fshm1 = sub fsh 1.0f32
 st = ulong 0
 if and eq get meActive 0 1 ne get fwHasInitL 0 0
 str = get meStrength 0
@@ -650,17 +824,17 @@ if ge st steps
 st = sub steps 1
 end
 uInit = sub 1.0f32 div f32 st f32 steps
-sInit0 = div mul 6.93f32 uInit add 1.0f32 mul 5.93f32 uInit
+sInit0 = div mul fsh uInit add 1.0f32 mul fshm1 uInit
 omS0 = sub 1.0f32 sInit0
-for i ulong latN bound 524288
+for i ulong latN bound 2097152
 put fwLat i add mul omS0 get fwInitLat i mul sInit0 get fwNoise i
 end
 end
 while lt st steps bound 64
 u0 = sub 1.0f32 div f32 st f32 steps
 u1 = sub 1.0f32 div f32 add st 1 f32 steps
-sCur = div mul 6.93f32 u0 add 1.0f32 mul 5.93f32 u0
-sNxt = div mul 6.93f32 u1 add 1.0f32 mul 5.93f32 u1
+sCur = div mul fsh u0 add 1.0f32 mul fshm1 u0
+sNxt = div mul fsh u1 add 1.0f32 mul fshm1 u1
 dt = sub sNxt sCur
 if not fw_upload_temb F3_W_TVEC sCur
 ret 17
@@ -669,7 +843,7 @@ if not fw_upload_temb add F3_W_TVEC 2048 sNxt
 ret 18
 end
 lDone = ulong 0
-while lt lDone latN bound 256
+while lt lDone latN bound 512
 ch = sub latN lDone
 if gt ch 8192
 ch = ulong 8192
@@ -684,7 +858,7 @@ lDone = add lDone ch
 end
 if ne hasRef 0
 rDone = ulong 0
-while lt rDone latN bound 256
+while lt rDone latN bound 512
 ch = sub latN rDone
 if gt ch 8192
 ch = ulong 8192
@@ -706,7 +880,7 @@ if not f3_forward_step nImg nRef T
 ret 20
 end
 lDone = ulong 0
-while lt lDone latN bound 256
+while lt lDone latN bound 512
 ch = sub latN lDone
 if gt ch 8192
 ch = ulong 8192
@@ -723,7 +897,7 @@ lDone = add lDone ch
 end
 if and ne get fwHasInitL 0 0 lt add st 1 steps
 omS = sub 1.0f32 sNxt
-for tok ulong nImg bound 4096
+for tok ulong nImg bound 16384
 m = get fwLatMask tok
 if lt m 0.999f32
 omM = sub 1.0f32 m
@@ -740,52 +914,15 @@ st = add st 1
 fw_emit_prog st steps
 end
 
-note 3. Flux2 VAE BatchNorm + 2x2 Unpatchify + GPU Decode -> PNG
-if not st_open fwVaePath get fwVaeLen 0
-ret 22
-end
-fdl = fopen fwVaePath 0 get fwVaeLen 0 0 0
-if lt fdl 0
-ret 23
-end
-fd = int fdl
-put dfWtPosF32 0 0
-put dfWtPos0 0 33554432
-put dfWtPos1 0 0
-if not f2v_load_weights fd
-ign_c0 = fclose fd
+note 3. Flux2 VAE BatchNorm + 2x2 Unpatchify + GPU Decode -> PNG (stays warm in VRAM!)
+if not fw_ensure_vae
 ret 24
 end
-im = st_find fwBnM len fwBnM
-iv = st_find fwBnV len fwBnV
-if or lt im 0 lt iv 0
-ign_c1 = fclose fd
-ret 25
-end
-if not dfPreadLoadBuf fd add get st_data_base 0 get st_doff_start ulong im 512
-ign_c2 = fclose fd
-ret 26
-end
-for c ulong 128
-p4 = mul c 4
-u = or or uint get dfLoadBuf p4 shl uint get dfLoadBuf add p4 1 8 or shl uint get dfLoadBuf add p4 2 16 shl uint get dfLoadBuf add p4 3 24
-put fwBnMean c bitcast f32 u
-end
-if not dfPreadLoadBuf fd add get st_data_base 0 get st_doff_start ulong iv 512
-ign_c3 = fclose fd
-ret 27
-end
-for c ulong 128
-p4 = mul c 4
-u = or or uint get dfLoadBuf p4 shl uint get dfLoadBuf add p4 1 8 or shl uint get dfLoadBuf add p4 2 16 shl uint get dfLoadBuf add p4 3 24
-put fwBnStd c f32 fw_sqrt64 add f64 bitcast f32 u f64 0.0001
-end
-ign_c4 = fclose fd
 
 hLat = mul hP 2
 wLat = mul wP 2
-for py ulong hP bound 64
-for px ulong wP bound 64
+for py ulong hP bound 128
+for px ulong wP bound 128
 sb = mul add mul py wP px 128
 for c ulong 32
 for dy ulong 2
@@ -801,17 +938,17 @@ end
 end
 end
 
+rowF = mul W 3
+rowStride = add rowF 1
+if not png_ensure_raw mul H rowStride
+ret 30
+end
+if and le W 1024 le H 1024
 if not dfWriteF32 get dfWorkMap 0 DF_W_A view fwUnp latN
 ret 28
 end
 if not f2v_decode_gpu hLat wLat
 ret 29
-end
-
-rowF = mul W 3
-rowStride = add rowF 1
-if not png_ensure_raw mul H rowStride
-ret 30
 end
 for y ulong H bound 1024
 if not vk_download stg VK_BUF_WORK add DF_W_A mul mul y rowF 4 mul rowF 4
@@ -849,6 +986,108 @@ di = add add ro 1 li
 put png_raw di uchar int add rf 0.5f32
 put png_raw add di 1 uchar int add gf 0.5f32
 put png_raw add di 2 uchar int add bf 0.5f32
+end
+end
+else
+note Tiled Flux2 VAE decode (64-latent=512px core + 8-latent=64px halo) for up to 2048x2048!
+for y0z ulong H bound 2048
+put png_raw mul y0z rowStride 0
+end
+ty0 = ulong 0
+while lt ty0 hLat bound 8
+ty1 = add ty0 64
+if gt ty1 hLat
+ty1 = hLat
+end
+sy0 = ulong 0
+if ge ty0 8
+sy0 = sub ty0 8
+end
+sy1 = add ty1 8
+if gt sy1 hLat
+sy1 = hLat
+end
+th = sub sy1 sy0
+tx0 = ulong 0
+while lt tx0 wLat bound 8
+tx1 = add tx0 64
+if gt tx1 wLat
+tx1 = wLat
+end
+sx0 = ulong 0
+if ge tx0 8
+sx0 = sub tx0 8
+end
+sx1 = add tx1 8
+if gt sx1 wLat
+sx1 = wLat
+end
+tw = sub sx1 sx0
+for ry ulong th bound 96
+for rx ulong tw bound 96
+srcB = mul add mul add sy0 ry wLat add sx0 rx 32
+dstB = mul add mul ry tw rx 32
+for c ulong 32
+put fwTileBuf add dstB c get fwUnp add srcB c
+end
+end
+end
+if not dfWriteF32 get dfWorkMap 0 DF_W_A view fwTileBuf mul mul th tw 32
+ret 28
+end
+if not f2v_decode_gpu th tw
+ret 29
+end
+twPx = mul tw 8
+tRowF = mul twPx 3
+offY = mul sub ty0 sy0 8
+offX = mul sub tx0 sx0 8
+coreH = mul sub ty1 ty0 8
+coreW = mul sub tx1 tx0 8
+for cy ulong coreH bound 512
+py = add offY cy
+if not vk_download stg VK_BUF_WORK add DF_W_A mul mul py tRowF 4 mul tRowF 4
+ret 30
+end
+gy = add mul ty0 8 cy
+ro = mul gy rowStride
+for cx ulong coreW bound 512
+px = add offX cx
+li = mul px 3
+r0 = bitcast f32 vk_r32 add 16384 mul li 4
+g0 = bitcast f32 vk_r32 add 16384 mul add li 1 4
+b0 = bitcast f32 vk_r32 add 16384 mul add li 2 4
+rf = mul mul add r0 1.0f32 0.5f32 255.0f32
+gf = mul mul add g0 1.0f32 0.5f32 255.0f32
+bf = mul mul add b0 1.0f32 0.5f32 255.0f32
+if lt rf 0.0f32
+rf = 0.0f32
+end
+if gt rf 255.0f32
+rf = 255.0f32
+end
+if lt gf 0.0f32
+gf = 0.0f32
+end
+if gt gf 255.0f32
+gf = 255.0f32
+end
+if lt bf 0.0f32
+bf = 0.0f32
+end
+if gt bf 255.0f32
+bf = 255.0f32
+end
+gx = add mul tx0 8 cx
+di = add add ro 1 mul gx 3
+put png_raw di uchar int add rf 0.5f32
+put png_raw add di 1 uchar int add gf 0.5f32
+put png_raw add di 2 uchar int add bf 0.5f32
+end
+end
+tx0 = add tx0 64
+end
+ty0 = add ty0 64
 end
 end
 if eq get meActive 0 1
@@ -926,6 +1165,48 @@ put fwPrompt j get fwLine add get cs pcol j
 end
 put fwPromptLen 0 pl
 
+put fwLoraLen 0 0
+put fwLoraScale 0 1.0f32
+if ge nc 11
+ll = sub get ce 10 get cs 10
+if gt ll 0
+lcol = ll
+for j ulong ll bound 510
+if eq get fwLine add get cs 10 j 58
+lcol = j
+break
+end
+end
+for j ulong lcol bound 510
+put fwLoraPath j get fwLine add get cs 10 j
+end
+put fwLoraLen 0 lcol
+if lt add lcol 1 ll
+sv2 = f32 0.0
+sf2 = f32 0.1
+sd2 = ulong 0
+for j ulong sub sub ll lcol 1 bound 16
+ch2 = get fwLine add add get cs 10 add lcol 1 j
+if eq ch2 46
+sd2 = ulong 1
+else
+if and ge ch2 48 le ch2 57
+dg2 = f32 sub ch2 48
+if eq sd2 0
+sv2 = add mul sv2 10.0f32 dg2
+else
+sv2 = add sv2 mul dg2 sf2
+sf2 = mul sf2 0.1f32
+end
+end
+end
+end
+if gt sv2 0.0f32
+put fwLoraScale 0 sv2
+end
+end
+end
+end
 me_reset
 if ge nc 8
 rl = sub get ce 7 get cs 7
@@ -983,7 +1264,7 @@ ign_eg = write 1 fwErrGen 0 len fwErrGen
 continue
 end
 if eq get meActive 0 1
-if or gt get meCropW 0 1024 or gt get meCropH 0 1024 eq get fwPromptLen 0 0
+if or gt get meCropW 0 2048 or gt get meCropH 0 2048 eq get fwPromptLen 0 0
 if ne me_composite_write fwOutPath get fwOutLen 0 get meCropW 0 get meCropH 0 0
 ign_eg2 = write 1 fwErrGen 0 len fwErrGen
 continue
@@ -994,7 +1275,7 @@ end
 end
 genW = get meCropW 0
 genH = get meCropH 0
-if or lt genW 64 or gt genW 1024 or lt genH 64 or gt genH 1024 or ne rem genW 16 0 ne rem genH 16 0
+if or lt genW 64 or gt genW 2048 or lt genH 64 or gt genH 2048 or ne rem genW 16 0 ne rem genH 16 0
 ign_ed = write 1 fwErrDim 0 len fwErrDim
 continue
 end
@@ -1002,6 +1283,10 @@ if eq steps 0
 steps = ulong 4
 end
 rc = fw_generate genW genH steps seed
+if eq rc 1
+ign_ev = write 1 fwErrVram 0 len fwErrVram
+continue
+end
 if ne rc 0
 ign_eg = write 1 fwErrGen 0 len fwErrGen
 continue
