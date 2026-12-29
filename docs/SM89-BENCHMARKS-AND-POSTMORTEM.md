@@ -32,11 +32,11 @@ Starting from a clean two-model studio (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K
 
 ## 2. Environment, Hardware & Model Inventory
 
-| Component | Exact Measured Specification |
+| Component | Specification |
 |---|---|
-| **OS / Kernel** | Linux x86-64 `7.3.11-arch1-2` (`#1 SMP PREEMPT_DYNAMIC`) |
-| **CPU / Host RAM** | 13th Gen Intel Core `i7-13700KF` (24 logical CPUs) · `62 GiB` DDR5 RAM |
-| **GPU** | `NVIDIA GeForce RTX 4090` (`PCI 0000:01:00.0`, VBIOS `95.02.18.00.36`, `24564 MiB` GDDR6X, `450.00 W` TDP, 128 SMs, 82.6 TFLOPs FP32 peak) |
+| **OS / Kernel** | Linux x86-64 (`7.3`, `SMP PREEMPT_DYNAMIC`) |
+| **CPU / Host RAM** | 24-thread x86-64 desktop CPU (`PL1 125 W / PL2 156 W`) · `64 GiB` DDR5 RAM |
+| **GPU** | `NVIDIA GeForce RTX 4090` (`24 GiB` GDDR6X, `450.00 W` stock TDP, 128 SMs, 82.6 TFLOPs FP32 peak) |
 | **Kernel GPU Driver** | NVIDIA Open Kernel Module `620.85.02` (`/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm`) |
 | **Compiler** | Pure Omega `omc` `2.1.0` (`--target x86linux`, static ELF output, zero libc) |
 | **FLUX.3 Klein Weights** | `models/diffusion/flux3-image-klein-Q8_0.gguf` (`5.8 GiB`) · `models/llm/Qwen3VL-4B-Instruct-Q8_0.gguf` (`4.0 GiB`) · `models/vae/flux2-vae.safetensors` (`321 MiB`) |
@@ -300,6 +300,22 @@ Exact RGB channel comparison across all `512 × 512 × 3 = 786,432` channels (`f
 | `./bin/spv2mp4 --verify out/0415.mp4` | **`VERIFY PASS`** | Audio + 9-frame H.264/SPV1 container verified + frames visually inspected |
 | `journalctl -k` NVRM Xid audit | **`ZERO XID`** | Zero GPU exceptions across all final parity runs and live benchmarks |
 | Static ELF check (`ldd`) | **`5/5` static** | Every binary prints `not a dynamic executable` |
+
+---
+
+### 7.6 Power Efficiency, Energy-per-Image & Hardware Safety Verification
+
+Eliminating shared-memory bank conflicts and pipeline stalls increased instantaneous active GPU power draw during DiT compute from **`~182 W` → `340.9–344.6 W`**. Rather than stressing the GPU harder, this reflects healthy compute utilization (`76%` of the stock `450 W` TDP) and **reduces total energy and heat dissipated per render by ~43%**:
+
+| Metric (`flux3-klein` 512×512, 4 Steps, Warm VRAM) | Pre-Tuning (Bank-Conflict Stalled) | **`d1b7aaf` Tuned `SM_89`** | Delta |
+|---|---:|---:|---|
+| **Active GPU Power Draw** | `~182 W` (`40%` TDP) | **`340.9 – 344.6 W`** (`76%` TDP) | `+89%` core utilization (`105 W` below `450 W` stock cap) |
+| **Warm Render Time** | `22.61 s` | **`6.84 s`** | **`3.31×` faster** |
+| **Total GPU Energy / Image** | **`~4.11 kJ`** (`1.14 Wh`) | **`~2.35 kJ`** (`0.65 Wh`) | **`-43%` total electricity & heat per image** |
+| **Hardware Throttle Counters** | — | **`0 µs`** (`SW Power Cap`, `SW/HW Thermal`, `HW Power Brake`) | Zero throttling |
+
+> [!IMPORTANT]
+> **Direct `/dev/nvidia*` submission does NOT bypass hardware safety limits.** Power capping (`450.00 W` stock ceiling), voltage regulation, fan control, thermal slowdown (`86 °C`), and thermal shutdown (`91 °C`) are all enforced in silicon by the GPU's GSP firmware and `nvidia.ko`. Pure-Omega user code cannot override these limits. For quieter sustained video renders or smaller PSUs, operators can optionally apply a lower software cap (e.g., `sudo nvidia-smi -pl 350`) with minimal impact on `d1b7aaf` throughput; an 850 W+ ATX 3.0 PSU with properly seated 12VHPWR cabling is recommended if future Tensor Core tiers push sustained draw toward the full `450 W` stock ceiling.
 
 ---
 
