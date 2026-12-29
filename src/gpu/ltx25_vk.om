@@ -382,6 +382,50 @@ spv_op 1 56
 ret spv_bytes
 end
 
+note Pure Modulate (no RMSNorm): y[t,c] = x[t,c] * (1 + scale[c]) + shift[c]
+fn emit_ltx_modulate to ulong
+spv_preamble 105 1 256 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i4 65 24 43 25 28
+spv_i3 61 6 44 43
+spv_i4 65 24 45 25 27
+spv_i3 61 6 46 45
+spv_load_pc 47 48 27
+spv_load_pc 49 50 28
+spv_load_pc 51 52 30
+spv_load_pc 53 54 40
+spv_load_pc 55 56 41
+spv_load_pc 57 58 42
+spv_i4 176 9 59 44 58
+spv_i4 176 9 60 46 56
+spv_i4 167 9 61 59 60
+spv_i2 247 95 0
+spv_i3 250 61 62 95
+spv_i1 248 62
+spv_i4 132 6 63 46 58
+spv_i4 128 6 64 63 44
+spv_i4 128 6 65 48 64
+spv_load_f32 15 66 67 68 65
+spv_i4 128 6 69 50 44
+spv_load_f32 15 70 71 72 69
+spv_i4 128 6 73 52 44
+spv_load_f32 15 74 75 76 73
+spv_i4 129 8 77 32 76
+spv_i4 133 8 78 68 77
+spv_i4 129 8 79 78 72
+spv_i4 128 6 80 54 64
+spv_store_f32 15 81 82 80 79
+spv_i1 249 95
+spv_i1 248 95
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
 fn ltx_build_pipes to bool
 put ltxPipes 0 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
 put ltxPipes 1 vk_create_pipeline SPV_BASE emit_gguf_q4_k_gemm
@@ -400,7 +444,8 @@ put ltxPipes 13 vk_create_pipeline SPV_BASE emit_k0_bf16_gemm
 put ltxPipes 14 vk_create_pipeline SPV_BASE emit_k12_silu
 put ltxPipes 15 vk_create_pipeline SPV_BASE emit_dit_add_wt_bias
 put ltxPipes 16 vk_create_pipeline SPV_BASE emit_ltx_head_gate
-for i ulong 17
+put ltxPipes 17 vk_create_pipeline SPV_BASE emit_ltx_modulate
+for i ulong 18
 if eq get ltxPipes i 0
 ret false
 end
@@ -702,7 +747,7 @@ put ltxTensorOff ti pos
 put ltxWtPos 0 add pos nb
 ret true
 end
-if and or eq gty GGML_TYPE_BF16 eq gty GGML_TYPE_F16 le nel 32768
+if and or eq gty GGML_TYPE_BF16 eq gty GGML_TYPE_F16 le nel 65536
 rr = pread fd vkoIoBuf 0 mul nel 2 long add db get ggOff ti
 if le rr 0
 ret false
@@ -729,6 +774,19 @@ done = add done ch
 end
 put ltxTensorOff ti pos
 put ltxWtPos 0 add pos mul nel 4
+ret true
+end
+if and eq gty GGML_TYPE_BF16 gt nel 65536
+nb_bf = mul nel 2
+if gt add pos nb_bf 3758096384
+ret false
+end
+if not vko_upload_slice fd add db get ggOff ti VK_BUF_WT pos nb_bf
+ret false
+end
+put ltxTensorOff ti pos
+put ltxWtPos 0 add pos nb_bf
+ret true
 end
 ret true
 end
@@ -737,6 +795,25 @@ fn ltx_linear ti ulong M ulong offA ulong offC ulong to bool
 gty = get ggType ti
 K = get ggD0 ti
 N = get ggD1 ti
+if eq gty GGML_TYPE_BF16
+np = shr mul M K 1
+vk_w32 3072 uint shr offA 2
+vk_w32 3076 uint shr LTX_W_SCR 2
+vk_w32 3080 uint np
+if not vko_disp get ltxPipes 12 3 div add np 255 256 1 1
+ret false
+end
+vk_w32 3072 uint M
+vk_w32 3076 uint N
+vk_w32 3080 uint shr K 1
+vk_w32 3084 256
+vk_w32 3088 uint shr LTX_W_SCR 2
+vk_w32 3092 uint shr get ltxTensorOff ti 2
+vk_w32 3096 uint shr offC 2
+vk_w32 3100 0
+vk_w32 3104 0
+ret vko_disp get ltxPipes 13 9 div add N 15 16 div add M 15 16 1
+end
 vk_w32 3072 uint M
 vk_w32 3076 uint N
 pid = ulong 1
@@ -1242,7 +1319,16 @@ end
 vctxSrc = LTX_W_VCTX
 psst = vko_gguf_find_blk ltxPfx bi ltxPsst
 if lt psst 8192
-if or not ltx_add_wt_bias LTX_W_PMOD psst LTX_W_PBMOD 1 8192 not vko_adaln get ltxPipes 4 LTX_W_VCTX LTX_W_PBMOD add LTX_W_PBMOD mul LTX_V_DIM 4 LTX_W_VCTX_M LTX_V_DIM LTX_EPS Tctx
+if not ltx_add_wt_bias LTX_W_PMOD psst LTX_W_PBMOD 1 8192
+ret false
+end
+vk_w32 3072 uint shr LTX_W_VCTX 2
+vk_w32 3076 uint shr LTX_W_PBMOD 2
+vk_w32 3080 uint shr add LTX_W_PBMOD mul LTX_V_DIM 4 2
+vk_w32 3084 uint shr LTX_W_VCTX_M 2
+vk_w32 3088 uint Tctx
+vk_w32 3092 uint LTX_V_DIM
+if not vko_disp get ltxPipes 17 6 Tctx div add LTX_V_DIM 255 256 1
 ret false
 end
 vctxSrc = LTX_W_VCTX_M
