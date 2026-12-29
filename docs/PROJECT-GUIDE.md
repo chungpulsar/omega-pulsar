@@ -390,19 +390,21 @@ end
 
 ## 10. Remarks & Work-On Later
 
-Tracked backlog items for future sessions (kept out of scope until the 3 pinned prompt-gen models are all `VISUALLY_VERIFIED`):
+Tracked roadmap for the pinned 2-model distilled studio (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K`, both `VISUALLY_VERIFIED` on RTX 4090):
 
-- [ ] **Live VRAM / RAM visibility & clear OOM errors:**
-  - Return explicit `ERR insufficient VRAM` when `vk_init` fails (`rc = 1`) instead of generic `ERR generation failed`.
-  - Read `/proc/meminfo` (direct syscalls) for host RAM and query `VK_EXT_memory_budget` in `vk_rt.om` for live GPU VRAM used/free; display both in `./omegapulsar-ui` and the interactive CLI status bar.
+- [x] **Live VRAM / RAM visibility & clear OOM errors:**
+  - Explicit `ERR insufficient VRAM or Vulkan init failed` when `vk_init` fails (`flux3_worker.om`, `ltx25_worker.om`).
+  - `/proc/meminfo` host RAM + Vulkan `DEVICE_LOCAL` heap VRAM readout (`RAM X/YG · VRAM X/YG`) in `./omegapulsar-ui` Options drawer.
+- [x] **Finish `ltx25-22b` Distilled (`VISUALLY_VERIFIED`) & upgrade to `Q6_K` + SPV1 disk streaming:**
+  - Upgraded to `ltx-2.5-22b-distilled-Q6_K.gguf` (16.58 GB) + `shA`/`shB`-tiled `Q6_K` GEMM + 128 MiB DMA staging + SPV1 disk streaming (cap lifted to `832×512 · 49f`) + bilinear `--init` I2V anchoring (`out/0403.spv`, 16 MB, `640×384` 17f, `spv2mp4 --verify PASS`).
+- [x] **Upgrade `flux3-klein` (`Q8_0` text encoder, real `2x` AI upscale, feathered tiled VAE up to `2048×2048`, warm VRAM cache, `heun` sampler, `--lora`):**
+  - Upgraded text encoder to `Qwen3VL-4B-Instruct-Q8_0.gguf`, added dynamic resolution-aware flow shift `mu`, warm prompt/DiT/VAE VRAM caching, 128px linear-feathered tiled Flux2 VAE (`out/0404.png`, `1280×768` seamless), 2×2 register-blocked `Q8_0` GEMM, `heun` 2nd-order sampler, and `.safetensors` `--lora` loader.
+- [x] **Per-model caps, `Low`/`Mid`/`High` step pills & UI reminders:**
+  - Enforced `max_w`/`max_h`/`max_frames` in CLI (`--models` + fail-fast) and UI (`max WxH` header + auto-clamp toast + `Low`/`Mid`/`High` step pills).
+- [ ] **Next-phase GPU performance (3–5× faster compute on RTX 4090):**
+  - Add optional **Vulkan Tensor Core** path (`VK_KHR_cooperative_matrix`) for `Q8_0`/`Q6_K`/`BF16` GEMM.
+  - Upgrade `emit_dit_attn_hd128` to **tiled `Br×Bc` shared-memory FlashAttention** to cut `1280×768`–`2048×2048` attention latency.
   - Add dynamic Vulkan arena sizing so `flux3-klein` can also fit 12 GB GPUs.
-- [x] **Finish `ltx25-22b` Distilled (`VISUALLY_VERIFIED`):**
-  - Fixed SPIR-V `emit_ltx_rms_adaln` workgroup barrier + `1/sqrt`, added `vk_cmd_barrier` in `vko_disp`, fixed Gemma-4 12B global `hd=512` / `v_norm` / `layer_scalar` / `[49,3840]->[3840,49]` transpose + `gemma_vocab.bin`, `video_embeddings_connector` `learnable_registers` + `to_gate_logits`, and removed spurious VAE upsample residual skip + fixed 4×4 unpatchify. Verified on RTX 4090 (`out/0377.spv`, 9 frames, `spv2mp4 --verify PASS`).
-- [ ] **UI labels, tooltips & inline reminders:**
-  - Add clear hover tooltips / inline hints on `./omegapulsar-ui` controls (Steps, CFG, Seed, Size, Unload VRAM, and per-model recommended defaults like `flux3-klein: 12-16 steps / cfg 1.0`, `ltx25-22b: 8 steps / cfg 1.0`) plus short plain-English explanations so users don't have to guess what each dial does.
-- [ ] **Deferred editing, AI upscaling & LoRA add-ons:**
-  - Add tiled Flux2 VAE decode/encode to lift `flux3-klein` `2x` upscale past `1024×1024` up to 4K (`4096×2304`).
-  - Lift `ltx25_worker.om` bring-up caps (`<=512`, `tLat<=4`, 16 MiB `spvoOut`) + stream SPV1 frames to disk for full `768×512` / `832×480` 5-second (`121`-frame) video.
-  - Shared Pure-Omega `.safetensors` LoRA loader (`st_read.om`) + per-model key mapper.
-  - Optional `--init <png>` I2V on `ltx25-22b` Distilled.
+- [ ] **Future quality & system polish:**
+  - True latent-space I2V on `ltx25-22b` if/when an encoder-equipped LTX-2.5 video VAE checkpoint is used.
   - Replace UI audio `pw-play`/`aplay` exec with direct PipeWire/ALSA syscalls if full 0-external-binary UI is desired.
