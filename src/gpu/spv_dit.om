@@ -14,7 +14,7 @@ note   pc[3]=C, pc[4]=epsBits, pc[5]=flags (bit8=wIsWt0(256))
 note LocalSize(256, 1, 1), dispatch gx=T (1 workgroup per row t)
 note =========================================================================
 fn emit_dit_rmsnorm to ulong
-spv_preamble 175 256 1 1
+spv_preamble 205 256 1 1
 spv_i3 28 40 8 35
 spv_i3 32 41 4 40
 spv_i3 32 42 4 8
@@ -24,12 +24,20 @@ spv_i3 43 6 45 4
 spv_i3 43 6 46 5
 spv_i3 43 6 47 256
 spv_i3 43 6 48 128
+spv_i3 43 6 175 8
+spv_i3 43 6 176 31
+spv_i3 43 6 177 0xffffffe0
+spv_i3 43 6 178 32
+spv_i3 43 6 179 64
+spv_i3 43 6 180 96
+spv_i3 43 6 181 160
+spv_i3 43 6 182 192
+spv_i3 43 6 183 224
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
 spv_i3 59 37 50 7
 spv_i3 59 38 51 7
-spv_i3 59 38 52 7
 spv_i3 59 37 53 7
 
 note tid=%56, tok=%58
@@ -46,12 +54,14 @@ spv_load_pc 65 66 44
 spv_load_pc 67 68 45
 spv_load_pc 69 70 46
 
-note rowOff = tok * C (%71), cF = f32(C) (%72), eps = bitcast(epsU) (%73)
+note rowOff = tok * C (%71), cF = f32(C) (%72), eps = bitcast(epsU) (%73), cWarp = (C+31)&~31 (%185)
 spv_i4 132 6 71 58 66
 spv_i3 112 8 72 66
 spv_i3 124 8 73 68
+spv_i4 128 6 184 66 176
+spv_i4 199 6 185 184 177
 
-note Pass 1: sum(x^2)
+note Pass 1: sum(x^2) with warp-uniform loop bound cWarp so all 8 warps exit converged
 spv_i2 62 50 31
 spv_i2 62 51 56
 spv_i1 249 74
@@ -60,9 +70,13 @@ spv_i3 246 88 86 0
 spv_i1 249 75
 spv_i1 248 75
 spv_i3 61 6 76 51
-spv_i4 176 9 77 76 66
+spv_i4 176 9 77 76 185
 spv_i3 250 77 78 88
 spv_i1 248 78
+spv_i4 176 9 186 76 66
+spv_i2 247 188 0
+spv_i3 250 186 187 188
+spv_i1 248 187
 spv_i4 128 6 79 71 76
 spv_i4 128 6 80 60 79
 spv_load_f32 15 81 82 83 80
@@ -70,51 +84,55 @@ spv_i4 133 8 84 83 83
 spv_i3 61 8 85 50
 spv_i4 129 8 89 85 84
 spv_i2 62 50 89
+spv_i1 249 188
+spv_i1 248 188
 spv_i1 249 86
 spv_i1 248 86
 spv_i4 128 6 87 76 35
 spv_i2 62 51 87
 spv_i1 249 74
 
-note %88: reduce sh[256] -> sh[0]
+note %88: 5x SHFL.BFLY (16,8,4,2,1) + 8-warp single-barrier combine -> %110
 spv_i1 248 88
 spv_i3 61 8 90 50
-spv_i4 65 42 91 43 56
-spv_i2 62 91 90
+spv_shfl_xor 8 91 44 90 29
+spv_i4 129 8 92 90 91
+spv_shfl_xor 8 93 44 92 175
+spv_i4 129 8 94 92 93
+spv_shfl_xor 8 95 44 94 45
+spv_i4 129 8 96 94 95
+spv_shfl_xor 8 97 44 96 30
+spv_i4 129 8 98 96 97
+spv_shfl_xor 8 99 44 98 28
+spv_i4 129 8 100 98 99
+spv_i4 65 42 101 43 56
+spv_i2 62 101 100
 spv_wg_barrier
-spv_i2 62 52 48
-spv_i1 249 92
-spv_i1 248 92
-spv_i3 246 108 106 0
-spv_i1 249 93
-spv_i1 248 93
-spv_i3 61 6 94 52
-spv_i4 171 9 95 94 27
-spv_i3 250 95 96 108
-spv_i1 248 96
-spv_i4 176 9 97 56 94
-spv_i2 247 105 0
-spv_i3 250 97 98 105
-spv_i1 248 98
-spv_i4 128 6 99 56 94
-spv_i4 65 42 100 43 99
-spv_i3 61 8 101 100
-spv_i3 61 8 102 91
-spv_i4 129 8 103 102 101
-spv_i2 62 91 103
-spv_i1 249 105
-spv_i1 248 105
-spv_wg_barrier
-spv_i1 249 106
-spv_i1 248 106
-spv_i4 194 6 107 94 28
-spv_i2 62 52 107
-spv_i1 249 92
 
-note %108: inv = 1.0 / sqrt(sh[0]/cF + eps) (%114)
-spv_i1 248 108
-spv_i4 65 42 109 43 27
-spv_i3 61 8 110 109
+note Combine 8 warp sums from sh[0,32,64,96,128,160,192,224] -> inv (%114)
+spv_i4 65 42 102 43 27
+spv_i3 61 8 103 102
+spv_i4 65 42 104 43 178
+spv_i3 61 8 105 104
+spv_i4 65 42 106 43 179
+spv_i3 61 8 107 106
+spv_i4 65 42 108 43 180
+spv_i3 61 8 109 108
+spv_i4 65 42 189 43 48
+spv_i3 61 8 190 189
+spv_i4 65 42 191 43 181
+spv_i3 61 8 192 191
+spv_i4 65 42 193 43 182
+spv_i3 61 8 194 193
+spv_i4 65 42 195 43 183
+spv_i3 61 8 196 195
+spv_i4 129 8 197 103 105
+spv_i4 129 8 198 107 109
+spv_i4 129 8 199 190 192
+spv_i4 129 8 200 194 196
+spv_i4 129 8 201 197 198
+spv_i4 129 8 202 199 200
+spv_i4 129 8 110 201 202
 spv_i4 136 8 111 110 72
 spv_i4 129 8 112 111 73
 spv_glsl1 113 31 112
@@ -321,9 +339,10 @@ note   pc[4]=T, pc[5]=Nkv (0 => causal limit=t+1), pc[6]=Hq, pc[7]=Hkv, pc[8]=sc
 note LocalSize(128, 1, 1), dispatch gx=T, gy=Hq (1 workgroup per (t, hq))
 note =========================================================================
 fn emit_dit_attn_hd128 to ulong
-spv_preamble 185 128 1 1
+spv_preamble 200 128 1 1
 spv_i3 43 6 40 128
-spv_i3 28 41 8 40
+note Ping-pong sh[256] (1024 B = min carveout): banks 0..127 and 128..255 -> 1 BAR.SYNC / KV token!
+spv_i3 28 41 8 35
 spv_i3 32 42 4 41
 spv_i3 32 43 4 8
 spv_i3 59 42 44 4
@@ -334,16 +353,17 @@ spv_i3 43 6 48 6
 spv_i3 43 6 49 7
 spv_i3 43 6 50 8
 spv_i3 43 6 51 64
+spv_i3 43 6 174 32
+spv_i3 43 6 175 96
 spv_i3 43 8 165 0xf149f2ca
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
-note Locals: %52=acc, %53=mx, %54=sm, %55=kj, %56=st, %57=lim
+note Locals: %52=acc, %53=mx, %54=sm, %55=kj, %57=lim
 spv_i3 59 37 52 7
 spv_i3 59 37 53 7
 spv_i3 59 37 54 7
 spv_i3 59 38 55 7
-spv_i3 59 38 56 7
 spv_i3 59 38 57 7
 
 note d=%59 (lid.x), t=%61 (wgid.x), hq=%63 (wgid.y)
@@ -393,8 +413,6 @@ spv_i2 62 52 31
 spv_i2 62 53 165
 spv_i2 62 54 31
 spv_i2 62 55 27
-spv_i4 65 43 92 44 59
-spv_i4 65 43 93 44 27
 spv_i1 249 94
 
 spv_i1 248 94
@@ -412,41 +430,42 @@ spv_i4 128 6 101 100 173
 spv_i4 128 6 102 67 101
 spv_load_f32 15 103 104 105 102
 spv_i4 133 8 106 91 105
-spv_i2 62 92 106
+
+note 5x SHFL.BFLY (16,8,4,2,1) per warp + ping-pong bank = (kj & 1) << 7 -> 1 BAR.SYNC!
+spv_shfl_xor 8 107 45 106 29
+spv_i4 129 8 108 106 107
+spv_shfl_xor 8 109 45 108 50
+spv_i4 129 8 110 108 109
+spv_shfl_xor 8 111 45 110 46
+spv_i4 129 8 112 110 111
+spv_shfl_xor 8 113 45 112 30
+spv_i4 129 8 114 112 113
+spv_shfl_xor 8 115 45 114 28
+spv_i4 129 8 116 114 115
+
+spv_i4 199 6 117 96 28
+spv_i4 196 6 118 117 49
+spv_i4 128 6 119 118 59
+spv_i4 65 43 120 44 119
+spv_i2 62 120 116
 spv_wg_barrier
 
-note Reduce sh[128] -> sh[0]
-spv_i2 62 56 51
-spv_i1 249 107
-spv_i1 248 107
-spv_i3 246 123 121 0
-spv_i1 249 108
-spv_i1 248 108
-spv_i3 61 6 109 56
-spv_i4 171 9 110 109 27
-spv_i3 250 110 111 123
-spv_i1 248 111
-spv_i4 176 9 112 59 109
-spv_i2 247 120 0
-spv_i3 250 112 113 120
-spv_i1 248 113
-spv_i4 128 6 114 59 109
-spv_i4 65 43 115 44 114
-spv_i3 61 8 116 115
-spv_i3 61 8 117 92
-spv_i4 129 8 118 117 116
-spv_i2 62 92 118
-spv_i1 249 120
-spv_i1 248 120
-spv_wg_barrier
-spv_i1 249 121
-spv_i1 248 121
-spv_i4 194 6 122 109 28
-spv_i2 62 56 122
-spv_i1 249 107
+note Combine 4 warp sums from sh[bank + 0/32/64/96] (4x broadcast LDS, 0 bank conflicts) -> %124
+spv_i4 65 43 181 44 118
+spv_i3 61 8 182 181
+spv_i4 128 6 183 118 174
+spv_i4 65 43 184 44 183
+spv_i3 61 8 185 184
+spv_i4 128 6 186 118 51
+spv_i4 65 43 187 44 186
+spv_i3 61 8 188 187
+spv_i4 128 6 189 118 175
+spv_i4 65 43 190 44 189
+spv_i3 61 8 191 190
+spv_i4 129 8 192 182 185
+spv_i4 129 8 193 188 191
+spv_i4 129 8 124 192 193
 
-spv_i1 248 123
-spv_i3 61 8 124 93
 spv_i4 133 8 125 124 80
 spv_i3 61 8 126 53
 spv_glsl2 127 40 126 125
@@ -466,7 +485,6 @@ spv_i4 133 8 140 139 129
 spv_i4 133 8 141 131 138
 spv_i4 129 8 142 140 141
 spv_i2 62 52 142
-spv_wg_barrier
 spv_i1 249 153
 
 spv_i1 248 153
@@ -927,8 +945,10 @@ note   pc[0]=offX, pc[1]=offShift, pc[2]=offScale, pc[3]=offY, pc[4]=C, pc[5]=ep
 note LocalSize(256, 1, 1), dispatch gx=T
 note =========================================================================
 fn emit_dit_adaln to ulong
-spv_preamble 185 256 1 1
-spv_i3 28 40 8 35
+spv_preamble 260 256 1 1
+note Ping-pong sh[512] (2048 B): [0..255] mean, [256..511] variance -> 2 BAR.SYNC total!
+spv_i3 43 6 185 512
+spv_i3 28 40 8 185
 spv_i3 32 41 4 40
 spv_i3 32 42 4 8
 spv_i3 59 41 43 4
@@ -936,12 +956,27 @@ spv_i3 43 6 44 3
 spv_i3 43 6 45 4
 spv_i3 43 6 46 5
 spv_i3 43 6 47 128
+spv_i3 43 6 186 8
+spv_i3 43 6 187 31
+spv_i3 43 6 188 0xffffffe0
+spv_i3 43 6 189 32
+spv_i3 43 6 190 64
+spv_i3 43 6 191 96
+spv_i3 43 6 192 160
+spv_i3 43 6 193 192
+spv_i3 43 6 194 224
+spv_i3 43 6 195 288
+spv_i3 43 6 196 320
+spv_i3 43 6 197 352
+spv_i3 43 6 198 384
+spv_i3 43 6 199 416
+spv_i3 43 6 200 448
+spv_i3 43 6 201 480
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
 spv_i3 59 37 50 7
 spv_i3 59 38 51 7
-spv_i3 59 38 52 7
 
 note tid=%55, tok=%57
 spv_i4 65 24 54 33 27
@@ -957,12 +992,14 @@ spv_load_pc 64 65 44
 spv_load_pc 66 67 45
 spv_load_pc 68 69 46
 
-note rowOff = tok * C (%70), cF = f32(C) (%71), eps = bitcast(epsU) (%72)
+note rowOff = tok * C (%70), cF = f32(C) (%71), eps = bitcast(epsU) (%72), cWarp = (C+31)&~31 (%203)
 spv_i4 132 6 70 57 67
 spv_i3 112 8 71 67
 spv_i3 124 8 72 69
+spv_i4 128 6 202 67 187
+spv_i4 199 6 203 202 188
 
-note Pass 1: mean
+note Pass 1: mean (warp-uniform loop bound cWarp)
 spv_i2 62 50 31
 spv_i2 62 51 55
 spv_i1 249 73
@@ -971,62 +1008,70 @@ spv_i3 246 85 83 0
 spv_i1 249 74
 spv_i1 248 74
 spv_i3 61 6 75 51
-spv_i4 176 9 76 75 67
+spv_i4 176 9 76 75 203
 spv_i3 250 76 77 85
 spv_i1 248 77
+spv_i4 176 9 204 75 67
+spv_i2 247 206 0
+spv_i3 250 204 205 206
+spv_i1 248 205
 spv_i4 128 6 78 70 75
 spv_i4 128 6 79 59 78
 spv_load_f32 15 80 81 82 79
 spv_i3 61 8 86 50
 spv_i4 129 8 87 86 82
 spv_i2 62 50 87
+spv_i1 249 206
+spv_i1 248 206
 spv_i1 249 83
 spv_i1 248 83
 spv_i4 128 6 84 75 35
 spv_i2 62 51 84
 spv_i1 249 73
 
+note %85: 5x SHFL.BFLY + 8-warp single-barrier combine -> mean (%109)
 spv_i1 248 85
 spv_i3 61 8 88 50
-spv_i4 65 42 89 43 55
-spv_i2 62 89 88
+spv_shfl_xor 8 89 44 88 29
+spv_i4 129 8 90 88 89
+spv_shfl_xor 8 91 44 90 186
+spv_i4 129 8 92 90 91
+spv_shfl_xor 8 93 44 92 45
+spv_i4 129 8 94 92 93
+spv_shfl_xor 8 95 44 94 30
+spv_i4 129 8 96 94 95
+spv_shfl_xor 8 97 44 96 28
+spv_i4 129 8 98 96 97
+spv_i4 65 42 99 43 55
+spv_i2 62 99 98
 spv_wg_barrier
-spv_i2 62 52 47
-spv_i1 249 90
-spv_i1 248 90
-spv_i3 246 106 104 0
-spv_i1 249 91
-spv_i1 248 91
-spv_i3 61 6 92 52
-spv_i4 171 9 93 92 27
-spv_i3 250 93 94 106
-spv_i1 248 94
-spv_i4 176 9 95 55 92
-spv_i2 247 103 0
-spv_i3 250 95 96 103
-spv_i1 248 96
-spv_i4 128 6 97 55 92
-spv_i4 65 42 98 43 97
-spv_i3 61 8 99 98
-spv_i3 61 8 100 89
-spv_i4 129 8 101 100 99
-spv_i2 62 89 101
-spv_i1 249 103
-spv_i1 248 103
-spv_wg_barrier
-spv_i1 249 104
-spv_i1 248 104
-spv_i4 194 6 105 92 28
-spv_i2 62 52 105
-spv_i1 249 90
 
-spv_i1 248 106
-spv_i4 65 42 107 43 27
-spv_i3 61 8 108 107
+spv_i4 65 42 100 43 27
+spv_i3 61 8 101 100
+spv_i4 65 42 102 43 189
+spv_i3 61 8 103 102
+spv_i4 65 42 104 43 190
+spv_i3 61 8 105 104
+spv_i4 65 42 106 43 191
+spv_i3 61 8 107 106
+spv_i4 65 42 207 43 47
+spv_i3 61 8 208 207
+spv_i4 65 42 209 43 192
+spv_i3 61 8 210 209
+spv_i4 65 42 211 43 193
+spv_i3 61 8 212 211
+spv_i4 65 42 213 43 194
+spv_i3 61 8 214 213
+spv_i4 129 8 215 101 103
+spv_i4 129 8 216 105 107
+spv_i4 129 8 217 208 210
+spv_i4 129 8 218 212 214
+spv_i4 129 8 219 215 216
+spv_i4 129 8 220 217 218
+spv_i4 129 8 108 219 220
 spv_i4 136 8 109 108 71
-spv_wg_barrier
 
-note Pass 2: variance
+note Pass 2: variance (uses sh[256..511] so no barrier needed after mean read!)
 spv_i2 62 50 31
 spv_i2 62 51 55
 spv_i1 249 110
@@ -1035,9 +1080,13 @@ spv_i3 246 124 122 0
 spv_i1 249 111
 spv_i1 248 111
 spv_i3 61 6 112 51
-spv_i4 176 9 113 112 67
+spv_i4 176 9 113 112 203
 spv_i3 250 113 114 124
 spv_i1 248 114
+spv_i4 176 9 224 112 67
+spv_i2 247 226 0
+spv_i3 250 224 225 226
+spv_i1 248 225
 spv_i4 128 6 115 70 112
 spv_i4 128 6 116 59 115
 spv_load_f32 15 117 118 119 116
@@ -1046,47 +1095,55 @@ spv_i4 133 8 121 120 120
 spv_i3 61 8 125 50
 spv_i4 129 8 126 125 121
 spv_i2 62 50 126
+spv_i1 249 226
+spv_i1 248 226
 spv_i1 249 122
 spv_i1 248 122
 spv_i4 128 6 123 112 35
 spv_i2 62 51 123
 spv_i1 249 110
 
+note %124: 5x SHFL.BFLY + 8-warp single-barrier combine -> inv (%149)
 spv_i1 248 124
 spv_i3 61 8 127 50
-spv_i2 62 89 127
+spv_shfl_xor 8 128 44 127 29
+spv_i4 129 8 129 127 128
+spv_shfl_xor 8 130 44 129 186
+spv_i4 129 8 131 129 130
+spv_shfl_xor 8 132 44 131 45
+spv_i4 129 8 133 131 132
+spv_shfl_xor 8 134 44 133 30
+spv_i4 129 8 135 133 134
+spv_shfl_xor 8 136 44 135 28
+spv_i4 129 8 137 135 136
+spv_i4 128 6 227 55 35
+spv_i4 65 42 228 43 227
+spv_i2 62 228 137
 spv_wg_barrier
-spv_i2 62 52 47
-spv_i1 249 128
-spv_i1 248 128
-spv_i3 246 144 142 0
-spv_i1 249 129
-spv_i1 248 129
-spv_i3 61 6 130 52
-spv_i4 171 9 131 130 27
-spv_i3 250 131 132 144
-spv_i1 248 132
-spv_i4 176 9 133 55 130
-spv_i2 247 141 0
-spv_i3 250 133 134 141
-spv_i1 248 134
-spv_i4 128 6 135 55 130
-spv_i4 65 42 136 43 135
-spv_i3 61 8 137 136
-spv_i3 61 8 138 89
-spv_i4 129 8 139 138 137
-spv_i2 62 89 139
-spv_i1 249 141
-spv_i1 248 141
-spv_wg_barrier
-spv_i1 249 142
-spv_i1 248 142
-spv_i4 194 6 143 130 28
-spv_i2 62 52 143
-spv_i1 249 128
 
-spv_i1 248 144
-spv_i3 61 8 145 107
+spv_i4 65 42 229 43 35
+spv_i3 61 8 230 229
+spv_i4 65 42 231 43 195
+spv_i3 61 8 232 231
+spv_i4 65 42 233 43 196
+spv_i3 61 8 234 233
+spv_i4 65 42 235 43 197
+spv_i3 61 8 236 235
+spv_i4 65 42 237 43 198
+spv_i3 61 8 238 237
+spv_i4 65 42 239 43 199
+spv_i3 61 8 240 239
+spv_i4 65 42 241 43 200
+spv_i3 61 8 242 241
+spv_i4 65 42 243 43 201
+spv_i3 61 8 244 243
+spv_i4 129 8 245 230 232
+spv_i4 129 8 246 234 236
+spv_i4 129 8 247 238 240
+spv_i4 129 8 248 242 244
+spv_i4 129 8 249 245 246
+spv_i4 129 8 250 247 248
+spv_i4 129 8 145 249 250
 spv_i4 136 8 146 145 71
 spv_i4 129 8 147 146 72
 spv_glsl1 148 31 147

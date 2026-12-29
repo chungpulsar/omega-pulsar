@@ -1215,6 +1215,36 @@ fn sc_sts addr uint data uint off uint to void
   sc_set_rd_bar data rb
 end
 
+fn sc_shfl_bfly_imm dst uint src uint b_imm uint c_imm uint to void
+  sc_wait_dep src 255 255 dst 0
+  wt = sc_need_wt src 255 255 dst
+  wb = sc_next_wr_bar
+  rb = sc_next_rd_bar
+  w0 = or or 0x7f89 shl dst 16 shl src 24
+  w1 = or or shl and c_imm 8191 8 shl and b_imm 31 21 shl uint 3 26
+  w2 = uint 0x000e0000
+  sc_emit w0 w1 w2 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar src rb
+end
+
+fn sc_shfl_bfly_reg dst uint src uint r_b uint r_c uint to void
+  sc_wait_dep src r_b r_c dst 0
+  wt = sc_need_wt src r_b r_c dst
+  wb = sc_next_wr_bar
+  rb = sc_next_rd_bar
+  w0 = or or 0x7389 shl dst 16 shl src 24
+  w1 = or and r_b 255 shl uint 3 26
+  w2 = or and r_c 255 uint 0x000e0000
+  sc_emit w0 w1 w2 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar src rb
+  sc_set_rd_bar r_b rb
+  sc_set_rd_bar r_c rb
+end
+
 fn sc_drain_bars to void
   sc_flush_deps 0
   wt = sc_clear_bars
@@ -1226,7 +1256,7 @@ end
 fn sc_bar to void
   sc_flush_deps 0
   wt = sc_clear_bars
-  sc_emit 0x7b1d 0 0 or sc_sched 5 7 7 wt 0x2000
+  sc_emit 0x7b1d 0 0 or sc_sched 6 7 7 wt 0x2000
 end
 
 fn sc_bra lbl uint pred_bits uint to void
@@ -1592,6 +1622,14 @@ fn ada_sched_bb bs ulong be ulong to void
       u1 = get scW add p 4
       u2 = get scW add p 5
       lat = uint 10
+    end
+    if eq op 346
+      known = true
+      def = get scW add p 2
+      u0 = get scW add p 4
+      u1 = get scW add p 5
+      lat = uint 20
+      has_long = true
     end
     if not known
       ret
@@ -2324,6 +2362,14 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
       sc_use_id get scW add p 4 idx
       sc_use_id get scW add p 5 idx
     end
+    if eq op 346
+      rid = ulong get scW add p 2
+      if lt rid 512
+        put scDefIdx rid uint idx
+      end
+      sc_use_id get scW add p 4 idx
+      sc_use_id get scW add p 5 idx
+    end
     if eq op 249
       tl = ulong get scW add p 1
       is_fall = false
@@ -2500,10 +2546,14 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
           sc_ldg rd ar
         end
         if eq get scVarCls ulong base 4
-          ridx = sc_get_reg ix 2
-          ar = sc_next_saddr
-          sc_shf_l_imm ar ridx 2
-          sc_lds rd ar get scVarShOff ulong base
+          if and lt ix 512 ne get scIsConst ulong ix 0
+            sc_lds rd 255 add get scVarShOff ulong base mul get scConstVal ulong ix 4
+          else
+            ridx = sc_get_reg ix 2
+            ar = sc_next_saddr
+            sc_shf_l_imm ar ridx 2
+            sc_lds rd ar get scVarShOff ulong base
+          end
         end
       end
     end
@@ -3008,9 +3058,10 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
           sc_mufu rd ra 9
         end
         if eq ext 27
-          sc_mov_imm 4 0x3fb8aa3b
-          sc_fmul 4 ra 4
-          sc_mufu rd 4 2
+          er = add uint 4 get scRdRot 0
+          sc_mov_imm er 0x3fb8aa3b
+          sc_fmul er ra er
+          sc_mufu rd er 2
         end
         if eq ext 31
           sc_mufu rd ra 8
@@ -3024,6 +3075,21 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
 
     if eq op 224
       sc_bar
+    end
+
+    if eq op 346
+      rid = get scW add p 2
+      val = get scW add p 4
+      msk = get scW add p 5
+      rd = sc_direct_store_reg rid idx icnt
+      ra = sc_get_reg val 2
+      if and lt msk 512 ne get scIsConst ulong msk 0
+        sc_shfl_bfly_imm rd ra get scConstVal ulong msk 31
+      else
+        rb = sc_get_reg msk 3
+        sc_mov_imm 4 31
+        sc_shfl_bfly_reg rd ra rb 4
+      end
     end
 
     if eq op 249
