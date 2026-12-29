@@ -8,8 +8,8 @@
 
 Fast, private, offline generation on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
 
-> **Current status (`0.7.0` — build from source):**
-> The `main` branch is pinned to **2 distilled Pure-Omega prompt-generation models** per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md) — both are **`VISUALLY_VERIFIED`** on RTX 4090 (24 GB). `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/omega-pulsar/releases) remains the last legacy pre-rename binary until the `0.7.0` release tarball is cut.
+> **Current status (`0.8.0` — build from source):**
+> The `main` branch is pinned to **2 distilled Pure-Omega prompt-generation models** per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md) — both are **`VISUALLY_VERIFIED`** on RTX 4090 (24 GB) running as **100% statically linked Pure-Omega ELFs with zero userspace shared libraries** (`not a dynamic executable`, direct-to-silicon Ada `sm_89` NVRM/UVM/QMDv3.00 + SPIR-V 1.3 → `SM_89` SASS). `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/omega-pulsar/releases) remains the last legacy pre-rename binary until the `0.8.0` release tarball is cut.
 >
 > | Preset | Worker | Status on RTX 4090 (24 GB) |
 > |---|---|---|
@@ -128,7 +128,7 @@ With a prompt, OmegaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and e
 | `--n N` | Images per prompt, 1 to 16 (default `1`). |
 | `--models` | List available presets and exit. |
 | `--pull <preset>` | Opt-in download of model weights for `flux3-klein` or `ltx25-22b`. |
-| `--version` / `-V` | Print version (`omegapulsar 0.7.0`) and exit. |
+| `--version` / `-V` | Print version (`omegapulsar 0.8.0`) and exit. |
 | `--recipe <id>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md`). |
 | `--pipe` | Machine-readable stdin/stdout mode used by `./omegapulsar-ui`. |
@@ -170,6 +170,7 @@ omega-pulsar/
 - **`0.5.0`** *(last legacy pre-rename `SigmaPulsar` binary release)* — Video + audio generation, native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain, and zero-`make` `build.om`.
 - **`0.6.0`** — **100% Pure-Omega `2.1.0` MIT** across the entire codebase (zero C/C++/CUDA), 5-pillar verification & release governance, and opt-in `./omegapulsar --pull <preset>`.
 - **`0.7.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — `omega-pulsar` rename, tri-target cross-compile shims (`x86linux`, `a64linux`, `a64macos`), and 2-model distilled Pure-Omega prompt-generation roster both **`VISUALLY_VERIFIED`** on RTX 4090: **`flux3-klein`** (33-block DiT + Qwen3-VL-4B + FLUX.2 VAE) and **`ltx25-22b`** Distilled (48-layer DiT + 48-layer Gemma-4 12B + 3D Video VAE).
+- **`0.8.0`** — **Zero userspace libraries across all 5 binaries**: Pure-Omega direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00/DMA runtime + SPIR-V 1.3 → `SM_89` 128-bit SASS compiler (`src/gpu/vk_rt.om`), Pure-Omega PipeWire/Pulse UNIX-socket WAV audio (`src/ui/08_canvas_gallery.om`), feathered 128 px tiled Flux2 VAE up to `2048×2048`, 2×2 register-blocked `Q8_0` GEMM, and `Q8_0`/`Q6_K` precision upgrades (`flux3-klein` & `ltx25-22b` both **`VISUALLY_VERIFIED`** on RTX 4090 as 100% static ELFs).
 
 ## License
 

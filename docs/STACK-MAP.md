@@ -1,6 +1,6 @@
 # OmegaPulsar Stack Map (App → Kernel Space → Silicon)
 
-Verified on `omega-pulsar` (`0.7.0`) via `file` and `ldd` — **all 5 binaries are 100% statically linked Pure-Omega ELFs (`not a dynamic executable`, 0 shared libraries, 0 `libc`, 0 `ld-linux`, 0 non-Omega user space)**.
+Verified on `omega-pulsar` (`0.8.0`) via `file` and `ldd` — **all 5 binaries are 100% statically linked Pure-Omega ELFs (`not a dynamic executable`, 0 shared libraries, 0 `libc`, 0 `ld-linux`, 0 non-Omega user space)**.
 
 ## Architecture Diagram (Mermaid)
 
@@ -37,7 +37,7 @@ flowchart TD
 
 ```text
 ================================================================================
-                        OMEGAPULSAR (0.7.0) STACK MAP
+                        OMEGAPULSAR (0.8.0) STACK MAP
 ================================================================================
 
   [ 100% PURE OMEGA — ALL 5 STATIC ELFS (ZERO SHARED LIBS, ZERO LIBC, ZERO LD) ]

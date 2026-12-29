@@ -71,7 +71,7 @@ sequenceDiagram
 | What you want to do | Open this file | Why |
 |---|---|---|
 | Change default steps, CFG, or weight file paths | `models/flux3-klein.tsv`, `models/ltx25-22b.tsv` | Plain tab-separated preset configs |
-| Change version number (`0.7.0`) | `release/CURRENT.tsv`, `src/01_rt.om`, `README.md`, `tests/cli_contract_test.om` | All 4 are cross-checked by `./build release-gate` |
+| Change version number (`0.8.0`) | `release/CURRENT.tsv`, `src/01_rt.om`, `README.md`, `tests/cli_contract_test.om` | All 4 are cross-checked by `./build release-gate` |
 | Change `--pull` download URLs | `src/08_agent.om` | Holds Hugging Face URLs and local target paths |
 | Change which worker binary a preset spawns | `src/06_presets.om` (CLI) and `src/ui/09_sd_worker.om` (UI) | Maps preset slots/name → `bin/omega-*-worker` |
 | Change CLI flags or help text | `src/01_rt.om` & `src/03_config.om` | Argument parsing, validation (`--size`, `--steps`, etc.) |
@@ -125,7 +125,7 @@ omega-pulsar/
 │   └── gpu/                      # Direct Vulkan/GEMM/GGUF/model GPU tests
 │
 ├── release/                # Single source of truth for release metadata
-│   └── CURRENT.tsv               # Version (0.7.0), omc SHA-256, LICENSE SHA-256, pinned presets
+│   └── CURRENT.tsv               # Version (0.8.0), omc SHA-256, LICENSE SHA-256, pinned presets
 │
 ├── evidence/               # APPEND-ONLY immutable GPU qualification receipts (never edit/delete)
 │   ├── gpu-gate-*.tsv            # Commit-bound SHA-256 receipts from clean GPU runs
