@@ -372,11 +372,11 @@ Complete inventory of all **14 exact-parity** optimizations plus **1 optional ap
 
 | Rank | Optimization | Layer / Files | Effort / Risk | Target Bottleneck | Projected Gain |
 |---:|---|---|---|---|---|
-| **1** | **Coalesced `Q8_0`/`Q6_K` `shB` loader** | Shader ([spv_gguf.om](../src/gpu/spv_gguf.om)) | **Low–Med** *(0 new opcodes)* | `Q8_0` is **97% outer-loop bound** (`93/96 ms`) from 16× uncoalesced loads | **Huge universal:** `flux3` warm `→ ~3.5–4.2s`, `ltx25` `→ ~58–68s` (`6 → 18–25 TFLOPs`) |
+| **1** | **Coalesced `Q8_0`/`Q6_K` `shB` loader** *(`DONE` · `f705ae0`)* | Shader ([spv_gguf.om](../src/gpu/spv_gguf.om), [spv_dit.om](../src/gpu/spv_dit.om)) | **Low–Med** *(0 new opcodes)* | `Q8_0` is **97% outer-loop bound** (`93/96 ms`) from 16× uncoalesced loads | **Verified (Sec. 9):** `Q8_3K` `68→46 ms` (`8.42 TF`), `Q6K_4K` `156→105 ms` (`3.27 TF`) |
 | **2** | **Full-VRAM `ltx25-22b` `Q6_K` DiT residency** | Worker ([ltx25_worker.om](../src/gpu/ltx25_worker.om)) | **Low–Med** *(0 new opcodes)* | Re-streams `8 × 17 GiB ≈ 136 GiB` over PCIe due to `3.5 GiB` `WT` cap | **Huge video win:** **`-25 to -35s`** cold on `ltx25` + warm DiT across renders |
-| **3** | **Wider `flux3` `STAGE` (`16 → 256 MiB`) + `mmap` upload** | Runtime ([vk_diff_rt.om](../src/gpu/vk_diff_rt.om)) | **Very Low** *(~20 LOC)* | `~630` small `16 MiB` upload round-trips in `4.11s` cold load | **Instant cold win:** `flux3` cold **`-1.5 to -2.2s`** |
-| **4** | **Warp-shuffle `SHFL.SYNC` (`0x7389`) in `AttnHd128`/Norms** | Compiler + Shader ([vk_rt.om](../src/gpu/vk_rt.om), [spv_dit.om](../src/gpu/spv_dit.om)) | **Low–Med** *(1 opcode)* | `9,504` `BAR.SYNC`s/CTA in `AttnHd128` (`500 ms → ~150–200 ms`) | `flux3` warm **`-1.0 to -1.4s`**, `ltx25` **`-8 to -12s`** |
-| **5** | **Tighter register allocator (`64 → ≤48` regs)** | Compiler ([vk_rt.om](../src/gpu/vk_rt.om)) | **Low–Med** *(0 new opcodes)* | Dead `OpVariable`s never freed, `R0..R13` pinned (`66.7%` occupancy) | **`+10–20%`** across all kernels (`4 → 5–6 CTAs/SM`) + unlocks Tier 2 |
+| **3** | **Wider `flux3` `STAGE` (`16 → 256 MiB`) + `mmap` upload** | Runtime ([vk_diff_rt.om](../src/gpu/vk_diff_rt.om)) | **Very Low** *(~20 LOC)* | `~630` small `16 MiB` upload round-trips in `4.11s` cold load | **Instant cold win:** `flux3` cold **`-1.5 to -2.2s`** *(parked on local branch `io-async-stage`)* |
+| **4** | **Warp-shuffle `SHFL.SYNC` (`0x7f89`/`0x7389`) in `AttnHd128`/Norms** *(`DONE` · `7517cc8`)* | Compiler + Shader ([vk_rt.om](../src/gpu/vk_rt.om), [spv_dit.om](../src/gpu/spv_dit.om)) | **Low–Med** *(1 opcode)* | `9,504` `BAR.SYNC`s/CTA in `AttnHd128` (9 → 1 `BAR.SYNC`/KV token) | **Verified (Sec. 9):** `ATTN` `502→275 ms`, `512²` warm `→5.68s`, **`1024²` `47.2→34.2s`**, **`ltx25` `→72.4s`** |
+| **5** | **Tighter register allocator (`64 → 40` regs)** *(`DONE` · `e770053`)* | Compiler ([vk_rt.om](../src/gpu/vk_rt.om) only) | **Low–Med** *(0 new opcodes)* | Dead `OpVariable`s never freed, `R0..R13` pinned (`66.7%` occupancy) | **Verified (Sec. 9):** `Q8`/`Q6K` **`64/56→40` regs (`100%` occ)**, `ATTN` `40→32` regs, `+24` free GPRs for Tier 2/3 |
 | **6** | **On-disk `SM_89` SASS cache + persistent CLI worker** | Runtime + CLI | **Low** | `~0.28s` cold SASS compile + `~4.11s` cold reload on repeat CLI calls | **`-0.3s`** cold / **`-4.0s`** on repeat CLI invocations |
 | **7** | **Fused `QKV` / `Gate+Up` GEMMs + fused elementwise** (`RMSNorm+RoPE`, `AdaLN+Res`, `SwiGLU`) | Shaders + Workers | **Medium** *(0 new opcodes)* | Reading identical activations `2–3×` + extra QMD launches & VRAM round-trips | **`~10–18%`** faster DiT steps on both models |
 | **8** | **Async Copy (`0xC7B5`) + Compute (`0xC9C0`) double-buffering** | Runtime ([vk_rt.om](../src/gpu/vk_rt.om)) | **Medium** | Sequential wait while streaming `Gemma-4 12B` (`15 GiB`) layers | **`~30–45%`** faster Gemma-4 text encoding on `ltx25` |
@@ -434,3 +434,41 @@ Run the exact same 4 probes on every commit (`seed=42`, clean GPU, `n=3` warm me
 ### 8.5 Known Architecture Scope
 
 - Direct NVRM/UVM/QMDv3.00 + `SM_89` SASS emitter targets Ada Lovelace (`sm_89`) on single-GPU Linux x86-64 only (`sm_80`/`sm_86`/`sm_90`/`sm_120` require architecture-specific QMD/SASS tables and remain `NOT_RUN`).
+
+---
+
+## 9. Post-`d1b7aaf` Pure-Omega `SM_89` Kernel & Compiler Study (`Step 0 → Step 3`)
+
+All measurements below were recorded on clean commits (`dirty=0`) rebuilt with `omc 2.1.2` (`db88a7b3...`) using a 100% Pure-Omega static ELF benchmark & PSNR runner (zero Python, zero C, zero libc), `0 Xid` verified via `journalctl -k`, and `5/5` static ELFs (`not a dynamic executable`).
+
+### 9.1 Verified Apples-to-Apples Progression (`Step 0 → Step 3`, RTX 4090)
+
+| Step | Backlog ID | Commit | `Q8_3K` (`TF`) | `Q8_9K` | `Q6K_4K` (`TF`) | `ATTN` (`33×`) | `F3 512²` Cold | `F3 512²` Warm (`step` / `vae`) | `F3 1024²` Warm (`step` / `vae`) | `LTX 512² 9f` Cold | `PSNR` vs `0405.png` (`maxd`) | `Xid` |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **0** | `BASE` | `73d1d1e` | `68 ms` (`5.68`) | `70 ms` | `156 ms` (`2.20`) | `500 ms` | `10,418 ms` | `6,851 ms` (`1,549` / `623`) | `47,999 ms` (`11,292` / `2,654`) | `93.97s` | `59.99 dB` (`4`) | `0` |
+| **1** | `#1` | `f705ae0` | `46 ms` (`8.42`) | `62 ms` | `105 ms` (`3.27`) | `502 ms` | `10,212 ms` | `6,612 ms` (`1,488` / `618`) | `47,202 ms` (`11,086` / `2,676`) | — | `59.99 dB` (`4`) | `0` |
+| **2** | `#4` | `7517cc8` | `44 ms` (`8.79`) | `62 ms` | `105 ms` (`3.27`) | **`275 ms`** | `9,415 ms` | **`5,676 ms`** (`1,252` / `611`) | `34,214 ms` (`7,839` / `2,709`) | **`72.42s`** *(`VERIFY PASS`)* | `59.93 dB` (`3`) | `0` |
+| **3** | **`#5`** | **`e770053`** | **`43 ms` (`8.99`)** | **`62 ms`** | **`101 ms` (`3.40`)** | **`276 ms`** | **`9,337 ms`** | **`5,779 ms`** (`1,281` / `616`) | **`34,064 ms`** (`7,813` / `2,652`) | — | **`59.93 dB` (`3`)** | **`0`** |
+
+- **Cumulative vs Stage 1 NVIDIA Vulkan ICD (`eafab26`):** `flux3-klein` `512²` cold `18.43s → 9.34s` (**`1.97×` faster**); `ltx25-22b` 9f I2V cold `155.88s → 72.42s` (**`2.15×` faster**).
+- **Cumulative vs `d1b7aaf` (`73d1d1e`) Base:** `Q8_3K` **`1.58×`** (`5.68 → 8.99 TFLOPs`), `Q6K_4K` **`1.54×`** (`2.20 → 3.40 TFLOPs`), `AttnHd128` **`1.82×`** (`500 → 275 ms`), `flux3` `1024²` warm **`1.41×`** (`48.00s → 34.06s`, `-13.94s`), `ltx25-22b` cold **`1.30×`** (`93.97s → 72.42s`, `-21.55s`).
+
+### 9.2 Pure-Compiler Register & Occupancy Drop (`e770053`, Zero Shader Edits)
+
+Editing only [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) (`0` lines modified in `spv_*.om`) added dynamic scratch/CB0 base packing (`R14 → R10`), loop-aware `OpVariable` live-range recycling, Pass 1.75 shared-memory affine constant-offset folding + `sc_get_saddr` caching, loop-cold rematerialization, dying-source early release with occupancy-quantum anti-WAR selection (`sc_pick_free_reg`), and 3-way batched `IMAD.WIDE + LDG`:
+
+| Kernel | CTA Threads | Step 2 `scMax → regs` (`Occ`) | **Step 3 `scMax → regs` (`Occ`)** | Freed Regs / Thread |
+|---|---:|---|---|---:|
+| **`Q8_0` GEMM** | `256` | `57 → 64` (`66.7%`, `4 CTAs/SM`) | **`35 → 40` (`100.0%`, `6 CTAs/SM`)** | **`-24`** |
+| **`Q6_K` GEMM** | `256` | `53 → 56` (`66.7%`, `4 CTAs/SM`) | **`37 → 40` (`100.0%`, `6 CTAs/SM`)** | **`-16`** |
+| **`K0_BF16` GEMM** (VAE) | `256` | `44 → 48` (`83.3%`, `5 CTAs/SM`) | **`32 → 40` (`100.0%`, `6 CTAs/SM`)** | **`-8`** |
+| **`Q4_K` GEMM** | `256` | `58 → 64` (`66.7%`, `4 CTAs/SM`) | **`40 → 48` (`83.3%`, `5 CTAs/SM`)** | **`-16`** |
+| **`AttnHd128`** | `128` | `33 → 40` (`100%`, `12 CTAs/SM`) | **`29 → 32` (`100%`, `12 CTAs/SM`)** | **`-8`** |
+| **`RMSNorm` / `AdaLN`** | `256` | `34 → 40` (`100%`, `6 CTAs/SM`) | **`29 → 32` (`100%`, `6 CTAs/SM`)** | **`-8`** |
+| **`Conv3DIm2`** | `256` | `36 → 40` (`100%`, `6 CTAs/SM`) | **`21 → 24` (`100%`, `6 CTAs/SM`)** | **`-16`** |
+
+### 9.3 Silicon-Verified Ada `SM_89` Hardware Findings (Steps 1–3)
+
+1. **`SHFL.BFLY` 128-Bit Encodings (`7517cc8`):** Verified both imm-imm (`0x7f89`, `w1 = ((c_imm & 0x1fff) << 8) | ((b_imm & 0x1f) << 21) | (3 << 26)`, `w2 = 0x000e0000`) and reg-reg (`0x7389`, `Rb` in `w1[0..7]`, `Rc` in `w2[0..7]`) on RTX 4090 (`0 Xid`), cutting barriers from **9 → 1 `BAR.SYNC`/KV token** in `AttnHd128` (ping-pong `sh[256]` = `1024 B`, 0 bank conflicts), **9 → 1** in `RMSNorm`, and **19 → 2** in `AdaLN`.
+2. **`BAR.SYNC 0x0` (`0x7b1d`) 6-Cycle Activation Threshold (`7517cc8`):** Sweeping `delay = 0..15` with `yield = 0 / 0x2000` proved `BAR.SYNC` requires `delay = 6..11` with `yield = 0x2000` (`0x000fec00`) on Ada `SM_89` when `LDS [RZ+imm]` follows immediately (`d=1..5` failed `0/5`; `d=6..11` passed `20/20` up to `C=2080`). Updating `sc_bar` `delay 5 → 6` closed the race at 0 extra instructions.
+3. **Ada `128 KiB` Unified L1/SMEM Carveout Trade-Off (`e770053`):** Raising `Q8_0` from `4 → 6 CTAs/SM` (`66.7% → 100.0%` occupancy) improved `Q6_K` (`105 → 101 ms`), `Q8_3K` (`44 → 43 ms`), `flux3` cold (`9,415 → 9,337 ms`), and `1024²` warm (`34,214 → 34,064 ms`, `VAE 2,709 → 2,652 ms`), while `512²` warm moved `5,676 → 5,779 ms` (`+103 ms`) because `6 CTAs × 8,448 B = 50.7 KiB` SMEM carves `17 KiB/SM` out of unified L1 data cache (`94 → 77 KiB` remaining L1). This proves `2×2` `Q8_0` is no longer occupancy-bound and unlocks **`+24` free GPRs/thread** before the `64-reg` cliff for Tier 2 (`4×4` register blocking) and Tier 3 (`HMMA.16816` Tensor Cores).
