@@ -17,6 +17,8 @@ text fwErrPng "ERR png write failed\n"
 text fwKDiff "diffusion_model_path="
 text fwKLlm  "llm_path="
 text fwKVae  "vae_path="
+text fwLoraPfx "models/lora/"
+text fwLoraSuf ".safetensors"
 text fwBnM   "bn.running_mean"
 text fwBnV   "bn.running_var"
 
@@ -46,6 +48,10 @@ global fwRefLat   f32 2097152
 global fwNoise    f32 2097152
 global fwLatMask  f32 16384
 global fwTileBuf  f32 262144
+global fwV1       f32 2097152
+global fwHeun     ulong 1
+global fwRgbAcc   f32 12582912
+global fwWgtAcc   f32 4194304
 global fwHasInitL ulong 1
 global fwHasRefL  ulong 1
 global fwBnMean f32 128
@@ -879,6 +885,51 @@ end
 if not f3_forward_step nImg nRef T
 ret 20
 end
+if and ne get fwHeun 0 0 lt add st 1 steps
+lDone = ulong 0
+while lt lDone latN bound 512
+ch = sub latN lDone
+if gt ch 8192
+ch = ulong 8192
+end
+if not vk_download stg VK_BUF_WORK add F3_W_OUT mul lDone 4 mul ch 4
+ret 21
+end
+for i ulong ch bound 8192
+idx = add lDone i
+v1 = bitcast f32 vk_r32 add 16384 mul i 4
+put fwV1 idx v1
+vk_w32 add 16384 mul i 4 bitcast uint add get fwLat idx mul dt v1
+end
+if not vk_upload VK_BUF_WORK add F3_W_IMG mul lDone 4 stg mul ch 4
+ret 19
+end
+lDone = add lDone ch
+end
+if not fw_upload_temb F3_W_TVEC sNxt
+ret 17
+end
+if not f3_forward_step nImg nRef T
+ret 20
+end
+dtHalf = mul dt 0.5f32
+lDone = ulong 0
+while lt lDone latN bound 512
+ch = sub latN lDone
+if gt ch 8192
+ch = ulong 8192
+end
+if not vk_download stg VK_BUF_WORK add F3_W_OUT mul lDone 4 mul ch 4
+ret 21
+end
+for i ulong ch bound 8192
+idx = add lDone i
+v2 = bitcast f32 vk_r32 add 16384 mul i 4
+put fwLat idx add get fwLat idx mul dtHalf add get fwV1 idx v2
+end
+lDone = add lDone ch
+end
+else
 lDone = ulong 0
 while lt lDone latN bound 512
 ch = sub latN lDone
@@ -894,6 +945,7 @@ v = bitcast f32 vk_r32 add 16384 mul i 4
 put fwLat idx add get fwLat idx mul dt v
 end
 lDone = add lDone ch
+end
 end
 if and ne get fwHasInitL 0 0 lt add st 1 steps
 omS = sub 1.0f32 sNxt
@@ -989,9 +1041,14 @@ put png_raw add di 2 uchar int add bf 0.5f32
 end
 end
 else
-note Tiled Flux2 VAE decode (64-latent=512px core + 8-latent=64px halo) for up to 2048x2048!
-for y0z ulong H bound 2048
-put png_raw mul y0z rowStride 0
+note Feathered Tiled Flux2 VAE decode (64-latent=512px core + 8-latent=64px overlap ramp = 128px cross-fade!)
+npixAll = mul W H
+for pi ulong npixAll bound 4194304
+put fwWgtAcc pi 0.0f32
+p3 = mul pi 3
+put fwRgbAcc p3 0.0f32
+put fwRgbAcc add p3 1 0.0f32
+put fwRgbAcc add p3 2 0.0f32
 end
 ty0 = ulong 0
 while lt ty0 hLat bound 8
@@ -1038,25 +1095,72 @@ end
 if not f2v_decode_gpu th tw
 ret 29
 end
+thPx = mul th 8
 twPx = mul tw 8
 tRowF = mul twPx 3
-offY = mul sub ty0 sy0 8
-offX = mul sub tx0 sx0 8
-coreH = mul sub ty1 ty0 8
-coreW = mul sub tx1 tx0 8
-for cy ulong coreH bound 512
-py = add offY cy
+for py ulong thPx bound 768
 if not vk_download stg VK_BUF_WORK add DF_W_A mul mul py tRowF 4 mul tRowF 4
 ret 30
 end
-gy = add mul ty0 8 cy
-ro = mul gy rowStride
-for cx ulong coreW bound 512
-px = add offX cx
+wy = f32 1.0
+if and gt sy0 0 lt py 128
+wy = div add f32 py 0.5f32 128.0f32
+end
+if and lt sy1 hLat gt add py 128 thPx
+wy2 = div sub sub f32 thPx 0.5f32 f32 py 128.0f32
+if lt wy2 wy
+wy = wy2
+end
+end
+if lt wy 0.001f32
+wy = f32 0.001
+end
+gy = add mul sy0 8 py
+for px ulong twPx bound 768
+wx = f32 1.0
+if and gt sx0 0 lt px 128
+wx = div add f32 px 0.5f32 128.0f32
+end
+if and lt sx1 wLat gt add px 128 twPx
+wx2 = div sub sub f32 twPx 0.5f32 f32 px 128.0f32
+if lt wx2 wx
+wx = wx2
+end
+end
+if lt wx 0.001f32
+wx = f32 0.001
+end
+wt = mul wx wy
 li = mul px 3
 r0 = bitcast f32 vk_r32 add 16384 mul li 4
 g0 = bitcast f32 vk_r32 add 16384 mul add li 1 4
 b0 = bitcast f32 vk_r32 add 16384 mul add li 2 4
+gx = add mul sx0 8 px
+gp = add mul gy W gx
+gp3 = mul gp 3
+put fwRgbAcc gp3 add get fwRgbAcc gp3 mul r0 wt
+put fwRgbAcc add gp3 1 add get fwRgbAcc add gp3 1 mul g0 wt
+put fwRgbAcc add gp3 2 add get fwRgbAcc add gp3 2 mul b0 wt
+put fwWgtAcc gp add get fwWgtAcc gp wt
+end
+end
+tx0 = add tx0 64
+end
+ty0 = add ty0 64
+end
+for y ulong H bound 2048
+ro = mul y rowStride
+put png_raw ro 0
+for xx ulong W bound 2048
+gp = add mul y W xx
+wt = get fwWgtAcc gp
+if lt wt 0.0001f32
+wt = f32 1.0
+end
+gp3 = mul gp 3
+r0 = div get fwRgbAcc gp3 wt
+g0 = div get fwRgbAcc add gp3 1 wt
+b0 = div get fwRgbAcc add gp3 2 wt
 rf = mul mul add r0 1.0f32 0.5f32 255.0f32
 gf = mul mul add g0 1.0f32 0.5f32 255.0f32
 bf = mul mul add b0 1.0f32 0.5f32 255.0f32
@@ -1078,16 +1182,11 @@ end
 if gt bf 255.0f32
 bf = 255.0f32
 end
-gx = add mul tx0 8 cx
-di = add add ro 1 mul gx 3
+di = add add ro 1 mul xx 3
 put png_raw di uchar int add rf 0.5f32
 put png_raw add di 1 uchar int add gf 0.5f32
 put png_raw add di 2 uchar int add bf 0.5f32
 end
-end
-tx0 = add tx0 64
-end
-ty0 = add ty0 64
 end
 end
 if eq get meActive 0 1
@@ -1155,6 +1254,16 @@ W = fw_parse_u64 get cs 1 get ce 1
 H = fw_parse_u64 get cs 2 get ce 2
 steps = fw_parse_u64 get cs 3 get ce 3
 seed = fw_parse_u64 get cs 5 get ce 5
+put fwHeun 0 0
+if ge nc 7
+sal = sub get ce 6 get cs 6
+if ge sal 4
+sa0 = get cs 6
+if and eq get fwLine sa0 104 and eq get fwLine add sa0 1 101 and eq get fwLine add sa0 2 117 eq get fwLine add sa0 3 110
+put fwHeun 0 1
+end
+end
+end
 pcol = ulong 9
 if lt nc 10
 pcol = ulong 8
@@ -1177,10 +1286,37 @@ lcol = j
 break
 end
 end
+hasSlash = false
+for j ulong lcol bound 510
+if eq get fwLine add get cs 10 j 47
+hasSlash = true
+break
+end
+end
+if hasSlash
 for j ulong lcol bound 510
 put fwLoraPath j get fwLine add get cs 10 j
 end
 put fwLoraLen 0 lcol
+else
+pLen = len fwLoraPfx
+sLen = len fwLoraSuf
+for j ulong pLen bound 32
+put fwLoraPath j get fwLoraPfx j
+end
+for j ulong lcol bound 460
+put fwLoraPath add pLen j get fwLine add get cs 10 j
+end
+outL = add pLen lcol
+hasExt = and ge lcol sLen eq get fwLine add get cs 10 sub lcol 1 115
+if not hasExt
+for j ulong sLen bound 32
+put fwLoraPath add outL j get fwLoraSuf j
+end
+outL = add outL sLen
+end
+put fwLoraLen 0 outL
+end
 if lt add lcol 1 ll
 sv2 = f32 0.0
 sf2 = f32 0.1

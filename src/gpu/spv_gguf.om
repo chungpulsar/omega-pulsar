@@ -3,22 +3,23 @@ note Powers FLUX.3 Klein (Q8_0), Qwen3-VL (Q4_K), Gemma4 (Q8_0), LTX-2.5 (Q4_K),
 note Composes after: vk_slot.om, vk_rt.om, spv_asm.om.
 
 note =========================================================================
-note GGUF Q8_0 Tiled GEMM: C[m, n] = sum_{blk=0..K/32-1} sum_{j=0..31} A[m, 32*blk+j] * (fp16(d) * s8(qs[j]))
-note Uses Workgroup shared memory shA[16*32] + shB[16*32] (16x less A traffic, 16x less WT traffic & dequant!).
+note GGUF Q8_0 2x2 Register-Blocked Tiled GEMM (32x32 output tile per 16x16 workgroup!)
+note Uses shA[32*32] + shB[32*32] (8 KiB total) -> 4x fewer workgroups, 4x fewer barriers, 2x shared-mem reuse!
 note Push constants:
 note   pc[0]=M, pc[1]=N, pc[2]=nBlocks (K/32), pc[3]=offA (f32 idx in WORK)
 note   pc[4]=offB_bytes (byte offset in WT0/WT1), pc[5]=offC (f32 idx in WORK)
-note LocalSize(16, 16, 1): gid.x = n (col), gid.y = m (row)
+note LocalSize(16, 16, 1): dispatch gx = (N+31)/32, gy = (M+31)/32
 note =========================================================================
 fn emit_gguf_q8_0_gemm_buf buf_var uint to ulong
-spv_preamble 260 16 16 1
-note Shared memory: %190=uint 512, %191=float[512], %192=Ptr Wg %191, %193=Ptr Wg %8, %194=shA[512], %230=shB[512]
-spv_i3 43 6 190 512
+spv_preamble 340 16 16 1
+note Shared memory: %190=uint 1024, %191=float[1024], %192=Ptr Wg %191, %193=Ptr Wg %8, %194=shA, %195=shB
+spv_i3 43 6 190 1024
 spv_i3 28 191 8 190
 spv_i3 32 192 4 191
 spv_i3 32 193 4 8
 spv_i3 59 192 194 4
-spv_i3 59 192 230 4
+spv_i3 59 192 195 4
+spv_i3 43 6 196 512
 note %40=vec2(float), %41=16, %42=4, %43=5, %44=32, %45=34, %46=8, %47=24, %48=3, %49=0xFFFF
 spv_i3 23 40 8 2
 spv_i3 43 6 41 16
@@ -33,193 +34,312 @@ spv_i3 43 6 49 65535
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
-note Locals: %50=acc(f32), %51=blk(u32), %52=hi(u32)
+note Locals: %50=acc00, %51=acc01, %52=acc10, %53=acc11, %54=blk, %55=kk
 spv_i3 59 37 50 7
-spv_i3 59 38 51 7
-spv_i3 59 38 52 7
+spv_i3 59 37 51 7
+spv_i3 59 37 52 7
+spv_i3 59 37 53 7
+spv_i3 59 38 54 7
+spv_i3 59 38 55 7
 
-note col=%55 (gid.x), row=%57 (gid.y), lx=%196 (lid.x), ly=%198 (lid.y)
-spv_i4 65 24 54 25 27
-spv_i3 61 6 55 54
-spv_i4 65 24 56 25 28
+note wgX=%57, wgY=%59, lx=%61, ly=%63
+spv_i4 65 24 56 34 27
 spv_i3 61 6 57 56
-spv_i4 65 24 195 33 27
-spv_i3 61 6 196 195
-spv_i4 65 24 197 33 28
-spv_i3 61 6 198 197
+spv_i4 65 24 58 34 28
+spv_i3 61 6 59 58
+spv_i4 65 24 60 33 27
+spv_i3 61 6 61 60
+spv_i4 65 24 62 33 28
+spv_i3 61 6 63 62
 
-note M=%59, N=%61, nBlk=%63, offA=%65, offB_bytes=%67, offC=%69
-spv_load_pc 58 59 27
-spv_load_pc 60 61 28
-spv_load_pc 62 63 30
-spv_load_pc 64 65 48
-spv_load_pc 66 67 42
-spv_load_pc 68 69 43
+note col0=%65, col1=%66, row0=%68, row1=%69
+spv_i4 132 6 64 57 44
+spv_i4 128 6 65 64 61
+spv_i4 128 6 66 65 41
+spv_i4 132 6 67 59 44
+spv_i4 128 6 68 67 63
+spv_i4 128 6 69 68 41
 
-note rowOk=%70 (row < M), colOk=%71 (col < N), valid=%72 (rowOk && colOk)
-spv_i4 176 9 70 57 59
-spv_i4 176 9 71 55 61
-spv_i4 167 9 72 70 71
+note M=%71, N=%73, nBlk=%75, offA=%77, offB=%79, offC=%81
+spv_load_pc 70 71 27
+spv_load_pc 72 73 28
+spv_load_pc 74 75 30
+spv_load_pc 76 77 48
+spv_load_pc 78 79 42
+spv_load_pc 80 81 43
+
+note r0Ok=%82, r1Ok=%83, c0Ok=%84, c1Ok=%85
+spv_i4 176 9 82 68 71
+spv_i4 176 9 83 69 71
+spv_i4 176 9 84 65 73
+spv_i4 176 9 85 66 73
+
 spv_i2 62 50 31
-spv_i2 62 51 27
-note K = nBlk * 32 (%74), rowA = offA + row * K (%76), rowB_bytes = offB_bytes + col * nBlk * 34 (%79)
-note ly32 = ly * 32 (%199), shIdx0 = ly32 + lx (%200), shIdx1 = shIdx0 + 16 (%201)
-note lx32 = lx * 32 (%231), ly2 = ly * 2 (%232), shBIdx0 = lx32 + ly2 (%233), shBIdx1 = shBIdx0 + 1 (%234)
-spv_i4 132 6 74 63 44
-spv_i4 132 6 75 57 74
-spv_i4 128 6 76 65 75
-spv_i4 132 6 77 55 63
-spv_i4 132 6 78 77 45
-spv_i4 128 6 79 67 78
-spv_i4 132 6 199 198 44
-spv_i4 128 6 200 199 196
-spv_i4 128 6 201 200 41
-spv_i4 132 6 231 196 44
-spv_i4 196 6 232 198 28
-spv_i4 128 6 233 231 232
-spv_i4 128 6 234 233 28
-spv_i1 249 80
+spv_i2 62 51 31
+spv_i2 62 52 31
+spv_i2 62 53 31
+spv_i2 62 54 27
 
-note Outer loop over blk = 0..nBlk-1 (merge %165, cont %163) — ALL threads participate in barriers!
-spv_i1 248 80
-spv_i3 246 165 163 0
-spv_i1 249 81
-spv_i1 248 81
-spv_i3 61 6 82 51
-spv_i4 176 9 83 82 63
-spv_i3 250 83 84 165
+note Precompute row/col base offsets & shared indices
+spv_i4 132 6 86 75 44
+spv_i4 132 6 87 68 86
+spv_i4 128 6 88 77 87
+spv_i4 132 6 89 69 86
+spv_i4 128 6 90 77 89
+spv_i4 132 6 91 75 45
+spv_i4 132 6 92 65 91
+spv_i4 128 6 93 79 92
+spv_i4 132 6 94 66 91
+spv_i4 128 6 95 79 94
+spv_i4 132 6 96 63 44
+spv_i4 128 6 97 96 196
+spv_i4 132 6 98 61 44
+spv_i4 128 6 99 98 196
+spv_i4 196 6 100 63 28
+spv_i4 128 6 101 96 61
+spv_i4 128 6 102 101 41
+spv_i4 128 6 103 97 61
+spv_i4 128 6 104 103 41
+spv_i4 128 6 105 98 100
+spv_i4 128 6 106 105 28
+spv_i4 128 6 107 99 100
+spv_i4 128 6 108 107 28
+spv_i1 249 110
 
-spv_i1 248 84
-note 1. Cooperatively load A[row, blk*32 + lx] and +16 into shA
-spv_i4 132 6 96 82 44
-spv_i4 128 6 97 76 96
-spv_i2 247 210 0
-spv_i3 250 70 202 210
-spv_i1 248 202
-spv_i4 128 6 203 97 196
-spv_load_f32 15 204 205 206 203
-spv_i4 65 193 207 194 200
-spv_i2 62 207 206
-spv_i4 128 6 208 203 41
-spv_load_f32 15 209 211 212 208
-spv_i4 65 193 213 194 201
-spv_i2 62 213 212
-spv_i1 249 210
+note Outer loop blk = 0..nBlk-1 (merge %290, cont %288)
+spv_i1 248 110
+spv_i3 246 290 288 0
+spv_i1 249 111
+spv_i1 248 111
+spv_i3 61 6 112 54
+spv_i4 176 9 113 112 75
+spv_i3 250 113 114 290
 
-spv_i1 248 210
-note 2. Cooperatively load & dequant B[col, blk*32 + ly*2 .. +1] into shB (16x fewer WT loads!)
-spv_i2 247 240 0
-spv_i3 250 71 235 240
+spv_i1 248 114
+note blkA = blk * 32 (%115), blkB = blk * 34 (%116)
+spv_i4 132 6 115 112 44
+spv_i4 132 6 116 112 45
+
+note 1a. Load shA row0 (if r0Ok)
+spv_i2 247 130 0
+spv_i3 250 82 117 130
+spv_i1 248 117
+spv_i4 128 6 118 88 115
+spv_i4 128 6 119 118 61
+spv_load_f32 15 120 121 122 119
+spv_i4 65 193 123 194 101
+spv_i2 62 123 122
+spv_i4 128 6 124 119 41
+spv_load_f32 15 125 126 127 124
+spv_i4 65 193 128 194 102
+spv_i2 62 128 127
+spv_i1 249 130
+
+spv_i1 248 130
+note 1b. Load shA row1 (if r1Ok)
+spv_i2 247 145 0
+spv_i3 250 83 131 145
+spv_i1 248 131
+spv_i4 128 6 132 90 115
+spv_i4 128 6 133 132 61
+spv_load_f32 15 134 135 136 133
+spv_i4 65 193 137 194 103
+spv_i2 62 137 136
+spv_i4 128 6 138 133 41
+spv_load_f32 15 139 140 141 138
+spv_i4 65 193 142 194 104
+spv_i2 62 142 141
+spv_i1 249 145
+
+spv_i1 248 145
+note 2a. Load & dequant shB col0 (if c0Ok)
+spv_i2 247 185 0
+spv_i3 250 84 146 185
+spv_i1 248 146
+spv_i4 128 6 147 93 116
+spv_i4 194 6 148 147 30
+spv_i4 199 6 149 147 30
+spv_i4 132 6 150 149 46
+spv_load_u32 buf_var 151 152 148
+spv_i4 194 6 153 152 150
+spv_i4 199 6 154 153 49
+spv_i5 12 40 155 1 62 154
+spv_i4 81 8 156 155 0
+spv_i4 128 6 157 147 30
+spv_i4 128 6 158 157 100
+spv_i4 194 6 159 158 30
+spv_i4 199 6 160 158 30
+spv_i4 132 6 161 160 46
+spv_load_u32 buf_var 162 163 159
+spv_i4 194 6 164 163 161
+spv_i4 196 6 165 164 47
+spv_i3 124 7 166 165
+spv_i4 195 7 167 166 47
+spv_i3 111 8 168 167
+spv_i4 133 8 169 156 168
+spv_i4 65 193 170 195 105
+spv_i2 62 170 169
+spv_i4 194 6 171 164 46
+spv_i4 196 6 172 171 47
+spv_i3 124 7 173 172
+spv_i4 195 7 174 173 47
+spv_i3 111 8 175 174
+spv_i4 133 8 176 156 175
+spv_i4 65 193 177 195 106
+spv_i2 62 177 176
+spv_i1 249 185
+
+spv_i1 248 185
+note 2b. Load & dequant shB col1 (if c1Ok)
+spv_i2 247 235 0
+spv_i3 250 85 197 235
+spv_i1 248 197
+spv_i4 128 6 198 95 116
+spv_i4 194 6 199 198 30
+spv_i4 199 6 200 198 30
+spv_i4 132 6 201 200 46
+spv_load_u32 buf_var 202 203 199
+spv_i4 194 6 204 203 201
+spv_i4 199 6 205 204 49
+spv_i5 12 40 206 1 62 205
+spv_i4 81 8 207 206 0
+spv_i4 128 6 208 198 30
+spv_i4 128 6 209 208 100
+spv_i4 194 6 210 209 30
+spv_i4 199 6 211 209 30
+spv_i4 132 6 212 211 46
+spv_load_u32 buf_var 213 214 210
+spv_i4 194 6 215 214 212
+spv_i4 196 6 216 215 47
+spv_i3 124 7 217 216
+spv_i4 195 7 218 217 47
+spv_i3 111 8 219 218
+spv_i4 133 8 220 207 219
+spv_i4 65 193 221 195 107
+spv_i2 62 221 220
+spv_i4 194 6 222 215 46
+spv_i4 196 6 223 222 47
+spv_i3 124 7 224 223
+spv_i4 195 7 225 224 47
+spv_i3 111 8 226 225
+spv_i4 133 8 227 207 226
+spv_i4 65 193 228 195 108
+spv_i2 62 228 227
+spv_i1 249 235
+
 spv_i1 248 235
-spv_i4 132 6 214 82 45
-spv_i4 128 6 86 79 214
-note Read 16-bit FP16 scale d at blkByte (always 2-byte aligned!)
-spv_i4 194 6 87 86 30
-spv_i4 199 6 88 86 30
-spv_i4 132 6 89 88 46
-spv_load_u32 buf_var 90 91 87
-spv_i4 194 6 92 91 89
-spv_i4 199 6 93 92 49
-spv_i5 12 40 94 1 62 93
-spv_i4 81 8 95 94 0
-note Read 2 signed int8 quants at blkByte + 2 + ly*2 (always 2-byte aligned!)
-spv_i4 128 6 98 86 30
-spv_i4 128 6 105 98 232
-spv_i4 194 6 106 105 30
-spv_i4 199 6 107 105 30
-spv_i4 132 6 108 107 46
-spv_load_u32 buf_var 109 110 106
-spv_i4 194 6 111 110 108
-note Byte 0 -> w0 = d * s8(b0) -> shB[shBIdx0]
-spv_i4 196 6 112 111 47
-spv_i3 124 7 113 112
-spv_i4 195 7 114 113 47
-spv_i3 111 8 115 114
-spv_i4 133 8 236 95 115
-spv_i4 65 193 237 230 233
-spv_i2 62 237 236
-note Byte 1 -> w1 = d * s8(b1) -> shB[shBIdx1]
-spv_i4 194 6 216 111 46
-spv_i4 196 6 217 216 47
-spv_i3 124 7 218 217
-spv_i4 195 7 219 218 47
-spv_i3 111 8 220 219
-spv_i4 133 8 238 95 220
-spv_i4 65 193 239 230 234
-spv_i2 62 239 238
+spv_wg_barrier
+
+note 3. 2x2 Register-Blocked Inner Loop kk = 0..31 (4 FMAs per 4 shA/shB loads!)
+spv_i2 62 55 27
 spv_i1 249 240
 
 spv_i1 248 240
+spv_i3 246 286 284 0
+spv_i1 249 241
+spv_i1 248 241
+spv_i3 61 6 242 55
+spv_i4 176 9 243 242 44
+spv_i3 250 243 244 286
+
+spv_i1 248 244
+spv_i4 128 6 245 96 242
+spv_i4 65 193 246 194 245
+spv_i3 61 8 247 246
+spv_i4 128 6 248 97 242
+spv_i4 65 193 249 194 248
+spv_i3 61 8 250 249
+spv_i4 128 6 251 98 242
+spv_i4 65 193 252 195 251
+spv_i3 61 8 253 252
+spv_i4 128 6 254 99 242
+spv_i4 65 193 255 195 254
+spv_i3 61 8 256 255
+
+spv_i3 61 8 257 50
+spv_i4 133 8 258 247 253
+spv_i4 129 8 259 257 258
+spv_i2 62 50 259
+
+spv_i3 61 8 260 51
+spv_i4 133 8 261 247 256
+spv_i4 129 8 262 260 261
+spv_i2 62 51 262
+
+spv_i3 61 8 263 52
+spv_i4 133 8 264 250 253
+spv_i4 129 8 265 263 264
+spv_i2 62 52 265
+
+spv_i3 61 8 266 53
+spv_i4 133 8 267 250 256
+spv_i4 129 8 268 266 267
+spv_i2 62 53 268
+spv_i1 249 284
+
+spv_i1 248 284
+spv_i4 128 6 285 242 28
+spv_i2 62 55 285
+spv_i1 249 240
+
+spv_i1 248 286
 spv_wg_barrier
+spv_i1 249 288
 
-note 3. Only valid threads (row < M && col < N) compute pure shared-memory dot product
-spv_i2 247 162 0
-spv_i3 250 72 85 162
-spv_i1 248 85
-spv_i2 62 52 27
-spv_i1 249 100
+spv_i1 248 288
+spv_i4 128 6 289 112 28
+spv_i2 62 54 289
+spv_i1 249 110
 
-spv_i1 248 100
-spv_i3 246 155 153 0
-spv_i1 249 101
-spv_i1 248 101
-spv_i3 61 6 102 52
-spv_i4 176 9 103 102 41
-spv_i3 250 103 104 155
+note %290: Store 2x2 outputs guarded by bounds
+spv_i1 248 290
+spv_i4 132 6 291 68 73
+spv_i4 132 6 292 69 73
 
-spv_i1 248 104
-note j2 = hi * 2 (%215): acc += shA[ly32+j2]*shB[lx32+j2] + shA[ly32+j2+1]*shB[lx32+j2+1]
-spv_i4 196 6 215 102 28
-spv_i4 128 6 116 199 215
-spv_i4 65 193 117 194 116
-spv_i3 61 8 119 117
-spv_i4 128 6 221 116 28
-spv_i4 65 193 222 194 221
-spv_i3 61 8 223 222
-spv_i4 128 6 241 231 215
-spv_i4 65 193 242 230 241
-spv_i3 61 8 243 242
-spv_i4 128 6 244 241 28
-spv_i4 65 193 245 230 244
-spv_i3 61 8 246 245
-spv_i3 61 8 120 50
-spv_i4 133 8 121 119 243
-spv_i4 133 8 224 223 246
-spv_i4 129 8 225 121 224
-spv_i4 129 8 122 120 225
-spv_i2 62 50 122
-spv_i1 249 153
+spv_i4 167 9 293 82 84
+spv_i2 247 300 0
+spv_i3 250 293 294 300
+spv_i1 248 294
+spv_i3 61 8 295 50
+spv_i4 128 6 296 291 65
+spv_i4 128 6 297 81 296
+spv_store_f32 15 298 299 297 295
+spv_i1 249 300
 
-spv_i1 248 153
-spv_i4 128 6 154 102 28
-spv_i2 62 52 154
-spv_i1 249 100
+spv_i1 248 300
+spv_i4 167 9 301 82 85
+spv_i2 247 310 0
+spv_i3 250 301 302 310
+spv_i1 248 302
+spv_i3 61 8 303 51
+spv_i4 128 6 304 291 66
+spv_i4 128 6 305 81 304
+spv_store_f32 15 306 307 305 303
+spv_i1 249 310
 
-spv_i1 248 155
-spv_i1 249 162
+spv_i1 248 310
+spv_i4 167 9 311 83 84
+spv_i2 247 320 0
+spv_i3 250 311 312 320
+spv_i1 248 312
+spv_i3 61 8 313 52
+spv_i4 128 6 314 292 65
+spv_i4 128 6 315 81 314
+spv_store_f32 15 316 317 315 313
+spv_i1 249 320
 
-spv_i1 248 162
-spv_wg_barrier
-spv_i1 249 163
+spv_i1 248 320
+spv_i4 167 9 321 83 85
+spv_i2 247 330 0
+spv_i3 250 321 322 330
+spv_i1 248 322
+spv_i3 61 8 323 53
+spv_i4 128 6 324 292 66
+spv_i4 128 6 325 81 324
+spv_store_f32 15 326 327 325 323
+spv_i1 249 330
 
-spv_i1 248 163
-spv_i4 128 6 164 82 28
-spv_i2 62 51 164
-spv_i1 249 80
-
-note %165: if (valid) store C[offC + row*N + col]
-spv_i1 248 165
-spv_i2 247 180 0
-spv_i3 250 72 166 180
-spv_i1 248 166
-spv_i3 61 8 167 50
-spv_i4 132 6 168 57 61
-spv_i4 128 6 169 168 55
-spv_i4 128 6 170 69 169
-spv_store_f32 15 171 172 170 167
-spv_i1 249 180
-
-spv_i1 248 180
+spv_i1 248 330
 spv_op 1 253
 spv_op 1 56
 ret spv_bytes
