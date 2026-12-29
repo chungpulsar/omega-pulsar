@@ -47,7 +47,7 @@ sequenceDiagram
     participant CLI as ./omegapulsar (or UI)
     participant Preset as models/*.tsv + 06_presets.om
     participant Worker as bin/omega-*-worker
-    participant GPU as Vulkan SPIR-V 1.3 → RTX 4090
+    participant GPU as Direct SM_89 SASS + NVRM/UVM → RTX 4090
     participant Out as out/NNNN.png or .spv
 
     You->>CLI: ./omegapulsar --model flux3-klein "a red fox..."
@@ -104,12 +104,12 @@ omega-pulsar/
 │   ├── os/                       # OS syscall shims (00_linux.om, 00_macos.om)
 │   ├── img/                      # PNG, QOI, SPV1, WAV, H.264+FLAC MP4 mux/verify, SHA-256
 │   ├── ui/                       # Wayland window, TTF font, canvas/gallery, studio UI
-│   └── gpu/                      # Vulkan runtime, SPIR-V 1.3 kernels, & 2 model workers
+│   └── gpu/                      # Direct Ada SM_89 NVRM/SASS runtime, SPIR-V 1.3 kernels, & 2 model workers
 │
-├── bin/                    # Built helper & GPU worker binaries
+├── bin/                    # Built helper & GPU worker binaries (all static ELFs, 0 shared libs)
 │   ├── spv2mp4                   # Static .spv → .mp4 + --verify exporter
-│   ├── omega-flux3-worker        # FLUX.3 Klein GPU worker (direct NVIDIA ICD, 0 libvulkan.so.1)
-│   └── omega-ltx25-worker        # LTX-2.5 22B Distilled GPU worker (direct NVIDIA ICD, 0 libvulkan.so.1)
+│   ├── omega-flux3-worker        # Static FLUX.3 Klein GPU worker (direct /dev/nvidia* + SM_89 SASS)
+│   └── omega-ltx25-worker        # Static LTX-2.5 22B Distilled GPU worker (direct /dev/nvidia* + SM_89 SASS)
 │
 ├── models/                 # Pinned model presets (.tsv, tracked) + downloaded weights (gitignored)
 │   ├── flux3-klein.tsv           # Preset 1: FLUX.3 Klein Q8_0 + Qwen3-VL-4B + FLUX.2 VAE
@@ -168,7 +168,7 @@ omega-pulsar/
 - `08_agent.om` — `--agent`, `--pipe`, `--pull`, and `main()` entry point
 
 ### `src/gpu/` — The 2 GPU Workers
-- **Vulkan & ELF Plumbing (shared):** `vk_slot.om` + `vk_link.om` (Pure-Omega Vulkan ICD loader: imports 2 symbols from `libGLX_nvidia.so.0`, zero `libvulkan.so.1`), `vk_rt.om` (ICD v5 bootstrap + Vulkan init/alloc/submit), `vk_ops.om` & `vk_diff_rt.om` (dispatch helpers)
+- **Direct-to-Silicon Ada `SM_89` GPU Runtime & SASS Compiler (shared):** `vk_slot.om` (`vkIo` buffer) + `vk_rt.om` (100% Pure-Omega SPIR-V 1.3 → `SM_89` 128-bit SASS compiler + direct `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` NVRM/UVM/GPFIFO/QMDv3.00/DMA runtime — zero `libvulkan.so.1`, zero `libGLX_nvidia.so.0`, zero `libc`, zero `ld-linux`), `vk_ops.om` & `vk_diff_rt.om` (dispatch helpers)
 - **SPIR-V 1.3 Compute Kernels (shared):** `spv_asm.om` (assembler), `spv_diff_a.om` / `spv_diff_b.om` (BF16 GEMM, GroupNorm, LayerNorm, Attention, Conv), `spv_gguf.om` (Q8_0 & Q4_K GEMM), `spv_dit.om` (RMSNorm, SwiGLU, RoPE, FlashAttn, Q6_K GEMM, AdaLN), `spv_conv3d.om` (3D video convolutions)
 - **File Loaders & Output (shared):** `gguf.om` (GGUF v2/v3 parser), `st_read.om` (safetensors parser), `png_out.om`, `spv_out.om`, `worker_io.om`, `dit_math.om`, `flux2_vae.om`
 - **Model-Specific:**

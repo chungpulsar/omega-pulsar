@@ -22,13 +22,13 @@ Fast, private, offline generation on Linux. No node graphs, no config or UI maze
 
 ![OmegaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
 
-- **100% Pure-Omega MIT studio** — static CLI (`./omegapulsar`), native Wayland UI (`./omegapulsar-ui`), Vulkan 1.1 + SPIR-V 1.3 GPU workers (`src/gpu/`), `build.om`, and clean-room `.mp4` / H.264 + FLAC codec (`src/img/`). Zero `libc`, zero C/C++/Python/Node.
-- **Warm-VRAM workers over pipes** — Pure-Omega Vulkan GPU workers (`omega-flux3-worker`, `omega-ltx25-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
+- **100% Pure-Omega MIT studio (zero userspace libraries)** — all 5 binaries (`./omegapulsar`, `./omegapulsar-ui`, `./bin/spv2mp4`, `./bin/omega-flux3-worker`, `./bin/omega-ltx25-worker`) are statically linked Pure-Omega ELFs (`not a dynamic executable`). Native Wayland UI, PipeWire/Pulse WAV playback, H.264 + FLAC `.mp4` codec, and direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00/DMA + SPIR-V 1.3 → `SM_89` SASS compiler (`src/gpu/vk_rt.om`). Zero `libc`, zero `libvulkan.so.1`, zero `libGLX_nvidia.so.0`, zero `ld-linux`, zero C/C++/Python/Node.
+- **Warm-VRAM workers over pipes** — Pure-Omega static GPU workers (`omega-flux3-worker`, `omega-ltx25-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
 - **Self-contained** — models, outputs, and `recipes.tsv` live in one folder with no dotfiles or scattered state.
 
 ## Build from source (Linux x86-64)
 
-Everything builds with a single `omc-x86_64` (`v2.1.0`) binary (requires an NVIDIA Vulkan ICD `libGLX_nvidia.so.0` — zero `libvulkan.so.1`; `./omegapulsar-ui` requires a Wayland session):
+Everything builds with a single `omc-x86_64` (`v2.1.0`) binary into 5 statically linked ELFs with zero userspace shared libraries (talks directly to `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` on Ada Lovelace `sm_89`; `./omegapulsar-ui` requires a Wayland session):
 
 ```bash
 git clone https://github.com/chungpulsar/omega-pulsar.git && cd omega-pulsar
@@ -147,11 +147,11 @@ omega-pulsar/
   docs/PROJECT-GUIDE.md Full codebase map, om2 crash course, glossary & backlog
   docs/STACK-MAP.md     App-to-kernel linkage & Vulkan stack wireframe
   src/*.om              Pure-Omega CLI source modules
-  src/gpu/              Pure-Omega Vulkan 1.1 + SPIR-V 1.3 GPU engine & workers
+  src/gpu/              Pure-Omega Direct-to-Silicon Ada SM_89 NVRM/SASS runtime & SPIR-V 1.3 kernels
   src/img/              Pure-Omega PNG/QOI/SPV1/MP4 image & video codecs
   src/ui/               Pure-Omega native Wayland UI and window icon (icon.png)
   tests/                Pure-Omega CLI, UI, codec, and GPU tests
-  bin/omega-*-worker    Pure-Omega Vulkan GPU workers (flux3, ltx25)
+  bin/omega-*-worker    Static Pure-Omega direct SM_89 GPU workers (flux3, ltx25)
   bin/spv2mp4           Pure-Omega SPV1 (+ WAV) to MP4 (H.264 + FLAC) exporter
   models/               .tsv presets + diffusion/, llm/, vae/, ltx2.5/
   out/                  Generated PNG/SPV/MP4 outputs

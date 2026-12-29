@@ -1,950 +1,2354 @@
-note Pure-Omega Vulkan 1.1 Compute Runtime.
-note Composes after src/gpu/vk_slot.om and links via src/gpu/vk_link.om.
+note SPDX-License-Identifier: MIT
+note Pure-Omega Ada Lovelace (SM_89, RTX 4090) Direct-to-Silicon GPU Runtime & SPIR-V 1.3 -> SM_89 SASS Compiler.
+note Zero shared libraries (static ELF): talks directly to /dev/nvidiactl, /dev/nvidia0, /dev/nvidia-uvm
+note via Linux NVRM/UVM ioctls (devctl/devcall/uvmctl), AMPERE_CHANNEL_GPFIFO_A (0xc56f),
+note ADA_COMPUTE_A (0xc9c0, QMD v3.00), and AMPERE_DMA_COPY_B (0xc7b5).
 
-const VK_CREATE_INSTANCE ulong 1
-const VK_DESTROY_INSTANCE ulong 2
-const VK_ENUM_PHYS_DEVS ulong 3
-const VK_GET_PHYS_PROPS ulong 4
-const VK_GET_PHYS_MEM_PROPS ulong 5
-const VK_GET_PHYS_QFAM ulong 6
-const VK_CREATE_DEVICE ulong 7
-const VK_DESTROY_DEVICE ulong 8
-const VK_GET_DEV_QUEUE ulong 9
-const VK_CREATE_BUFFER ulong 10
-const VK_DESTROY_BUFFER ulong 11
-const VK_GET_BUF_MEM_REQ ulong 12
-const VK_ALLOC_MEM ulong 13
-const VK_FREE_MEM ulong 14
-const VK_BIND_BUF_MEM ulong 15
-const VK_MAP_MEM ulong 16
-const VK_UNMAP_MEM ulong 17
-const VK_CREATE_SHADER ulong 18
-const VK_DESTROY_SHADER ulong 19
-const VK_CREATE_DSL ulong 20
-const VK_DESTROY_DSL ulong 21
-const VK_CREATE_PL ulong 22
-const VK_DESTROY_PL ulong 23
-const VK_CREATE_CPIPE ulong 24
-const VK_DESTROY_PIPE ulong 25
-const VK_CREATE_DPOOL ulong 26
-const VK_DESTROY_DPOOL ulong 27
-const VK_ALLOC_DSETS ulong 28
-const VK_UPDATE_DSETS ulong 29
-const VK_CREATE_CPOOL ulong 30
-const VK_ALLOC_CBUFS ulong 31
-const VK_BEGIN_CBUF ulong 32
-const VK_END_CBUF ulong 33
-const VK_CMD_BIND_PIPE ulong 34
-const VK_CMD_BIND_DSETS ulong 35
-const VK_CMD_PUSH_CONST ulong 36
-const VK_CMD_DISPATCH ulong 37
-const VK_QUEUE_SUBMIT ulong 38
-const VK_QUEUE_WAIT_IDLE ulong 39
-const VK_CMD_BARRIER ulong 40
 const VK_CMD_COPY_BUF ulong 41
-const VK_RESET_CPOOL ulong 42
-const VK_ICD_NEGOTIATE ulong 43
-const VK_ICD_GIPA ulong 44
-const VK_GET_DEV_PROC ulong 45
 const VK_MEMCPY ulong 64
-const VK_ICD_GOT_VA ulong 251789312
 
 const VK_BUF_WORK ulong 0
 const VK_BUF_WT ulong 1
 const VK_BUF_LORA ulong 2
 const VK_BUF_STAGE ulong 3
 
-note Runtime state stored in globals (omc 2.0.3 supports globals in BSS at 0x10000000)
-note vkState indices:
-note  0=inst, 1=pdev, 2=dev, 3=queue, 4=qfam, 5=dsl, 6=playout, 7=dpool, 8=dset
-note  9=cpool, 10=cbuf, 11=stagePtr, 12=stageSz, 13=mtCnt, 14=ioBase
+const ADA_IO_TAG ulong 0x10800000
+const ADA_SHMEM_WIN ulong 0x729400000000
+const ADA_LMEM_WIN  ulong 0x729300000000
+const ADA_MAX_ALLOCS ulong 32
+const ADA_MAX_PIPES ulong 64
+const ADA_MAX_DISPS ulong 4096
+const ADA_CMD_CAP ulong 524288
+const ADA_CODE_CAP ulong 4194304
+
+note Public runtime state compatible with all OmegaPulsar GPU modules:
+note  vkState[11]=stagePtr, [12]=stageSz, [14]=ioBase(ADA_IO_TAG), [15]=vramTotal, [16]=vramAlloc
 global vkState ulong 32
 global vkBufH ulong 8
 global vkMemH ulong 8
 global vkBufSz ulong 8
-global vkMtFlags uint 32
 global vkFrame ulong 9
 
-text t_vk_s01 "vkCreateInstance"
-text t_vk_s02 "vkDestroyInstance"
-text t_vk_s03 "vkEnumeratePhysicalDevices"
-text t_vk_s04 "vkGetPhysicalDeviceProperties"
-text t_vk_s05 "vkGetPhysicalDeviceMemoryProperties"
-text t_vk_s06 "vkGetPhysicalDeviceQueueFamilyProperties"
-text t_vk_s07 "vkCreateDevice"
-text t_vk_s08 "vkDestroyDevice"
-text t_vk_s09 "vkGetDeviceQueue"
-text t_vk_s10 "vkCreateBuffer"
-text t_vk_s11 "vkDestroyBuffer"
-text t_vk_s12 "vkGetBufferMemoryRequirements"
-text t_vk_s13 "vkAllocateMemory"
-text t_vk_s14 "vkFreeMemory"
-text t_vk_s15 "vkBindBufferMemory"
-text t_vk_s16 "vkMapMemory"
-text t_vk_s17 "vkUnmapMemory"
-text t_vk_s18 "vkCreateShaderModule"
-text t_vk_s19 "vkDestroyShaderModule"
-text t_vk_s20 "vkCreateDescriptorSetLayout"
-text t_vk_s21 "vkDestroyDescriptorSetLayout"
-text t_vk_s22 "vkCreatePipelineLayout"
-text t_vk_s23 "vkDestroyPipelineLayout"
-text t_vk_s24 "vkCreateComputePipelines"
-text t_vk_s25 "vkDestroyPipeline"
-text t_vk_s26 "vkCreateDescriptorPool"
-text t_vk_s27 "vkDestroyDescriptorPool"
-text t_vk_s28 "vkAllocateDescriptorSets"
-text t_vk_s29 "vkUpdateDescriptorSets"
-text t_vk_s30 "vkCreateCommandPool"
-text t_vk_s31 "vkAllocateCommandBuffers"
-text t_vk_s32 "vkBeginCommandBuffer"
-text t_vk_s33 "vkEndCommandBuffer"
-text t_vk_s34 "vkCmdBindPipeline"
-text t_vk_s35 "vkCmdBindDescriptorSets"
-text t_vk_s36 "vkCmdPushConstants"
-text t_vk_s37 "vkCmdDispatch"
-text t_vk_s38 "vkQueueSubmit"
-text t_vk_s39 "vkQueueWaitIdle"
-text t_vk_s40 "vkCmdPipelineBarrier"
-text t_vk_s41 "vkCmdCopyBuffer"
-text t_vk_s42 "vkResetCommandPool"
-text t_vk_s45 "vkGetDeviceProcAddr"
+text adaNvCtl "/dev/nvidiactl"
+text adaNvDev "/dev/nvidia0"
+text adaNvUvm "/dev/nvidia-uvm"
+
+note ---- NVRM / UVM / Channel state ----
+global adaFd int 4
+global adaObj uint 16
+global adaHdr uchar 32
+global adaPar uchar 16384
+global adaCard uchar 4608
+global adaSeq uint 1
+global adaErr long 1
+global adaDevId uint 1
+global adaInst uint 1
+global adaUuid uchar 16
+global adaNextVa ulong 1
+global adaBar long 1
+global adaChVa long 2
+global adaFifo long 2
+global adaNoti long 2
+global adaTok uint 2
+global adaPut ulong 2
+global adaMObj uint 32
+global adaMMap long 32
+global adaMAddr ulong 32
+global adaMLen ulong 32
+global adaMFlag uchar 32
+
+note Internal buffer slots: 0=cmd, 1=cbPool, 2=qmdPool, 3=mark, 4=code, 5=copyCmd, 6=stageSlot
+global adaSlot ulong 8
+global adaSemSeq uint 1
+global adaCmd uchar 524288
+global adaCmdUsed ulong 1
+global adaDispCnt ulong 1
+global adaCopyCmd uchar 4096
+global adaCopyUsed ulong 1
+global adaQmd uint 64
+global adaCb uint 128
+
+note ---- Compiled SM_89 Pipeline Table ----
+global adaPipeCnt ulong 1
+global adaCodeUsed ulong 1
+global adaPipeOff ulong 64
+global adaPipeSz ulong 64
+global adaPipeLx uint 64
+global adaPipeLy uint 64
+global adaPipeLz uint 64
+global adaPipeRegs uint 64
+global adaPipeSmem uint 64
+
+note ---- Pure-Omega SPIR-V 1.3 -> SM_89 SASS Compiler Scratch ----
+global scW uint 8192
+global scNW ulong 1
+global scInstOff ulong 2048
+global scInstCnt ulong 1
+global scConstVal uint 512
+global scIsConst uchar 512
+global scArrLen uint 512
+global scPtrCls uint 512
+global scPtrElem uint 512
+global scVarCls uchar 512
+global scVarReg uint 512
+global scVarShOff uint 512
+global scAcBase uint 512
+global scAcIdx uint 512
+global scUnpackSrc uint 512
+global scDefIdx uint 512
+global scLastUse uint 512
+global scReg uint 512
+global scLblIdx uint 512
+global scLblIp uint 512
+global scRegOwn uint 256
+global scBar0 uchar 256
+global scBar1 uchar 256
+global scFixIp ulong 1024
+global scFixLbl uint 1024
+global scFixKind uchar 1024
+global scFixCnt ulong 1
+global scSelBar uchar 512
+global scBarDepth uint 1
+global scCode uchar 131072
+global scIp ulong 1
+global scLx uint 1
+global scLy uint 1
+global scLz uint 1
+global scSmemBytes uint 1
+global scMaxReg uint 1
+global scBar0Any uchar 1
+global scBar1Any uchar 1
+
+note =========================================================================
+note Basic vkIo accessors (matching existing OmegaPulsar contract)
+note =========================================================================
 
 fn vk_w32 o ulong v uint to void
-put vkIo o uchar and v 255
-put vkIo add o 1 uchar and shr v 8 255
-put vkIo add o 2 uchar and shr v 16 255
-put vkIo add o 3 uchar and shr v 24 255
+  put vkIo o uchar and v 255
+  put vkIo add o 1 uchar and shr v 8 255
+  put vkIo add o 2 uchar and shr v 16 255
+  put vkIo add o 3 uchar and shr v 24 255
 end
 
 fn vk_w64 o ulong v ulong to void
-i = ulong 0
-while lt i 8 bound 8
-put vkIo add o i uchar and shr v mul i 8 255
-i = add i 1
-end
+  i = ulong 0
+  while lt i 8 bound 8
+    put vkIo add o i uchar and shr v mul i 8 255
+    i = add i 1
+  end
 end
 
 fn vk_r32 o ulong to uint
-b0 = uint get vkIo o
-b1 = shl uint get vkIo add o 1 8
-b2 = shl uint get vkIo add o 2 16
-b3 = shl uint get vkIo add o 3 24
-ret or or b0 b1 or b2 b3
+  b0 = uint get vkIo o
+  b1 = shl uint get vkIo add o 1 8
+  b2 = shl uint get vkIo add o 2 16
+  b3 = shl uint get vkIo add o 3 24
+  ret or or b0 b1 or b2 b3
 end
 
 fn vk_r64 o ulong to ulong
-r = ulong 0
-i = ulong 0
-while lt i 8 bound 8
-r = or r shl ulong get vkIo add o i mul i 8
-i = add i 1
-end
-ret r
+  r = ulong 0
+  i = ulong 0
+  while lt i 8 bound 8
+    r = or r shl ulong get vkIo add o i mul i 8
+    i = add i 1
+  end
+  ret r
 end
 
 fn vk_zfill o ulong n ulong to void
-i = ulong 0
-while lt i n bound 65536
-put vkIo add o i 0
-i = add i 1
+  i = ulong 0
+  while lt i n bound 65536
+    put vkIo add o i 0
+    i = add i 1
+  end
 end
+
+note =========================================================================
+note Low-level NVRM / UVM ioctl & memory helpers (Ada Lovelace 0xc9c0 / 0xc56f / 0xc7b5)
+note =========================================================================
+
+fn ada_lo32 v ulong to uint
+  ret uint and v 4294967295
 end
+
+fn ada_hi32 v ulong to uint
+  ret uint shr v 32
+end
+
+fn ada_hzero to void
+  for i ulong 32
+    put adaHdr i 0
+  end
+end
+
+fn ada_pzero to void
+  for i ulong 16384
+    put adaPar i 0
+  end
+end
+
+fn ada_hput o ulong v uint to void
+  for i ulong 4
+    put adaHdr add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn ada_hget o ulong to uint
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get adaHdr add o i mul i 8
+  end
+  ret v
+end
+
+fn ada_pput o ulong v uint to void
+  for i ulong 4
+    put adaPar add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn ada_pget o ulong to uint
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get adaPar add o i mul i 8
+  end
+  ret v
+end
+
+fn ada_pp64 o ulong v ulong to void
+  for i ulong 8
+    put adaPar add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn ada_cget o ulong to uint
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get adaCard add o i mul i 8
+  end
+  ret v
+end
+
+fn ada_puuid to void
+  ada_pzero
+  for i ulong 16
+    put adaPar i get adaUuid i
+  end
+end
+
+fn ada_rm_alc parent uint cls uint n ulong to uint
+  ada_hzero
+  ada_hput 0 get adaObj 0
+  ada_hput 4 parent
+  if ne cls 65
+    ada_hput 8 get adaSeq 0
+    put adaSeq 0 add get adaSeq 0 1
+  end
+  ada_hput 12 cls
+  r = devcall get adaFd 0 uint 3223340587 adaHdr 0 32 adaPar 0 n
+  if ne r 0
+    put adaErr 0 r
+    ret 0
+  end
+  st = ada_hget 28
+  if ne st 0
+    put adaErr 0 long st
+    ret 0
+  end
+  ret ada_hget 8
+end
+
+fn ada_rm_ctrl obj uint cmd uint n ulong to bool
+  ada_hzero
+  ada_hput 0 get adaObj 0
+  ada_hput 4 obj
+  ada_hput 8 cmd
+  r = devcall get adaFd 0 uint 3223340586 adaHdr 0 32 adaPar 0 n
+  if ne r 0
+    put adaErr 0 r
+    ret false
+  end
+  st = ada_hget 28
+  if ne st 0
+    put adaErr 0 long st
+    ret false
+  end
+  ret true
+end
+
+fn ada_cpumap obj uint size ulong is_sys bool to long
+  fd = neg long 1
+  if is_sys
+    fd = fopen adaNvCtl 0 len adaNvCtl 524290 0
+  else
+    fd = fopen adaNvDev 0 len adaNvDev 524290 0
+  end
+  if lt fd 0
+    put adaErr 0 fd
+    ret -1
+  end
+  if not is_sys
+    ada_pzero
+    ada_pput 0 uint get adaFd 0
+    r0 = devctl int fd uint 3221505737 adaPar 0 4
+    if ne r0 0
+      put adaErr 0 r0
+      ign = fclose int fd
+      ret -1
+    end
+  end
+  ada_pzero
+  ada_pput 0 get adaObj 0
+  ada_pput 4 get adaObj 1
+  ada_pput 8 obj
+  ada_pp64 24 size
+  ada_pput 44 0
+  ada_pput 48 uint fd
+  r1 = devctl get adaFd 0 uint 3224913486 adaPar 0 56
+  if or ne r1 0 ne ada_pget 40 0
+    put adaErr 0 r1
+    if eq r1 0
+      put adaErr 0 long ada_pget 40
+    end
+    ign = fclose int fd
+    ret -1
+  end
+  m = neg long 1
+  if is_sys
+    m = maphold get adaNextVa 0 size
+    if gt m 0
+      put adaNextVa 0 add get adaNextVa 0 size
+      rb = mapbind m int fd 0 3
+      if ne rb 0
+        m = rb
+      end
+    end
+  else
+    m = mapnew int fd 0 size 3 1
+  end
+  ignc = fclose int fd
+  if lt m 0
+    put adaErr 0 m
+    ret -1
+  end
+  ret m
+end
+
+note Allocate sysmem (mode=0 uncached, mode=2 CPU-cached coherent) or GDDR6X VRAM (mode=1).
+note Uses 2 MiB huge pages for >= 8 MiB VRAM allocations.
+fn ada_alloc_mem want ulong mode ulong to long
+  is_vid = eq mode 1
+  slot = long -1
+  for i ulong ADA_MAX_ALLOCS bound 32
+    if and lt slot 0 eq get adaMFlag i 0
+      slot = long i
+    end
+  end
+  if lt slot 0
+    ret -1
+  end
+  s = ulong slot
+  if lt want 4096
+    want = ulong 4096
+  end
+  pg = ulong 4096
+  use_huge = false
+  if and is_vid ge want 8388608
+    pg = ulong 2097152
+    use_huge = true
+  end
+  size = mul div add want sub pg 1 pg pg
+  ada_pzero
+  ada_pput 0 get adaObj 0
+  ada_pput 8 49409
+  if is_vid
+    if use_huge
+      ada_pput 24 427819008
+      ada_pput 28 1048581
+    else
+      ada_pput 24 402653184
+      ada_pput 28 5
+    end
+  else
+    if eq mode 2
+      ada_pput 24 973078528
+      ada_pput 28 9
+    else
+      ada_pput 24 436207616
+      ada_pput 28 9
+    end
+  end
+  ada_pput 32 6
+  ada_pp64 64 size
+  ada_pp64 72 pg
+  ada_pp64 88 sub size 1
+  cls = uint 62
+  if is_vid
+    cls = uint 64
+  end
+  h = ada_rm_alc get adaObj 1 cls 128
+  if eq h 0
+    ret -1
+  end
+  va = ulong 0
+  m = long 0
+  if is_vid
+    cur = get adaNextVa 0
+    va = mul div add cur sub pg 1 pg pg
+    put adaNextVa 0 add va size
+  else
+    m = ada_cpumap h size true
+    if le m 0
+      ret -1
+    end
+    va = mapaddr m
+  end
+  ada_pzero
+  ada_pp64 0 va
+  ada_pp64 8 size
+  r1 = uvmctl get adaFd 2 uint 73 adaPar 0 24
+  if or ne r1 0 ne ada_pget 16 0
+    put adaErr 0 r1
+    if eq r1 0
+      put adaErr 0 long ada_pget 16
+    end
+    ret -1
+  end
+  ada_pzero
+  ada_pput 0 get adaObj 0
+  ada_pput 4 get adaObj 1
+  ada_pput 8 get adaObj 3
+  ada_pput 12 h
+  ada_pp64 24 size
+  ada_pput 32 33040
+  ada_pp64 48 va
+  r2 = devctl get adaFd 0 uint 3225437783 adaPar 0 64
+  if or ne r2 0 ne ada_pget 56 0
+    put adaErr 0 r2
+    if eq r2 0
+      put adaErr 0 long ada_pget 56
+    end
+    ret -1
+  end
+  ada_pzero
+  ada_pp64 0 va
+  ada_pp64 8 size
+  for i ulong 16 bound 16
+    put adaPar add i 24 get adaUuid i
+  end
+  ada_pput 40 1
+  ada_pp64 9240 1
+  ada_pput 9248 uint get adaFd 0
+  ada_pput 9252 get adaObj 0
+  ada_pput 9256 h
+  r3 = uvmctl get adaFd 2 uint 33 adaPar 0 9264
+  if or ne r3 0 ne ada_pget 9260 0
+    put adaErr 0 r3
+    if eq r3 0
+      put adaErr 0 long ada_pget 9260
+    end
+    ret -1
+  end
+  put adaMObj s h
+  put adaMMap s m
+  put adaMAddr s va
+  put adaMLen s size
+  put adaMFlag s 1
+  ret slot
+end
+
+fn ada_setup_chan idx ulong eng_cls uint to bool
+  sf = ada_alloc_mem 65536 0
+  if lt sf 0
+    ret false
+  end
+  sn = ada_alloc_mem 1048576 0
+  if lt sn 0
+    ret false
+  end
+  put adaFifo idx get adaMMap ulong sf
+  put adaNoti idx get adaMMap ulong sn
+  ada_pzero
+  ada_pput 0 get adaMObj ulong sn
+  ada_pput 4 get adaMObj ulong sf
+  ada_pp64 8 get adaMAddr ulong sf
+  ada_pput 16 1024
+  ada_pput 24 get adaObj 7
+  ada_pput 36 get adaMObj ulong sf
+  ada_pp64 72 8192
+  note AMPERE_CHANNEL_GPFIFO_A (0xc56f = 50543), 376-byte NV_CHANNEL_ALLOC_PARAMS (ABI 620.85)
+  f = ada_rm_alc get adaObj 6 50543 376
+  if eq f 0
+    ret false
+  end
+  put adaObj add 8 mul idx 2 f
+  ada_pzero
+  e = ada_rm_alc f eng_cls 0
+  if eq e 0
+    ret false
+  end
+  put adaObj add 9 mul idx 2 e
+  ada_pzero
+  ada_pput 0 4294967295
+  if not ada_rm_ctrl f 3278831880 4
+    ret false
+  end
+  put adaTok idx ada_pget 0
+  v = maphold get adaNextVa 0 67108864
+  if le v 0
+    put adaErr 0 v
+    ret false
+  end
+  put adaChVa idx v
+  put adaNextVa 0 add get adaNextVa 0 67108864
+  ada_puuid
+  ada_pput 16 uint get adaFd 0
+  ada_pput 20 get adaObj 0
+  ada_pput 24 f
+  ada_pp64 32 mapaddr v
+  ada_pp64 40 67108864
+  ru = uvmctl get adaFd 2 uint 27 adaPar 0 56
+  if or ne ru 0 ne ada_pget 48 0
+    put adaErr 0 ru
+    if eq ru 0
+      put adaErr 0 long ada_pget 48
+    end
+    ret false
+  end
+  ret true
+end
+
+note ---- Pushbuffer & Doorbell Submission ----
+
+fn ada_cmd_w w uint to void
+  p = get adaCmdUsed 0
+  if gt add p 4 ADA_CMD_CAP
+    ret
+  end
+  for i ulong 4
+    put adaCmd add p i uchar and shr w mul i 8 255
+  end
+  put adaCmdUsed 0 add p 4
+end
+
+fn ada_cmd_mth subc uint mth uint cnt uint to void
+  ada_cmd_w or or or uint 536870912 shl cnt 16 shl subc 13 shr mth 2
+end
+
+fn ada_cp_w w uint to void
+  p = get adaCopyUsed 0
+  if gt add p 4 4096
+    ret
+  end
+  for i ulong 4
+    put adaCopyCmd add p i uchar and shr w mul i 8 255
+  end
+  put adaCopyUsed 0 add p 4
+end
+
+fn ada_cp_mth subc uint mth uint cnt uint to void
+  ada_cp_w or or or uint 536870912 shl cnt 16 shl subc 13 shr mth 2
+end
+
+fn ada_submit_fifo idx ulong cmd_slot ulong words uint to void
+  cpufence
+  va = get adaMAddr cmd_slot
+  p = get adaPut idx
+  entry = or or va shl ulong words 42 2199023255552
+  ff = get adaFifo idx
+  ign1 = mapset ff mul rem p 1024 8 8 entry
+  p = add p 1
+  put adaPut idx p
+  ign2 = mapset ff 8332 4 rem p 1024
+  ign3 = mapset get adaBar 0 144 4 ulong get adaTok idx
+end
+
+fn ada_wait_sem off ulong val uint to bool
+  m = get adaMMap get adaSlot 3
+  for sp ulong 2000 bound 2000
+    if eq mapget m off 4 ulong val
+      ret true
+    end
+    cpurelax
+  end
+  for it ulong 2400000 bound 2400000
+    if eq mapget m off 4 ulong val
+      ret true
+    end
+    ign = sleepns long 50000
+  end
+  ret false
+end
+
+fn ada_next_seq to uint
+  s = add get adaSemSeq 0 1
+  if eq s 0
+    s = uint 1
+  end
+  put adaSemSeq 0 s
+  ret s
+end
+
+note Synchronous DMA copy via AMPERE_DMA_COPY_B (0xc7b5) on Copy FIFO (idx=1)
+fn ada_dma_copy dst_va ulong src_va ulong n ulong to bool
+  if eq n 0
+    ret true
+  end
+  off = ulong 0
+  while lt off n bound 4096
+    ch = sub n off
+    if gt ch 1073741824
+      ch = ulong 1073741824
+    end
+    put adaCopyUsed 0 0
+    ada_cp_mth 4 0x400 4
+    ada_cp_w ada_hi32 add src_va off
+    ada_cp_w ada_lo32 add src_va off
+    ada_cp_w ada_hi32 add dst_va off
+    ada_cp_w ada_lo32 add dst_va off
+    ada_cp_mth 4 0x418 1
+    ada_cp_w uint ch
+    ada_cp_mth 4 0x300 1
+    ada_cp_w 386
+    seq = ada_next_seq
+    mrk_va = add get adaMAddr get adaSlot 3 16
+    ada_cp_mth 4 0x240 3
+    ada_cp_w ada_hi32 mrk_va
+    ada_cp_w ada_lo32 mrk_va
+    ada_cp_w seq
+    ada_cp_mth 4 0x300 1
+    ada_cp_w 12
+    cslot = get adaSlot 5
+    nb = get adaCopyUsed 0
+    ignw = mapwrite get adaMMap cslot 0 adaCopyCmd 0 nb
+    ada_submit_fifo 1 cslot uint div nb 4
+    if not ada_wait_sem 16 seq
+      ret false
+    end
+    off = add off ch
+  end
+  ret true
+end
+
+fn ada_qmd_set hi ulong lo ulong v ulong to void
+  wi = div lo 32
+  bi = rem lo 32
+  w = add sub hi lo 1
+  mask = sub shl ulong 1 w 1
+  if eq w 32
+    mask = ulong 4294967295
+  end
+  cur = ulong get adaQmd wi
+  cur = and cur not shl mask bi
+  cur = or cur shl and v mask bi
+  put adaQmd wi uint cur
+end
+
+note =========================================================================
+note Pure-Omega SPIR-V 1.3 -> Ada SM_89 128-bit SASS Compiler
+note =========================================================================
+
+fn sc_sched delay uint wr uint rd uint wt uint to uint
+  ret or or or shl delay 9 shl wr 14 shl rd 17 shl wt 20
+end
+
+fn sc_clear_bars to uint
+  wt = uint 0
+  if ne get scBar0Any 0 0
+    wt = or wt 1
+    for r ulong 256 bound 256
+      put scBar0 r 0
+    end
+    put scBar0Any 0 0
+  end
+  if ne get scBar1Any 0 0
+    wt = or wt 2
+    for r ulong 256 bound 256
+      put scBar1 r 0
+    end
+    put scBar1Any 0 0
+  end
+  ret wt
+end
+
+fn sc_need_wt r0 uint r1 uint r2 uint dst uint to uint
+  wt = uint 0
+  if ne get scBar0Any 0 0
+    hit0 = false
+    if and lt r0 255 ne get scBar0 ulong r0 0
+      hit0 = true
+    end
+    if and lt r1 255 ne get scBar0 ulong r1 0
+      hit0 = true
+    end
+    if and lt r2 255 ne get scBar0 ulong r2 0
+      hit0 = true
+    end
+    if and lt dst 255 ne get scBar0 ulong dst 0
+      hit0 = true
+    end
+    if hit0
+      wt = or wt 1
+      for i ulong 256 bound 256
+        put scBar0 i 0
+      end
+      put scBar0Any 0 0
+    end
+  end
+  if ne get scBar1Any 0 0
+    if and lt dst 255 ne get scBar1 ulong dst 0
+      wt = or wt 2
+      for i ulong 256 bound 256
+        put scBar1 i 0
+      end
+      put scBar1Any 0 0
+    end
+  end
+  ret wt
+end
+
+fn sc_emit w0 uint w1 uint w2 uint w3 uint to void
+  ip = get scIp 0
+  pos = mul ip 16
+  if gt add pos 16 131072
+    ret
+  end
+  for i ulong 4
+    put scCode add pos i uchar and shr w0 mul i 8 255
+    put scCode add add pos 4 i uchar and shr w1 mul i 8 255
+    put scCode add add pos 8 i uchar and shr w2 mul i 8 255
+    put scCode add add pos 12 i uchar and shr w3 mul i 8 255
+  end
+  put scIp 0 add ip 1
+end
+
+fn sc_s2r dst uint sr uint to void
+  wt = sc_need_wt 255 255 255 dst
+  sc_emit or 0x7919 shl dst 16 0 shl sr 8 sc_sched 1 0 7 wt
+  put scBar0 ulong dst 1
+  put scBar0Any 0 1
+end
+
+fn sc_mov_imm dst uint imm uint to void
+  wt = sc_need_wt 255 255 255 dst
+  sc_emit or 0x7802 shl dst 16 imm 0x00000f00 sc_sched 6 7 7 wt
+end
+
+fn sc_mov_reg dst uint src uint to void
+  if eq dst src
+    ret
+  end
+  wt = sc_need_wt src 255 255 dst
+  sc_emit or 0x7202 shl dst 16 src 0x00000f00 sc_sched 6 7 7 wt
+end
+
+fn sc_mov_cb dst uint off uint to void
+  wt = sc_need_wt 255 255 255 dst
+  sc_emit or 0x7a02 shl dst 16 shl off 6 0x00000f00 sc_sched 6 7 7 wt
+end
+
+fn sc_iadd3 dst uint s0 uint s1 uint neg1 uint to void
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7210 shl dst 16 shl s0 24 or s1 shl neg1 31 0x07ffe0ff sc_sched 6 7 7 wt
+end
+
+fn sc_iadd3_imm dst uint s0 uint imm uint to void
+  wt = sc_need_wt s0 255 255 dst
+  sc_emit or or 0x7810 shl dst 16 shl s0 24 imm 0x07ffe0ff sc_sched 6 7 7 wt
+end
+
+fn sc_imad dst uint s0 uint s1 uint s2 uint to void
+  wt = sc_need_wt s0 s1 s2 dst
+  sc_emit or or 0x7224 shl dst 16 shl s0 24 s1 or and s2 255 shl uint 7 17 sc_sched 6 7 7 wt
+end
+
+fn sc_imad_imm dst uint s0 uint imm uint s2 uint to void
+  wt = sc_need_wt s0 s2 255 dst
+  sc_emit or or 0x7824 shl dst 16 shl s0 24 imm or and s2 255 shl uint 7 17 sc_sched 6 7 7 wt
+end
+
+fn sc_imad_wide_imm dst uint s0 uint imm uint s2 uint to void
+  wt = sc_need_wt s0 s2 add s2 1 dst
+  wt2 = sc_need_wt 255 255 255 add dst 1
+  sc_emit or or 0x7825 shl dst 16 shl s0 24 imm or and s2 255 shl uint 7 17 sc_sched 8 7 7 or wt wt2
+end
+
+fn sc_lop3 dst uint s0 uint s1 uint lut uint to void
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7212 shl dst 16 shl s0 24 s1 or 0x078e00ff shl lut 8 sc_sched 6 7 7 wt
+end
+
+fn sc_lop3_imm dst uint s0 uint imm uint lut uint to void
+  wt = sc_need_wt s0 255 255 dst
+  sc_emit or or 0x7812 shl dst 16 shl s0 24 imm or 0x078e00ff shl lut 8 sc_sched 6 7 7 wt
+end
+
+fn sc_shf_l dst uint s0 uint sh uint to void
+  wt = sc_need_wt s0 sh 255 dst
+  sc_emit or or 0x7219 shl dst 16 shl s0 24 sh 0x000006ff sc_sched 6 7 7 wt
+end
+
+fn sc_shf_l_imm dst uint s0 uint imm uint to void
+  wt = sc_need_wt s0 255 255 dst
+  sc_emit or or 0x7819 shl dst 16 shl s0 24 imm 0x000006ff sc_sched 6 7 7 wt
+end
+
+fn sc_shf_r dst uint s0 uint sh uint is_s uint to void
+  wt = sc_need_wt s0 sh 255 dst
+  dt = uint 3
+  if ne is_s 0
+    dt = uint 2
+  end
+  w2 = or or or and s0 255 shl dt 9 shl uint 1 12 shl uint 1 16
+  sc_emit or or 0x7219 shl dst 16 shl uint 255 24 sh w2 sc_sched 6 7 7 wt
+end
+
+fn sc_shf_r_imm dst uint s0 uint imm uint is_s uint to void
+  wt = sc_need_wt s0 255 255 dst
+  dt = uint 3
+  if ne is_s 0
+    dt = uint 2
+  end
+  w2 = or or or and s0 255 shl dt 9 shl uint 1 12 shl uint 1 16
+  sc_emit or or 0x7819 shl dst 16 shl uint 255 24 imm w2 sc_sched 6 7 7 wt
+end
+
+fn sc_isetp s0 uint s1 uint cmp_op uint is_s uint to void
+  wt = sc_need_wt s0 s1 255 255
+  w2 = or or 0x03f000f0 shl is_s 9 shl cmp_op 12
+  sc_emit or 0x720c shl s0 24 s1 w2 sc_sched 13 7 7 wt
+end
+
+fn sc_sel dst uint s0 uint s1 uint to void
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7207 shl dst 16 shl s0 24 s1 0 sc_sched 6 7 7 wt
+end
+
+fn sc_fadd dst uint s0 uint s1 uint neg1 uint to void
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7221 shl dst 16 shl s0 24 or s1 shl neg1 31 0 sc_sched 6 7 7 wt
+end
+
+fn sc_fmul dst uint s0 uint s1 uint to void
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7220 shl dst 16 shl s0 24 s1 0x004000ff sc_sched 6 7 7 wt
+end
+
+fn sc_ffma dst uint s0 uint s1 uint s2 uint neg0 uint to void
+  wt = sc_need_wt s0 s1 s2 dst
+  sc_emit or or 0x7223 shl dst 16 shl s0 24 s1 or and s2 255 shl neg0 8 sc_sched 6 7 7 wt
+end
+
+fn sc_fmax dst uint s0 uint s1 uint to void
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7209 shl dst 16 shl s0 24 s1 0x078000ff sc_sched 6 7 7 wt
+end
+
+fn sc_mufu dst uint s1 uint subop uint to void
+  wt = sc_need_wt s1 255 255 dst
+  sc_emit or 0x7308 shl dst 16 s1 shl subop 10 sc_sched 1 0 1 wt
+  put scBar0 ulong dst 1
+  put scBar0Any 0 1
+  if lt s1 255
+    put scBar1 ulong s1 1
+    put scBar1Any 0 1
+  end
+end
+
+fn sc_i2f dst uint s1 uint is_s uint to void
+  wt = sc_need_wt s1 255 255 dst
+  sc_emit or 0x7306 shl dst 16 s1 or 0x00201000 shl is_s 10 sc_sched 1 0 1 wt
+  put scBar0 ulong dst 1
+  put scBar0Any 0 1
+  if lt s1 255
+    put scBar1 ulong s1 1
+    put scBar1Any 0 1
+  end
+end
+
+fn sc_f2i_u32_rz dst uint s1 uint to void
+  wt = sc_need_wt s1 255 255 dst
+  sc_emit or 0x7305 shl dst 16 s1 0x0020d000 sc_sched 1 0 1 wt
+  put scBar0 ulong dst 1
+  put scBar0Any 0 1
+  if lt s1 255
+    put scBar1 ulong s1 1
+    put scBar1Any 0 1
+  end
+end
+
+fn sc_f2f_f16 dst uint s1 uint hi uint to void
+  wt = sc_need_wt s1 255 255 dst
+  sc_emit or 0x7304 shl dst 16 or s1 shl hi 28 0x00101000 sc_sched 1 0 1 wt
+  put scBar0 ulong dst 1
+  put scBar0Any 0 1
+  if lt s1 255
+    put scBar1 ulong s1 1
+    put scBar1Any 0 1
+  end
+end
+
+fn sc_ldg dst uint addr uint to void
+  wt = sc_need_wt addr add addr 1 255 dst
+  sc_emit or or 0x7381 shl dst 16 shl addr 24 0 0x001e0900 sc_sched 1 0 1 wt
+  put scBar0 ulong dst 1
+  put scBar0Any 0 1
+  if lt addr 255
+    put scBar1 ulong addr 1
+  end
+  if lt add addr 1 255
+    put scBar1 ulong add addr 1 1
+  end
+  put scBar1Any 0 1
+end
+
+fn sc_stg addr uint data uint to void
+  wt = sc_need_wt addr add addr 1 data 255
+  sc_emit or 0x7386 shl addr 24 data 0x00100900 sc_sched 1 7 1 wt
+  if lt addr 255
+    put scBar1 ulong addr 1
+  end
+  if lt add addr 1 255
+    put scBar1 ulong add addr 1 1
+  end
+  if lt data 255
+    put scBar1 ulong data 1
+  end
+  put scBar1Any 0 1
+end
+
+fn sc_lds dst uint addr uint off uint to void
+  wt = sc_need_wt addr 255 255 dst
+  sc_emit or or 0x7984 shl dst 16 shl addr 24 shl and off 16777215 8 0x00000800 sc_sched 1 0 1 wt
+  put scBar0 ulong dst 1
+  put scBar0Any 0 1
+  if lt addr 255
+    put scBar1 ulong addr 1
+    put scBar1Any 0 1
+  end
+end
+
+fn sc_sts addr uint data uint off uint to void
+  wt = sc_need_wt addr data 255 255
+  sc_emit or 0x7388 shl addr 24 or data shl and off 16777215 8 0x00000800 sc_sched 1 7 1 wt
+  if lt addr 255
+    put scBar1 ulong addr 1
+  end
+  if lt data 255
+    put scBar1 ulong data 1
+  end
+  put scBar1Any 0 1
+end
+
+fn sc_drain_bars to void
+  wt = sc_clear_bars
+  if ne wt 0
+    sc_emit 0x7918 0 0 sc_sched 1 7 7 wt
+  end
+end
+
+fn sc_bar to void
+  wt = sc_clear_bars
+  sc_emit 0x7992 0 0 sc_sched 6 7 7 wt
+  sc_emit 0x7918 0 0 sc_sched 2 7 7 0
+  sc_emit 0x7b1d 0 0 or sc_sched 6 7 7 0 0x2000
+  sc_emit 0x7918 0 0 sc_sched 2 7 7 0
+  sc_emit 0x7992 0 0 sc_sched 6 7 7 0
+  sc_emit 0x7918 0 0 sc_sched 2 7 7 0
+end
+
+fn sc_bra lbl uint pred_bits uint to void
+  wt = sc_clear_bars
+  fc = get scFixCnt 0
+  if lt fc 1024
+    put scFixIp fc get scIp 0
+    put scFixLbl fc lbl
+    put scFixKind fc 0
+    put scFixCnt 0 add fc 1
+  end
+  sc_emit or 0x0947 shl pred_bits 12 0 0x03800000 sc_sched 5 7 7 wt
+end
+
+fn sc_bssy b uint lbl uint to void
+  wt = sc_clear_bars
+  fc = get scFixCnt 0
+  if lt fc 1024
+    put scFixIp fc get scIp 0
+    put scFixLbl fc lbl
+    put scFixKind fc 1
+    put scFixCnt 0 add fc 1
+  end
+  sc_emit or 0x7945 shl and b 15 16 0 0x03800000 or sc_sched 5 7 7 wt 0x2000
+end
+
+fn sc_bsync b uint to void
+  wt = sc_clear_bars
+  sc_emit or 0x7941 shl and b 15 16 0 0x03800000 or sc_sched 5 7 7 wt 0x2000
+end
+
+fn sc_exit to void
+  wt = sc_clear_bars
+  sc_emit 0x794d 0 0x03800000 sc_sched 5 7 7 wt
+end
+
+fn sc_get_reg id uint tmp uint to uint
+  if ge id 512
+    ret 255
+  end
+  if ne get scIsConst ulong id 0
+    v = get scConstVal ulong id
+    if eq v 0
+      ret 255
+    end
+    sc_mov_imm tmp v
+    ret tmp
+  end
+  ret get scReg ulong id
+end
+
+fn sc_use_id id uint idx ulong to void
+  if or eq id 0 ge id 512
+    ret
+  end
+  if ne get scIsConst ulong id 0
+    ret
+  end
+  if gt uint idx get scLastUse ulong id
+    put scLastUse ulong id uint idx
+  end
+  note Keep indirect AccessChain index & UnpackHalf2x16 source live until load/store/extract!
+  if ne get scAcIdx ulong id 0
+    sc_use_id get scAcIdx ulong id idx
+  end
+  if ne get scUnpackSrc ulong id 0
+    sc_use_id get scUnpackSrc ulong id idx
+  end
+end
+
+fn sc_alloc_reg id uint to uint
+  r = uint 14
+  while lt r 250 bound 240
+    if eq get scRegOwn ulong r 0
+      put scRegOwn ulong r id
+      put scReg ulong id r
+      if gt r get scMaxReg 0
+        put scMaxReg 0 r
+      end
+      ret r
+    end
+    r = add r 1
+  end
+  ret 249
+end
+
+note Emit exact 32-bit unsigned division/modulo into dst (is_mod=0 -> quot, 1 -> rem)
+fn sc_emit_udiv_mod dst uint a_id uint b_id uint is_mod uint to void
+  note Fast path for power-of-2 constant divisor
+  if and lt b_id 512 ne get scIsConst ulong b_id 0
+    bv = get scConstVal ulong b_id
+    if and gt bv 0 eq and bv sub bv 1 0
+      ra = sc_get_reg a_id 2
+      if ne is_mod 0
+        if eq bv 1
+          sc_mov_imm dst 0
+        else
+          sc_lop3_imm dst ra sub bv 1 0xc0
+        end
+      else
+        sh = uint 0
+        t = bv
+        while gt t 1 bound 32
+          t = shr t 1
+          sh = add sh 1
+        end
+        if eq sh 0
+          sc_mov_reg dst ra
+        else
+          sc_shf_r_imm dst ra sh 0
+        end
+      end
+      ret
+    end
+  end
+  note Exact 32-bit runtime UDiv/UMod using 2-step FP32 reciprocal + integer fixup (zero loops!)
+  ra = sc_get_reg a_id 2
+  if ne ra 2
+    sc_mov_reg 2 ra
+  end
+  rb = sc_get_reg b_id 3
+  if ne rb 3
+    sc_mov_reg 3 rb
+  end
+  sc_i2f 4 3 0
+  sc_mufu 5 4 4
+  sc_mov_imm 6 0x3f800000
+  sc_ffma 6 4 5 6 1
+  sc_ffma 5 5 6 5 0
+  sc_iadd3_imm 5 5 4294967294
+  sc_i2f 4 2 0
+  sc_fmul 4 4 5
+  sc_f2i_u32_rz 6 4
+  sc_imad 7 6 3 255
+  sc_isetp 2 7 1 0
+  sc_iadd3_imm 4 6 4294967295
+  sc_sel 6 4 6
+  sc_imad 7 6 3 255
+  sc_iadd3 7 2 7 1
+  sc_i2f 4 7 0
+  sc_fmul 4 4 5
+  sc_f2i_u32_rz 4 4
+  sc_imad 0 4 3 255
+  sc_isetp 7 0 1 0
+  sc_iadd3_imm 1 4 4294967295
+  sc_sel 4 1 4
+  sc_iadd3 6 6 4 0
+  sc_imad 0 4 3 255
+  sc_iadd3 7 7 0 1
+  for fx ulong 2
+    sc_isetp 7 3 6 0
+    sc_iadd3_imm 4 6 1
+    sc_sel 6 4 6
+    sc_iadd3 4 7 3 1
+    sc_sel 7 4 7
+  end
+  if ne is_mod 0
+    sc_mov_reg dst 7
+  else
+    sc_mov_reg dst 6
+  end
+end
+
+note Compile SPIR-V 1.3 binary in vkIo[spv_off..spv_off+spv_sz] to SM_89 SASS in scCode[0..scIp*16]
+fn ada_compile_spv spv_off ulong spv_sz ulong to bool
+  nw = div spv_sz 4
+  if or lt nw 8 gt nw 8192
+    ret false
+  end
+  for i ulong nw bound 8192
+    put scW i vk_r32 add spv_off mul i 4
+  end
+  put scNW 0 nw
+  for i ulong 512 bound 512
+    put scConstVal i 0
+    put scIsConst i 0
+    put scArrLen i 0
+    put scPtrCls i 0
+    put scPtrElem i 0
+    put scVarCls i 0
+    put scVarReg i 0
+    put scVarShOff i 0
+    put scAcBase i 0
+    put scAcIdx i 0
+    put scUnpackSrc i 0
+    put scDefIdx i 0
+    put scLastUse i 0
+    put scReg i 0
+    put scLblIdx i 0
+    put scLblIp i 0
+    put scSelBar i 0
+  end
+  for i ulong 256 bound 256
+    put scRegOwn i 0
+    put scBar0 i 0
+    put scBar1 i 0
+  end
+  put scBar0Any 0 0
+  put scBar1Any 0 0
+  put scFixCnt 0 0
+  put scBarDepth 0 0
+  put scIp 0 0
+  put scLx 0 1
+  put scLy 0 1
+  put scLz 0 1
+  put scSmemBytes 0 0
+  put scMaxReg 0 15
+
+  note ---- Pass 1: Parse header metadata + index function body instructions ----
+  pos = ulong 5
+  in_fn = false
+  icnt = ulong 0
+  while lt pos nw bound 8192
+    hdr = get scW pos
+    wc = ulong shr hdr 16
+    op = and hdr 65535
+    if or eq wc 0 gt add pos wc nw
+      ret false
+    end
+    if eq op 16
+      if and ge wc 6 eq get scW add pos 2 17
+        put scLx 0 get scW add pos 3
+        put scLy 0 get scW add pos 4
+        put scLz 0 get scW add pos 5
+      end
+    end
+    if eq op 43
+      id = ulong get scW add pos 2
+      if lt id 512
+        put scConstVal id get scW add pos 3
+        put scIsConst id 1
+      end
+    end
+    if eq op 28
+      tid = ulong get scW add pos 1
+      len_id = ulong get scW add pos 3
+      if and lt tid 512 lt len_id 512
+        put scArrLen tid get scConstVal len_id
+      end
+    end
+    if eq op 32
+      tid = ulong get scW add pos 1
+      if lt tid 512
+        put scPtrCls tid get scW add pos 2
+        put scPtrElem tid get scW add pos 3
+      end
+    end
+    if eq op 59
+      pty = ulong get scW add pos 1
+      vid = ulong get scW add pos 2
+      scls = get scW add pos 3
+      if lt vid 512
+        put scVarCls vid uchar scls
+        if eq scls 4
+          if lt pty 512
+            et = ulong get scPtrElem pty
+            cnt = uint 0
+            if lt et 512
+              cnt = get scArrLen et
+            end
+            cur_sh = get scSmemBytes 0
+            put scVarShOff vid cur_sh
+            put scSmemBytes 0 add cur_sh mul cnt 4
+          end
+        end
+        if eq scls 7
+          vr = sc_alloc_reg uint vid
+          put scVarReg vid vr
+          put scReg vid vr
+        end
+      end
+    end
+    if eq op 54
+      in_fn = true
+    end
+    if and in_fn and ne op 54 ne op 56
+      if lt icnt 2048
+        put scInstOff icnt pos
+        if eq op 248
+          lid = ulong get scW add pos 1
+          if lt lid 512
+            put scLblIdx lid uint icnt
+          end
+        end
+        if eq op 65
+          rid = ulong get scW add pos 2
+          if lt rid 512
+            put scAcBase rid get scW add pos 3
+            put scAcIdx rid get scW sub add pos wc 1
+          end
+        end
+        if and eq op 12 eq get scW add pos 4 62
+          rid = ulong get scW add pos 2
+          if lt rid 512
+            put scUnpackSrc rid get scW add pos 5
+          end
+        end
+        icnt = add icnt 1
+      end
+    end
+    if eq op 56
+      in_fn = false
+    end
+    pos = add pos wc
+  end
+  put scInstCnt 0 icnt
+
+  note ---- Pass 2: Compute exact defIdx and lastUse for every SSA ID ----
+  for idx ulong icnt bound 2048
+    p = get scInstOff idx
+    hdr = get scW p
+    wc = ulong shr hdr 16
+    op = and hdr 65535
+    if eq op 61
+      rid = ulong get scW add p 2
+      if lt rid 512
+        put scDefIdx rid uint idx
+      end
+      sc_use_id get scW add p 3 idx
+    end
+    if eq op 62
+      sc_use_id get scW add p 1 idx
+      sc_use_id get scW add p 2 idx
+    end
+    if eq op 65
+      sc_use_id get scW sub add p wc 1 idx
+    end
+    if eq op 12
+      ext = get scW add p 4
+      rid = ulong get scW add p 2
+      if lt rid 512
+        put scDefIdx rid uint idx
+      end
+      sc_use_id get scW add p 5 idx
+      if ge wc 7
+        sc_use_id get scW add p 6 idx
+      end
+    end
+    if or eq op 81 or eq op 111 or eq op 112 or eq op 124 eq op 127
+      rid = ulong get scW add p 2
+      if lt rid 512
+        put scDefIdx rid uint idx
+      end
+      sc_use_id get scW add p 3 idx
+    end
+    if or and ge op 128 le op 137 or eq op 167 or eq op 170 or eq op 171 or eq op 174 or eq op 176 and ge op 194 le op 199
+      rid = ulong get scW add p 2
+      if lt rid 512
+        put scDefIdx rid uint idx
+      end
+      sc_use_id get scW add p 3 idx
+      sc_use_id get scW add p 4 idx
+    end
+    if eq op 169
+      rid = ulong get scW add p 2
+      if lt rid 512
+        put scDefIdx rid uint idx
+      end
+      sc_use_id get scW add p 3 idx
+      sc_use_id get scW add p 4 idx
+      sc_use_id get scW add p 5 idx
+    end
+    if eq op 250
+      sc_use_id get scW add p 1 idx
+    end
+  end
+
+  note Extend liveness across backward loop branches (4 passes handles up to 4-deep nested loops!)
+  for lp ulong 4 bound 4
+    for idx ulong icnt bound 2048
+      p = get scInstOff idx
+      op = and get scW p 65535
+      if eq op 249
+        tl = ulong get scW add p 1
+        if lt tl 512
+          ti = get scLblIdx tl
+          if lt ti uint idx
+            for id ulong 512 bound 512
+              if and eq get scVarCls id 0 eq get scIsConst id 0
+                d = get scDefIdx id
+                lu = get scLastUse id
+                if and gt lu 0 and le d ti and ge lu ti lt lu uint idx
+                  put scLastUse id uint idx
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  note ---- Pass 3: Prologue (preload WORK=R8:R9, WT=R10:R11, LORA=R12:R13 from CB0) ----
+  sc_mov_cb 8  0x160
+  sc_mov_cb 9  0x164
+  sc_mov_cb 10 0x168
+  sc_mov_cb 11 0x16c
+  sc_mov_cb 12 0x170
+  sc_mov_cb 13 0x174
+
+  note ---- Pass 4: Lower each SPIR-V instruction -> 128-bit SM_89 SASS ----
+  for idx ulong icnt bound 2048
+    note Recycle expired SSA registers
+    for r ulong 236 bound 236
+      rr = add r 14
+      oid = get scRegOwn rr
+      if and ne oid 0 eq get scVarCls ulong oid 0
+        if lt get scLastUse ulong oid uint idx
+          put scRegOwn rr 0
+        end
+      end
+    end
+
+    p = get scInstOff idx
+    hdr = get scW p
+    wc = ulong shr hdr 16
+    op = and hdr 65535
+
+    if eq op 247
+      ml = ulong get scW add p 1
+      if and lt ml 512 eq get scSelBar ml 0
+        bd = get scBarDepth 0
+        if lt bd 16
+          put scSelBar ml uchar add bd 1
+          put scBarDepth 0 add bd 1
+          sc_bssy bd uint ml
+        end
+      end
+    end
+
+    if eq op 248
+      sc_drain_bars
+      lid = ulong get scW add p 1
+      if lt lid 512
+        put scLblIp lid uint get scIp 0
+        sb = get scSelBar lid
+        if ne sb 0
+          sc_bsync sub uint sb 1
+          bd = get scBarDepth 0
+          if gt bd 0
+            put scBarDepth 0 sub bd 1
+          end
+        end
+      end
+    end
+
+    if eq op 61
+      rid = get scW add p 2
+      ptr = get scW add p 3
+      rd = sc_alloc_reg rid
+      if eq get scVarCls ulong ptr 7
+        sc_mov_reg rd get scVarReg ulong ptr
+      else
+        base = get scAcBase ulong ptr
+        ix = get scAcIdx ulong ptr
+        if eq base 33
+          comp = get scConstVal ulong ix
+          sc_s2r rd add 0x21 comp
+        end
+        if eq base 34
+          comp = get scConstVal ulong ix
+          sc_s2r rd add 0x25 comp
+        end
+        if eq base 25
+          comp = get scConstVal ulong ix
+          dim = get scLx 0
+          if eq comp 1
+            dim = get scLy 0
+          end
+          if eq comp 2
+            dim = get scLz 0
+          end
+          if eq dim 1
+            sc_s2r rd add 0x25 comp
+          else
+            sc_s2r 2 add 0x25 comp
+            sc_s2r 3 add 0x21 comp
+            sc_imad_imm rd 2 dim 3
+          end
+        end
+        if eq base 22
+          k = get scConstVal ulong ix
+          sc_mov_cb rd add 0x178 mul k 4
+        end
+        if or eq base 15 or eq base 16 eq base 17
+          breg = uint 8
+          if eq base 16
+            breg = uint 10
+          end
+          if eq base 17
+            breg = uint 12
+          end
+          ridx = sc_get_reg ix 2
+          sc_imad_wide_imm 0 ridx 4 breg
+          sc_ldg rd 0
+        end
+        if eq get scVarCls ulong base 4
+          ridx = sc_get_reg ix 2
+          sc_shf_l_imm 0 ridx 2
+          sc_lds rd 0 get scVarShOff ulong base
+        end
+      end
+    end
+
+    if eq op 62
+      ptr = get scW add p 1
+      val = get scW add p 2
+      rv = sc_get_reg val 3
+      if eq get scVarCls ulong ptr 7
+        sc_mov_reg get scVarReg ulong ptr rv
+      else
+        base = get scAcBase ulong ptr
+        ix = get scAcIdx ulong ptr
+        if or eq base 15 or eq base 16 eq base 17
+          breg = uint 8
+          if eq base 16
+            breg = uint 10
+          end
+          if eq base 17
+            breg = uint 12
+          end
+          ridx = sc_get_reg ix 2
+          sc_imad_wide_imm 0 ridx 4 breg
+          sc_stg 0 rv
+        end
+        if eq get scVarCls ulong base 4
+          ridx = sc_get_reg ix 2
+          sc_shf_l_imm 0 ridx 2
+          sc_sts 0 rv get scVarShOff ulong base
+        end
+      end
+    end
+
+    if eq op 124
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg get scW add p 3 2
+      sc_mov_reg rd ra
+    end
+
+    if eq op 81
+      rid = get scW add p 2
+      vec = get scW add p 3
+      comp = get scW add p 4
+      rd = sc_alloc_reg rid
+      src = get scUnpackSrc ulong vec
+      ra = sc_get_reg src 2
+      sc_f2f_f16 rd ra comp
+    end
+
+    if eq op 111
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg get scW add p 3 2
+      sc_i2f rd ra 1
+    end
+
+    if eq op 112
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg get scW add p 3 2
+      sc_i2f rd ra 0
+    end
+
+    if eq op 127
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg get scW add p 3 2
+      sc_lop3_imm rd ra 0x80000000 0x3c
+    end
+
+    if eq op 128
+      rid = get scW add p 2
+      a = get scW add p 3
+      b = get scW add p 4
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg a 2
+      if ne get scIsConst ulong b 0
+        sc_iadd3_imm rd ra get scConstVal ulong b
+      else
+        rb = sc_get_reg b 3
+        sc_iadd3 rd ra rb 0
+      end
+    end
+
+    if eq op 130
+      rid = get scW add p 2
+      a = get scW add p 3
+      b = get scW add p 4
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg a 2
+      rb = sc_get_reg b 3
+      sc_iadd3 rd ra rb 1
+    end
+
+    if eq op 132
+      rid = get scW add p 2
+      a = get scW add p 3
+      b = get scW add p 4
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg a 2
+      if ne get scIsConst ulong b 0
+        sc_imad_imm rd ra get scConstVal ulong b 255
+      else
+        rb = sc_get_reg b 3
+        sc_imad rd ra rb 255
+      end
+    end
+
+    if eq op 129
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg get scW add p 3 2
+      rb = sc_get_reg get scW add p 4 3
+      sc_fadd rd ra rb 0
+    end
+
+    if eq op 131
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg get scW add p 3 2
+      rb = sc_get_reg get scW add p 4 3
+      sc_fadd rd ra rb 1
+    end
+
+    if eq op 133
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg get scW add p 3 2
+      rb = sc_get_reg get scW add p 4 3
+      sc_fmul rd ra rb
+    end
+
+    if eq op 136
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg get scW add p 3 2
+      rb = sc_get_reg get scW add p 4 3
+      sc_mufu 4 rb 4
+      sc_lop3_imm 6 rb 0x7fffffff 0xc0
+      sc_iadd3_imm 6 6 4286578688
+      sc_mov_imm 5 0x7f000000
+      sc_isetp 6 5 1 0
+      sc_mov_imm 5 0x3f800000
+      sc_ffma 5 rb 4 5 1
+      sc_ffma 5 4 5 4 0
+      sc_sel 4 5 4
+      sc_fmul rd ra 4
+    end
+
+    if eq op 134
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      sc_emit_udiv_mod rd get scW add p 3 get scW add p 4 0
+    end
+
+    if eq op 137
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      sc_emit_udiv_mod rd get scW add p 3 get scW add p 4 1
+    end
+
+    if eq op 194
+      rid = get scW add p 2
+      a = get scW add p 3
+      b = get scW add p 4
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg a 2
+      if ne get scIsConst ulong b 0
+        sc_shf_r_imm rd ra get scConstVal ulong b 0
+      else
+        rb = sc_get_reg b 3
+        sc_shf_r rd ra rb 0
+      end
+    end
+
+    if eq op 195
+      rid = get scW add p 2
+      a = get scW add p 3
+      b = get scW add p 4
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg a 2
+      if ne get scIsConst ulong b 0
+        sc_shf_r_imm rd ra get scConstVal ulong b 1
+      else
+        rb = sc_get_reg b 3
+        sc_shf_r rd ra rb 1
+      end
+    end
+
+    if eq op 196
+      rid = get scW add p 2
+      a = get scW add p 3
+      b = get scW add p 4
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg a 2
+      if ne get scIsConst ulong b 0
+        sc_shf_l_imm rd ra get scConstVal ulong b
+      else
+        rb = sc_get_reg b 3
+        sc_shf_l rd ra rb
+      end
+    end
+
+    if eq op 197
+      rid = get scW add p 2
+      a = get scW add p 3
+      b = get scW add p 4
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg a 2
+      if ne get scIsConst ulong b 0
+        sc_lop3_imm rd ra get scConstVal ulong b 0xfc
+      else
+        rb = sc_get_reg b 3
+        sc_lop3 rd ra rb 0xfc
+      end
+    end
+
+    if or eq op 199 eq op 167
+      rid = get scW add p 2
+      a = get scW add p 3
+      b = get scW add p 4
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg a 2
+      if ne get scIsConst ulong b 0
+        sc_lop3_imm rd ra get scConstVal ulong b 0xc0
+      else
+        rb = sc_get_reg b 3
+        sc_lop3 rd ra rb 0xc0
+      end
+    end
+
+    if or eq op 170 or eq op 171 or eq op 174 eq op 176
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      ra = sc_get_reg get scW add p 3 2
+      rb = sc_get_reg get scW add p 4 3
+      cmp = uint 2
+      if eq op 171
+        cmp = uint 5
+      end
+      if eq op 174
+        cmp = uint 6
+      end
+      if eq op 176
+        cmp = uint 1
+      end
+      sc_isetp ra rb cmp 0
+      sc_mov_imm 4 1
+      sc_sel rd 4 255
+    end
+
+    if eq op 169
+      rid = get scW add p 2
+      rd = sc_alloc_reg rid
+      rc = sc_get_reg get scW add p 3 2
+      sc_isetp rc 255 5 0
+      rt = sc_get_reg get scW add p 4 3
+      rf = sc_get_reg get scW add p 5 4
+      sc_sel rd rt rf
+    end
+
+    if eq op 12
+      ext = get scW add p 4
+      if ne ext 62
+        rid = get scW add p 2
+        rd = sc_alloc_reg rid
+        ra = sc_get_reg get scW add p 5 2
+        if eq ext 21
+          sc_mufu rd ra 9
+        end
+        if eq ext 27
+          sc_mov_imm 4 0x3fb8aa3b
+          sc_fmul 4 ra 4
+          sc_mufu rd 4 2
+        end
+        if eq ext 31
+          sc_mufu rd ra 8
+        end
+        if eq ext 40
+          rb = sc_get_reg get scW add p 6 3
+          sc_fmax rd ra rb
+        end
+      end
+    end
+
+    if eq op 224
+      sc_bar
+    end
+
+    if eq op 249
+      tl = get scW add p 1
+      fall = false
+      if lt add idx 1 icnt
+        np = get scInstOff add idx 1
+        if and eq and get scW np 65535 248 eq get scW add np 1 tl
+          fall = true
+        end
+      end
+      if not fall
+        sc_bra tl 7
+      end
+    end
+
+    if eq op 250
+      rc = sc_get_reg get scW add p 1 2
+      tl = get scW add p 2
+      fl = get scW add p 3
+      sc_isetp rc 255 5 0
+      next_lbl = uint 0
+      if lt add idx 1 icnt
+        np = get scInstOff add idx 1
+        if eq and get scW np 65535 248
+          next_lbl = get scW add np 1
+        end
+      end
+      if eq next_lbl tl
+        sc_bra fl 8
+      else
+        if eq next_lbl fl
+          sc_bra tl 0
+        else
+          sc_bra tl 0
+          sc_bra fl 7
+        end
+      end
+    end
+
+    if eq op 253
+      sc_exit
+    end
+  end
+
+  note ---- Pass 5: Patch all BRA / BSSY relative offsets ----
+  fc = get scFixCnt 0
+  for k ulong fc bound 1024
+    ip = get scFixIp k
+    lbl = ulong get scFixLbl k
+    tip = ulong get scLblIp lbl
+    db = mul sub sub long tip long ip 1 16
+    udb = bitcast ulong db
+    w1 = ada_lo32 udb
+    pos = mul ip 16
+    for b ulong 4
+      put scCode add add pos 4 b uchar and shr w1 mul b 8 255
+    end
+    if eq get scFixKind k 0
+      w2 = or and ada_hi32 udb 0x3ffff 0x03800000
+      for b ulong 4
+        put scCode add add pos 8 b uchar and shr w2 mul b 8 255
+      end
+    end
+  end
+
+  note Append 8 trailing NOPs for instruction prefetch safety
+  for np ulong 8 bound 8
+    sc_emit 0x7918 0 0 sc_sched 1 7 7 0
+  end
+  ret true
+end
+
+note =========================================================================
+note Public OmegaPulsar GPU Runtime API (100% Pure-Omega Direct Ada SM_89)
+note =========================================================================
 
 fn vk_call_rt slot ulong to ulong
-f = new ulong 9 0
-i = ulong 0
-while lt i 9 bound 9
-put f i get vkFrame i
-i = add i 1
-end
-d = new uchar 16 0
-ret vk_call slot edit f edit d
-end
-
-fn vk_verify_io_base to ulong
-note Verify global vkIo is at BSS VA 0x10800000 (omc 2.0.3 reserves 0x10000000..0x10800000 for stack)
-vk_w32 0 0xdeadbeef
-f = new ulong 9 0
-p = new uchar 16 0
-pva = vk_call 0 edit f edit p
-put f 0 pva
-put f 1 0x10800000
-put f 2 4
-ign = vk_call VK_MEMCPY edit f edit p
-b0 = uint get p 0
-b1 = shl uint get p 1 8
-b2 = shl uint get p 2 16
-b3 = shl uint get p 3 24
-if ne or or b0 b1 or b2 b3 0xdeadbeef
-ret 0
-end
-ret 0x10800000
-end
-
-fn vk_pick_mem_type mtbits uint req_flags uint to uint
-cnt = uint get vkState 13
-i = uint 0
-while lt i cnt bound 32
-if and ne and mtbits shl uint 1 i 0 eq and get vkMtFlags i req_flags req_flags
-ret i
-end
-i = add i 1
-end
-note Fallback: any matching bit
-i = uint 0
-while lt i cnt bound 32
-if ne and mtbits shl uint 1 i 0
-ret i
-end
-i = add i 1
-end
-ret 0
-end
-
-fn vk_alloc_buf idx ulong sz ulong usage uint mem_flags uint to bool
-dev = get vkState 2
-base = get vkState 14
-note VkBufferCreateInfo at +256 (56B): sType=12, size at +24, usage at +32
-vk_zfill 256 64
-vk_w32 256 12
-vk_w64 280 sz
-vk_w32 288 usage
-put vkFrame 0 dev
-put vkFrame 1 add base 256
-put vkFrame 2 0
-put vkFrame 3 add base 320
-if ne and vk_call_rt VK_CREATE_BUFFER 4294967295 0
-ret false
-end
-bufh = vk_r64 320
-put vkBufH idx bufh
-put vkBufSz idx sz
-put vkFrame 0 dev
-put vkFrame 1 bufh
-put vkFrame 2 add base 336
-ign_mr = vk_call_rt VK_GET_BUF_MEM_REQ
-msz = vk_r64 336
-mtbits = vk_r32 352
-mtype = vk_pick_mem_type mtbits mem_flags
-note VkMemoryAllocateInfo at +384 (32B): sType=5, allocationSize at +16, memoryTypeIndex at +24
-vk_zfill 384 32
-vk_w32 384 5
-vk_w64 400 msz
-vk_w32 408 mtype
-put vkFrame 0 dev
-put vkFrame 1 add base 384
-put vkFrame 2 0
-put vkFrame 3 add base 416
-if ne and vk_call_rt VK_ALLOC_MEM 4294967295 0
-ret false
-end
-memh = vk_r64 416
-put vkMemH idx memh
-put vkFrame 0 dev
-put vkFrame 1 bufh
-put vkFrame 2 memh
-put vkFrame 3 0
-if ne and vk_call_rt VK_BIND_BUF_MEM 4294967295 0
-ret false
-end
-ret true
-end
-
-fn vk_got_set slot ulong fptr ulong to void
-base = get vkState 14
-vk_w64 4096 fptr
-put vkFrame 0 add VK_ICD_GOT_VA mul slot 8
-put vkFrame 1 add base 4096
-put vkFrame 2 8
-ign = vk_call_rt VK_MEMCPY
-end
-
-fn vk_icd_load_inst inst ulong slot ulong s view uchar * to bool
-base = get vkState 14
-n = len s
-i = ulong 0
-while lt i n bound 128
-put vkIo add 4128 i get s i
-i = add i 1
-end
-put vkIo add 4128 n 0
-put vkFrame 0 inst
-put vkFrame 1 add base 4128
-fp = vk_call_rt VK_ICD_GIPA
-if eq fp 0
-ret false
-end
-vk_got_set slot fp
-ret true
-end
-
-fn vk_icd_load_dev dev ulong inst ulong slot ulong s view uchar * to bool
-base = get vkState 14
-n = len s
-i = ulong 0
-while lt i n bound 128
-put vkIo add 4128 i get s i
-i = add i 1
-end
-put vkIo add 4128 n 0
-put vkFrame 0 dev
-put vkFrame 1 add base 4128
-fp = vk_call_rt VK_GET_DEV_PROC
-if eq fp 0
-put vkFrame 0 inst
-put vkFrame 1 add base 4128
-fp = vk_call_rt VK_ICD_GIPA
-end
-if eq fp 0
-ret false
-end
-vk_got_set slot fp
-ret true
-end
-
-fn vk_icd_bind_inst inst ulong to bool
-if not vk_icd_load_inst inst VK_DESTROY_INSTANCE t_vk_s02
-ret false
-end
-if not vk_icd_load_inst inst VK_ENUM_PHYS_DEVS t_vk_s03
-ret false
-end
-if not vk_icd_load_inst inst VK_GET_PHYS_PROPS t_vk_s04
-ret false
-end
-if not vk_icd_load_inst inst VK_GET_PHYS_MEM_PROPS t_vk_s05
-ret false
-end
-if not vk_icd_load_inst inst VK_GET_PHYS_QFAM t_vk_s06
-ret false
-end
-if not vk_icd_load_inst inst VK_CREATE_DEVICE t_vk_s07
-ret false
-end
-if not vk_icd_load_inst inst VK_GET_DEV_PROC t_vk_s45
-ret false
-end
-ret true
-end
-
-fn vk_icd_bind_dev dev ulong inst ulong to bool
-if not vk_icd_load_dev dev inst VK_DESTROY_DEVICE t_vk_s08
-ret false
-end
-if not vk_icd_load_dev dev inst VK_GET_DEV_QUEUE t_vk_s09
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CREATE_BUFFER t_vk_s10
-ret false
-end
-if not vk_icd_load_dev dev inst VK_DESTROY_BUFFER t_vk_s11
-ret false
-end
-if not vk_icd_load_dev dev inst VK_GET_BUF_MEM_REQ t_vk_s12
-ret false
-end
-if not vk_icd_load_dev dev inst VK_ALLOC_MEM t_vk_s13
-ret false
-end
-if not vk_icd_load_dev dev inst VK_FREE_MEM t_vk_s14
-ret false
-end
-if not vk_icd_load_dev dev inst VK_BIND_BUF_MEM t_vk_s15
-ret false
-end
-if not vk_icd_load_dev dev inst VK_MAP_MEM t_vk_s16
-ret false
-end
-if not vk_icd_load_dev dev inst VK_UNMAP_MEM t_vk_s17
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CREATE_SHADER t_vk_s18
-ret false
-end
-if not vk_icd_load_dev dev inst VK_DESTROY_SHADER t_vk_s19
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CREATE_DSL t_vk_s20
-ret false
-end
-if not vk_icd_load_dev dev inst VK_DESTROY_DSL t_vk_s21
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CREATE_PL t_vk_s22
-ret false
-end
-if not vk_icd_load_dev dev inst VK_DESTROY_PL t_vk_s23
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CREATE_CPIPE t_vk_s24
-ret false
-end
-if not vk_icd_load_dev dev inst VK_DESTROY_PIPE t_vk_s25
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CREATE_DPOOL t_vk_s26
-ret false
-end
-if not vk_icd_load_dev dev inst VK_DESTROY_DPOOL t_vk_s27
-ret false
-end
-if not vk_icd_load_dev dev inst VK_ALLOC_DSETS t_vk_s28
-ret false
-end
-if not vk_icd_load_dev dev inst VK_UPDATE_DSETS t_vk_s29
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CREATE_CPOOL t_vk_s30
-ret false
-end
-if not vk_icd_load_dev dev inst VK_ALLOC_CBUFS t_vk_s31
-ret false
-end
-if not vk_icd_load_dev dev inst VK_BEGIN_CBUF t_vk_s32
-ret false
-end
-if not vk_icd_load_dev dev inst VK_END_CBUF t_vk_s33
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CMD_BIND_PIPE t_vk_s34
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CMD_BIND_DSETS t_vk_s35
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CMD_PUSH_CONST t_vk_s36
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CMD_DISPATCH t_vk_s37
-ret false
-end
-if not vk_icd_load_dev dev inst VK_QUEUE_SUBMIT t_vk_s38
-ret false
-end
-if not vk_icd_load_dev dev inst VK_QUEUE_WAIT_IDLE t_vk_s39
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CMD_BARRIER t_vk_s40
-ret false
-end
-if not vk_icd_load_dev dev inst VK_CMD_COPY_BUF t_vk_s41
-ret false
-end
-if not vk_icd_load_dev dev inst VK_RESET_CPOOL t_vk_s42
-ret false
-end
-ret true
+  if eq slot VK_MEMCPY
+    dst = get vkFrame 0
+    src = get vkFrame 1
+    n = get vkFrame 2
+    if eq n 0
+      ret 0
+    end
+    sptr = get vkState 11
+    ssz = get vkState 12
+    sm = get adaMMap get adaSlot 6
+    if and ge src ADA_IO_TAG lt src add ADA_IO_TAG 65536
+      if and ge dst sptr le add dst n add sptr ssz
+        ign = mapwrite sm sub dst sptr vkIo sub src ADA_IO_TAG n
+        ret 0
+      end
+    end
+    if and ge dst ADA_IO_TAG lt dst add ADA_IO_TAG 65536
+      if and ge src sptr le add src n add sptr ssz
+        ign = mapread sm sub src sptr vkIo sub dst ADA_IO_TAG n
+        ret 0
+      end
+    end
+    ret 0
+  end
+  if eq slot VK_CMD_COPY_BUF
+    if gt get adaDispCnt 0 0
+      ign_f = vk_cmd_submit_wait
+      ign_b = vk_cmd_begin
+    end
+    src_base = get vkFrame 1
+    dst_base = get vkFrame 2
+    reg_va = get vkFrame 4
+    ro = sub reg_va ADA_IO_TAG
+    soff = vk_r64 ro
+    doff = vk_r64 add ro 8
+    sz = vk_r64 add ro 16
+    ign_ok = ada_dma_copy add dst_base doff add src_base soff sz
+    ret 0
+  end
+  ret 0
 end
 
 fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
-base = vk_verify_io_base
-if eq base 0
-ret false
-end
-put vkState 14 base
+  put adaNextVa 0 68719476736
+  put adaSeq 0 3472883713
+  put adaSemSeq 0 1
+  put adaPipeCnt 0 0
+  put adaCodeUsed 0 0
+  put adaCmdUsed 0 0
+  put adaDispCnt 0 0
+  put adaPut 0 0
+  put adaPut 1 0
+  for i ulong ADA_MAX_ALLOCS bound 32
+    put adaMFlag i 0
+  end
 
-note 0. Pure-Omega Vulkan ICD v5 bootstrap (zero libvulkan.so.1)
-vk_w32 4096 5
-put vkFrame 0 add base 4096
-if ne and vk_call_rt VK_ICD_NEGOTIATE 4294967295 0
-ret false
-end
-if not vk_icd_load_inst 0 VK_CREATE_INSTANCE t_vk_s01
-ret false
-end
+  r = fopen adaNvCtl 0 len adaNvCtl 524290 0
+  if lt r 0
+    ret false
+  end
+  put adaFd 0 int r
+  ada_pzero
+  root = ada_rm_alc 0 65 0
+  if eq root 0
+    ret false
+  end
+  put adaObj 0 root
+  r = devctl get adaFd 0 uint 3523233480 adaCard 0 4608
+  if ne r 0
+    ret false
+  end
+  for i ulong 64 bound 64
+    off = mul i 72
+    if ne get adaCard off 0
+      put adaDevId 0 ada_cget add off 16
+    end
+  end
+  r = fopen adaNvDev 0 len adaNvDev 524290 0
+  if lt r 0
+    ret false
+  end
+  put adaFd 1 int r
+  ada_pzero
+  ada_pput 0 uint get adaFd 0
+  if ne devctl get adaFd 1 uint 3221505737 adaPar 0 4 0
+    ret false
+  end
+  ada_pzero
+  ada_pput 0 get adaDevId 0
+  if not ada_rm_ctrl root 517 32
+    ret false
+  end
+  put adaInst 0 ada_pget 8
+  ada_pzero
+  ada_pput 0 get adaInst 0
+  ada_pput 4 root
+  dev = ada_rm_alc root 128 56
+  if eq dev 0
+    ret false
+  end
+  put adaObj 1 dev
+  ada_pzero
+  subd = ada_rm_alc dev 8320 4
+  if eq subd 0
+    ret false
+  end
+  put adaObj 2 subd
+  for i ulong 2 bound 2
+    ru = fopen adaNvUvm 0 len adaNvUvm 524290 0
+    if lt ru 0
+      ret false
+    end
+    put adaFd add i 2 int ru
+  end
+  ada_pzero
+  ru0 = uvmctl get adaFd 2 uint 805306369 adaPar 0 16
+  if or ne ru0 0 ne ada_pget 8 0
+    ret false
+  end
+  ada_pzero
+  ada_pput 0 uint get adaFd 2
+  if ne uvmctl get adaFd 3 uint 75 adaPar 0 8 0
+    ret false
+  end
+  ada_pzero
+  ada_pp64 8 562949953421311
+  vm = ada_rm_alc dev 112 24
+  if eq vm 0
+    ret false
+  end
+  put adaObj 3 vm
+  ada_pzero
+  ada_pput 4 72
+  ada_pp64 8 562949869535232
+  ada_pp64 40 4096
+  vs = ada_rm_alc dev 37105 56
+  if eq vs 0
+    ret false
+  end
+  put adaObj 4 vs
+  ada_pzero
+  ada_pput 4 2
+  ada_pput 8 16
+  if not ada_rm_ctrl subd 545259850 268
+    ret false
+  end
+  for i ulong 16 bound 16
+    put adaUuid i get adaPar add i 12
+  end
+  ada_puuid
+  ada_pput 24 4294967295
+  ru1 = uvmctl get adaFd 2 uint 37 adaPar 0 40
+  if or ne ru1 0 ne ada_pget 36 0
+    ret false
+  end
+  ada_puuid
+  ada_pput 16 uint get adaFd 0
+  ada_pput 20 root
+  ada_pput 24 vs
+  ru2 = uvmctl get adaFd 2 uint 25 adaPar 0 32
+  if or ne ru2 0 ne ada_pget 28 0
+    ret false
+  end
+  ada_pzero
+  um = ada_rm_alc subd 50017 0
+  if eq um 0
+    ret false
+  end
+  put adaObj 5 um
+  mb = ada_cpumap um 65536 false
+  if le mb 0
+    ret false
+  end
+  put adaBar 0 mb
+  ada_pzero
+  ada_pput 12 1
+  cg = ada_rm_alc dev 41068 20
+  if eq cg 0
+    ret false
+  end
+  put adaObj 6 cg
+  ada_pzero
+  ada_pput 0 vs
+  ada_pput 4 1
+  cs = ada_rm_alc cg 36967 12
+  if eq cs 0
+    ret false
+  end
+  put adaObj 7 cs
+  if not ada_setup_chan 0 51648
+    ret false
+  end
+  if not ada_setup_chan 1 51125
+    ret false
+  end
+  ada_pzero
+  put adaPar 0 1
+  if not ada_rm_ctrl cg 2691432705 3
+    ret false
+  end
 
-note 1. VkApplicationInfo at +0 (48B), VkInstanceCreateInfo at +64 (64B)
-vk_zfill 0 256
-vk_w32 0 0
-vk_w32 40 4198400
-vk_w32 64 1
-vk_w64 88 base
-put vkFrame 0 add base 64
-put vkFrame 1 0
-put vkFrame 2 add base 128
-if ne and vk_call_rt VK_CREATE_INSTANCE 4294967295 0
-ret false
-end
-inst = vk_r64 128
-put vkState 0 inst
-if not vk_icd_bind_inst inst
-ret false
-end
+  note Allocate internal runtime SYSMEM buffers (uncached for strict GPU visibility)
+  s0 = ada_alloc_mem ADA_CMD_CAP 0
+  s1 = ada_alloc_mem mul ADA_MAX_DISPS 512 0
+  s2 = ada_alloc_mem mul ADA_MAX_DISPS 256 0
+  s3 = ada_alloc_mem 4096 0
+  s4 = ada_alloc_mem ADA_CODE_CAP 0
+  s5 = ada_alloc_mem 4096 0
+  if or lt s0 0 or lt s1 0 or lt s2 0 or lt s3 0 or lt s4 0 lt s5 0
+    ret false
+  end
+  put adaSlot 0 ulong s0
+  put adaSlot 1 ulong s1
+  put adaSlot 2 ulong s2
+  put adaSlot 3 ulong s3
+  put adaSlot 4 ulong s4
+  put adaSlot 5 ulong s5
 
-note 2. Enumerate physical devices (pick first)
-vk_w32 144 8
-put vkFrame 0 inst
-put vkFrame 1 add base 144
-put vkFrame 2 add base 160
-if ne and vk_call_rt VK_ENUM_PHYS_DEVS 4294967295 0
-ret false
-end
-if eq vk_r32 144 0
-ret false
-end
-pdev = vk_r64 160
-put vkState 1 pdev
+  note Allocate WORK, WT, LORA (GDDR6X VRAM) and STAGE (CPU-cached coherent SYSMEM)
+  bw = ada_alloc_mem work_sz 1
+  bt = ada_alloc_mem wt_sz 1
+  bl = ada_alloc_mem lora_sz 1
+  bs = ada_alloc_mem stage_sz 2
+  if or lt bw 0 or lt bt 0 or lt bl 0 lt bs 0
+    ret false
+  end
+  put adaSlot 6 ulong bs
+  put vkBufH VK_BUF_WORK get adaMAddr ulong bw
+  put vkBufH VK_BUF_WT get adaMAddr ulong bt
+  put vkBufH VK_BUF_LORA get adaMAddr ulong bl
+  put vkBufH VK_BUF_STAGE get adaMAddr ulong bs
+  put vkBufSz VK_BUF_WORK work_sz
+  put vkBufSz VK_BUF_WT wt_sz
+  put vkBufSz VK_BUF_LORA lora_sz
+  put vkBufSz VK_BUF_STAGE stage_sz
+  put vkState 11 get adaMAddr ulong bs
+  put vkState 12 stage_sz
+  put vkState 14 ADA_IO_TAG
+  put vkState 15 25769803776
+  put vkState 16 add add work_sz wt_sz add lora_sz stage_sz
 
-note 3. Queue family with COMPUTE bit (0x2)
-vk_w32 256 16
-put vkFrame 0 pdev
-put vkFrame 1 add base 256
-put vkFrame 2 add base 272
-ign_qf = vk_call_rt VK_GET_PHYS_QFAM
-qcnt = vk_r32 256
-qfam = uint 0
-qi = uint 0
-while lt qi qcnt bound 16
-qfl = vk_r32 add 272 mul ulong qi 24
-if ne and qfl 2 0
-qfam = qi
-break
-end
-qi = add qi 1
-end
-put vkState 4 ulong qfam
+  note Initialize Compute subchannel 1 (ADA_COMPUTE_A) & Copy subchannel 4 (AMPERE_DMA_COPY_B)
+  put adaCmdUsed 0 0
+  ada_cmd_mth 1 0x000 1
+  ada_cmd_w 51648
+  ada_cmd_mth 1 0x7b0 2
+  ada_cmd_w ada_hi32 ADA_LMEM_WIN
+  ada_cmd_w ada_lo32 ADA_LMEM_WIN
+  ada_cmd_mth 1 0x2a0 2
+  ada_cmd_w ada_hi32 ADA_SHMEM_WIN
+  ada_cmd_w ada_lo32 ADA_SHMEM_WIN
+  ada_cmd_mth 1 0x1698 1
+  ada_cmd_w 4113
+  seq0 = ada_next_seq
+  mva = get adaMAddr get adaSlot 3
+  ada_cmd_mth 0 0x5c 5
+  ada_cmd_w ada_lo32 mva
+  ada_cmd_w ada_hi32 mva
+  ada_cmd_w seq0
+  ada_cmd_w 0
+  ada_cmd_w 1048577
+  ignw0 = mapwrite get adaMMap get adaSlot 0 0 adaCmd 0 get adaCmdUsed 0
+  ada_submit_fifo 0 get adaSlot 0 uint div get adaCmdUsed 0 4
+  if not ada_wait_sem 0 seq0
+    ret false
+  end
 
-note 4. Physical device memory properties
-put vkFrame 0 pdev
-put vkFrame 1 add base 2048
-ign_mp = vk_call_rt VK_GET_PHYS_MEM_PROPS
-mtcnt = vk_r32 2048
-put vkState 13 ulong mtcnt
-mi = uint 0
-while lt mi mtcnt bound 32
-put vkMtFlags mi vk_r32 add 2052 mul ulong mi 8
-mi = add mi 1
-end
-note Sum DEVICE_LOCAL (flags & 1) heap sizes -> vkState[15] (total VRAM bytes)
-hcnt = vk_r32 2308
-vtot = ulong 0
-hi = uint 0
-while lt hi hcnt bound 16
-hsz = vk_r64 add 2312 mul ulong hi 16
-hfl = vk_r32 add 2320 mul ulong hi 16
-if ne and hfl 1 0
-vtot = add vtot hsz
-end
-hi = add hi 1
-end
-put vkState 15 vtot
-
-note 5. Create logical device + compute queue
-vk_w32 700 0x3f800000
-vk_zfill 704 160
-vk_w32 704 2
-vk_w32 724 qfam
-vk_w32 728 1
-vk_w64 736 add base 700
-vk_w32 768 3
-vk_w32 788 1
-vk_w64 792 add base 704
-put vkFrame 0 pdev
-put vkFrame 1 add base 768
-put vkFrame 2 0
-put vkFrame 3 add base 840
-if ne and vk_call_rt VK_CREATE_DEVICE 4294967295 0
-ret false
-end
-dev = vk_r64 840
-put vkState 2 dev
-if not vk_icd_bind_dev dev inst
-ret false
-end
-
-put vkFrame 0 dev
-put vkFrame 1 ulong qfam
-put vkFrame 2 0
-put vkFrame 3 add base 848
-ign_gq = vk_call_rt VK_GET_DEV_QUEUE
-put vkState 3 vk_r64 848
-
-note 6. Allocate WORK, WT, LORA (DEVICE_LOCAL) and STAGE (HOST_VISIBLE|COHERENT)
-note usage = STORAGE_BUFFER(0x80) | TRANSFER_SRC(0x1) | TRANSFER_DST(0x2) = 0x83 (131)
-if not vk_alloc_buf VK_BUF_WORK work_sz 131 1
-ret false
-end
-if not vk_alloc_buf VK_BUF_WT wt_sz 131 1
-ret false
-end
-if not vk_alloc_buf VK_BUF_LORA lora_sz 131 1
-ret false
-end
-if not vk_alloc_buf VK_BUF_STAGE stage_sz 131 6
-ret false
-end
-put vkState 12 stage_sz
-put vkState 16 add add work_sz wt_sz add lora_sz stage_sz
-
-note Persistently map staging buffer
-put vkFrame 0 dev
-put vkFrame 1 get vkMemH VK_BUF_STAGE
-put vkFrame 2 0
-put vkFrame 3 stage_sz
-put vkFrame 4 0
-put vkFrame 5 add base 864
-if ne and vk_call_rt VK_MAP_MEM 4294967295 0
-ret false
-end
-put vkState 11 vk_r64 864
-
-note 7. Shared DescriptorSetLayout (3 storage buffers: 0=WORK, 1=WT, 2=LORA)
-vk_zfill 1200 128
-di = uint 0
-while lt di 3 bound 3
-bo = add 1200 mul ulong di 24
-vk_w32 bo di
-vk_w32 add bo 4 7
-vk_w32 add bo 8 1
-vk_w32 add bo 12 32
-di = add di 1
-end
-vk_zfill 1280 32
-vk_w32 1280 32
-vk_w32 1300 3
-vk_w64 1304 add base 1200
-put vkFrame 0 dev
-put vkFrame 1 add base 1280
-put vkFrame 2 0
-put vkFrame 3 add base 1320
-if ne and vk_call_rt VK_CREATE_DSL 4294967295 0
-ret false
-end
-dsl = vk_r64 1320
-put vkState 5 dsl
-
-note 8. Shared PipelineLayout with 128-byte COMPUTE push constants
-note VkPushConstantRange at +1328 (12B): stageFlags=32, offset=0, size=128
-vk_w32 1328 32
-vk_w32 1332 0
-vk_w32 1336 128
-note VkPipelineLayoutCreateInfo at +1344 (48B): sType=30, setLayoutCount=1, pSetLayouts=+1320, pcCount=1, pPc=+1328
-vk_zfill 1344 48
-vk_w32 1344 30
-vk_w32 1364 1
-vk_w64 1368 add base 1320
-vk_w32 1376 1
-vk_w64 1384 add base 1328
-put vkFrame 0 dev
-put vkFrame 1 add base 1344
-put vkFrame 2 0
-put vkFrame 3 add base 1400
-if ne and vk_call_rt VK_CREATE_PL 4294967295 0
-ret false
-end
-put vkState 6 vk_r64 1400
-
-note 9. DescriptorPool + DescriptorSet bound to (WORK, WT, LORA)
-vk_w32 1552 7
-vk_w32 1556 3
-vk_zfill 1568 40
-vk_w32 1568 33
-vk_w32 1588 1
-vk_w32 1592 1
-vk_w64 1600 add base 1552
-put vkFrame 0 dev
-put vkFrame 1 add base 1568
-put vkFrame 2 0
-put vkFrame 3 add base 1616
-if ne and vk_call_rt VK_CREATE_DPOOL 4294967295 0
-ret false
-end
-dpool = vk_r64 1616
-put vkState 7 dpool
-
-vk_zfill 1632 40
-vk_w32 1632 34
-vk_w64 1648 dpool
-vk_w32 1656 1
-vk_w64 1664 add base 1320
-put vkFrame 0 dev
-put vkFrame 1 add base 1632
-put vkFrame 2 add base 1680
-if ne and vk_call_rt VK_ALLOC_DSETS 4294967295 0
-ret false
-end
-dset = vk_r64 1680
-put vkState 8 dset
-
-vk_zfill 1712 304
-ui = ulong 0
-while lt ui 3 bound 3
-bio = add 1712 mul ui 24
-vk_w64 bio get vkBufH ui
-vk_w64 add bio 8 0
-vk_w64 add bio 16 get vkBufSz ui
-wo = add 1792 mul ui 64
-vk_w32 wo 35
-vk_w64 add wo 16 dset
-vk_w32 add wo 24 uint ui
-vk_w32 add wo 32 1
-vk_w32 add wo 36 7
-vk_w64 add wo 48 add base bio
-ui = add ui 1
-end
-put vkFrame 0 dev
-put vkFrame 1 3
-put vkFrame 2 add base 1792
-put vkFrame 3 0
-put vkFrame 4 0
-ign_ud = vk_call_rt VK_UPDATE_DSETS
-
-note 10. CommandPool + CommandBuffer
-vk_zfill 2400 32
-vk_w32 2400 39
-vk_w32 2416 2
-vk_w32 2420 qfam
-put vkFrame 0 dev
-put vkFrame 1 add base 2400
-put vkFrame 2 0
-put vkFrame 3 add base 2432
-if ne and vk_call_rt VK_CREATE_CPOOL 4294967295 0
-ret false
-end
-cpool = vk_r64 2432
-put vkState 9 cpool
-
-vk_zfill 2448 32
-vk_w32 2448 40
-vk_w64 2464 cpool
-vk_w32 2472 0
-vk_w32 2476 1
-put vkFrame 0 dev
-put vkFrame 1 add base 2448
-put vkFrame 2 add base 2480
-if ne and vk_call_rt VK_ALLOC_CBUFS 4294967295 0
-ret false
-end
-put vkState 10 vk_r64 2480
-ret true
+  put adaCopyUsed 0 0
+  ada_cp_mth 4 0x000 1
+  ada_cp_w 51125
+  seq1 = ada_next_seq
+  mva1 = add get adaMAddr get adaSlot 3 16
+  ada_cp_mth 4 0x240 3
+  ada_cp_w ada_hi32 mva1
+  ada_cp_w ada_lo32 mva1
+  ada_cp_w seq1
+  ada_cp_mth 4 0x300 1
+  ada_cp_w 12
+  ignw1 = mapwrite get adaMMap get adaSlot 5 0 adaCopyCmd 0 get adaCopyUsed 0
+  ada_submit_fifo 1 get adaSlot 5 uint div get adaCopyUsed 0 4
+  if not ada_wait_sem 16 seq1
+    ret false
+  end
+  put adaCmdUsed 0 0
+  put adaDispCnt 0 0
+  ret true
 end
 
-note Create compute pipeline from SPIR-V bytecode stored in vkIo at [spv_off .. spv_off+spv_sz)
 fn vk_create_pipeline spv_off ulong spv_sz ulong to ulong
-dev = get vkState 2
-base = get vkState 14
-playout = get vkState 6
-vk_zfill 1104 40
-vk_w32 1104 16
-vk_w64 1128 spv_sz
-vk_w64 1136 add base spv_off
-put vkFrame 0 dev
-put vkFrame 1 add base 1104
-put vkFrame 2 0
-put vkFrame 3 add base 1152
-if ne and vk_call_rt VK_CREATE_SHADER 4294967295 0
-ret 0
-end
-shmod = vk_r64 1152
-
-note "main\0" at +1408
-vk_w32 1408 0x6e69616d
-put vkIo 1412 0
-vk_zfill 1424 112
-vk_w32 1424 29
-vk_w32 1448 18
-vk_w32 1468 32
-vk_w64 1472 shmod
-vk_w64 1480 add base 1408
-vk_w64 1496 playout
-put vkFrame 0 dev
-put vkFrame 1 0
-put vkFrame 2 1
-put vkFrame 3 add base 1424
-put vkFrame 4 0
-put vkFrame 5 add base 1536
-res = vk_call_rt VK_CREATE_CPIPE
-put vkFrame 0 dev
-put vkFrame 1 shmod
-put vkFrame 2 0
-ign_ds = vk_call_rt VK_DESTROY_SHADER
-if ne and res 4294967295 0
-ret 0
-end
-ret vk_r64 1536
+  pid = get adaPipeCnt 0
+  if ge pid ADA_MAX_PIPES
+    ret 0
+  end
+  if not ada_compile_spv spv_off spv_sz
+    ret 0
+  end
+  csz = mul get scIp 0 16
+  coff = mul div add get adaCodeUsed 0 255 256 256
+  if gt add coff csz ADA_CODE_CAP
+    ret 0
+  end
+  ignw = mapwrite get adaMMap get adaSlot 4 coff scCode 0 csz
+  put adaCodeUsed 0 add coff csz
+  put adaPipeOff pid coff
+  put adaPipeSz pid csz
+  put adaPipeLx pid get scLx 0
+  put adaPipeLy pid get scLy 0
+  put adaPipeLz pid get scLz 0
+  note Ada SM_89 reserves 2 GPRs for PC (Volta+ hw_reserved_gprs = 2)
+  regs = add get scMaxReg 0 3
+  if lt regs 16
+    regs = uint 16
+  end
+  regs = mul div add regs 7 8 8
+  if gt regs 255
+    regs = uint 255
+  end
+  put adaPipeRegs pid regs
+  sm = get scSmemBytes 0
+  if lt sm 1024
+    sm = uint 1024
+  end
+  sm = mul div add sm 127 128 128
+  put adaPipeSmem pid sm
+  put adaPipeCnt 0 add pid 1
+  ret add pid 1
 end
 
 fn vk_cmd_begin to bool
-dev = get vkState 2
-base = get vkState 14
-cpool = get vkState 9
-cbuf = get vkState 10
-put vkFrame 0 dev
-put vkFrame 1 cpool
-put vkFrame 2 0
-if ne and vk_call_rt VK_RESET_CPOOL 4294967295 0
-ret false
-end
-vk_zfill 2496 32
-vk_w32 2496 42
-vk_w32 2512 1
-put vkFrame 0 cbuf
-put vkFrame 1 add base 2496
-if ne and vk_call_rt VK_BEGIN_CBUF 4294967295 0
-ret false
-end
-ret true
+  put adaCmdUsed 0 0
+  put adaDispCnt 0 0
+  ada_cmd_mth 1 0x021c 1
+  ada_cmd_w 0x1015
+  ret true
 end
 
 fn vk_cmd_submit_wait to bool
-base = get vkState 14
-queue = get vkState 3
-cbuf = get vkState 10
-put vkFrame 0 cbuf
-if ne and vk_call_rt VK_END_CBUF 4294967295 0
-ret false
-end
-vk_w64 2480 cbuf
-vk_zfill 2528 72
-vk_w32 2528 4
-vk_w32 2568 1
-vk_w64 2576 add base 2480
-put vkFrame 0 queue
-put vkFrame 1 1
-put vkFrame 2 add base 2528
-put vkFrame 3 0
-if ne and vk_call_rt VK_QUEUE_SUBMIT 4294967295 0
-ret false
-end
-put vkFrame 0 queue
-if ne and vk_call_rt VK_QUEUE_WAIT_IDLE 4294967295 0
-ret false
-end
-ret true
+  nd = get adaDispCnt 0
+  if eq nd 0
+    put adaCmdUsed 0 0
+    ret true
+  end
+  mq = get adaMMap get adaSlot 2
+  qbase = get adaMAddr get adaSlot 2
+  note Chain QMD[0] -> QMD[1] -> ... -> QMD[nd-1] in hardware via DEPENDENT_QMD0 (strict L1/L2 barrier!)
+  if gt nd 1
+    for i ulong sub nd 1 bound 4096
+      nqva = add qbase mul add i 1 256
+      qo = mul i 256
+      ignp = mapset mq add qo 60 4 ulong ada_lo32 shr nqva 8
+      w16 = uint mapget mq add qo 64 4
+      w16 = or and w16 0xffffffe0 0x13
+      ignf = mapset mq add qo 64 4 ulong w16
+    end
+  end
+  note Attach QMD RELEASE0 (FE_SYSMEMBAR + 1-word semaphore) to the LAST QMD in the chain!
+  seq = ada_next_seq
+  mva = get adaMAddr get adaSlot 3
+  lqo = mul sub nd 1 256
+  ignr0 = mapset mq add lqo 96 4 ulong ada_lo32 mva
+  w25 = or or or and ada_hi32 mva 255 shl uint 1 19 shl uint 1 23 shl uint 1 30
+  ignr1 = mapset mq add lqo 100 4 ulong w25
+  ignr2 = mapset mq add lqo 104 4 ulong seq
+
+  note Launch QMD[0] (hardware CWD chains the rest and fires RELEASE0 when QMD[nd-1] finishes!)
+  ada_cmd_mth 1 0x2b4 1
+  ada_cmd_w ada_lo32 shr qbase 8
+  ada_cmd_mth 1 0x2c0 1
+  ada_cmd_w 9
+  cslot = get adaSlot 0
+  nb = get adaCmdUsed 0
+  ignw = mapwrite get adaMMap cslot 0 adaCmd 0 nb
+  ada_submit_fifo 0 cslot uint div nb 4
+  ok = ada_wait_sem 0 seq
+  put adaCmdUsed 0 0
+  put adaDispCnt 0 0
+  ret ok
 end
 
 fn vk_cmd_barrier to void
-base = get vkState 14
-cbuf = get vkState 10
-note VkMemoryBarrier at +2624 (24B): sType=46, srcAccess=SHADER_WRITE(0x40), dstAccess=SHADER_READ|WRITE(0x60)
-vk_zfill 2624 24
-vk_w32 2624 46
-vk_w32 2640 0x40
-vk_w32 2644 0x60
-note vkCmdPipelineBarrier(cbuf, COMPUTE(0x800), COMPUTE(0x800), 0, 1, &mb, 0, 0, 0, 0)
-note Wait: vkCmdPipelineBarrier takes 10 args! Our trampoline passes 9 args (arg10 = 0 is pImageMemoryBarriers, ignored when count=0!)
-put vkFrame 0 cbuf
-put vkFrame 1 0x800
-put vkFrame 2 0x800
-put vkFrame 3 0
-put vkFrame 4 1
-put vkFrame 5 add base 2624
-put vkFrame 6 0
-put vkFrame 7 0
-put vkFrame 8 0
-ign_b = vk_call_rt VK_CMD_BARRIER
+  note Hardware QMD DEPENDENT_QMD0 + CWD_MEMBAR_TYPE=L1_SYSMEMBAR + INVALIDATE_SHADER_DATA_CACHE serializes every dispatch!
 end
 
 fn vk_cmd_dispatch pipe ulong pc_off ulong pc_sz ulong gx ulong gy ulong gz ulong to void
-if or eq pipe 0 or eq gx 0 or eq gy 0 or eq gz 0 or gt pc_sz 64 gt mul mul gx gy gz 4000000
-ret
+  if or eq pipe 0 gt pipe get adaPipeCnt 0
+    ret
+  end
+  if or ge get adaDispCnt 0 sub ADA_MAX_DISPS 2 gt get adaCmdUsed 0 sub ADA_CMD_CAP 128
+    ign_f = vk_cmd_submit_wait
+    ign_b = vk_cmd_begin
+  end
+  pid = sub pipe 1
+  di = get adaDispCnt 0
+  cb_off = mul di 512
+  qmd_off = mul di 256
+  cb_va = add get adaMAddr get adaSlot 1 cb_off
+  qmd_va = add get adaMAddr get adaSlot 2 qmd_off
+  cod_va = add get adaMAddr get adaSlot 4 get adaPipeOff pid
+
+  note Build 512-byte CB0: driver windows + WORK/WT/LORA base VAs + pc[0..15]
+  for z ulong 128 bound 128
+    put adaCb z 0
+  end
+  put adaCb 6  ada_lo32 ADA_SHMEM_WIN
+  put adaCb 7  ada_hi32 ADA_SHMEM_WIN
+  put adaCb 8  ada_lo32 ADA_LMEM_WIN
+  put adaCb 9  ada_hi32 ADA_LMEM_WIN
+  put adaCb 10 0xfffdc0
+  put adaCb 88 ada_lo32 get vkBufH VK_BUF_WORK
+  put adaCb 89 ada_hi32 get vkBufH VK_BUF_WORK
+  put adaCb 90 ada_lo32 get vkBufH VK_BUF_WT
+  put adaCb 91 ada_hi32 get vkBufH VK_BUF_WT
+  put adaCb 92 ada_lo32 get vkBufH VK_BUF_LORA
+  put adaCb 93 ada_hi32 get vkBufH VK_BUF_LORA
+  npw = div pc_sz 4
+  if gt npw 16
+    npw = ulong 16
+  end
+  for k ulong npw bound 16
+    put adaCb add 94 k vk_r32 add pc_off mul k 4
+  end
+  mcb = get adaMMap get adaSlot 1
+  for z ulong 128 bound 128
+    ignb = mapset mcb add cb_off mul z 4 4 ulong get adaCb z
+  end
+
+  note Build 256-byte NVC9C0_QMDV03_00
+  for z ulong 64 bound 64
+    put adaQmd z 0
+  end
+  ada_qmd_set 133 128 0x3f
+  ada_qmd_set 134 134 1
+  ada_qmd_set 186 186 1
+  ada_qmd_set 187 187 1
+  ada_qmd_set 188 188 1
+  ada_qmd_set 189 189 1
+  ada_qmd_set 190 190 1
+  ada_qmd_set 191 191 1
+  ada_qmd_set 369 368 1
+  ada_qmd_set 378 378 1
+  ada_qmd_set 382 382 1
+  ada_qmd_set 415 384 gx
+  ada_qmd_set 431 416 gy
+  ada_qmd_set 463 448 gz
+  sm = ulong get adaPipeSmem pid
+  sm_cfg = ulong 9
+  if gt sm 32768
+    sm_cfg = ulong 17
+  end
+  ada_qmd_set 561 544 sm
+  ada_qmd_set 567 562 sm_cfg
+  ada_qmd_set 574 569 26
+  ada_qmd_set 579 576 0
+  ada_qmd_set 583 580 3
+  ada_qmd_set 607 592 ulong get adaPipeLx pid
+  ada_qmd_set 623 608 ulong get adaPipeLy pid
+  ada_qmd_set 639 624 ulong get adaPipeLz pid
+  ada_qmd_set 640 640 1
+  ada_qmd_set 656 648 ulong get adaPipeRegs pid
+  ada_qmd_set 662 657 sm_cfg
+  ada_qmd_set 767 763 1
+  ada_qmd_set 1055 1024 ulong ada_lo32 cb_va
+  ada_qmd_set 1072 1056 ulong ada_hi32 cb_va
+  ada_qmd_set 1074 1074 1
+  ada_qmd_set 1087 1075 32
+  ada_qmd_set 1567 1536 ulong ada_lo32 cod_va
+  ada_qmd_set 1584 1568 ulong ada_hi32 cod_va
+  ada_qmd_set 287 256 ulong ada_lo32 shr cod_va 8
+  ada_qmd_set 1640 1632 ulong ada_hi32 shr cod_va 8
+  pf = div add get adaPipeSz pid 255 256
+  if gt pf 511
+    pf = ulong 511
+  end
+  if eq pf 0
+    pf = ulong 1
+  end
+  ada_qmd_set 1649 1641 pf
+  ada_qmd_set 1663 1656 0x89
+  mq = get adaMMap get adaSlot 2
+  for z ulong 64 bound 64
+    ignq = mapset mq add qmd_off mul z 4 4 ulong get adaQmd z
+  end
+  put adaDispCnt 0 add di 1
 end
-base = get vkState 14
-cbuf = get vkState 10
-playout = get vkState 6
-vk_w64 1680 get vkState 8
 
-put vkFrame 0 cbuf
-put vkFrame 1 1
-put vkFrame 2 pipe
-ign_bp = vk_call_rt VK_CMD_BIND_PIPE
-
-put vkFrame 0 cbuf
-put vkFrame 1 1
-put vkFrame 2 playout
-put vkFrame 3 0
-put vkFrame 4 1
-put vkFrame 5 add base 1680
-put vkFrame 6 0
-put vkFrame 7 0
-ign_bd = vk_call_rt VK_CMD_BIND_DSETS
-
-if gt pc_sz 0
-put vkFrame 0 cbuf
-put vkFrame 1 playout
-put vkFrame 2 32
-put vkFrame 3 0
-put vkFrame 4 pc_sz
-put vkFrame 5 add base pc_off
-ign_pc = vk_call_rt VK_CMD_PUSH_CONST
-end
-
-put vkFrame 0 cbuf
-put vkFrame 1 gx
-put vkFrame 2 gy
-put vkFrame 3 gz
-ign_dp = vk_call_rt VK_CMD_DISPATCH
-end
-
-note Upload host bytes [src_va .. src_va+n) into DEVICE_LOCAL buffer buf_id at dst_off
 fn vk_upload buf_id ulong dst_off ulong src_va ulong n ulong to bool
-base = get vkState 14
-cbuf = get vkState 10
-stage_ptr = get vkState 11
-stage_sz = get vkState 12
-done = ulong 0
-while lt done n bound 65536
-chunk = sub n done
-if gt chunk stage_sz
-chunk = stage_sz
-end
-put vkFrame 0 stage_ptr
-put vkFrame 1 add src_va done
-put vkFrame 2 chunk
-ign_cp = vk_call_rt VK_MEMCPY
-if not vk_cmd_begin
-ret false
-end
-note VkBufferCopy at +2656 (24B): srcOffset=0, dstOffset=dst_off+done, size=chunk
-vk_w64 2656 0
-vk_w64 2664 add dst_off done
-vk_w64 2672 chunk
-put vkFrame 0 cbuf
-put vkFrame 1 get vkBufH VK_BUF_STAGE
-put vkFrame 2 get vkBufH buf_id
-put vkFrame 3 1
-put vkFrame 4 add base 2656
-ign_cb = vk_call_rt VK_CMD_COPY_BUF
-if not vk_cmd_submit_wait
-ret false
-end
-done = add done chunk
-end
-ret true
+  if eq n 0
+    ret true
+  end
+  ssz = get vkState 12
+  sptr = get vkState 11
+  sm = get adaMMap get adaSlot 6
+  done = ulong 0
+  while lt done n bound 4096
+    ch = sub n done
+    if gt ch ssz
+      ch = ssz
+    end
+    io_off = add sub src_va ADA_IO_TAG done
+    ign = mapwrite sm 0 vkIo io_off ch
+    if not ada_dma_copy add get vkBufH buf_id add dst_off done sptr ch
+      ret false
+    end
+    done = add done ch
+  end
+  ret true
 end
 
-note Download n bytes from DEVICE_LOCAL buffer buf_id at src_off into host dst_va
 fn vk_download dst_va ulong buf_id ulong src_off ulong n ulong to bool
-base = get vkState 14
-cbuf = get vkState 10
-stage_ptr = get vkState 11
-stage_sz = get vkState 12
-done = ulong 0
-while lt done n bound 65536
-chunk = sub n done
-if gt chunk stage_sz
-chunk = stage_sz
-end
-if not vk_cmd_begin
-ret false
-end
-vk_w64 2656 add src_off done
-vk_w64 2664 0
-vk_w64 2672 chunk
-put vkFrame 0 cbuf
-put vkFrame 1 get vkBufH buf_id
-put vkFrame 2 get vkBufH VK_BUF_STAGE
-put vkFrame 3 1
-put vkFrame 4 add base 2656
-ign_cb = vk_call_rt VK_CMD_COPY_BUF
-if not vk_cmd_submit_wait
-ret false
-end
-put vkFrame 0 add dst_va done
-put vkFrame 1 stage_ptr
-put vkFrame 2 chunk
-ign_cp = vk_call_rt VK_MEMCPY
-done = add done chunk
-end
-ret true
+  if eq n 0
+    ret true
+  end
+  ssz = get vkState 12
+  sptr = get vkState 11
+  sm = get adaMMap get adaSlot 6
+  done = ulong 0
+  while lt done n bound 4096
+    ch = sub n done
+    if gt ch ssz
+      ch = ssz
+    end
+    if not ada_dma_copy sptr add get vkBufH buf_id add src_off done ch
+      ret false
+    end
+    io_off = add sub dst_va ADA_IO_TAG done
+    ign = mapread sm 0 vkIo io_off ch
+    done = add done ch
+  end
+  ret true
 end
