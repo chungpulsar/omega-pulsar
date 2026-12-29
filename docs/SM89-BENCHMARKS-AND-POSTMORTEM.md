@@ -366,15 +366,71 @@ Independent of Tiers 1–3 — these attack PCIe streaming, cold load, VRAM band
 
 ---
 
-### 8.3 Recommended Execution Order (Best Effort-to-Speedup ROI)
+### 8.3 Master ROI-Ranked Optimization Backlog (1–15, `PROPOSED`)
 
-1. **Tier 1 (`shB` coalescing + `SHFL.SYNC`)** — highest universal speedup across both `flux3-klein` (`6.8s → ~2.5–3.5s` warm) and `ltx25-22b`.
-2. **Full-VRAM `ltx25-22b` `Q6_K` DiT residency + wider `flux3-klein` `STAGE` buffer (`16 → 128–256 MiB`)** — large real-world wall-time cut on video and cold starts at much lower complexity than Tiers 2–3.
-3. **Fused `QKV`/elementwise + Tiled FlashAttention-2 + `BF16` activations** — biggest multiplier for `1024×1024` / `2048×2048` stills and `25–49+` frame videos.
-4. **Tier 2 (`4×4` register blocking + `LDG.128`)** → **Tier 3 (`HMMA.16816` Tensor Cores)** — chasing the RTX 4090 silicon ceiling (`~1–2s` warm stills, `~25–35s` video).
+Complete inventory of all **14 exact-parity** optimizations plus **1 optional approximate** lever, ranked from highest **Rate of Return (speedup ÷ effort & risk)** down to hardest silicon-ceiling work, anchored to `d1b7aaf` (`flux3-klein` `6.84s` warm / `10.86s` cold; `ltx25-22b` `92.72s` cold):
+
+| Rank | Optimization | Layer / Files | Effort / Risk | Target Bottleneck | Projected Gain |
+|---:|---|---|---|---|---|
+| **1** | **Coalesced `Q8_0`/`Q6_K` `shB` loader** | Shader ([spv_gguf.om](../src/gpu/spv_gguf.om)) | **Low–Med** *(0 new opcodes)* | `Q8_0` is **97% outer-loop bound** (`93/96 ms`) from 16× uncoalesced loads | **Huge universal:** `flux3` warm `→ ~3.5–4.2s`, `ltx25` `→ ~58–68s` (`6 → 18–25 TFLOPs`) |
+| **2** | **Full-VRAM `ltx25-22b` `Q6_K` DiT residency** | Worker ([ltx25_worker.om](../src/gpu/ltx25_worker.om)) | **Low–Med** *(0 new opcodes)* | Re-streams `8 × 17 GiB ≈ 136 GiB` over PCIe due to `3.5 GiB` `WT` cap | **Huge video win:** **`-25 to -35s`** cold on `ltx25` + warm DiT across renders |
+| **3** | **Wider `flux3` `STAGE` (`16 → 256 MiB`) + `mmap` upload** | Runtime ([vk_diff_rt.om](../src/gpu/vk_diff_rt.om)) | **Very Low** *(~20 LOC)* | `~630` small `16 MiB` upload round-trips in `4.11s` cold load | **Instant cold win:** `flux3` cold **`-1.5 to -2.2s`** |
+| **4** | **Warp-shuffle `SHFL.SYNC` (`0x7389`) in `AttnHd128`/Norms** | Compiler + Shader ([vk_rt.om](../src/gpu/vk_rt.om), [spv_dit.om](../src/gpu/spv_dit.om)) | **Low–Med** *(1 opcode)* | `9,504` `BAR.SYNC`s/CTA in `AttnHd128` (`500 ms → ~150–200 ms`) | `flux3` warm **`-1.0 to -1.4s`**, `ltx25` **`-8 to -12s`** |
+| **5** | **Tighter register allocator (`64 → ≤48` regs)** | Compiler ([vk_rt.om](../src/gpu/vk_rt.om)) | **Low–Med** *(0 new opcodes)* | Dead `OpVariable`s never freed, `R0..R13` pinned (`66.7%` occupancy) | **`+10–20%`** across all kernels (`4 → 5–6 CTAs/SM`) + unlocks Tier 2 |
+| **6** | **On-disk `SM_89` SASS cache + persistent CLI worker** | Runtime + CLI | **Low** | `~0.28s` cold SASS compile + `~4.11s` cold reload on repeat CLI calls | **`-0.3s`** cold / **`-4.0s`** on repeat CLI invocations |
+| **7** | **Fused `QKV` / `Gate+Up` GEMMs + fused elementwise** (`RMSNorm+RoPE`, `AdaLN+Res`, `SwiGLU`) | Shaders + Workers | **Medium** *(0 new opcodes)* | Reading identical activations `2–3×` + extra QMD launches & VRAM round-trips | **`~10–18%`** faster DiT steps on both models |
+| **8** | **Async Copy (`0xC7B5`) + Compute (`0xC9C0`) double-buffering** | Runtime ([vk_rt.om](../src/gpu/vk_rt.om)) | **Medium** | Sequential wait while streaming `Gemma-4 12B` (`15 GiB`) layers | **`~30–45%`** faster Gemma-4 text encoding on `ltx25` |
+| **9** | **Tiled FlashAttention-2 (`K/V` blocks in SMEM)** | Shader ([spv_dit.om](../src/gpu/spv_dit.om)) | **Med–High** | Quadratic `O(N²)` KV VRAM traffic at `1024²` / long video | **`2–4×`** faster attention at **`1024×1024`** & **`25–121f` video** *(modest at `512²`)* |
+| **10** | **`BF16` intermediate activations & KV cache** | Shaders + Workers | **Med–High** | Full `FP32` activations double VRAM traffic & limit clip length | **`~10–15%`** speed + **`2×`** higher max frames/res in VRAM |
+| **11** | **Flux2 VAE + LTX `Conv3D` tiling & multi-thread PNG/`spv2mp4`** | VAE ([spv_conv3d.om](../src/gpu/spv_conv3d.om)) + Export | **Med–High** | Untuned VAEs (`0.62s` at `512²`, scaling `4–16×` at `1024²`/`2048²`/long clips) | **`2–4×`** faster VAE & export on high-res stills and long videos |
+| **12** | **Ada Uniform Datapath (`UR0..UR63`, `ULDC`, `UIADD3`)** | Compiler ([vk_rt.om](../src/gpu/vk_rt.om)) | **High** *(5–6 opcodes)* | Uniform loop/address/CB math burns warp `R` regs & issue slots | **`~10–20%`** global + frees `10–15` `R` regs (major Tier 2/3 enabler) |
+| **13** | **`4×4` Register-Blocked GEMM (`64×64`) + `LDG.128`/`LDS.128`** *(Tier 2)* | Shader + Compiler | **High** *(vec opcodes)* | `2×2` tile FMA:LDS ratio & scalar `32-bit` load count | `flux3` warm **`→ ~1.8–2.5s`**, `ltx25` **`→ ~30–40s`** (`25–35 TFLOPs`) |
+| **14** | **Direct `SM_89` Tensor Cores (`HMMA.16816` + `LDSM`)** *(Tier 3)* | Compiler + Shader | **Very High** *(warp-matrix ISA)* | FP32 CUDA pipe (`82.6 TFLOPs`) vs Tensor Core pipe (`330 TFLOPs`) | **Max ceiling:** `flux3` warm **`→ ~1.0–1.5s`**, `ltx25` **`→ ~18–25s`** |
+| **15** | **TeaCache / First-Block Residual Caching** *(Optional · Approximate)* | Worker ([ltx25_worker.om](../src/gpu/ltx25_worker.om)) | **Low–Med** *(non-bit-exact)* | Recomputing transformer blocks across low-delta denoising steps | **`~1.3–1.6×`** faster `ltx25` video DiT *(slight visual drift vs exact parity; opt-in)* |
+
+> [!TIP]
+> **Sweet-Spot Cutline (Ranks 1–5 Only):** Implementing just **Ranks 1–5** requires only **one** new GPU opcode (`SHFL.SYNC`) and captures most of the practical headroom: **`flux3-klein` `512×512` 4-step `→ ~2.5–3.2s` warm (`~4.5–5.5s` cold)** and **`ltx25-22b` `512×512` 9f I2V 8-step `→ ~30–42s` cold**. Ranks 9–14 target high-res/long-video scaling (`1024²`/`2048²`/`49–121f`) or pushing past `~3s` down toward the `~1s` Tensor Core limit.
 
 ---
 
-### 8.4 Known Architecture Scope
+### 8.4 Recommended 15-Step Recording & Ablation Study Order (`PROPOSED`)
+
+For a clean, publishable waterfall study where **1 atomic commit = 1 unmasked, attributable bar**, execution order intentionally differs from pure ROI order: (1) eliminate host/cold-start/PCIe noise first so downstream GPU gains are unmasked, (2) land hardware prerequisites (`#5` regalloc and `#12` uniform datapath) *before* `4×4` register blocking (`#13`) and Tensor Cores (`#14`) to prevent spilling distortion, and (3) isolate approximate caching (`#15`) strictly last so `Steps 0–14` preserve uninterrupted exact numerical parity (`PSNR ~55–60 dB`) against NVIDIA's Vulkan ICD.
+
+| Study Step | Backlog ID | Optimization | Measurement / Dependency Rationale | Primary Metric Moving |
+|---:|:---:|---|---|---|
+| **0** | *(Base)* | `d1b7aaf` baseline | Reference anchor (`6.84s` warm / `10.86s` cold / `92.72s` LTX) | Baseline |
+| **Ch. 1** | | **Host, Cold-Start & PCIe Noise Elimination** | *Clears fixed non-GPU overhead first so later steps measure pure silicon.* | |
+| **1** | **`#3`** | Wider `flux3` `STAGE` (`16 → 256 MiB`) + `mmap` upload | Cuts cold load while warm DiT stays flat (`6.84s`) — proves clean I/O isolation. | `flux3` Cold Load |
+| **2** | **`#6`** | On-disk `SM_89` SASS cache + persistent CLI worker | Zeroes cold compile (`-0.28s`) and aligns repeat CLI timing with warm UI mode. | CLI Repeat Wall Time |
+| **3** | **`#2`** | Full-VRAM `ltx25-22b` `Q6_K` DiT residency | Removes the `136 GiB` PCIe streaming shadow before modifying any GPU kernel. | `ltx25` Cold & Warm |
+| **4** | **`#8`** | Async Copy (`0xC7B5`) + Compute (`0xC9C0`) overlap | Finishes the I/O chapter by hiding `Gemma-4 12B` layer-streaming latency. | `ltx25` Gemma-4 Stage |
+| **Ch. 2** | | **Dominant GPU Silicon Walls** | *Tears down the 97% memory-stall & barrier walls so compiler gains register.* | |
+| **5** | **`#1`** | Coalesced `Q8_0` / `Q6_K` `shB` global loader | Largest single compute cliff (`6 → ~18–25 TFLOPs`); unmasks compiler steps next. | `Q8_0`/`Q6_K` + Both DiTs |
+| **6** | **`#4`** | Warp-shuffle `SHFL.SYNC` (`0x7389`) in `AttnHd128`/Norms | Slashes `9,504` `BAR.SYNC`s (`500 → ~150–200 ms`) & enables FlashAttn-2. | `AttnHd128` + Both DiTs |
+| **Ch. 3** | | **Pure Compiler & Graph Efficiency** | *Two pure compiler commits (`0` shader changes), followed by fusion & `BF16`.* | |
+| **7** | **`#5`** | Tighter register allocator (`64 → ≤48` regs) | Pure compiler commit (`66.7% → 83–100%` occupancy); builds headroom for Step 13. | Occupancy % + All Kernels |
+| **8** | **`#12`** | Ada Uniform Datapath (`UR0..UR63`, `ULDC`, `UIADD3`) | Second pure compiler commit — isolates hardware `UR` gains vs software regalloc. | All Kernels + Free `R` Regs |
+| **9** | **`#7`** | Fused `QKV` / `Gate+Up` GEMMs + fused elementwise | Cuts launch count and redundant activation reads across every DiT block. | DiT Step Time |
+| **10** | **`#10`** | `BF16` intermediate activations & KV cache | Halves activation traffic and prepares native `BF16` tensors for Steps 11 & 14. | Bandwidth + Max Frames |
+| **Ch. 4** | | **High-Res & Long-Video Scaling** | *With `512²` DiT at `~2s`, `1024²` Attention and VAE/Export become dominant.* | |
+| **11** | **`#9`** | Tiled FlashAttention-2 (`K/V` blocks in SMEM) | Builds on `SHFL.SYNC` (Step 6) + `BF16` KV (Step 10); huge drop at `1024²` & `25–49f`. | `1024²` & Long-Video Attn |
+| **12** | **`#11`** | Flux2 VAE + LTX `Conv3D` tiling & multi-thread export | Attacks exposed VAE decode & PNG/`spv2mp4` bars on `1024²`/`2048²` & long clips. | VAE Decode + Export |
+| **Ch. 5** | | **Silicon Ceiling & Approximate Bonus Finale** | *All prerequisites (`#1`, `#5`, `#10`, `#12`) ready — zero spilling, pure peak math.* | |
+| **13** | **`#13`** | `4×4` Register-Blocked GEMM (`64×64`) + `LDG/LDS.128` | Maxes Ada FP32 CUDA pipe (`~25–35 TFLOPs`) cleanly with Step 7–8 reg headroom. | FP32 Peak (`flux3`/`ltx25`) |
+| **14** | **`#14`** | Direct `SM_89` Tensor Cores (`HMMA.16816` + `LDSM`) | **Climax of exact-parity curve** (`~1.0–1.5s` warm stills, `~18–25s` video, `330 TFLOPs`). | Ultimate Exact-Parity Peak |
+| **15** | **`#15`** | TeaCache / First-Block Residual Caching *(opt-in flag)* | Strictly last so approximate speedup vs PSNR/SSIM plots separately from Steps `0–14`. | Speed-vs-Quality Frontier |
+
+#### Fixed 4-Probe Recording Harness (1 Commit = 1 TSV Row)
+
+Run the exact same 4 probes on every commit (`seed=42`, clean GPU, `n=3` warm mean ± stddev):
+1. **`flux3-klein` `512×512` 4-step (cold + `n=3` warm):** Cold Load, DiT/step, VAE, Total, Power (`W`), Energy (`kJ`), **PSNR vs `0405.png`**.
+2. **`flux3-klein` `1024×1024` 4-step (warm):** Isolates **Chapter 4** (`FlashAttention-2` + `Flux2 VAE`).
+3. **`ltx25-22b` `512×512` 9f I2V 8-step (cold + warm):** Gemma-4 stage, DiT stage, Conv3D VAE, `spv2mp4` export & `--verify`.
+4. **Microbench + Telemetry:** `Q8_0` / `Q6_K` `TFLOPs`, `AttnHd128` ms, regs/thread, occupancy `%`, and `0 Xid` check.
+
+---
+
+### 8.5 Known Architecture Scope
 
 - Direct NVRM/UVM/QMDv3.00 + `SM_89` SASS emitter targets Ada Lovelace (`sm_89`) on single-GPU Linux x86-64 only (`sm_80`/`sm_86`/`sm_90`/`sm_120` require architecture-specific QMD/SASS tables and remain `NOT_RUN`).
