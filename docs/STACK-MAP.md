@@ -14,11 +14,9 @@ flowchart TD
 
     subgraph OM_WORKERS["100% Pure Omega Code — Dynamic ELF (Only 1 Link: libvulkan.so.1)"]
         F3["bin/omega-flux3-worker<br/>FLUX.3 Klein + Qwen3-VL-4B + FLUX.2 VAE"]
-        MOSS["bin/omega-moss-worker<br/>MOSS-Image-SFT + Qwen3.5-9B + FLUX.2 VAE"]
         LTX["bin/omega-ltx25-worker<br/>LTX-2.5 22B Distilled + Gemma-4 + LTX VAEs"]
-        CORE["Shared Pure-Omega Core<br/>gguf.om · st_read.om · qwen_bpe.om · moss_tok.om<br/>SPIR-V 1.3 Emitters: spv_asm, spv_diff_a/b, spv_gguf, spv_dit, spv_conv3d<br/>ELF Linker Boundary: vk_slot.om + vk_link.om + vk_rt.om"]
+        CORE["Shared Pure-Omega Core<br/>gguf.om · st_read.om · qwen_bpe.om · gguf_tok.om<br/>SPIR-V 1.3 Emitters: spv_asm, spv_diff_a/b, spv_gguf, spv_dit, spv_conv3d<br/>ELF Linker Boundary: vk_slot.om + vk_link.om + vk_rt.om"]
         F3 --> CORE
-        MOSS --> CORE
         LTX --> CORE
     end
 
@@ -38,7 +36,6 @@ flowchart TD
     end
 
     CLI -->|"stdin/stdout TSV pipe (syscalls)"| F3
-    CLI -->|"stdin/stdout TSV pipe (syscalls)"| MOSS
     CLI -->|"stdin/stdout TSV pipe (syscalls)"| LTX
     UI -->|"Wayland UNIX socket (syscalls)"| DEV
     UI -->|"execve() (non-OM)"| AUD
@@ -71,18 +68,18 @@ flowchart TD
   +---------------------------------+-------------------------------+---------+
   | [ 100% PURE OMEGA CODE — DYNAMIC ELF: ONLY 1 LINK (libvulkan.so.1) ]      |
   |                                                                           |
-  |  +------------------------+  +------------------------+  +--------------+ |
-  |  | omega-flux3-worker     |  | omega-moss-worker      |  | omega-ltx25  | |
-  |  |  - FLUX.3 Klein (Q8_0) |  |  - MOSS-Image-SFT(Q4_K)|  |  - LTX-2.5   | |
-  |  |  - Qwen3-VL-4B (Q4_K)  |  |  - Qwen3.5-9B (Q4_K_M) |  |    22B Dist. | |
-  |  |  - FLUX.2 VAE          |  |  - FLUX.2 VAE          |  |  - Gemma-4   | |
-  |  |  [VISUALLY_VERIFIED]   |  |  [VISUALLY_VERIFIED]   |  |  - LTX VAEs  | |
-  |  +-----------+------------+  +-----------+------------+  +------+-------+ |
-  |              |                           |                      |         |
-  |              +-------------+-------------+----------------------+         |
-  |                            v                                              |
+  |  +----------------------------------+  +--------------------------------+ |
+  |  | omega-flux3-worker               |  | omega-ltx25-worker             | |
+  |  |  - FLUX.3 Klein (Q8_0)           |  |  - LTX-2.5 22B Distilled       | |
+  |  |  - Qwen3-VL-4B (Q4_K_M)          |  |  - Gemma-4 12B (Q8_0)          | |
+  |  |  - FLUX.2 VAE                    |  |  - LTX 3D Video & Audio VAEs   | |
+  |  |  [VISUALLY_VERIFIED]             |  |  [VISUALLY_VERIFIED]           | |
+  |  +----------------+-----------------+  +---------------+----------------+ |
+  |                   |                                    |                  |
+  |                   +------------------+-----------------+                  |
+  |                                      v                                    |
   |  Shared Pure-Omega Core:                                                  |
-  |   - Loaders & Tokenizers: gguf.om, st_read.om, qwen_bpe.om, moss_tok.om   |
+  |   - Loaders & Tokenizers: gguf.om, st_read.om, qwen_bpe.om, gguf_tok.om   |
   |   - SPIR-V 1.3 Emitters:  spv_asm, spv_diff_a/b, spv_gguf, spv_dit,       |
   |                           spv_conv3d (all compute shaders emitted in .om) |
   |   - ELF Linker Boundary:  vk_slot.om + vk_link.om + vk_rt.om              |

@@ -7,12 +7,11 @@
 Fast, private, offline generation on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
 
 > **Current status (`0.7.0` — build from source):**
-> The `main` branch is pinned to **3 Pure-Omega prompt-generation models** per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md) — all 3 are now **`VISUALLY_VERIFIED`** on RTX 4090 (24 GB). `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/omega-pulsar/releases) remains the last legacy pre-rename binary until the `0.7.0` release tarball is cut.
+> The `main` branch is pinned to **2 distilled Pure-Omega prompt-generation models** per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md) — both are **`VISUALLY_VERIFIED`** on RTX 4090 (24 GB). `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/omega-pulsar/releases) remains the last legacy pre-rename binary until the `0.7.0` release tarball is cut.
 >
 > | Preset | Worker | Status on RTX 4090 (24 GB) |
 > |---|---|---|
 > | `flux3-klein` (FLUX.3 Image Klein `Q8_0` + Qwen3-VL-4B + FLUX.2 VAE) | `bin/omega-flux3-worker` | **VISUALLY_VERIFIED** |
-> | `moss-image-sft` (MOSS-Image-SFT 5.1B `Q4_K` + Qwen3.5-9B + FLUX.2 VAE) | `bin/omega-moss-worker` | **VISUALLY_VERIFIED** |
 > | `ltx25-22b` (LTX-2.5 22B Distilled `Q4_K_M` + Gemma-4 12B) | `bin/omega-ltx25-worker` | **VISUALLY_VERIFIED** |
 
 **Documentation:** [Project & Codebase Guide (`docs/PROJECT-GUIDE.md`)](docs/PROJECT-GUIDE.md) · [App-to-Kernel Stack Map (`docs/STACK-MAP.md`)](docs/STACK-MAP.md) · [Compatibility Matrix (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md)
@@ -22,7 +21,7 @@ Fast, private, offline generation on Linux. No node graphs, no config or UI maze
 ![OmegaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
 
 - **100% Pure-Omega MIT studio** — static CLI (`./omegapulsar`), native Wayland UI (`./omegapulsar-ui`), Vulkan 1.1 + SPIR-V 1.3 GPU workers (`src/gpu/`), `build.om`, and clean-room `.mp4` / H.264 + FLAC codec (`src/img/`). Zero `libc`, zero C/C++/Python/Node.
-- **Warm-VRAM workers over pipes** — Pure-Omega Vulkan GPU workers (`omega-flux3-worker`, `omega-moss-worker`, `omega-ltx25-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
+- **Warm-VRAM workers over pipes** — Pure-Omega Vulkan GPU workers (`omega-flux3-worker`, `omega-ltx25-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
 - **Self-contained** — models, outputs, and `recipes.tsv` live in one folder with no dotfiles or scattered state.
 
 ## Build from source (Linux x86-64)
@@ -42,7 +41,6 @@ OMC=./omc-x86_64 ./build test
 
 **Pure-Omega GPU workers (`src/gpu/`):**
 - `bin/omega-flux3-worker` — FLUX.3 Image Klein (`flux3-klein`)
-- `bin/omega-moss-worker` — MOSS-Image-SFT 5.1B (`moss-image-sft`)
 - `bin/omega-ltx25-worker` — LTX-2.5 22B Distilled video + audio (`ltx25-22b`)
 
 ## Quick Start
@@ -50,22 +48,30 @@ OMC=./omc-x86_64 ./build test
 Run from the repo root after building and pulling weights:
 
 ```bash
-./omegapulsar --pull flux3-klein                                              # opt-in weight download (or moss-image-sft / ltx25-22b)
+./omegapulsar --pull flux3-klein                                              # opt-in weight download (or ltx25-22b)
 ./omegapulsar-ui                                                              # desktop UI (Wayland)
 ./omegapulsar --model flux3-klein --size 1024x576 "a red fox in snow"         # one-shot image
-./omegapulsar --model moss-image-sft --size 512x512 --steps 16 "a red fox in snow"
 ./omegapulsar --model flux3-klein                                             # interactive warm-VRAM session
 ```
 
 ## Models
 
-Layout: `models/{diffusion,llm,vae,ltx2.5}` for split weights, plus `.tsv` presets in `models/`. `--model` takes a preset name (e.g. `flux3-klein`, `moss-image-sft`, `ltx25-22b`).
+Layout: `models/{diffusion,llm,vae,ltx2.5}` for split weights, plus `.tsv` presets in `models/`. `--model` takes a preset name (`flux3-klein` or `ltx25-22b`).
 
 | Preset | Weights | Defaults | Status |
 |---|---|---|---|
 | `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q4_K_M.gguf`, `flux2-vae.safetensors` | `16 steps`, `cfg 1.0`, `euler` | **VISUALLY_VERIFIED** |
-| `models/moss-image-sft.tsv` | `MOSS-Image-SFT-Q4_K.gguf`, `Qwen3.5-9B-Q4_K_M.gguf`, `flux2-vae.safetensors` | `20 steps`, `cfg 3.0`, `euler` | **VISUALLY_VERIFIED** |
 | `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q4_K_M.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `8 steps`, `cfg 1.0`, 24 fps | **VISUALLY_VERIFIED** |
+
+Recorded 2026-12-29. Steps and CFG defaults are the current preset values, except removed models, which use their last preset. The CLI default size is `512x512`. "4090 max today" is the cap this repo enforces now, not the publisher's advertised maximum. A steps or CFG maximum is listed only where the publisher states one.
+
+| Model | Steps default | Steps max | CFG default | CFG max | Default resolution | Advertised max resolution | 4090 max today |
+|---|---|---|---|---|---|---|---|
+| `flux3-klein` | 16 | not stated | 1.0 | not stated | `512x512` | up to 4K | `1024x1024` |
+| `ltx25-22b` distilled | 8 | fixed 8-step schedule | 1.0 | 1.0 | `512x512`, 1 frame unless `--frames` is set | up to 4K; open-weights 4K is `3840x2176`; distilled example uses 121 frames | `512x512`, 25 frames |
+| `ltx-2.5-22b-dev-Q4_K_M` | 8 | not stated | 3.0 | not stated | `512x512` | same LTX-2.5 claim, up to 4K | removed; saved run `832x480`, 73 frames |
+| Wan 2.2 TI2V-5B | 16 | not stated | 5.0 | not stated | `512x512` | 720P at 24 fps, `1280x704` or `704x1280`, 5-second clip | removed; saved run `832x480`, 49 frames at 16 fps |
+
 
 ## Samples
 
@@ -120,15 +126,15 @@ Usage: ./omegapulsar [--model <name-or-path>] [--worker <path>] [--pull <preset>
 With a prompt, OmegaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and exits `0`. Without a prompt, it starts interactive mode.
 | Option | Meaning |
 |---|---|
-| `--model <name-or-path>` | Preset (`flux3-klein`, `moss-image-sft`, `ltx25-22b`) or checkpoint path. |
-| `--worker <path>` | Override the worker binary path (default auto-selects `./bin/omega-{flux3,moss,ltx25}-worker`). |
+| `--model <name-or-path>` | Preset (`flux3-klein`, `ltx25-22b`) or checkpoint path. |
+| `--worker <path>` | Override the worker binary path (default auto-selects `./bin/omega-{flux3,ltx25}-worker`). |
 | `--size WxH` | Width and height, each 64 to 4096 (multiple of 64), max 9,437,184 px (default `512x512`). |
 | `--steps N` | Sampling steps, 1 to 100 (or preset default). |
 | `--cfg <float>` | Guidance scale, 0.0 to 30.0 (or preset default). |
 | `--seed N` | Fixed seed, 0 to 2147483647 (random from `/dev/urandom` if omitted). |
 | `--n N` | Images per prompt, 1 to 16 (default `1`). |
 | `--models` | List available presets and exit. |
-| `--pull <preset>` | Opt-in download of model weights for `flux3-klein`, `moss-image-sft`, or `ltx25-22b`. |
+| `--pull <preset>` | Opt-in download of model weights for `flux3-klein` or `ltx25-22b`. |
 | `--version` / `-V` | Print version (`omegapulsar 0.7.0`) and exit. |
 | `--recipe <id>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md`). |
@@ -152,7 +158,7 @@ omega-pulsar/
   src/img/              Pure-Omega PNG/QOI/SPV1/MP4 image & video codecs
   src/ui/               Pure-Omega native Wayland UI and window icon (icon.png)
   tests/                Pure-Omega CLI, UI, codec, and GPU tests
-  bin/omega-*-worker    Pure-Omega Vulkan GPU workers (flux3, moss, ltx25)
+  bin/omega-*-worker    Pure-Omega Vulkan GPU workers (flux3, ltx25)
   bin/spv2mp4           Pure-Omega SPV1 (+ WAV) to MP4 (H.264 + FLAC) exporter
   models/               .tsv presets + diffusion/, llm/, vae/, ltx2.5/
   out/                  Generated PNG/SPV/MP4 outputs
@@ -170,7 +176,7 @@ omega-pulsar/
 - **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, and crop-to-mask inpainting.
 - **`0.5.0`** *(last legacy pre-rename `SigmaPulsar` binary release)* — Video + audio generation, native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain, and zero-`make` `build.om`.
 - **`0.6.0`** — **100% Pure-Omega `2.1.0` MIT** across the entire codebase (zero C/C++/CUDA), 5-pillar verification & release governance, and opt-in `./omegapulsar --pull <preset>`.
-- **`0.7.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — `omega-pulsar` rename, tri-target cross-compile shims (`x86linux`, `a64linux`, `a64macos`), and 3-model Pure-Omega prompt-generation roster all **`VISUALLY_VERIFIED`** on RTX 4090: **`flux3-klein`**, **`moss-image-sft`** (full 42-layer DiT + 32-layer Qwen3.5-9B in Pure-Omega Vulkan), and **`ltx25-22b`** Distilled (48-layer DiT + 48-layer Gemma-4 12B + 3D Video VAE).
+- **`0.7.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — `omega-pulsar` rename, tri-target cross-compile shims (`x86linux`, `a64linux`, `a64macos`), and 2-model distilled Pure-Omega prompt-generation roster both **`VISUALLY_VERIFIED`** on RTX 4090: **`flux3-klein`** (33-block DiT + Qwen3-VL-4B + FLUX.2 VAE) and **`ltx25-22b`** Distilled (48-layer DiT + 48-layer Gemma-4 12B + 3D Video VAE).
 
 ## License
 
