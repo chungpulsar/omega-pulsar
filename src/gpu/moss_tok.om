@@ -1,0 +1,77 @@
+note Pure-Omega MOSS-Image / Qwen3.5 tokenizer helpers on top of qwen_bpe.om.
+note Qwen3.5 GGUF embeds tokenizer.ggml.tokens (248320); ChatML specials differ from Qwen3.
+note Composes after: gguf.om, qwen_bpe.om.
+
+const MT_IM_START ulong 248045
+const MT_IM_END   ulong 248046
+const MT_NEWLINE  ulong 198
+const MT_USER     ulong 872
+const MT_ASSIST   ulong 77091
+const MT_MAX_T    ulong 512
+
+global mtOutToks ulong 512
+global mtOutLen  ulong 1
+
+note Encode UTF-8 prompt with Qwen3.5 ChatML into mtOutToks. Requires qb_load_from_gguf first.
+fn mt_encode_moss prompt view uchar * plen ulong to ulong
+mlen = ulong 0
+i = ulong 0
+while and lt i plen lt mlen 8000 bound 4096
+b = get prompt i
+if eq b 32
+put qbMapped mlen 0xc4
+put qbMapped add mlen 1 0xa0
+mlen = add mlen 2
+else
+if eq b 10
+put qbMapped mlen 0xc4
+put qbMapped add mlen 1 0x8a
+mlen = add mlen 2
+else
+if and ge b 33 le b 126
+put qbMapped mlen b
+mlen = add mlen 1
+end
+end
+end
+i = add i 1
+end
+
+put mtOutToks 0 MT_IM_START
+put mtOutToks 1 MT_USER
+put mtOutToks 2 MT_NEWLINE
+nt = ulong 3
+
+pos = ulong 0
+while and lt pos mlen lt nt 500 bound 4096
+maxl = sub mlen pos
+if gt maxl 32
+maxl = ulong 32
+end
+matched = false
+l = maxl
+while gt l 0 bound 32
+tid = qb_ht_find qbMapped pos l
+if ge tid 0
+put mtOutToks nt ulong tid
+nt = add nt 1
+pos = add pos l
+matched = true
+break
+end
+l = sub l 1
+end
+if not matched
+pos = add pos 1
+end
+end
+
+put mtOutToks nt MT_IM_END
+put mtOutToks add nt 1 MT_NEWLINE
+put mtOutToks add nt 2 MT_IM_START
+put mtOutToks add nt 3 MT_ASSIST
+put mtOutToks add nt 4 MT_NEWLINE
+nt = add nt 5
+put mtOutLen 0 nt
+ret nt
+end

@@ -19,11 +19,9 @@ global g_st uchar 4
 text t_cli "./omegapulsar"
 text t_ui "./omegapulsar-ui"
 text t_mp4 "bin/spv2mp4"
-text t_cpu "bin/omega-sd-worker"
-text t_vk  "bin/omega-vk-worker"
-text t_f3  "bin/omega-flux3-worker"
-text t_w2  "bin/omega-wan22-worker"
-text t_lx  "bin/omega-ltx25-worker"
+text t_f3   "bin/omega-flux3-worker"
+text t_moss "bin/omega-moss-worker"
+text t_lx   "bin/omega-ltx25-worker"
 text t_models "--models"
 text t_agent "--agent"
 text t_recipe "--recipe"
@@ -40,12 +38,14 @@ text t_tmp "/tmp/sp_contract_out.txt"
 text t_exp_mod "model "
 text t_exp_err "error\nmessage "
 text t_exp_ver "omegapulsar 0.7.0\n"
+text t_exp_pul "Usage: ./omegapulsar --pull <flux3-klein|moss-image-sft|ltx25-22b>\n"
 text t_needle "/home/"
 text t_ok "CLI_CONTRACT_TEST PASS\n"
 text t_e_mod "CLI_CONTRACT_TEST FAIL: --models missing 'model ' block\n"
 text t_e_err "CLI_CONTRACT_TEST FAIL: --agent error block mismatch\n"
 text t_e_ver "CLI_CONTRACT_TEST FAIL: --version mismatch\n"
 text t_e_pul "CLI_CONTRACT_TEST FAIL: --pull bogus did not fail\n"
+text t_e_pulu "CLI_CONTRACT_TEST FAIL: --pull usage mismatch\n"
 text t_e_srv "CLI_CONTRACT_TEST FAIL: omegapulsar-ui --serve invalid port/bind did not fail\n"
 text t_e_prv "CLI_CONTRACT_TEST FAIL: /home/ path leaked in binary\n"
 
@@ -75,7 +75,7 @@ put g_av 0 uchar and c 255
 put g_av 1 uchar and shr c 8 255
 end
 
-fn run_capture to int
+fn run_capture_fd tfd int to int
 fl = or or O_WRONLY O_CREAT O_TRUNC
 fdl = fopen t_tmp 0 len t_tmp fl MODE_0644
 if lt fdl 0
@@ -88,8 +88,14 @@ ign = fclose fd
 ret -2
 end
 if eq pid 0
+if eq tfd 1
 if ne dupfd fd 1 0 1
 exit 127
+end
+else
+if ne dupfd fd 2 0 2
+exit 127
+end
 end
 r = execprog g_av 0 get g_av_n 0
 exit 127
@@ -103,6 +109,11 @@ if ne get g_st 0 0
 ret -4
 end
 ret int get g_st 1
+end
+
+fn run_capture to int
+r = run_capture_fd 1
+ret r
 end
 
 fn read_tmp to long
@@ -130,7 +141,7 @@ if lt n pl
 ret 0
 end
 i = ulong 0
-while lt i pl bound 64
+while lt i pl bound 128
 if ne get g_buf i get pfx i
 ret 0
 end
@@ -226,16 +237,20 @@ put_s 2 t_e_ver
 ret 13
 end
 
-note 4. --pull bogus_preset must exit non-zero
+note 4. --pull bogus_preset must exit non-zero and emit 3-preset usage on stderr
 av_reset
 av_push t_cli
 av_push t_pull
 av_push t_badpr
-rc4 = run_capture
+rc4 = run_capture_fd 2
 n4 = read_tmp
 if eq rc4 0
 put_s 2 t_e_pul
 ret 14
+end
+if or le n4 0 ne starts_with ulong n4 t_exp_pul 1
+put_s 2 t_e_pulu
+ret 18
 end
 
 note 4b. omegapulsar-ui --serve negative controls (invalid port / bind must fail closed)
@@ -272,11 +287,11 @@ ret 17
 end
 
 note 5. Privacy check: zero /home/ paths in all compiled Pure-Omega binaries
-if or lt scan_no_home t_cli 0 or lt scan_no_home t_ui 0 or lt scan_no_home t_mp4 0 lt scan_no_home t_cpu 0
+if or lt scan_no_home t_cli 0 or lt scan_no_home t_ui 0 lt scan_no_home t_mp4 0
 put_s 2 t_e_prv
 ret 12
 end
-if or lt scan_no_home t_vk 0 or lt scan_no_home t_f3 0 or lt scan_no_home t_w2 0 lt scan_no_home t_lx 0
+if or lt scan_no_home t_f3 0 or lt scan_no_home t_moss 0 lt scan_no_home t_lx 0
 put_s 2 t_e_prv
 ret 12
 end
