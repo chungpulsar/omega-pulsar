@@ -168,7 +168,7 @@ omega-pulsar/
 - `08_agent.om` — `--agent`, `--pipe`, `--pull`, and `main()` entry point
 
 ### `src/gpu/` — The 2 GPU Workers
-- **Vulkan & ELF Plumbing (shared):** `vk_slot.om` + `vk_link.om` (adds `libvulkan.so.1` link), `vk_rt.om` (Vulkan init/alloc/submit), `vk_ops.om` & `vk_diff_rt.om` (dispatch helpers)
+- **Vulkan & ELF Plumbing (shared):** `vk_slot.om` + `vk_link.om` (Pure-Omega Vulkan ICD loader: imports 2 symbols from `libGLX_nvidia.so.0`, zero `libvulkan.so.1`), `vk_rt.om` (ICD v5 bootstrap + Vulkan init/alloc/submit), `vk_ops.om` & `vk_diff_rt.om` (dispatch helpers)
 - **SPIR-V 1.3 Compute Kernels (shared):** `spv_asm.om` (assembler), `spv_diff_a.om` / `spv_diff_b.om` (BF16 GEMM, GroupNorm, LayerNorm, Attention, Conv), `spv_gguf.om` (Q8_0 & Q4_K GEMM), `spv_dit.om` (RMSNorm, SwiGLU, RoPE, FlashAttn, Q6_K GEMM, AdaLN), `spv_conv3d.om` (3D video convolutions)
 - **File Loaders & Output (shared):** `gguf.om` (GGUF v2/v3 parser), `st_read.om` (safetensors parser), `png_out.om`, `spv_out.om`, `worker_io.om`, `dit_math.om`, `flux2_vae.om`
 - **Model-Specific:**
@@ -184,7 +184,7 @@ omega-pulsar/
 ### `src/ui/` — Desktop Studio (`./omegapulsar-ui`)
 - `01_ui_core.om`..`04_editor_picker.om` — 2D drawing primitives, anti-aliased TTF text, text input & file picker
 - `05_plat_web.om`, `06_plat_wayland.om` — Opt-in `--serve` HTTP framebuffer + native Wayland `wl_shm` window
-- `08_canvas_gallery.om` — Zoom/pan canvas, filmstrip thumbnails, video playback (`pw-play`/`aplay`)
+- `08_canvas_gallery.om` — Zoom/pan canvas, filmstrip thumbnails, video & Pure-Omega PipeWire/Pulse UNIX-socket WAV playback
 - `09_sd_worker.om` — Persistent background worker pipe manager
 - `10_studio_ui.om` — Top-level UI layout, controls, and event loop
 
@@ -317,7 +317,7 @@ end
 | **Quantization (`Q8_0`, `Q6_K`, `Q5_K`, `Q4_K_M`)** | Packs weights into 4–8 bits per weight in small blocks with scale factors — shrinks a 22B model from 44 GB down to **12.65 GB** so it fits on a 24 GB RTX 4090. |
 | **VRAM Arenas (`VK_BUF_WORK`, `VK_BUF_WT`)** | Large pre-allocated GPU memory slabs (`vk_rt.om`) so the worker never calls `malloc`/free mid-generation: `WT` holds model weights, `WORK` holds live activations. |
 | **SPIR-V 1.3** | Portable binary GPU compute shader bytecode assembled directly in Pure Omega (`spv_asm.om`). |
-| **Vulkan (`libvulkan.so.1`) & ICD** | The single system library our GPU workers link; the NVIDIA Vulkan ICD compiles our SPIR-V into native RTX 4090 **SASS** machine instructions and submits them to `/dev/nvidia*`. |
+| **NVIDIA Vulkan ICD (`libGLX_nvidia.so.0`)** | `libvulkan.so.1` is bypassed completely by our Pure-Omega ICD loader (`vk_link.om` + `vk_rt.om`, 2 imported symbols); the NVIDIA ICD compiles our SPIR-V 1.3 into native RTX 4090 **SASS** machine instructions and submits them to `/dev/nvidia*`. |
 | **Workgroup & Push Constants** | A **workgroup** is a block of parallel GPU threads (e.g. `16×16` or `256` threads) running one shader; **push constants** (`vk_w32 3072 ...`) are tiny fast arguments (dimensions, buffer offsets) passed to each GPU dispatch. |
 
 ---
@@ -347,7 +347,7 @@ end
   src/ui/10_studio_ui.om : main()
     ├─► src/ui/06_plat_wayland.om   (Wayland window + CPU wl_shm buffer, 0 MiB VRAM)
     ├─► src/ui/09_sd_worker.om      (keeps 1 persistent worker alive across prompts)
-    └─► src/ui/08_canvas_gallery.om (renders images/video, filmstrip, audio via pw-play/aplay)
+    └─► src/ui/08_canvas_gallery.om (renders images/video, filmstrip, Pure-OM PipeWire/Pulse WAV audio)
 ```
 
 ---
@@ -401,10 +401,13 @@ Tracked roadmap for the pinned 2-model distilled studio (`flux3-klein` `Q8_0` + 
   - Upgraded text encoder to `Qwen3VL-4B-Instruct-Q8_0.gguf`, added dynamic resolution-aware flow shift `mu`, warm prompt/DiT/VAE VRAM caching, 128px linear-feathered tiled Flux2 VAE (`out/0404.png`, `1280×768` seamless), 2×2 register-blocked `Q8_0` GEMM, `heun` 2nd-order sampler, and `.safetensors` `--lora` loader.
 - [x] **Per-model caps, `Low`/`Mid`/`High` step pills & UI reminders:**
   - Enforced `max_w`/`max_h`/`max_frames` in CLI (`--models` + fail-fast) and UI (`max WxH` header + auto-clamp toast + `Low`/`Mid`/`High` step pills).
+- [x] **Eliminate `libvulkan.so.1` & `pw-play`/`aplay` (Pure-Omega Vulkan ICD Loader + Pure-Omega UI WAV Player):**
+  - Replaced Khronos `libvulkan.so.1` (42 imports) with a Pure-Omega Vulkan ICD v5 loader (`vk_link.om` + `vk_rt.om`) importing only 2 ICD symbols directly from `libGLX_nvidia.so.0` (live-verified on both `flux3-klein` `out/0405.png` and `ltx25-22b` `out/0406.spv`/`0406.mp4`).
+  - Replaced `/usr/bin/pw-play` & `/usr/bin/aplay` in `src/ui/08_canvas_gallery.om` with a Pure-Omega PipeWire/Pulse native UNIX-socket WAV player (0 external binaries, 0 shared libs across `omegapulsar`, `omegapulsar-ui`, and `spv2mp4`).
 - [ ] **Next-phase GPU performance (3–5× faster compute on RTX 4090):**
   - Add optional **Vulkan Tensor Core** path (`VK_KHR_cooperative_matrix`) for `Q8_0`/`Q6_K`/`BF16` GEMM.
   - Upgrade `emit_dit_attn_hd128` to **tiled `Br×Bc` shared-memory FlashAttention** to cut `1280×768`–`2048×2048` attention latency.
   - Add dynamic Vulkan arena sizing so `flux3-klein` can also fit 12 GB GPUs.
-- [ ] **Future quality & system polish:**
+- [ ] **Future quality & zero-userspace roadmap:**
   - True latent-space I2V on `ltx25-22b` if/when an encoder-equipped LTX-2.5 video VAE checkpoint is used.
-  - Replace UI audio `pw-play`/`aplay` exec with direct PipeWire/ALSA syscalls if full 0-external-binary UI is desired.
+  - Direct `sm_89` SASS + NVRM/UVM runner (`devctl`/`uvmctl`) if/when `omc` adds an Ada `sm_89` backend (matching `omc`'s existing Blackwell `sm_121` direct-to-silicon path).

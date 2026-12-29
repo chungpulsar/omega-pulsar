@@ -28,7 +28,7 @@ Fast, private, offline generation on Linux. No node graphs, no config or UI maze
 
 ## Build from source (Linux x86-64)
 
-Everything builds with a single `omc-x86_64` (`v2.1.0`) binary (requires a Vulkan 1.1 GPU driver with `libvulkan.so.1`; `./omegapulsar-ui` requires a Wayland session):
+Everything builds with a single `omc-x86_64` (`v2.1.0`) binary (requires an NVIDIA Vulkan ICD `libGLX_nvidia.so.0` — zero `libvulkan.so.1`; `./omegapulsar-ui` requires a Wayland session):
 
 ```bash
 git clone https://github.com/chungpulsar/omega-pulsar.git && cd omega-pulsar
