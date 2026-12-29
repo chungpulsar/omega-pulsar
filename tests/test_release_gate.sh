@@ -99,7 +99,7 @@ expect_fail "drifted_omc_sha256" "$W/m3" "AGENTS.md omc_sha256 drift"
 
 # Mutant 4: missing model preset
 make_shadow "$W/m4"
-rm -f "$W/m4/models/moss-image-sft.tsv"
+rm -f "$W/m4/models/flux3-klein.tsv"
 expect_fail "missing_preset" "$W/m4" "missing model preset"
 
 # Mutant 5: injected LicenseRef-SRCL header in README.md
