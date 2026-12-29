@@ -6,14 +6,14 @@
 
 Fast, private, offline generation on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
 
-> **Current status (`0.7.0` in progress — build from source):**
-> The `main` branch is pinned to **3 Pure-Omega prompt-generation models** per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md). A `0.7.0` binary release will be published once `ltx25-22b` video is visually verified; until then, `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/omega-pulsar/releases) is the last legacy pre-rename binary.
+> **Current status (`0.7.0` — build from source):**
+> The `main` branch is pinned to **3 Pure-Omega prompt-generation models** per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md) — all 3 are now **`VISUALLY_VERIFIED`** on RTX 4090 (24 GB). `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/omega-pulsar/releases) remains the last legacy pre-rename binary until the `0.7.0` release tarball is cut.
 >
 > | Preset | Worker | Status on RTX 4090 (24 GB) |
 > |---|---|---|
 > | `flux3-klein` (FLUX.3 Image Klein `Q8_0` + Qwen3-VL-4B + FLUX.2 VAE) | `bin/omega-flux3-worker` | **VISUALLY_VERIFIED** |
 > | `moss-image-sft` (MOSS-Image-SFT 5.1B `Q4_K` + Qwen3.5-9B + FLUX.2 VAE) | `bin/omega-moss-worker` | **VISUALLY_VERIFIED** |
-> | `ltx25-22b` (LTX-2.5 22B Distilled `Q4_K_M` + Gemma-4 12B) | `bin/omega-ltx25-worker` | **WIP** (video output debug in progress) |
+> | `ltx25-22b` (LTX-2.5 22B Distilled `Q4_K_M` + Gemma-4 12B) | `bin/omega-ltx25-worker` | **VISUALLY_VERIFIED** |
 
 **Documentation:** [Project & Codebase Guide (`docs/PROJECT-GUIDE.md`)](docs/PROJECT-GUIDE.md) · [App-to-Kernel Stack Map (`docs/STACK-MAP.md`)](docs/STACK-MAP.md) · [Compatibility Matrix (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md)
 
@@ -43,7 +43,7 @@ OMC=./omc-x86_64 ./build test
 **Pure-Omega GPU workers (`src/gpu/`):**
 - `bin/omega-flux3-worker` — FLUX.3 Image Klein (`flux3-klein`)
 - `bin/omega-moss-worker` — MOSS-Image-SFT 5.1B (`moss-image-sft`)
-- `bin/omega-ltx25-worker` — LTX-2.5 22B Distilled video + audio (`ltx25-22b`, WIP)
+- `bin/omega-ltx25-worker` — LTX-2.5 22B Distilled video + audio (`ltx25-22b`)
 
 ## Quick Start
 
@@ -65,7 +65,7 @@ Layout: `models/{diffusion,llm,vae,ltx2.5}` for split weights, plus `.tsv` prese
 |---|---|---|---|
 | `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q4_K_M.gguf`, `flux2-vae.safetensors` | `16 steps`, `cfg 1.0`, `euler` | **VISUALLY_VERIFIED** |
 | `models/moss-image-sft.tsv` | `MOSS-Image-SFT-Q4_K.gguf`, `Qwen3.5-9B-Q4_K_M.gguf`, `flux2-vae.safetensors` | `20 steps`, `cfg 3.0`, `euler` | **VISUALLY_VERIFIED** |
-| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q4_K_M.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `8 steps`, `cfg 1.0`, 24 fps | **WIP** |
+| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q4_K_M.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `8 steps`, `cfg 1.0`, 24 fps | **VISUALLY_VERIFIED** |
 
 ## Samples
 
@@ -170,7 +170,7 @@ omega-pulsar/
 - **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, and crop-to-mask inpainting.
 - **`0.5.0`** *(last legacy pre-rename `SigmaPulsar` binary release)* — Video + audio generation, native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain, and zero-`make` `build.om`.
 - **`0.6.0`** — **100% Pure-Omega `2.1.0` MIT** across the entire codebase (zero C/C++/CUDA), 5-pillar verification & release governance, and opt-in `./omegapulsar --pull <preset>`.
-- **`0.7.0`** *(in progress on `main`, per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — `omega-pulsar` rename, tri-target cross-compile shims (`x86linux`, `a64linux`, `a64macos`), and 3-model Pure-Omega prompt-generation roster: **`flux3-klein`** (`VISUALLY_VERIFIED`), **`moss-image-sft`** (`VISUALLY_VERIFIED` — full 42-layer DiT + 32-layer Qwen3.5-9B in Pure-Omega Vulkan), and **`ltx25-22b`** Distilled (WIP).
+- **`0.7.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — `omega-pulsar` rename, tri-target cross-compile shims (`x86linux`, `a64linux`, `a64macos`), and 3-model Pure-Omega prompt-generation roster all **`VISUALLY_VERIFIED`** on RTX 4090: **`flux3-klein`**, **`moss-image-sft`** (full 42-layer DiT + 32-layer Qwen3.5-9B in Pure-Omega Vulkan), and **`ltx25-22b`** Distilled (48-layer DiT + 48-layer Gemma-4 12B + 3D Video VAE).
 
 ## License
 

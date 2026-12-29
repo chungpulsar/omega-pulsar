@@ -12,6 +12,7 @@ const LTX_A_DIM   ulong 2048
 const LTX_A_FFN   ulong 8192
 const LTX_A_HEADS ulong 32
 const LTX_EPS     uint 0x358637bd
+const LTX_EPS_5   uint 0x3727c5ac
 const LTX_SC128   uint 0x3db504f3
 const LTX_SC64    uint 0x3e000000
 
@@ -33,8 +34,8 @@ const LTX_W_AMOD   ulong 0x1a100000
 const LTX_W_ABMOD  ulong 0x1a140000
 const LTX_W_PMOD   ulong 0x1a180000
 const LTX_W_PBMOD  ulong 0x1a1a0000
-const LTX_W_COS    ulong 0x1a200000
-const LTX_W_SIN    ulong 0x1a400000
+const LTX_W_COS    ulong 0x28000000
+const LTX_W_SIN    ulong 0x28800000
 const LTX_W_RAW    ulong 0x1a600000
 const LTX_W_VCTX_M ulong 0x1c000000
 const LTX_W_GATE   ulong 0x1d000000
@@ -42,14 +43,14 @@ const LTX_W_BROW   ulong 0x1e000000
 const LTX_W_HIST   ulong 0x20000000
 const LTX_W_SCR    ulong 0x24000000
 
-global ltxPipes     ulong 18
+global ltxPipes     ulong 19
 global ltxTensorOff ulong 8192
 global ltxWtPos     ulong 1
 global ltxFrGrid    f64 2048
-global g4QHost      f32 262144
+global g4QHost      f32 524288
 global g4KHost      f32 131072
 global g4VHost      f32 131072
-global g4OHost      f32 262144
+global g4OHost      f32 524288
 global g4Scrs       f32 64
 
 text g4Emb    "model.embed_tokens.weight"
@@ -61,6 +62,7 @@ text g4PoFfn  ".post_feedforward_layernorm.weight"
 text g4VProjW "text_embedding_projection.video_aggregate_embed.weight"
 text g4VProjB "text_embedding_projection.video_aggregate_embed.bias"
 text g4NormW  "model.norm.weight"
+text g4LSc    ".layer_scalar"
 text g4Q      ".self_attn.q_proj.weight"
 text g4K      ".self_attn.k_proj.weight"
 text g4V      ".self_attn.v_proj.weight"
@@ -108,6 +110,8 @@ text ltxFf0b  ".ff.net.0.proj.bias"
 text ltxFf2   ".ff.net.2.weight"
 text ltxFf2b  ".ff.net.2.bias"
 text ltxVcPfx "video_embeddings_connector.transformer_1d_blocks."
+text ltxVcReg "video_embeddings_connector.learnable_registers"
+text ltxKfEmb "keyframes_abs_pos_embedding"
 text ltxAa1Q  ".audio_attn1.to_q.weight"
 text ltxAa1K  ".audio_attn1.to_k.weight"
 text ltxAa1V  ".audio_attn1.to_v.weight"
@@ -228,7 +232,7 @@ spv_i1 248 95
 spv_i3 61 8 96 50
 spv_i4 65 42 97 43 56
 spv_i2 62 97 96
-spv_i3 224 29 29 36
+spv_wg_barrier
 spv_i2 62 52 48
 spv_i1 249 100
 spv_i1 248 100
@@ -249,7 +253,7 @@ spv_i4 129 8 112 111 109
 spv_i2 62 97 112
 spv_i1 249 110
 spv_i1 248 110
-spv_i3 224 29 29 36
+spv_wg_barrier
 spv_i1 249 103
 spv_i1 248 103
 spv_i4 194 6 113 101 28
@@ -262,7 +266,8 @@ spv_i3 112 8 118 68
 spv_i4 136 8 119 117 118
 spv_i4 129 8 120 119 71
 spv_glsl1 121 31 120
-spv_i2 62 53 121
+spv_i4 136 8 122 32 121
+spv_i2 62 53 122
 spv_i2 62 51 56
 spv_i1 249 130
 spv_i1 248 130
@@ -445,7 +450,8 @@ put ltxPipes 14 vk_create_pipeline SPV_BASE emit_k12_silu
 put ltxPipes 15 vk_create_pipeline SPV_BASE emit_dit_add_wt_bias
 put ltxPipes 16 vk_create_pipeline SPV_BASE emit_ltx_head_gate
 put ltxPipes 17 vk_create_pipeline SPV_BASE emit_ltx_modulate
-for i ulong 18
+put ltxPipes 18 vk_create_pipeline SPV_BASE emit_dit_adaln
+for i ulong 19
 if eq get ltxPipes i 0
 ret false
 end
@@ -506,10 +512,14 @@ ret vko_disp get ltxPipes 16 5 T H 1
 end
 
 note LTX-2.5 exact Split-Head 3D RoPE: 2048 pairs/token (pad=2, 682*3=2046) split across 32 heads x 64 pairs.
-fn ltx_upload_rope3d T ulong H ulong W ulong cosOff ulong sinOff ulong to bool
+fn ltx_upload_rope3d T ulong H ulong W ulong fps ulong cosOff ulong sinOff ulong to bool
 stg = add get vkState 14 16384
 ln_th = f64 9.210340371976184
 half_pi = f64 1.5707963267948966
+fpsF = f64 fps
+if le fpsF f64 0.0
+fpsF = f64 24.0
+end
 for i ulong 682
 put ltxFrGrid i mul half_pi dm_exp mul ln_th div f64 i f64 681.0
 end
@@ -517,9 +527,9 @@ idx = ulong 0
 for ti ulong T bound 64
 t0 = f64 0.0
 if gt ti 0
-t0 = div sub mul f64 ti f64 8.0 f64 7.0 f64 24.0
+t0 = div sub mul f64 ti f64 8.0 f64 7.0 fpsF
 end
-t1 = div sub mul f64 add ti 1 f64 8.0 f64 7.0 f64 24.0
+t1 = div sub mul f64 add ti 1 f64 8.0 f64 7.0 fpsF
 ft = sub mul f64 2.0 div mul f64 0.5 add t0 t1 f64 20.0 f64 1.0
 for yi ulong H bound 64
 fy = sub mul f64 2.0 div mul add f64 yi f64 0.5 f64 32.0 f64 2048.0 f64 1.0
@@ -584,7 +594,7 @@ half_pi = f64 1.5707963267948966
 for i ulong 2048
 put ltxFrGrid i mul half_pi dm_exp mul ln_th div f64 i f64 2047.0
 end
-for ti ulong T bound 64
+for ti ulong T bound 2048
 fc = sub mul f64 2.0 div f64 ti f64 4096.0 f64 1.0
 for p ulong 2048
 vk_w32 add 16384 mul p 4 bitcast uint f32 dm_cos mul fc get ltxFrGrid p
@@ -691,7 +701,23 @@ end
 ret vko_flush
 end
 
-note Final video head: AdaLN(LTX_W_VX, LTX_W_TEMB + scale_shift_table) -> proj_out -> LTX_W_RAW
+note Add keyframes_abs_pos_embedding [4096] to first latent frame tokens (0..hLat*wLat-1)
+fn ltx_add_keyframe_pos hLat ulong wLat ulong to bool
+kti = vko_gguf_find_name ltxKfEmb len ltxKfEmb
+if lt kti 0
+ret true
+end
+put ltxWtPos 0 0
+if not ltx_load_one ulong kti
+ret false
+end
+if not ltx_add_wt_bias LTX_W_VX ulong kti LTX_W_VX mul hLat wLat LTX_V_DIM
+ret false
+end
+ret vko_flush
+end
+
+note Final video head: LayerNorm + AdaLN(LTX_W_VX, LTX_W_TEMB + scale_shift_table) -> proj_out -> LTX_W_RAW
 fn ltx_final_proj_out Tv ulong to bool
 put ltxWtPos 0 0
 sti = ulong vko_gguf_find_name ltxFinSst len ltxFinSst
@@ -701,7 +727,7 @@ end
 if not ltx_add_wt_bias LTX_W_TEMB sti LTX_W_BMOD 1 8192
 ret false
 end
-if not vko_adaln get ltxPipes 4 LTX_W_VX LTX_W_BMOD add LTX_W_BMOD mul LTX_V_DIM 4 LTX_W_XM LTX_V_DIM LTX_EPS Tv
+if not vko_adaln get ltxPipes 18 LTX_W_VX LTX_W_BMOD add LTX_W_BMOD mul LTX_V_DIM 4 LTX_W_XM LTX_V_DIM LTX_EPS Tv
 ret false
 end
 if not vko_flush
@@ -885,23 +911,16 @@ if not vko_flush
 ret false
 end
 stg = add get vkState 14 16384
-for t ulong T bound 32
+for t ulong T bound 64
 if not vk_download stg VK_BUF_WORK add LTX_W_VX mul t 15360 15360
 ret false
 end
-note Per-token mean/std normalize (zero-mean, unit-RMS) matching LTX-2.5 layer aggregation
-sum = f32 0.0
-for d ulong 3840
-v = bitcast f32 vk_r32 add 16384 mul d 4
-sum = add sum v
-end
-mu = div sum 3840.0f32
+note Per-token RMS normalize (no mean subtraction, no *8) + sqrt(4096/3840) pre-projection scale
 s2 = f32 0.0
 for d ulong 3840
-v = sub bitcast f32 vk_r32 add 16384 mul d 4 mu
+v = bitcast f32 vk_r32 add 16384 mul d 4
 s2 = add s2 mul v v
 end
-inv = div 1.0f32 f32 dm_exp mul f64 -0.5 f64 0.0
 note Use Newton rsqrt on (s2/3840 + 1e-6)
 vr = add div s2 3840.0f32 0.000001f32
 g = f32 1.0
@@ -911,9 +930,9 @@ end
 for it ulong 12
 g = mul 0.5f32 add g div 1.0f32 mul vr g
 end
-inv = g
+inv = mul g 1.03279556f32
 for d ulong 3840
-v = mul mul sub bitcast f32 vk_r32 add 16384 mul d 4 mu inv 8.0f32
+v = mul bitcast f32 vk_r32 add 16384 mul d 4 inv
 vk_w32 add 16384 mul d 4 bitcast uint v
 end
 dstOff = add LTX_W_HIST mul add mul t 188160 mul layerIdx 3840 4
@@ -937,6 +956,45 @@ end
 fd = get ggFd 0
 db = get ggDataBase 0
 wBase = add db get ggOff wti
+stg = add get vkState 14 16384
+note Transpose each token [49, 3840] -> [3840, 49] (fastest axis = layer 0..48) to match video_aggregate_embed [188160, 4096]
+for t ulong T bound 64
+tBase = add LTX_W_HIST mul mul t 188160 4
+done = ulong 0
+while lt done 188160 bound 32
+ch = sub 188160 done
+if gt ch 8192
+ch = ulong 8192
+end
+if not vk_download stg VK_BUF_WORK add tBase mul done 4 mul ch 4
+ret false
+end
+for k ulong ch bound 8192
+put g4QHost add done k bitcast f32 vk_r32 add 16384 mul k 4
+end
+done = add done ch
+end
+for s ulong 49
+sOff = mul s 3840
+for d ulong 3840
+put g4OHost add mul d 49 s get g4QHost add sOff d
+end
+end
+done = ulong 0
+while lt done 188160 bound 32
+ch = sub 188160 done
+if gt ch 8192
+ch = ulong 8192
+end
+for k ulong ch bound 8192
+vk_w32 add 16384 mul k 4 bitcast uint get g4OHost add done k
+end
+if not vk_upload VK_BUF_WORK add tBase mul done 4 stg mul ch 4
+ret false
+end
+done = add done ch
+end
+end
 note Cast [T, 188160] F32 in LTX_W_HIST -> BF16 pairs in LTX_W_SCR once
 vk_w32 3072 uint shr LTX_W_HIST 2
 vk_w32 3076 uint shr LTX_W_SCR 2
@@ -983,7 +1041,7 @@ end
 if not vko_flush
 ret false
 end
-for t ulong T bound 32
+for t ulong T bound 64
 if not vk_download stg VK_BUF_WORK add LTX_W_BROW mul t 2048 2048
 ret false
 end
@@ -996,17 +1054,37 @@ end
 ret true
 end
 
-note Run LTX-2.5 8-block 1D video_embeddings_connector on LTX_W_VCTX [T, 4096]
-fn ltx_run_video_connector T ulong to bool
+note Run LTX-2.5 8-block 1D video_embeddings_connector on LTX_W_VCTX [T_in -> 1024, 4096]
+fn ltx_run_video_connector Tin ulong to ulong
+T = Tin
+regTi = vko_gguf_find_name ltxVcReg len ltxVcReg
+if and ge regTi 0 lt T 1024
+regBase = add get ggDataBase 0 get ggOff ulong regTi
+fd = get ggFd 0
+r0 = rem T 128
+if gt r0 0
+nFirst = sub 128 r0
+if not vko_upload_slice fd add regBase mul r0 16384 VK_BUF_WORK add LTX_W_VCTX mul T 16384 mul nFirst 16384
+ret 0
+end
+T = add T nFirst
+end
+while lt T 1024 bound 16
+if not vko_upload_slice fd regBase VK_BUF_WORK add LTX_W_VCTX mul T 16384 2097152
+ret 0
+end
+T = add T 128
+end
+end
 put ltxWtPos 0 0
 for bi ulong 8 bound 8
-if or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Q or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Qb or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1K or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Kb or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1V or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Vb or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1O or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Ob or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Nq or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Nk or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxFf0 or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxFf0b or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxFf2 not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxFf2b
-ret false
+if or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Q or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Qb or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1K or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Kb or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1V or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Vb or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1O or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Ob or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Nq or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Nk or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Gw or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxA1Gb or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxFf0 or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxFf0b or not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxFf2 not ltx_load_one vko_gguf_find_blk ltxVcPfx bi ltxFf2b
+ret 0
 end
 end
 note Upload 1D Split-Head RoPE for connector
 if not ltx_upload_rope1d_split T LTX_W_COS LTX_W_SIN
-ret false
+ret 0
 end
 note Unit weight vector [4096] = 1.0 placed AFTER loaded connector weights in WT0
 onesOff = and add get ltxWtPos 0 255 not ulong 255
@@ -1015,48 +1093,67 @@ for d ulong 4096
 vk_w32 add 16384 mul d 4 0x3f800000
 end
 if not vk_upload VK_BUF_WT onesOff stg 16384
-ret false
+ret 0
 end
 for bi ulong 8 bound 8
 if not vko_rmsnorm get ltxPipes 3 LTX_W_VCTX onesOff LTX_W_XM LTX_V_DIM LTX_EPS T
-ret false
+ret 0
 end
 if or not ltx_linear vko_gguf_find_blk ltxVcPfx bi ltxA1Q T LTX_W_XM LTX_W_Q not ltx_add_wt_bias LTX_W_Q vko_gguf_find_blk ltxVcPfx bi ltxA1Qb LTX_W_Q T LTX_V_DIM
-ret false
+ret 0
 end
 if or not ltx_linear vko_gguf_find_blk ltxVcPfx bi ltxA1K T LTX_W_XM LTX_W_K not ltx_add_wt_bias LTX_W_K vko_gguf_find_blk ltxVcPfx bi ltxA1Kb LTX_W_K T LTX_V_DIM
-ret false
+ret 0
 end
 if or not ltx_linear vko_gguf_find_blk ltxVcPfx bi ltxA1V T LTX_W_XM LTX_W_V not ltx_add_wt_bias LTX_W_V vko_gguf_find_blk ltxVcPfx bi ltxA1Vb LTX_W_V T LTX_V_DIM
-ret false
+ret 0
 end
-if or not vko_rmsnorm get ltxPipes 3 LTX_W_Q get ltxTensorOff vko_gguf_find_blk ltxVcPfx bi ltxA1Nq LTX_W_Q LTX_V_DIM LTX_EPS T not vko_rmsnorm get ltxPipes 3 LTX_W_K get ltxTensorOff vko_gguf_find_blk ltxVcPfx bi ltxA1Nk LTX_W_K LTX_V_DIM LTX_EPS T
-ret false
+if or not vko_rmsnorm get ltxPipes 3 LTX_W_Q get ltxTensorOff vko_gguf_find_blk ltxVcPfx bi ltxA1Nq LTX_W_Q LTX_V_DIM LTX_EPS_5 T not vko_rmsnorm get ltxPipes 3 LTX_W_K get ltxTensorOff vko_gguf_find_blk ltxVcPfx bi ltxA1Nk LTX_W_K LTX_V_DIM LTX_EPS_5 T
+ret 0
 end
 if or not ltx_rope128 LTX_W_Q T not ltx_rope128 LTX_W_K T
-ret false
+ret 0
 end
-if or not ltx_attn128 T T LTX_V_HEADS LTX_V_HEADS LTX_W_V or not ltx_linear vko_gguf_find_blk ltxVcPfx bi ltxA1O T LTX_W_O LTX_W_TMP or not ltx_add_wt_bias LTX_W_TMP vko_gguf_find_blk ltxVcPfx bi ltxA1Ob LTX_W_TMP T LTX_V_DIM not vko_res_add get ltxPipes 11 LTX_W_VCTX LTX_W_TMP LTX_W_VCTX mul T LTX_V_DIM
-ret false
+if not ltx_attn128 T T LTX_V_HEADS LTX_V_HEADS LTX_W_V
+ret 0
+end
+cgw = vko_gguf_find_blk ltxVcPfx bi ltxA1Gw
+if lt cgw 8192
+if or not ltx_linear cgw T LTX_W_XM LTX_W_GATE or not ltx_add_wt_bias LTX_W_GATE vko_gguf_find_blk ltxVcPfx bi ltxA1Gb LTX_W_GATE T LTX_V_HEADS not ltx_head_gate LTX_W_O LTX_W_GATE T LTX_V_HEADS 128
+ret 0
+end
+end
+if or not ltx_linear vko_gguf_find_blk ltxVcPfx bi ltxA1O T LTX_W_O LTX_W_TMP or not ltx_add_wt_bias LTX_W_TMP vko_gguf_find_blk ltxVcPfx bi ltxA1Ob LTX_W_TMP T LTX_V_DIM not vko_res_add get ltxPipes 11 LTX_W_VCTX LTX_W_TMP LTX_W_VCTX mul T LTX_V_DIM
+ret 0
 end
 if not vko_rmsnorm get ltxPipes 3 LTX_W_VCTX onesOff LTX_W_XM LTX_V_DIM LTX_EPS T
-ret false
+ret 0
 end
 if or not ltx_linear vko_gguf_find_blk ltxVcPfx bi ltxFf0 T LTX_W_XM LTX_W_FFN or not ltx_add_wt_bias LTX_W_FFN vko_gguf_find_blk ltxVcPfx bi ltxFf0b LTX_W_FFN T LTX_V_FFN or not vko_gelu get ltxPipes 10 LTX_W_FFN mul T LTX_V_FFN or not ltx_linear vko_gguf_find_blk ltxVcPfx bi ltxFf2 T LTX_W_FFN LTX_W_TMP or not ltx_add_wt_bias LTX_W_TMP vko_gguf_find_blk ltxVcPfx bi ltxFf2b LTX_W_TMP T LTX_V_DIM not vko_res_add get ltxPipes 11 LTX_W_VCTX LTX_W_TMP LTX_W_VCTX mul T LTX_V_DIM
-ret false
+ret 0
 end
 end
-ret vko_flush
+if not vko_rmsnorm get ltxPipes 3 LTX_W_VCTX onesOff LTX_W_VCTX LTX_V_DIM LTX_EPS T
+ret 0
+end
+if not vko_flush
+ret 0
+end
+ret T
 end
 
-note Host Causal GQA for Gemma-4 12B (head_dim=256, Q/K RMSNorm + NeoX RoPE, T<=32)
-fn g4_host_attn T ulong qDim ulong kvDim ulong vOff ulong to bool
+note Host Causal GQA for Gemma-4 12B (sliding hd=256 theta=10000 rot=1.0; global hd=512 theta=1000000 rot=0.25; unscaled)
+fn g4_host_attn T ulong qDim ulong kvDim ulong vOff ulong isGlob ulong to bool
 if not vko_flush
 ret false
 end
 hd = ulong 256
-if lt kvDim 256
-hd = kvDim
+lnTh = f64 9.210340371976184
+rotPairs = ulong 128
+if ne isGlob 0
+hd = ulong 512
+lnTh = f64 13.815510557964274
+rotPairs = ulong 64
 end
 nQh = div qDim hd
 nKVh = div kvDim hd
@@ -1065,7 +1162,7 @@ stg = add get vkState 14 16384
 qNel = mul T qDim
 kvNel = mul T kvDim
 done = ulong 0
-while lt done qNel bound 64
+while lt done qNel bound 128
 ch = sub qNel done
 if gt ch 8192
 ch = ulong 8192
@@ -1106,14 +1203,13 @@ put g4VHost add done k bitcast f32 vk_r32 add 16384 mul k 4
 end
 done = add done ch
 end
-note NeoX RoPE (theta=1000000.0) on Q and K
-ln1m = f64 13.815510557964274
+note NeoX RoPE (sliding: theta=10000 rot=128/128; global: theta=1000000 rot=64/256)
 halfHd = div hd 2
-for t ulong T bound 32
+for t ulong T bound 64
 for h ulong nQh bound 32
 qb = add mul t qDim mul h hd
-for k ulong halfHd bound 128
-ang = mul f64 t dm_exp div mul neg ln1m mul f64 2.0 f64 k f64 hd
+for k ulong rotPairs bound 256
+ang = mul f64 t dm_exp div mul neg lnTh mul f64 2.0 f64 k f64 hd
 c = f32 dm_cos ang
 s = f32 dm_sin ang
 x0 = get g4QHost add qb k
@@ -1124,8 +1220,8 @@ end
 end
 for kh ulong nKVh bound 32
 kb = add mul t kvDim mul kh hd
-for k ulong halfHd bound 128
-ang = mul f64 t dm_exp div mul neg ln1m mul f64 2.0 f64 k f64 hd
+for k ulong rotPairs bound 256
+ang = mul f64 t dm_exp div mul neg lnTh mul f64 2.0 f64 k f64 hd
 c = f32 dm_cos ang
 s = f32 dm_sin ang
 x0 = get g4KHost add kb k
@@ -1135,39 +1231,34 @@ put g4KHost add kb add k halfHd add mul x0 s mul x1 c
 end
 end
 end
-note Causal GQA (scale = 1 / sqrt(hd))
-scA = f32 0.0625
-if eq hd 128
-scA = f32 0.0883883476
-end
-for t ulong T bound 32
+note Causal GQA (Gemma-4 unscaled attention: scale = 1.0)
+for t ulong T bound 64
 for h ulong nQh bound 32
 kh = div h gMul
 qb = add mul t qDim mul h hd
 mx = f32 -1.0e30
-for s ulong add t 1 bound 32
+for s ulong add t 1 bound 64
 kb = add mul s kvDim mul kh hd
 dot = f32 0.0
-for i ulong hd bound 256
+for i ulong hd bound 512
 dot = add dot mul get g4QHost add qb i get g4KHost add kb i
 end
-sc = mul dot scA
-put g4Scrs s sc
-if gt sc mx
-mx = sc
+put g4Scrs s dot
+if gt dot mx
+mx = dot
 end
 end
 sm = f32 0.0
-for s ulong add t 1 bound 32
+for s ulong add t 1 bound 64
 w = f32 dm_exp f64 sub get g4Scrs s mx
 put g4Scrs s w
 sm = add sm w
 end
 invS = div 1.0f32 sm
 ob = add mul t qDim mul h hd
-for i ulong hd bound 256
+for i ulong hd bound 512
 acc = f32 0.0
-for s ulong add t 1 bound 32
+for s ulong add t 1 bound 64
 vb = add mul s kvDim mul kh hd
 acc = add acc mul mul get g4Scrs s invS get g4VHost add vb i
 end
@@ -1176,7 +1267,7 @@ end
 end
 end
 done = ulong 0
-while lt done qNel bound 64
+while lt done qNel bound 128
 ch = sub qNel done
 if gt ch 8192
 ch = ulong 8192
@@ -1200,9 +1291,34 @@ if or not ltx_load_one vko_gguf_find_blk g4Pfx li g4InNorm or not ltx_load_one v
 ret false
 end
 end
+finNormTi = ulong 999999
+if ge add L0 cnt 48
+fnr = vko_gguf_find_name g4NormW len g4NormW
+if ge fnr 0
+finNormTi = ulong fnr
+if not ltx_load_one finNormTi
+ret false
+end
+end
+end
+note Unit weight vector [512] = 1.0 for weightless v_norm
+onesOff = and add get ltxWtPos 0 255 not ulong 255
+stg = add get vkState 14 16384
+for d ulong 512
+vk_w32 add 16384 mul d 4 0x3f800000
+end
+if not vk_upload VK_BUF_WT onesOff stg 2048
+ret false
+end
 
 for k ulong cnt bound 12
 li = add L0 k
+isGlob = ulong 0
+hd = ulong 256
+if eq rem li 6 5
+isGlob = ulong 1
+hd = ulong 512
+end
 if not vko_rmsnorm get ltxPipes 3 LTX_W_VX get ltxTensorOff vko_gguf_find_blk g4Pfx li g4InNorm LTX_W_XM LTX_G_DIM LTX_G_EPS T
 ret false
 end
@@ -1212,26 +1328,32 @@ if or not ltx_linear qti T LTX_W_XM LTX_W_Q not ltx_linear kti T LTX_W_XM LTX_W_
 ret false
 end
 vti = vko_gguf_find_blk g4Pfx li g4V
-vOff = LTX_W_K
 if lt vti 8192
 if not ltx_linear vti T LTX_W_XM LTX_W_V
 ret false
 end
-vOff = LTX_W_V
+if not vko_rmsnorm get ltxPipes 3 LTX_W_V onesOff LTX_W_V hd LTX_G_EPS mul T div get ggD1 vti hd
+ret false
+end
+else
+note Global layer shared K=V: apply weightless v_norm from raw K -> V BEFORE k_norm clobbers K
+if not vko_rmsnorm get ltxPipes 3 LTX_W_K onesOff LTX_W_V hd LTX_G_EPS mul T div get ggD1 kti hd
+ret false
+end
 end
 qnti = vko_gguf_find_blk g4Pfx li g4Qn
 knti = vko_gguf_find_blk g4Pfx li g4Kn
 if lt qnti 8192
-if not vko_rmsnorm get ltxPipes 3 LTX_W_Q get ltxTensorOff qnti LTX_W_Q 256 LTX_G_EPS mul T div get ggD1 qti 256
+if not vko_rmsnorm get ltxPipes 3 LTX_W_Q get ltxTensorOff qnti LTX_W_Q hd LTX_G_EPS mul T div get ggD1 qti hd
 ret false
 end
 end
 if lt knti 8192
-if not vko_rmsnorm get ltxPipes 3 LTX_W_K get ltxTensorOff knti LTX_W_K 256 LTX_G_EPS mul T div get ggD1 kti 256
+if not vko_rmsnorm get ltxPipes 3 LTX_W_K get ltxTensorOff knti LTX_W_K hd LTX_G_EPS mul T div get ggD1 kti hd
 ret false
 end
 end
-if not g4_host_attn T get ggD1 qti get ggD1 kti vOff
+if not g4_host_attn T get ggD1 qti get ggD1 kti LTX_W_V isGlob
 ret false
 end
 if or not ltx_linear vko_gguf_find_blk g4Pfx li g4O T LTX_W_O LTX_W_TMP or not vko_rmsnorm get ltxPipes 3 LTX_W_TMP get ltxTensorOff vko_gguf_find_blk g4Pfx li g4PoAttn LTX_W_TMP LTX_G_DIM LTX_G_EPS T not vko_res_add get ltxPipes 11 LTX_W_VX LTX_W_TMP LTX_W_VX mul T LTX_G_DIM
@@ -1255,6 +1377,37 @@ ret false
 end
 if or not ltx_linear vko_gguf_find_blk g4Pfx li g4Down T LTX_W_FFN LTX_W_TMP or not vko_rmsnorm get ltxPipes 3 LTX_W_TMP get ltxTensorOff vko_gguf_find_blk g4Pfx li g4PoFfn LTX_W_TMP LTX_G_DIM LTX_G_EPS T not vko_res_add get ltxPipes 11 LTX_W_VX LTX_W_TMP LTX_W_VX mul T LTX_G_DIM
 ret false
+end
+note Multiply layer output by Gemma-4 layer_scalar
+lsTi = vko_gguf_find_blk g4Pfx li g4LSc
+if lt lsTi 8192
+lsBits = uint 0x3f800000
+lsTy = get ggType lsTi
+if eq lsTy GGML_TYPE_BF16
+if eq pread get ggFd 0 vkoIoBuf 0 2 long add get ggDataBase 0 get ggOff lsTi 2
+lsBits = shl or uint get vkoIoBuf 0 shl uint get vkoIoBuf 1 8 16
+end
+else
+if eq lsTy GGML_TYPE_F32
+if eq pread get ggFd 0 vkoIoBuf 0 4 long add get ggDataBase 0 get ggOff lsTi 4
+lsBits = or or uint get vkoIoBuf 0 shl uint get vkoIoBuf 1 8 or shl uint get vkoIoBuf 2 16 shl uint get vkoIoBuf 3 24
+end
+end
+end
+vk_w32 3072 uint shr LTX_W_VX 2
+vk_w32 3076 uint shr LTX_W_VX 2
+vk_w32 3080 uint shr LTX_W_VX 2
+vk_w32 3084 uint mul T LTX_G_DIM
+vk_w32 3088 lsBits
+vk_w32 3092 0
+if not vko_disp get ltxPipes 11 6 div add mul T LTX_G_DIM 255 256 1 1
+ret false
+end
+end
+if and eq li 47 lt finNormTi 8192
+if not vko_rmsnorm get ltxPipes 3 LTX_W_VX get ltxTensorOff finNormTi LTX_W_VX LTX_G_DIM LTX_G_EPS T
+ret false
+end
 end
 if not g4_save_layer add li 1 T
 ret false
@@ -1294,7 +1447,7 @@ end
 if or not ltx_linear vko_gguf_find_blk ltxPfx bi ltxA1V Tv LTX_W_XM LTX_W_V not ltx_add_wt_bias LTX_W_V vko_gguf_find_blk ltxPfx bi ltxA1Vb LTX_W_V Tv LTX_V_DIM
 ret false
 end
-if or not vko_rmsnorm get ltxPipes 3 LTX_W_Q get ltxTensorOff vko_gguf_find_blk ltxPfx bi ltxA1Nq LTX_W_Q LTX_V_DIM LTX_EPS Tv not vko_rmsnorm get ltxPipes 3 LTX_W_K get ltxTensorOff vko_gguf_find_blk ltxPfx bi ltxA1Nk LTX_W_K LTX_V_DIM LTX_EPS Tv
+if or not vko_rmsnorm get ltxPipes 3 LTX_W_Q get ltxTensorOff vko_gguf_find_blk ltxPfx bi ltxA1Nq LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv not vko_rmsnorm get ltxPipes 3 LTX_W_K get ltxTensorOff vko_gguf_find_blk ltxPfx bi ltxA1Nk LTX_W_K LTX_V_DIM LTX_EPS_5 Tv
 ret false
 end
 if or not ltx_rope128 LTX_W_Q Tv not ltx_rope128 LTX_W_K Tv
@@ -1342,7 +1495,7 @@ end
 if or not ltx_linear vko_gguf_find_blk ltxPfx bi ltxA2V Tctx vctxSrc LTX_W_V not ltx_add_wt_bias LTX_W_V vko_gguf_find_blk ltxPfx bi ltxA2Vb LTX_W_V Tctx LTX_V_DIM
 ret false
 end
-if or not vko_rmsnorm get ltxPipes 3 LTX_W_Q get ltxTensorOff vko_gguf_find_blk ltxPfx bi ltxA2Nq LTX_W_Q LTX_V_DIM LTX_EPS Tv not vko_rmsnorm get ltxPipes 3 LTX_W_K get ltxTensorOff vko_gguf_find_blk ltxPfx bi ltxA2Nk LTX_W_K LTX_V_DIM LTX_EPS Tctx
+if or not vko_rmsnorm get ltxPipes 3 LTX_W_Q get ltxTensorOff vko_gguf_find_blk ltxPfx bi ltxA2Nq LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv not vko_rmsnorm get ltxPipes 3 LTX_W_K get ltxTensorOff vko_gguf_find_blk ltxPfx bi ltxA2Nk LTX_W_K LTX_V_DIM LTX_EPS_5 Tctx
 ret false
 end
 if not ltx_attn128 Tv Tctx LTX_V_HEADS LTX_V_HEADS LTX_W_V

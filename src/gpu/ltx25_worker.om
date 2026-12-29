@@ -6,6 +6,17 @@ note   vk_ops.om, worker_io.om, ltx25_vk.om, ltx25_vae.om.
 text lxwWavExt ".wav"
 text lxwStatM  "per_channel_statistics.mean-of-means"
 text lxwStatS  "per_channel_statistics.std-of-means"
+text lxwGVocab "models/ltx2.5/gemma_vocab.bin"
+text lxwDbgStart "ltx start "
+text lxwDbgWxH "x"
+text lxwDbgSteps " steps="
+text lxwDbgFr " frames="
+text lxwDbgWts "ltx weights"
+text lxwDbgEnc "ltx encode"
+text lxwDbgStep "ltx step "
+text lxwDbgVae "ltx vae"
+text lxwDbgOut "ltx written"
+text lxwDbgFail "ltx fail generation"
 
 global lxwWavPath uchar 512
 global lxwStatMean f32 128
@@ -72,22 +83,53 @@ if eq fps 0
 fps = ulong 24
 end
 tLat = ulong 1
-if ge frames 8
-tLat = ulong 2
+if gt frames 1
+tLat = add div sub frames 1 8 1
+end
+if gt tLat 4
+tLat = ulong 4
+end
+while and gt tLat 1 gt mul add mul sub tLat 1 8 1 mul mul w h 3 12000000 bound 8
+tLat = sub tLat 1
 end
 hLat = div h 32
 wLat = div w 32
 stg = add get vkState 14 16384
+if eq get wioDebug 0 1
+wio_dbg_ts
+ign_ds = write 2 lxwDbgStart 0 len lxwDbgStart
+wio_putu_fd 2 w
+ign_dx = write 2 lxwDbgWxH 0 1
+wio_putu_fd 2 h
+ign_dst = write 2 lxwDbgSteps 0 len lxwDbgSteps
+wio_putu_fd 2 steps
+ign_dfr = write 2 lxwDbgFr 0 len lxwDbgFr
+wio_putu_fd 2 frames
+ign_dnl = write 2 wioNl 0 1
+end
 
 note Stage 1: Gemma4-12B (48 layers streamed) + Warm Prompt Cache
 if eq get lxwTokLoaded 0 0
-ign_t = gt_load_from_gguf wioLlmPath get wioLlmLen 0
+if not gt_load_from_gguf wioLlmPath get wioLlmLen 0
+ign_v = gt_load_vocab_bin lxwGVocab len lxwGVocab
+end
 put lxwTokLoaded 0 1
 end
+wio_dbg lxwDbgWts
 prH = gt_fnv64 wioPrompt 0 get wioPromptLen 0
 ntok = get lxwLastNtok 0
 if or eq ntok 0 ne prH get lxwLastPrH 0
 ntok = gt_encode_prompt 1 0 100
+if gt ntok 63
+ntok = ulong 63
+end
+sh = ntok
+while gt sh 0 bound 64
+put wioToks sh get wioToks sub sh 1
+sh = sub sh 1
+end
+put wioToks 0 2
+ntok = add ntok 1
 if not gguf_open wioLlmPath get wioLlmLen 0
 ret false
 end
@@ -111,7 +153,7 @@ if not g4_project_video_ctx ntok
 gguf_close
 ret false
 end
-for t ulong ntok bound 32
+for t ulong ntok bound 64
 if not vk_download stg VK_BUF_WORK add LTX_W_VCTX mul t 16384 16384
 gguf_close
 ret false
@@ -120,7 +162,8 @@ for d ulong 4096
 put lxwCtx add mul t 4096 d bitcast f32 vk_r32 add 16384 mul d 4
 end
 end
-note Also encode empty prompt [2] (<bos>) through Gemma4 + projector for real LTX-2.5 CFG uncond
+note Also encode empty prompt [2] (<bos>) through Gemma4 + projector only when CFG > 1.01
+if gt get wioReqCfg 0 1.01f32
 put wioToks 0 2
 if or not g4_embed_tokens wioToks 1 not g4_save_layer 0 1
 gguf_close
@@ -138,13 +181,15 @@ if not g4_project_video_ctx 1
 gguf_close
 ret false
 end
-gguf_close
 if not vk_download stg VK_BUF_WORK LTX_W_VCTX 16384
+gguf_close
 ret false
 end
 for d ulong 4096
 put lxwUncond d bitcast f32 vk_r32 add 16384 mul d 4
 end
+end
+gguf_close
 put lxwLastPrH 0 prH
 put lxwLastNtok 0 ntok
 end
@@ -154,8 +199,8 @@ if not gguf_open wioDiffPath get wioDiffLen 0
 ret false
 end
 Tv = mul tLat mul hLat wLat
-if gt Tv 256
-Tv = ulong 256
+if gt Tv 1024
+Tv = ulong 1024
 end
 Ta = ulong 16
 if eq wantAud 0
@@ -165,39 +210,12 @@ if not dm_upload_f32 VK_BUF_WORK LTX_W_VCTX lxwCtx mul ntok 4096
 gguf_close
 ret false
 end
-if not ltx_run_video_connector ntok
+Tctx = ltx_run_video_connector ntok
+if eq Tctx 0
 gguf_close
 ret false
 end
-for t ulong ntok bound 32
-if not vk_download stg VK_BUF_WORK add LTX_W_VCTX mul t 16384 16384
-gguf_close
-ret false
-end
-for d ulong 4096
-put lxwCtx add mul t 4096 d bitcast f32 vk_r32 add 16384 mul d 4
-end
-end
-if not dm_upload_f32 VK_BUF_WORK LTX_W_VCTX lxwUncond 4096
-gguf_close
-ret false
-end
-if not ltx_run_video_connector 1
-gguf_close
-ret false
-end
-if not vk_download stg VK_BUF_WORK LTX_W_VCTX 16384
-gguf_close
-ret false
-end
-for d ulong 4096
-put lxwUncond d bitcast f32 vk_r32 add 16384 mul d 4
-end
-if not dm_upload_f32 VK_BUF_WORK LTX_W_VCTX lxwCtx mul ntok 4096
-gguf_close
-ret false
-end
-if not ltx_upload_rope3d tLat hLat wLat LTX_W_COS LTX_W_SIN
+if not ltx_upload_rope3d tLat hLat wLat fps LTX_W_COS LTX_W_SIN
 gguf_close
 ret false
 end
@@ -214,6 +232,7 @@ for i ulong 32768
 put lxwALat i wio_randn
 end
 
+wio_dbg lxwDbgEnc
 put lxwDistill8 0 1.0f32
 put lxwDistill8 1 0.99375f32
 put lxwDistill8 2 0.9875f32
@@ -254,6 +273,10 @@ if not ltx_bf16_proj_named ltxPInW ltxPInB LTX_W_RAW LTX_W_VX
 gguf_close
 ret false
 end
+if not ltx_add_keyframe_pos hLat wLat
+gguf_close
+ret false
+end
 if gt Ta 0
 if not dm_upload_f32 VK_BUF_WORK LTX_W_RAW lxwALat mul Ta 128
 gguf_close
@@ -270,7 +293,7 @@ end
 
 b0 = ulong 0
 while lt b0 48 bound 6
-if not ltx_forward_chunk b0 8 Tv Ta ntok
+if not ltx_forward_chunk b0 8 Tv Ta Tctx
 gguf_close
 ret false
 end
@@ -281,7 +304,7 @@ if not ltx_final_proj_out Tv
 gguf_close
 ret false
 end
-for tk ulong Tv bound 256
+for tk ulong Tv bound 1024
 if not vk_download stg VK_BUF_WORK add LTX_W_RAW mul tk 512 512
 gguf_close
 ret false
@@ -309,6 +332,10 @@ if not ltx_bf16_proj_named ltxPInW ltxPInB LTX_W_RAW LTX_W_VX
 gguf_close
 ret false
 end
+if not ltx_add_keyframe_pos hLat wLat
+gguf_close
+ret false
+end
 b0 = ulong 0
 while lt b0 48 bound 6
 if not ltx_forward_chunk b0 8 Tv 0 1
@@ -321,7 +348,7 @@ if not ltx_final_proj_out Tv
 gguf_close
 ret false
 end
-for tk ulong Tv bound 256
+for tk ulong Tv bound 1024
 if not vk_download stg VK_BUF_WORK add LTX_W_RAW mul tk 512 512
 gguf_close
 ret false
@@ -368,9 +395,11 @@ end
 end
 st = add st 1
 wio_prog st steps
+wio_dbg_u lxwDbgStep st
 end
 gguf_close
 
+wio_dbg lxwDbgVae
 note Stage 3: LTX-2.5 3D Video VAE -> SPV1 + optional 24 kHz stereo WAV
 if not st_open wioVaePath get wioVaeLen 0
 ret false
@@ -445,7 +474,7 @@ if not spvo_begin outW outH fps tOut flags
 ret false
 end
 fr = ulong 0
-while lt fr tOut bound 16
+while lt fr tOut bound 128
 fOff = mul mul fr frameNel 4
 done2 = ulong 0
 while lt done2 frameNel bound 256
@@ -467,7 +496,7 @@ base = mul add mul y decW x 48
 for py ulong 4
 for px ulong 4
 po = mul add mul add mul y 4 py outW add mul x 4 px 3
-subi = add mul py 4 px
+subi = add mul px 4 py
 put lxwRgb po wio_clamp_u8 get lxwDec add base subi
 put lxwRgb add po 1 wio_clamp_u8 get lxwDec add base add 16 subi
 put lxwRgb add po 2 wio_clamp_u8 get lxwDec add base add 32 subi
@@ -521,6 +550,7 @@ end
 
 fn main to int
 wio_parse_args
+wio_scan_debug
 wio_puts wioReady
 while true bound 10000
 llen = wio_read_line
@@ -542,8 +572,10 @@ if not wio_validate_req get wioInitLen 0
 wio_puts wioErrPr
 else
 if lxw_generate get wioReqW 0 get wioReqH 0 get wioReqSteps 0 get wioReqSeed 0 get wioReqFr 0 get wioReqFps 0 get wioReqAud 0
+wio_dbg lxwDbgOut
 wio_puts wioOk
 else
+wio_dbg lxwDbgFail
 wio_puts wioErrG
 end
 end

@@ -160,6 +160,11 @@ end
 ign = ed_del_sel
 n = get g_ed_len 0
 c = get g_ed_cur 0
+if gt c n
+c = n
+put g_ed_cur 0 n
+put g_ed_anc 0 n
+end
 if gt add n cnt ED_CAP
 cnt = sub ED_CAP n
 end
@@ -190,6 +195,11 @@ if ge n ED_CAP
 ret
 end
 c = get g_ed_cur 0
+if gt c n
+c = n
+put g_ed_cur 0 n
+put g_ed_anc 0 n
+end
 tail = sub n c
 i = tail
 while gt i 0 bound 16384
@@ -283,6 +293,11 @@ end
 fn ed_del_surrounding bef uint aft uint to void
 n = get g_ed_len 0
 c = get g_ed_cur 0
+if gt c n
+c = n
+put g_ed_cur 0 n
+put g_ed_anc 0 n
+end
 lo = c
 if gt ulong bef c
 lo = ulong 0
@@ -321,18 +336,22 @@ end
 ret h
 end
 
-fn ed_adv p ulong to int
+fn ed_adv_phys p ulong to uint
 dc = utf8_decode g_ed_buf p get g_ed_len 0
-ret int unsc_px fb_measure_cp_phys uint shr dc 8 ed_px
+ret fb_measure_cp_phys uint shr dc 8 ed_px
 end
 
 fn ed_wrap maxw int to void
+maxp = uint 0
+if gt maxw 0
+maxp = sc_px uint maxw
+end
 n = get g_ed_len 0
 k = uint 0
 put g_ed_ls 0 0
 s = ulong 0
 i = ulong 0
-x = int 0
+x = uint 0
 sp = ulong 0
 while lt i n bound 100000
 if eq get g_ed_buf i 10
@@ -340,13 +359,13 @@ k = add k 1
 put g_ed_ls ulong k add i 1
 i = add i 1
 s = i
-x = int 0
+x = uint 0
 sp = ulong 0
 continue
 end
 nx = ed_next_cp i
-a = ed_adv i
-if and gt i s gt add x a maxw
+a = ed_adv_phys i
+if and gt i s gt add x a maxp
 b = i
 if and gt sp s le sp i
 b = sp
@@ -354,7 +373,7 @@ end
 k = add k 1
 put g_ed_ls ulong k b
 s = b
-x = int 0
+x = uint 0
 sp = ulong 0
 i = b
 continue
@@ -413,7 +432,7 @@ ret k
 end
 
 fn ed_x_at pos ulong k uint to int
-x = int 0
+x = uint 0
 i = ed_lstart k
 while lt i pos bound 100000
 if ge i get g_ed_len 0
@@ -422,19 +441,23 @@ end
 if eq get g_ed_buf i 10
 break
 end
-x = add x ed_adv i
+x = add x ed_adv_phys i
 i = ed_next_cp i
 end
-ret x
+ret int unsc_px x
 end
 
 fn ed_pos_x k uint tx int to ulong
 i = ed_lstart k
 e = ed_lend k
-x = int 0
+if le tx 0
+ret i
+end
+txp = sc_px uint tx
+x = uint 0
 while lt i e bound 100000
-a = ed_adv i
-if lt tx add x div a 2
+a = ed_adv_phys i
+if lt txp add x div a 2
 ret i
 end
 x = add x a
@@ -691,6 +714,13 @@ by0 = add int ey 4
 slo = ed_sel_lo
 shi = ed_sel_hi
 cur = get g_ed_cur 0
+if gt cur n
+cur = n
+put g_ed_cur 0 n
+end
+if gt get g_ed_anc 0 n
+put g_ed_anc 0 n
+end
 ck = ed_line_of cur
 cur_x = add bx0 ed_x_at cur ck
 cur_y = add by0 mul int ck int lh_l
@@ -749,18 +779,25 @@ if gt hx1 hx0
 dl_rect uint hx0 uint ly uint sub hx1 hx0 lh_l COL_SEL
 end
 end
-if gt lend2 lstart2
-dl_text uint bx0 uint ly lpx COL_TEXT g_ed_buf lstart2 sub lend2 lstart2
-end
 if and eq k ck gt get g_pre_len 0 0
 plen = get g_pre_len 0
 pw = fb_measure_utf8 g_pre_buf 0 plen lpx
+if gt cur lstart2
+dl_text uint bx0 uint ly lpx COL_TEXT g_ed_buf lstart2 sub cur lstart2
+end
 if and ge cur_x 0 ge ly 0
 dl_rect uint cur_x uint ly pw lh_l COL_PRE
 dl_text uint cur_x uint ly lpx COL_TEXT g_pre_buf 0 plen
 dl_rect uint cur_x uint add ly sub int lh_l 2 pw 2 COL_WHITE
 end
+if gt lend2 cur
+dl_text uint add cur_x int pw uint ly lpx COL_TEXT g_ed_buf cur sub lend2 cur
+end
 cur_x = add cur_x int pw
+else
+if gt lend2 lstart2
+dl_text uint bx0 uint ly lpx COL_TEXT g_ed_buf lstart2 sub lend2 lstart2
+end
 end
 end
 k = add k 1

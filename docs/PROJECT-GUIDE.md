@@ -407,8 +407,8 @@ Tracked backlog items for future sessions (kept out of scope until the 3 pinned 
   - Return explicit `ERR insufficient VRAM` when `vk_init` fails (`rc = 1`) instead of generic `ERR generation failed`.
   - Read `/proc/meminfo` (direct syscalls) for host RAM and query `VK_EXT_memory_budget` in `vk_rt.om` for live GPU VRAM used/free; display both in `./omegapulsar-ui` and the interactive CLI status bar.
   - Add dynamic Vulkan arena sizing so `flux3-klein` and `moss-image-sft` can also fit 12 GB GPUs.
-- [ ] **Finish `ltx25-22b` Distilled (`out/0371.spv` still noisy):**
-  - Run stage-by-stage parity isolation (`ltx25_vae.om` decode first, then 1-block DiT + Gemma-4 sliding/global RoPE) instead of full 2-minute renders.
+- [x] **Finish `ltx25-22b` Distilled (`VISUALLY_VERIFIED`):**
+  - Fixed SPIR-V `emit_ltx_rms_adaln` workgroup barrier + `1/sqrt`, added `vk_cmd_barrier` in `vko_disp`, fixed Gemma-4 12B global `hd=512` / `v_norm` / `layer_scalar` / `[49,3840]->[3840,49]` transpose + `gemma_vocab.bin`, `video_embeddings_connector` `learnable_registers` + `to_gate_logits`, and removed spurious VAE upsample residual skip + fixed 4×4 unpatchify. Verified on RTX 4090 (`out/0377.spv`, 9 frames, `spv2mp4 --verify PASS`).
 - [ ] **`moss-image-sft` polish & speed:**
   - Move Qwen3.5 `Q5_K` dequant from CPU to GPU (cuts ~40 s off cold start).
   - Wire CLI `--cfg` override into `moss_worker.om : fw_generate` (currently hardcoded to `3.0`).

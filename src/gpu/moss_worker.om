@@ -16,6 +16,16 @@ text fwKLlm  "llm_path="
 text fwKVae  "vae_path="
 text fwBnM   "bn.running_mean"
 text fwBnV   "bn.running_var"
+text fwDbgStart "moss start "
+text fwDbgXh "x"
+text fwDbgSteps " steps="
+text fwDbgWts "moss weights"
+text fwDbgEnc "moss encode"
+text fwDbgStep "moss step "
+text fwDbgVae "moss vae"
+text fwDbgOut "moss written"
+text fwDbgFail "moss fail generation"
+text fwKDebug "debug="
 
 global fwDiffPath uchar 512
 global fwDiffLen  ulong 1
@@ -240,6 +250,12 @@ put fwVaePath j get fwArg add pl j
 end
 put fwVaeLen 0 vl
 end
+if fw_starts_with fwArg un fwKDebug
+pl = len fwKDebug
+if and eq sub un pl 1 eq get fwArg pl 49
+put wioDebug 0 1
+end
+end
 end
 i = add i 1
 end
@@ -408,6 +424,16 @@ ret true
 end
 
 fn fw_generate W ulong H ulong steps ulong seed ulong to int
+if eq get wioDebug 0 1
+wio_dbg_ts
+ign_ds = write 2 fwDbgStart 0 len fwDbgStart
+wio_putu_fd 2 W
+ign_dx = write 2 fwDbgXh 0 1
+wio_putu_fd 2 H
+ign_dst = write 2 fwDbgSteps 0 len fwDbgSteps
+wio_putu_fd 2 steps
+ign_dnl = write 2 wioNl 0 1
+end
 if eq get fwGpuOk 0 0
 if ne dfGpuInit true 0
 ret 1
@@ -420,6 +446,7 @@ ret 3
 end
 put fwGpuOk 0 1
 end
+wio_dbg fwDbgWts
 stg = add get vkState 14 16384
 
 note 0. If masked edit (meActive==2) or Image Ref (meHasRef!=0), run Flux2 VAE Encoder BEFORE DiT!
@@ -566,6 +593,7 @@ ret 16
 end
 cfg = f32 3.0
 st = ulong 0
+wio_dbg fwDbgEnc
 while lt st steps bound 64
 u0 = sub 1.0f32 div f32 st f32 steps
 u1 = sub 1.0f32 div f32 add st 1 f32 steps
@@ -637,6 +665,7 @@ end
 end
 st = add st 1
 fw_emit_prog st steps
+wio_dbg_u fwDbgStep st
 end
 
 note 3. Flux2 VAE BatchNorm + 2x2 Unpatchify + GPU Decode -> PNG
@@ -750,6 +779,7 @@ put png_raw add di 1 uchar int add gf 0.5f32
 put png_raw add di 2 uchar int add bf 0.5f32
 end
 end
+wio_dbg fwDbgVae
 if ne me_composite_write fwOutPath get fwOutLen 0 W H 0
 ret 31
 end
@@ -761,6 +791,7 @@ put dfLogFd 0 2
 if not fw_parse_args
 ret 1
 end
+wio_scan_debug
 if not qb_load_from_gguf fwLlmPath get fwLlmLen 0
 ret 2
 end
@@ -897,9 +928,11 @@ steps = ulong 4
 end
 rc = fw_generate genW genH steps seed
 if ne rc 0
+wio_dbg fwDbgFail
 ign_eg = write 1 fwErrGen 0 len fwErrGen
 continue
 end
+wio_dbg fwDbgOut
 ign_ok = write 1 fwOk 0 len fwOk
 end
 ret 0

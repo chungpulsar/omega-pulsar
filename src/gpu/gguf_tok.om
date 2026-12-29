@@ -209,6 +209,71 @@ gguf_close
 ret gotToks
 end
 
+note Load flat binary vocab table (u32 count, then count * [u16 len, bytes]) into gtHtHash/gtHtId.
+fn gt_load_vocab_bin path view uchar * plen ulong to bool
+put gtLoaded 0 0
+put gtHasScores 0 0
+put gtCount 0 0
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+put ggFd 0 int fdl
+put ggFilePos 0 0
+put ggBufPos 0 0
+put ggBufLen 0 0
+if not gg_u32
+gguf_close
+ret false
+end
+cnt = get ggVal 0
+if gt cnt GT_MAX_VOCAB
+cnt = GT_MAX_VOCAB
+end
+ti = ulong 0
+while lt ti cnt bound 300000
+if not gg_u8
+break
+end
+b0 = get ggVal 0
+if not gg_u8
+break
+end
+b1 = get ggVal 0
+sl = or b0 shl b1 8
+if and gt sl 0 le sl GT_MAX_LEN
+okb = true
+j = ulong 0
+while lt j sl bound 64
+if not gg_u8
+okb = false
+break
+end
+put gtTokBuf j uchar get ggVal 0
+j = add j 1
+end
+if not okb
+break
+end
+gt_ht_insert gt_fnv64 gtTokBuf 0 sl uint ti
+else
+if gt sl 0
+if not gg_skip sl
+break
+end
+end
+end
+ti = add ti 1
+end
+gguf_close
+if gt ti 0
+put gtCount 0 ti
+put gtLoaded 0 1
+ret true
+end
+ret false
+end
+
 note Encode prompt into wioToks[0..maxToks-1] using exact SentencePiece Unigram Viterbi (when scores exist)
 note or greedy BPE longest-match. Falls back cleanly to wio_hash_tokenize if GGUF has no embedded vocab.
 fn gt_encode_prompt useSp ulong addEos ulong fallbackBase ulong to ulong

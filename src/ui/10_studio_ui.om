@@ -203,6 +203,7 @@ global g_hb_in_cpy_x uint 1
 global g_hb_in_use_x uint 1
 global g_hb_in_use_w uint 1
 global g_sp_copy_req uint 1
+global g_pr_sel uint 1
 
 fn sp_sync_flags to void
 ch = uint 0
@@ -395,9 +396,10 @@ x = add add x sw 10
 end
 
 note Animate chip when viewing a still image
+right = add ax cw
 if and ne get g_img_ok 0 0 eq get g_vid_active 0 0
 aw = add fb_measure_s t_sp_anim 15 18
-if lt add add x aw 16 cw
+if lt add add x aw 16 right
 ahov = ui_inrc mx my x 14 aw 24
 abg = COL_CHIP
 if ne ahov 0
@@ -415,7 +417,7 @@ iw2 = mul get g_img_w 0 2
 ih2 = mul get g_img_h 0 2
 if and le iw2 4096 and le ih2 4096 le mul ulong iw2 ulong ih2 9437184
 uw2 = add fb_measure_s t_sp_up2x 15 18
-if lt add add x uw2 16 cw
+if lt add add x uw2 16 right
 uhov = ui_inrc mx my x 14 uw2 24
 ubg = COL_CHIP
 if ne uhov 0
@@ -429,9 +431,10 @@ put g_hb_up_w 0 uw2
 x = add add x uw2 10
 end
 end
-note Compare (Before/After) chip
+note Compare (Before/After) chip when a Before init image exists
+if gt get g_cur_init_n 0 0
 cw2 = add fb_measure_s t_sp_cmp 15 18
-if lt add add x cw2 16 cw
+if lt add add x cw2 16 right
 chov = ui_inrc mx my x 14 cw2 24
 cbg = COL_CHIP
 if or ne chov 0 ne get g_cmp_on 0 0
@@ -449,6 +452,7 @@ put g_hb_cmp_w 0 cw2
 x = add add x cw2 10
 end
 end
+end
 
 note Export MP4 chip when viewing a legacy .spv clip
 if and ne get g_img_ok 0 0 and ne get g_vid_active 0 0 eq get g_spv_fmt 0 0
@@ -464,7 +468,7 @@ mw = add fb_measure_s t_sp_mp4 15 18
 if ne mp4_saved 0
 mw = add fb_measure_s t_sp_mp4_ok 15 18
 end
-if lt add add x mw 16 cw
+if lt add add x mw 16 right
 mhov = ui_inrc mx my x 14 mw 24
 mbg = COL_CHIP
 if ne mhov 0
@@ -485,8 +489,8 @@ end
 
 note Right-aligned timestamp
 rx = uint 0
-if gt cw 16
-rx = sub cw 16
+if gt right 16
+rx = sub right 16
 end
 if gt get g_cur_ts_n 0 0
 tw = fb_measure_utf8 g_cur_ts 0 get g_cur_ts_n 0 15
@@ -2059,11 +2063,18 @@ tb_app t_in_pr_s
 dl_text x add y 3 15 COL_TEXT g_tbuf 0 tb_len
 cpyx = sub add x w 26
 put g_hb_in_cpy_x 0 cpyx
-usew = add fb_measure_s t_pc_usep 13 18
-usex = sub sub cpyx usew 4
+usew = add fb_measure_s t_pc_usep 13 16
+usex = sub sub cpyx usew 6
 put g_hb_in_use_x 0 usex
 put g_hb_in_use_w 0 usew
-dl_text_s add usex 8 add y 4 13 COL_MUTED t_pc_usep
+uhov = ui_inrc get g_sp_mx 0 get g_sp_my 0 usex y usew 22
+ubg = COL_CHIP
+if ne uhov 0
+ubg = COL_CHIPHI
+end
+dl_rrect usex y usew 22 11 ubg
+dl_rstr usex y usew 22 11 1 COL_BORDER
+dl_text_s add usex 8 add y 3 13 COL_TEXT t_pc_usep
 note Copy icon (double square)
 dl_rstr add cpyx 9 add y 4 9 11 2 1 COL_MUTED
 dl_rrect add cpyx 6 add y 7 9 11 2 COL_INSP
@@ -2115,6 +2126,12 @@ if and gt lend2 lstart2 eq get g_cur_prompt sub lend2 1 10
 lend2 = sub lend2 1
 end
 if gt lend2 lstart2
+if ne get g_pr_sel 0 0
+slw = fb_measure_utf8 g_cur_prompt lstart2 sub lend2 lstart2 14
+if gt slw 0
+dl_rect x uint ly slw 20 COL_SEL
+end
+end
 dl_text x uint ly 14 COL_INSP_TXT g_cur_prompt lstart2 sub lend2 lstart2
 end
 end
@@ -2380,12 +2397,14 @@ end
 if ne get g_fp_open 0 0
 ret 0
 end
+ax = sp_ag_w lw
 cw = sp_cw lw
+right = add ax cw
 note Top bar
 if and eq get g_img_ok 0 0 lt my sp_top_h
 ret 0
 end
-if and lt my sp_top_h lt mx cw
+if and lt my sp_top_h and ge mx ax lt mx right
 if and gt get g_hb_id_w 0 0 eq ui_inrc mx my get g_hb_id_x 0 14 get g_hb_id_w 0 24 1
 tip_anchor 1 get g_hb_id_x 0 14 get g_hb_id_w 0
 ret 1
@@ -2482,10 +2501,10 @@ iw = sp_insp_w lw
 if eq iw 0
 ret 0
 end
-if lt mx cw
+ix = sp_insp_x lw
+if lt mx ix
 ret 0
 end
-ix = cw
 x = add ix 16
 w = sub iw 32
 vx = add x 86
@@ -3306,6 +3325,30 @@ end
 ret or nw shl nh 32
 end
 
+fn sp_paste_cur_prompt to void
+pn = get g_cur_prompt_n 0
+if eq pn 0
+ret
+end
+if gt pn ED_CAP
+pn = ED_CAP
+end
+i = ulong 0
+while lt i pn bound 16384
+put g_ed_buf i get g_cur_prompt i
+i = add i 1
+end
+put g_ed_len 0 pn
+put g_ed_cur 0 pn
+put g_ed_anc 0 pn
+put g_ed_scrl 0 0
+put g_ed_aff 0 0
+put g_ed_want_vis 0 1
+put g_sp_focus 0 FOC_PROMPT
+put g_ed_foc 0 1
+put g_pr_sel 0 0
+end
+
 fn sp_handle_insp_click mx uint my uint lw uint lh uint to uint
 iw = sp_insp_w lw
 if eq iw 0
@@ -3541,19 +3584,31 @@ ret 1
 end
 end
 
-note Selected Prompt Use prompt / Copy
+note Selected Prompt Use prompt / Copy / Double-click highlight
 pry = get g_hb_in_pr_y 0
 if and gt pry 0 and ge my pry lt my add pry 28
+put g_pr_sel 0 0
 if eq ui_inrc mx my get g_hb_in_cpy_x 0 pry 26 26 1
 put g_sp_copy_req 0 1
 sp_set_toast t_in_copied 2000
 ret 1
 end
 if eq ui_inrc mx my get g_hb_in_use_x 0 pry get g_hb_in_use_w 0 26 1
-sd_apply_current_recipe 0
+sp_paste_cur_prompt
 ret 1
 end
 end
+if and gt pry 0 and ge my add pry 30 gt get g_cur_prompt_n 0 0
+if ge get g_opt_clk_n 0 2
+put g_pr_sel 0 1
+put g_sp_copy_req 0 1
+sp_set_toast t_in_copied 2000
+else
+put g_pr_sel 0 0
+end
+ret 1
+end
+put g_pr_sel 0 0
 ret 1
 end
 
@@ -3679,7 +3734,7 @@ put g_opt_clk_x 0 mx
 put g_opt_clk_y 0 my
 end
 if and eq bst 1 ne sp_num_focused 0
-if lt mx sp_cw lw
+if lt mx sp_insp_x lw
 sp_num_commit
 end
 end
@@ -3753,6 +3808,14 @@ end
 ret 1
 end
 
+note Middle-click on Options recipe prompt pastes directly to main prompt
+if eq btn 274
+if and ne get g_sp_tuning 0 0 and ge mx sp_insp_x lw and gt get g_hb_in_pr_y 0 0 ge my add get g_hb_in_pr_y 0 30
+sp_paste_cur_prompt
+ret 1
+end
+end
+
 note Right-click on filmstrip opens context menu
 if eq btn 273
 si = cv_strip_hit mx my lw lh
@@ -3822,14 +3885,6 @@ end
 if and gt get g_hb_mp4_w 0 0 eq ui_inrc mx my get g_hb_mp4_x 0 14 get g_hb_mp4_w 0 24 1
 ign_mp4 = sd_export_mp4
 ret 1
-end
-if and gt get g_hb_anim_w 0 0 eq ui_inrc mx my get g_hb_anim_x 0 14 get g_hb_anim_w 0 24 1
-tip_anchor 27 get g_hb_anim_x 0 14 get g_hb_anim_w 0
-ret 27
-end
-if and gt get g_hb_up_w 0 0 eq ui_inrc mx my get g_hb_up_x 0 14 get g_hb_up_w 0 24 1
-tip_anchor 26 get g_hb_up_x 0 14 get g_hb_up_w 0
-ret 26
 end
 if and gt get g_hb_zoom_w 0 0 eq ui_inrc mx my get g_hb_zoom_x 0 14 get g_hb_zoom_w 0 24 1
 cv_reset_view lw lh
@@ -4302,7 +4357,7 @@ ret 1
 end
 ret sp_insp_dirty c0
 end
-if and eq get g_sp_full 0 0 and ne get g_sp_tuning 0 0 ge mx sp_cw lw
+if and eq get g_sp_full 0 0 and ne get g_sp_tuning 0 0 ge mx sp_insp_x lw
 ns = add get g_sp_pr_scrl 0 mul step 4
 if lt ns 0
 ns = int 0
@@ -4322,7 +4377,7 @@ end
 if eq get g_sp_full 0 0
 sh = sp_strip_h
 sy = sub lh sh
-if eq ui_inrc mx my 0 sy sp_cw lw sh 1
+if eq ui_inrc mx my sp_ag_w lw sy sp_cw lw sh 1
 cv_strip_scroll mul step 2 lw
 ret 9
 end
@@ -4496,6 +4551,17 @@ end
 
 fn sp_handle_key code uint mods uint lw uint lh uint to uint
 ctrl = and mods 4
+if ne get g_pr_sel 0 0
+if and ne ctrl 0 eq code 46
+put g_sp_copy_req 0 1
+sp_set_toast t_in_copied 2000
+ret 1
+end
+if eq code 1
+put g_pr_sel 0 0
+ret 1
+end
+end
 note Ctrl+Enter -> Generate / Edit Masked
 if and ne ctrl 0 eq code 28
 is_ed = uint 0

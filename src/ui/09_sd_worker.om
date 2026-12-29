@@ -111,6 +111,7 @@ global g_sd_mp4_ok_ns long 1
 global g_sd_rec_sz long 1
 global g_sd_rec_chk long 1
 global g_sd_status uchar 128
+global g_sd_debug ulong 1
 global g_sd_stlen ulong 1
 global g_sd_fbuf uchar 8192
 global g_sd_row uchar 16384
@@ -172,6 +173,10 @@ text t_sd_err_prompt "Enter a prompt first"
 text t_sd_err_mask "Paint a mask on the image first"
 text t_sd_err_spawn "Cannot start Pure-Omega worker"
 text t_sd_err_dead "Worker exited unexpectedly (check Vulkan driver, VRAM, or model weights)"
+text t_sd_envdebug "OMEGAPULSAR_DEBUG="
+text t_sd_dbg_arg "debug=1"
+text t_sd_dbg_exit "worker exit "
+text t_sd_dbg_sig "worker signal "
 text t_sd_err_px "Size exceeds safe pixel limit (max 9437184 px)"
 text t_sd_err_vidmask "Masked edit is only available in Image mode"
 text t_sd_bin_mp4 "/bin/spv2mp4"
@@ -891,6 +896,7 @@ i = uint 0
 while lt i 10 bound 16
 wr = waitpid int pid g_sd_wst 0 4 SD_WNOHANG
 if eq wr pid
+sd_dbg_status
 reaped = uint 1
 break
 end
@@ -905,6 +911,9 @@ ign_k = killpid int pid SD_SIGKILL
 wr2 = waitpid int pid g_sd_wst 0 4 0
 while eq wr2 -4 bound 32
 wr2 = waitpid int pid g_sd_wst 0 4 0
+end
+if eq wr2 pid
+sd_dbg_status
 end
 end
 put g_sd_pid 0 0
@@ -1077,7 +1086,84 @@ end
 ret uint 1
 end
 
+fn sd_scan_debug to void
+put g_sd_debug 0 0
+c = envcnt
+i = ulong 0
+kl = len t_sd_envdebug
+while lt long i c bound 256
+k = envread i g_sd_eone 0 1020
+if gt k 0
+uk = ulong k
+hit = uint 1
+if lt uk kl
+hit = uint 0
+end
+j = ulong 0
+while and eq hit 1 lt j kl bound 64
+if ne get g_sd_eone j get t_sd_envdebug j
+hit = uint 0
+end
+j = add j 1
+end
+if eq hit 1
+if and eq sub uk kl 1 eq get g_sd_eone kl 49
+put g_sd_debug 0 1
+ret
+end
+end
+end
+i = add i 1
+end
+end
+
+fn sd_dbg_status to void
+if eq get g_sd_debug 0 0
+ret
+end
+sig = and uint get g_sd_wst 0 127
+b = new uchar 8 0
+if eq sig 0
+ign0 = write 2 t_sd_dbg_exit 0 len t_sd_dbg_exit
+code = uint get g_sd_wst 1
+if eq code 0
+put b 0 48
+ign = write 2 b 0 1
+else
+n = ulong 0
+x = ulong code
+while gt x 0 bound 8
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 8
+ign = write 2 b sub sub n 1 i 1
+end
+end
+else
+ign0 = write 2 t_sd_dbg_sig 0 len t_sd_dbg_sig
+n = ulong 0
+x = ulong sig
+while gt x 0 bound 8
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+if eq n 0
+put b 0 48
+n = ulong 1
+end
+for i ulong n bound 8
+ign = write 2 b sub sub n 1 i 1
+end
+end
+put g_sd_eone 0 10
+ign1 = write 2 g_sd_eone 0 1
+end
+
 fn sd_spawn_worker to int
+sd_scan_debug
 put g_sd_fmtbad 0 0
 if eq sd_models_ok 0
 put g_sd_fmtbad 0 1
@@ -1098,19 +1184,6 @@ end
 note Prefer Pure-Omega Vulkan GPU workers for FLUX.3 Klein, MOSS-Image-SFT, and LTX-2.5
 use_vk = ulong 0
 is_img = eq get g_sd_pr_kind get g_sd_pr_sel 0 0
-if and is_img and ne get g_sd_sl_set 0 0 eq get g_sd_sl_set 1 0
-p0 = p
-j = ulong 0
-while and lt j len t_sd_binvk lt p0 1010 bound 32
-put g_tmp_path p0 get t_sd_binvk j
-p0 = add p0 1
-j = add j 1
-end
-if eq faccess g_tmp_path 0 p0 1 0
-p = p0
-use_vk = ulong 1
-end
-end
 if and eq use_vk 0 and is_img and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 5 0
 p0 = p
 j = ulong 0
@@ -1132,19 +1205,6 @@ p = p0
 use_vk = ulong 1
 end
 end
-if and eq use_vk 0 and not is_img and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 4 0
-p0 = p
-j = ulong 0
-while and lt j len t_sd_binw2 lt p0 1010 bound 32
-put g_tmp_path p0 get t_sd_binw2 j
-p0 = add p0 1
-j = add j 1
-end
-if eq faccess g_tmp_path 0 p0 1 0
-p = p0
-use_vk = ulong 1
-end
-end
 if and eq use_vk 0 and not is_img and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 5 0
 p0 = p
 j = ulong 0
@@ -1159,12 +1219,7 @@ use_vk = ulong 1
 end
 end
 if eq use_vk 0
-j = ulong 0
-while and lt j len t_sd_binom lt p 1010 bound 32
-put g_tmp_path p get t_sd_binom j
-p = add p 1
-j = add j 1
-end
+ret -1
 end
 sd_pkt_reset
 sd_pkt_add g_tmp_path 0 p
@@ -1197,6 +1252,9 @@ sd_pkt_add_kv t_sd_a8 4096 get g_sd_sl_len 8
 end
 if ne get g_sd_sl_set 9 0
 sd_pkt_add_kv t_sd_a9 4608 get g_sd_sl_len 9
+end
+if eq get g_sd_debug 0 1
+sd_pkt_add t_sd_dbg_arg 0 len t_sd_dbg_arg
 end
 plen = sd_pkt_finish
 elen = sd_env_build
@@ -1879,22 +1937,10 @@ fn sd_model_supports_audio to uint
 if eq get g_sd_mode 0 0
 ret 0
 end
-if ne sd_model_prefix t_sd_mp_wan 0
-ret 0
-end
 ret 1
 end
 
 fn sd_model_step_tier tier uint to uint
-if ne sd_model_prefix t_sd_mp_sdxl 0
-if eq tier 0
-ret 2
-end
-if eq tier 1
-ret 4
-end
-ret 8
-end
 if ne sd_model_prefix t_sd_mp_flux 0
 if eq tier 0
 ret 4
@@ -1904,14 +1950,14 @@ ret 12
 end
 ret 20
 end
-if ne sd_model_prefix t_sd_mp_wan 0
+if ne sd_model_prefix t_sd_mp_moss 0
 if eq tier 0
-ret 8
+ret 12
 end
 if eq tier 1
-ret 16
+ret 20
 end
-ret 24
+ret 28
 end
 if ne sd_model_prefix t_sd_mp_ltx 0
 if eq tier 0

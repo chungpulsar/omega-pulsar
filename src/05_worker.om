@@ -7,6 +7,7 @@ text t_envhome "HOME="
 text t_envcache "XDG_CACHE_HOME="
 text t_envnv "__GL_SHADER_DISK_CACHE_PATH="
 text t_envrun "XDG_RUNTIME_DIR="
+text t_dbg_arg "debug=1"
 text t_cache "cache"
 text t_scache "/cache"
 global g_envpos ulong 1
@@ -105,6 +106,21 @@ put g_envonen 0 add add kn pn sn
 env_put 0
 end
 
+fn env_put_debug to void
+if eq get g_debug 0 0
+ret
+end
+kn = len t_envdebug
+vn = len t_dbg1
+if gt add kn vn 4096
+ret
+end
+copy_text M_ENVONE t_envdebug
+copy_text (add M_ENVONE kn) t_dbg1
+put g_envonen 0 add kn vn
+env_put 0
+end
+
 fn env_build which ulong to ulong
 base = M_ENV
 if eq which 0
@@ -124,6 +140,9 @@ put g_oenvnum 0 0
 end
 env_scan which 1
 env_scan which 0
+if eq which 0
+env_put_debug
+end
 c = get g_envnum 0
 if eq which 1
 c = get g_oenvnum 0
@@ -176,7 +195,7 @@ if lt d2 0
 ret 1
 end
 end
-if eq get g_agent 0 1
+if and eq get g_agent 0 1 eq get g_debug 0 0
 dnul = fopen t_devnull 0 len t_devnull O_WRONLY 0
 if ge dnul 0
 ign = os_dupfd int dnul 2 0
@@ -368,6 +387,9 @@ end
 pkt_reset
 pkt_add_buf M_WRK get g_wrkn 0
 sa = pkt_add_slots
+if eq get g_debug 0 1
+pkt_add t_dbg_arg
+end
 if ne sa 0
 close_if fd_le g_pin 0
 close_if fd_le g_pin 4
@@ -646,6 +668,50 @@ end
 ret 0
 end
 
+fn dbg_worker_status to void
+if eq get g_debug 0 0
+ret
+end
+sig = and uint get g_st 0 127
+b = new uchar 8 0
+if eq sig 0
+ign0 = write 2 t_dbg_wexit 0 len t_dbg_wexit
+code = uint get g_st 1
+if eq code 0
+put b 0 48
+ign = write 2 b 0 1
+else
+n = ulong 0
+x = ulong code
+while gt x 0 bound 8
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 8
+ign = write 2 b sub sub n 1 i 1
+end
+end
+else
+ign0 = write 2 t_dbg_wsig 0 len t_dbg_wsig
+n = ulong 0
+x = ulong sig
+while gt x 0 bound 8
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+if eq n 0
+put b 0 48
+n = ulong 1
+end
+for i ulong n bound 8
+ign = write 2 b sub sub n 1 i 1
+end
+end
+ign1 = write 2 t_nl 0 1
+end
+
 fn stop_wrk to void
 wfd = get g_wfd 0
 if ge wfd 0
@@ -657,6 +723,7 @@ i = ulong 0
 while lt i 40 bound 64
 wr = os_waitpid_st int pid WNOHANG
 if eq wr pid
+dbg_worker_status
 put g_wpid 0 0
 rfd = get g_rfd 0
 if ge rfd 0

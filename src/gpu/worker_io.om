@@ -20,6 +20,9 @@ text wioKFps   "fps="
 text wioKAud   "audio="
 text wioKInit  "init="
 text wioQuit   "quit"
+text wioKDebug "debug="
+text wioEnvDbg "OMEGAPULSAR_DEBUG="
+text wioDbgSp  " "
 
 global wioModelPath uchar 512
 global wioModelLen  ulong 1
@@ -52,6 +55,10 @@ global wioReqFps    ulong 1
 global wioReqAud    ulong 1
 global wioInitPath  uchar 512
 global wioInitLen   ulong 1
+global wioDebug     ulong 1
+global wioDbgBuf    uchar 64
+global wioDbgEnv    uchar 64
+global wioDbgN      ulong 1
 
 fn wio_puts s view uchar * to void
 ign = write 1 s 0 len s
@@ -218,6 +225,12 @@ put wioAVaePath k get wioArg add pl k
 end
 put wioAVaeLen 0 vl
 end
+if wio_starts wioArg 0 al wioKDebug
+pl = len wioKDebug
+if and eq sub al pl 1 eq get wioArg pl 49
+put wioDebug 0 1
+end
+end
 end
 ai = add ai 1
 end
@@ -371,4 +384,136 @@ put wioToks nt 1
 ret add nt 1
 end
 ret nt
+end
+
+note Debug mode: stderr-only stage lines with UTC microsecond timestamps.
+note Enabled by argv debug=1 or env OMEGAPULSAR_DEBUG=1. Off by default.
+
+fn wio_dbg_putc b uchar to void
+n = get wioDbgN 0
+if lt n 63
+put wioDbgBuf n b
+put wioDbgN 0 add n 1
+end
+end
+
+fn wio_dbg_flush to void
+n = get wioDbgN 0
+if gt n 0
+ign = write 2 wioDbgBuf 0 n
+end
+put wioDbgN 0 0
+end
+
+fn wio_putu_fd fd int v ulong to void
+b = new uchar 32 0
+if eq v 0
+put b 0 48
+ign = write fd b 0 1
+ret
+end
+n = ulong 0
+x = v
+while gt x 0 bound 32
+put b n uchar add 48 rem x 10
+x = div x 10
+n = add n 1
+end
+for i ulong n bound 32
+ign = write fd b sub sub n 1 i 1
+end
+end
+
+note UTC YYYY-MM-DDTHH:MM:SS.mmmmmmZ from realns, written to stderr with a trailing space.
+fn wio_dbg_ts to void
+put wioDbgN 0 0
+ns = ulong realns
+secs = div ns 1000000000
+us = div rem ns 1000000000 1000
+z = add div secs 86400 719468
+era = div z 146097
+doe = sub z mul era 146097
+yoe = div sub add sub doe div doe 1460 div doe 36524 div doe 146096 365
+y = add yoe mul era 400
+doy = sub doe sub add mul 365 yoe div yoe 4 div yoe 100
+mp = div add mul 5 doy 2 153
+d = add sub doy div add mul 153 mp 2 5 1
+mo = add mp 3
+if ge mp 10
+mo = sub mp 9
+end
+if le mo 2
+y = add y 1
+end
+sod = rem secs 86400
+wio_dbg_putc uchar add 48 div y 1000
+wio_dbg_putc uchar add 48 rem div y 100 10
+wio_dbg_putc uchar add 48 rem div y 10 10
+wio_dbg_putc uchar add 48 rem y 10
+wio_dbg_putc 45
+wio_dbg_putc uchar add 48 div mo 10
+wio_dbg_putc uchar add 48 rem mo 10
+wio_dbg_putc 45
+wio_dbg_putc uchar add 48 div d 10
+wio_dbg_putc uchar add 48 rem d 10
+wio_dbg_putc 84
+wio_dbg_putc uchar add 48 div div sod 3600 10
+wio_dbg_putc uchar add 48 rem div sod 3600 10
+wio_dbg_putc 58
+wio_dbg_putc uchar add 48 div div rem sod 3600 60 10
+wio_dbg_putc uchar add 48 rem div rem sod 3600 60 10
+wio_dbg_putc 58
+wio_dbg_putc uchar add 48 div rem sod 60 10
+wio_dbg_putc uchar add 48 rem rem sod 60 10
+wio_dbg_putc 46
+wio_dbg_putc uchar add 48 div us 100000
+wio_dbg_putc uchar add 48 rem div us 10000 10
+wio_dbg_putc uchar add 48 rem div us 1000 10
+wio_dbg_putc uchar add 48 rem div us 100 10
+wio_dbg_putc uchar add 48 rem div us 10 10
+wio_dbg_putc uchar add 48 rem us 10
+wio_dbg_putc 90
+wio_dbg_flush
+ign = write 2 wioDbgSp 0 1
+end
+
+fn wio_dbg s view uchar * to void
+if eq get wioDebug 0 0
+ret
+end
+wio_dbg_ts
+ign = write 2 s 0 len s
+ign2 = write 2 wioNl 0 1
+end
+
+fn wio_dbg_u s view uchar * v ulong to void
+if eq get wioDebug 0 0
+ret
+end
+wio_dbg_ts
+ign = write 2 s 0 len s
+wio_putu_fd 2 v
+ign2 = write 2 wioNl 0 1
+end
+
+fn wio_scan_debug to void
+if eq get wioDebug 0 1
+ret
+end
+c = envcnt
+i = ulong 0
+kl = len wioEnvDbg
+while lt long i c bound 100000
+k = envread i wioDbgEnv 0 63
+if gt k 0
+uk = ulong k
+if wio_starts wioDbgEnv 0 uk wioEnvDbg
+if and eq sub uk kl 1 eq get wioDbgEnv kl 49
+put wioDebug 0 1
+ret
+end
+end
+end
+i = add i 1
+end
 end
