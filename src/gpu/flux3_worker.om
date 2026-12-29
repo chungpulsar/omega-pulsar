@@ -365,12 +365,46 @@ r = f32 get meInitRgb sp
 g = f32 get meInitRgb add sp 1
 b = f32 get meInitRgb add sp 2
 else
+if eq srcMode 2
+fw_s = get meFullW 0
+fh_s = get meFullH 0
+fx = div mul f32 xx f32 fw_s f32 W
+fy = div mul f32 y f32 fh_s f32 H
+x0 = ulong fx
+y0 = ulong fy
+if ge x0 fw_s
+x0 = sub fw_s 1
+end
+if ge y0 fh_s
+y0 = sub fh_s 1
+end
+x1 = add x0 1
+y1 = add y0 1
+if ge x1 fw_s
+x1 = sub fw_s 1
+end
+if ge y1 fh_s
+y1 = sub fh_s 1
+end
+tx = sub fx f32 x0
+ty = sub fy f32 y0
+omx = sub 1.0f32 tx
+omy = sub 1.0f32 ty
+p00 = mul add mul y0 fw_s x0 3
+p10 = mul add mul y0 fw_s x1 3
+p01 = mul add mul y1 fw_s x0 3
+p11 = mul add mul y1 fw_s x1 3
+r = add mul omy add mul omx f32 get meInitRgb p00 mul tx f32 get meInitRgb p10 mul ty add mul omx f32 get meInitRgb p01 mul tx f32 get meInitRgb p11
+g = add mul omy add mul omx f32 get meInitRgb add p00 1 mul tx f32 get meInitRgb add p10 1 mul ty add mul omx f32 get meInitRgb add p01 1 mul tx f32 get meInitRgb add p11 1
+b = add mul omy add mul omx f32 get meInitRgb add p00 2 mul tx f32 get meInitRgb add p10 2 mul ty add mul omx f32 get meInitRgb add p01 2 mul tx f32 get meInitRgb add p11 2
+else
 sx = div mul xx get meRefW 0 W
 sy = div mul y get meRefH 0 H
 sp = mul add mul sy get meRefW 0 sx 3
 r = f32 get meRefRgb sp
 g = f32 get meRefRgb add sp 1
 b = f32 get meRefRgb add sp 2
+end
 end
 li = mul xx 4
 vk_w32 add 16384 mul li 4 bitcast uint sub div r 127.5f32 1.0f32
@@ -434,7 +468,7 @@ stg = add get vkState 14 16384
 note 0. If masked edit (meActive==2) or Image Ref (meHasRef!=0), run Flux2 VAE Encoder BEFORE DiT!
 put fwHasInitL 0 0
 put fwHasRefL 0 0
-if or eq get meActive 0 2 ne get meHasRef 0 0
+if or or eq get meActive 0 1 eq get meActive 0 2 ne get meHasRef 0 0
 put dfWtPosF32 0 0
 put dfWtPos0 0 33554432
 put dfWtPos1 0 0
@@ -454,6 +488,17 @@ ignc1 = fclose int fdv0
 ret 8
 end
 ignc2 = fclose int fdv0
+if eq get meActive 0 1
+if not fw_encode_vae_lat W H 2 0
+ret 9
+end
+put fwHasInitL 0 1
+hPm1 = div H 16
+wPm1 = div W 16
+for tok1 ulong mul hPm1 wPm1 bound 4096
+put fwLatMask tok1 1.0f32
+end
+end
 if eq get meActive 0 2
 if not fw_encode_vae_lat W H 0 0
 ret 9
@@ -592,6 +637,25 @@ if not fw_upload_temb add F3_W_TVEC 4096 0.0f32
 ret 16
 end
 st = ulong 0
+if and eq get meActive 0 1 ne get fwHasInitL 0 0
+str = get meStrength 0
+if lt str 0.15f32
+str = f32 0.15
+end
+if gt str 1.0f32
+str = f32 1.0
+end
+st = ulong mul sub 1.0f32 str f32 steps
+if ge st steps
+st = sub steps 1
+end
+uInit = sub 1.0f32 div f32 st f32 steps
+sInit0 = div mul 6.93f32 uInit add 1.0f32 mul 5.93f32 uInit
+omS0 = sub 1.0f32 sInit0
+for i ulong latN bound 524288
+put fwLat i add mul omS0 get fwInitLat i mul sInit0 get fwNoise i
+end
+end
 while lt st steps bound 64
 u0 = sub 1.0f32 div f32 st f32 steps
 u1 = sub 1.0f32 div f32 add st 1 f32 steps
@@ -787,6 +851,9 @@ put png_raw add di 1 uchar int add gf 0.5f32
 put png_raw add di 2 uchar int add bf 0.5f32
 end
 end
+if eq get meActive 0 1
+put meActive 0 0
+end
 if ne me_composite_write fwOutPath get fwOutLen 0 W H 0
 ret 31
 end
@@ -916,12 +983,14 @@ ign_eg = write 1 fwErrGen 0 len fwErrGen
 continue
 end
 if eq get meActive 0 1
+if or gt get meCropW 0 1024 or gt get meCropH 0 1024 eq get fwPromptLen 0 0
 if ne me_composite_write fwOutPath get fwOutLen 0 get meCropW 0 get meCropH 0 0
 ign_eg2 = write 1 fwErrGen 0 len fwErrGen
 continue
 end
 ign_ok2 = write 1 fwOk 0 len fwOk
 continue
+end
 end
 genW = get meCropW 0
 genH = get meCropH 0

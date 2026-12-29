@@ -734,11 +734,35 @@ dstVa = get dfP 2
 bVa = get dfP 3
 resVa = get dfP 4
 imVa = dfW DF_W_IM2COL
-if not dfOpCastBf16 srcVa imVa div mul m k 2
+maxRows = div DF_IM2COL_CAP mul k 2
+if gt maxRows 262144
+maxRows = ulong 262144
+end
+if eq maxRows 0
 ret false
 end
-dfSetGemm imVa wVa dstVa bVa resVa
-ret dfOpGemm m n k flags
+m0 = ulong 0
+while lt m0 m bound 1024
+mc = sub m m0
+if gt mc maxRows
+mc = maxRows
+end
+sCur = add srcVa mul mul m0 k 4
+dCur = add dstVa mul mul m0 n 4
+rCur = resVa
+if ne resVa 0
+rCur = add resVa mul mul m0 n 4
+end
+if not dfOpCastBf16 sCur imVa div mul mc k 2
+ret false
+end
+dfSetGemm imVa wVa dCur bVa rCur
+if not dfOpGemm mc n k flags
+ret false
+end
+m0 = add m0 mc
+end
+ret true
 end
 
 fn dfRunConv3x3 h ulong w ulong cin ulong cout ulong stride ulong to bool
@@ -759,6 +783,13 @@ rowBytes = mul mul wout kPad 2
 stripeH = div DF_IM2COL_CAP rowBytes
 if eq stripeH 0
 ret false
+end
+maxH = div 524288 wout
+if eq maxH 0
+maxH = ulong 1
+end
+if gt stripeH maxH
+stripeH = maxH
 end
 if gt stripeH hout
 stripeH = hout
