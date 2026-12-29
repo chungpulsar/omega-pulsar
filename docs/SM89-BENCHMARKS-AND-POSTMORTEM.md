@@ -1,0 +1,319 @@
+# From Clean Userspace to Direct-to-Silicon `SM_89` in 100% Pure Omega
+
+### Engineering Postmortem, 2×2 Ablation Study, Roofline Analysis & Verified Benchmarks
+
+> [!NOTE]
+> **Scope:** Complete chronological engineering record from clean working userspace baseline (`8541b09`) → zero `libvulkan.so.1` & audio daemons (`eafab26`) → zero userspace direct-to-silicon Ada `sm_89` static ELFs (`105686a` / `7174a55`, `0.8.0`) → tuned `SM_89` SASS compiler & zero-bank-conflict GEMM (`d1b7aaf`).
+>
+> **Hardware Contract:** Single qualified target — Linux x86-64 on one `NVIDIA GeForce RTX 4090` (`24564 MiB` GDDR6X, Ada Lovelace `sm_89`). All other GPUs and architectures remain explicitly `NOT_RUN`.
+
+---
+
+## 1. Executive Summary
+
+Starting from a clean two-model studio (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K`) linked against standard Linux userspace libraries (`libvulkan.so.1`, NVIDIA Vulkan ICD `libGLX_nvidia.so`/`libnvidia-glcore.so`, transitive `libc`/`libm`/`libpthread`/`libX11`/`libxcb`/`ld-linux-x86-64.so.2`, and external audio binaries `pw-play`/`aplay`), we eliminated **100% of userspace dependencies** across all 5 shipping binaries (`146 KiB – 767 KiB` statically linked Pure-Omega ELFs) and wrote a direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00 runtime plus an optimizing SPIR-V 1.3 → 128-bit `SM_89` SASS compiler entirely in Pure Omega `2.1.0` ([src/gpu/vk_rt.om](../src/gpu/vk_rt.om), `3,649` LOC).
+
+### Headline Verified Results (RTX 4090, `d1b7aaf`)
+
+| Metric | Stage 1: NVIDIA Vulkan ICD (`eafab26`, unpadded) | Stage 2: Untuned Static `sm_89` (`0.8.0`, unpadded) | Stage 2b: Untuned Static `sm_89` + Padded Strides | **Stage 3: Tuned Static `sm_89` (`d1b7aaf`)** |
+|---|---:|---:|---:|---:|
+| **`flux3-klein` `512×512` 4-step (cold)** | `18,426 ms` (`18.43s`) | `27,333 ms` (`27.33s`) | `17,416 ms` (`17.42s`) | **`10,859 ms` (`10.86s`)** |
+| **`flux3-klein` `512×512` 4-step (warm VRAM, `n=3`)** | — | `22.61s` *(Phase 1)* | — | **`6.839s ± 0.044s`** (`CV = 0.64%`) |
+| **`flux3-klein` DiT steady-state step time** | `~3.40s/step` | `5.60s/step` | `3.19s/step` | **`1.543s ± 0.010s/step`** |
+| **`ltx25-22b` I2V `512×512` 9f 8-step (cold)** | `155,875 ms` (`155.88s`) | `172,188 ms` (`172.19s`) | — | **`92,718 ms` (`92.72s`)** |
+| **Pixel parity vs NVIDIA ICD (`0405.png`)** | Reference | `PSNR 59.79 dB` (`MAE 0.0673`) | — | **`PSNR 59.99 dB`** (`MAE 0.0645`, `max 4/255`) |
+| **GPU Power Draw (DiT compute)** | — | `~182 W` (`P0 2745 MHz`) | — | **`340.9 – 344.6 W`** (`P0 2715–2730 MHz`) |
+| **Userspace `.so` / dynamic linker across 5 bins** | 2 workers dynamic (`libGLX_nvidia` + transitive C/X11) | **0** (`5/5` static ELFs) | **0** (`5/5` static ELFs) | **0** (`5/5` static ELFs) |
+
+> [!IMPORTANT]
+> **Fair Attribution Note:** The combined `1.70×` end-to-end speedup over the Stage 1 NVIDIA Vulkan ICD baseline (`18.43s → 10.86s`) and `1.68×` on `ltx25-22b` (`155.88s → 92.72s`) reflects **both** our Pure-Omega `SM_89` compiler optimizations **and** eliminating 16-way shared-memory bank conflicts (`+1` row stride padding) in our SPIR-V shaders. The 2×2 factorial ablation in **Section 7.1** isolates each factor cleanly: on **identical padded shaders**, our `SM_89` compiler optimizations alone deliver **`2.06×` faster DiT steps (`3.19s → 1.54s/step`)**, **`1.60×` faster cold end-to-end (`17.42s → 10.86s`)**, **`2.36×` faster `Q8_0` (`151 ms → 64 ms`)**, and **`2.82×` faster `AttnHd128` (`1411 ms → 500 ms`)**.
+
+---
+
+## 2. Environment, Hardware & Model Inventory
+
+| Component | Exact Measured Specification |
+|---|---|
+| **OS / Kernel** | Linux x86-64 `7.3.11-arch1-2` (`#1 SMP PREEMPT_DYNAMIC`) |
+| **CPU / Host RAM** | 13th Gen Intel Core `i7-13700KF` (24 logical CPUs) · `62 GiB` DDR5 RAM |
+| **GPU** | `NVIDIA GeForce RTX 4090` (`PCI 0000:01:00.0`, VBIOS `95.02.18.00.36`, `24564 MiB` GDDR6X, `450.00 W` TDP, 128 SMs, 82.6 TFLOPs FP32 peak) |
+| **Kernel GPU Driver** | NVIDIA Open Kernel Module `620.85.02` (`/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm`) |
+| **Compiler** | Pure Omega `omc` `2.1.0` (`--target x86linux`, static ELF output, zero libc) |
+| **FLUX.3 Klein Weights** | `models/diffusion/flux3-image-klein-Q8_0.gguf` (`5.8 GiB`) · `models/llm/Qwen3VL-4B-Instruct-Q8_0.gguf` (`4.0 GiB`) · `models/vae/flux2-vae.safetensors` (`321 MiB`) |
+| **LTX-2.5 22B Weights** | `models/ltx2.5/ltx-2.5-22b-distilled-Q6_K.gguf` (`17 GiB`) · `models/ltx2.5/gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf` (`15 GiB`) · `models/ltx2.5/ltx-2.5-video-vae-conv-bf16.safetensors` (`1.4 GiB`) · `models/ltx2.5/ltx-2.5-audio-vae-bf16.safetensors` (`348 MiB`) |
+
+### Exact Reproduction Commands (at `d1b7aaf`)
+
+```bash
+# 1. Build all 5 static Pure-Omega binaries & verify release gate + parity tests
+./build all && ./build gpu-workers && ./build release-gate && ./build test
+
+# 2. Verify zero userspace shared libraries across all 5 binaries
+for b in omegapulsar omegapulsar-ui bin/spv2mp4 bin/omega-flux3-worker bin/omega-ltx25-worker; do ldd "$b"; done
+
+# 3. Cold FLUX.3 Klein 512x512 4-step benchmark
+./omegapulsar --model flux3-klein --size 512x512 --steps 4 --seed 42 \
+  "a glowing crystal prism on dark obsidian, studio lighting"
+
+# 4. Cold LTX-2.5 22B 512x512 9-frame I2V 8-step benchmark + MP4 verification
+./omegapulsar --model ltx25-22b --init out/0409.png --size 512x512 --frames 9 --steps 8 --seed 42 \
+  "slow cinematic orbit around a glowing crystal prism on dark obsidian, subtle light refractions, studio lighting"
+./bin/spv2mp4 out/0415.spv out/0415.mp4 && ./bin/spv2mp4 --verify out/0415.mp4
+```
+
+---
+
+## 3. Chronological Userspace Elimination Ladder (Stage 0 → Stage 3)
+
+```mermaid
+flowchart LR
+    S0["Stage 0: Clean Userspace<br/>(8541b09)<br/>pw-play/aplay + libvulkan.so.1 +<br/>NVIDIA ICD + transitive C/X11"]
+    S1["Stage 1: Zero Loader &amp; Audio<br/>(eafab26)<br/>Pure-Omega ALSA/Pulse WAV +<br/>Direct 2-sym ICD loader"]
+    S2["Stage 2: Zero Userspace<br/>(105686a / 7174a55 · 0.8.0)<br/>Pure-Omega NVRM/UVM/QMDv3 +<br/>SPIR-V 1.3 -&gt; SM_89 SASS<br/>5/5 Static ELFs"]
+    S3["Stage 3: Tuned SM_89<br/>(d1b7aaf)<br/>6-Bar Scoreboard + List Sched +<br/>4x Unroll + 0 Bank Conflicts"]
+
+    S0 --> S1 --> S2 --> S3
+```
+
+### Per-Binary Dependency Audit Across Stages
+
+| Binary | Stage 0 (`8541b09`) | Stage 1 (`eafab26`) | Stage 2 (`105686a` / `0.8.0`) & Stage 3 (`d1b7aaf`) | Final Size |
+|---|---|---|---|---:|
+| **`omegapulsar`** (CLI) | Static ELF (0 libs) | Static ELF (0 libs) | **Static ELF (`not a dynamic executable`)** | `154 KiB` |
+| **`omegapulsar-ui`** (Wayland Studio) | Static ELF + `execve("/usr/bin/pw-play")` / `aplay` | **Static ELF** — Pure-Omega ALSA `/dev/snd/pcmC*D*p` ioctl + PipeWire/Pulse UNIX socket WAV player ([src/ui/08_canvas_gallery.om](../src/ui/08_canvas_gallery.om)) | **Static ELF (`not a dynamic executable`, 0 external bins)** | `645 KiB` |
+| **`bin/spv2mp4`** (H.264/FLAC/MP4) | Static ELF (0 libs) | Static ELF (0 libs) | **Static ELF (`not a dynamic executable`)** | `146 KiB` |
+| **`bin/omega-flux3-worker`** | Dynamic ELF (`ld-linux`, `libvulkan.so.1` → `libGLX_nvidia.so` → `libnvidia-glcore`, `libc`, `libm`, `libpthread`, `libX11`, `libxcb`) | Dynamic ELF (`ld-linux`, 2 ICD syms from `libGLX_nvidia.so.0` + transitive C/X11; **0 `libvulkan.so.1`**) | **Static ELF (`not a dynamic executable`)** — direct `/dev/nvidia*` ioctls + Pure-Omega `SM_89` SASS compiler | `767 KiB` |
+| **`bin/omega-ltx25-worker`** | Dynamic ELF (same as above) | Dynamic ELF (same as above; **0 `libvulkan.so.1`**) | **Static ELF (`not a dynamic executable`)** — direct `/dev/nvidia*` ioctls + Pure-Omega `SM_89` SASS compiler | `752 KiB` |
+
+> [!NOTE]
+> **Why `libc`, `libm`, `libpthread`, `libX11`, `libxcb`, and `/lib64/ld-linux-x86-64.so.2` disappeared in one stroke at Stage 2:** `omegapulsar`, `omegapulsar-ui` (native Pure-Omega Wayland `wl_shm` + UNIX socket client), and `bin/spv2mp4` were **already** static zero-libc ELFs. Standard C/X11 libraries and the dynamic linker only entered the process tree transitively through `libGLX_nvidia.so.0` on the two GPU workers. Replacing the NVIDIA Vulkan ICD with our Pure-Omega direct-to-silicon `sm_89` runtime in [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) removed the entire dynamic-linking boundary (`PT_INTERP` + `DT_NEEDED`) from all 5 binaries simultaneously.
+
+---
+
+## 4. Direct-to-Silicon Ada `SM_89` Architecture ([src/gpu/vk_rt.om](../src/gpu/vk_rt.om))
+
+```mermaid
+flowchart LR
+    SPV["Pure-Omega SPIR-V 1.3 Shaders<br/>(spv_gguf, spv_dit, spv_diff_a/b, spv_conv3d)"]
+    P1["Pass 1: Header, Var/SMEM<br/>&amp; IR Indexing"]
+    P15["Pass 1.5: Critical-Path<br/>Basic-Block List Scheduler"]
+    P2["Pass 2: Liveness &amp;<br/>Jump-Target Counts"]
+    P4["Pass 4: 4x Unroll + FFMA Fusion +<br/>6-Barrier Scoreboard + Delay Sched"]
+    P5["Pass 5: BRA/BSSY Offset Fixup"]
+    QMD["NVC9C0 QMDv3.00 Chain<br/>(DEPENDENT_QMD0 + RELEASE0)"]
+    NV["Raw Linux IOCTLs<br/>/dev/nvidiactl · /dev/nvidia0 · /dev/nvidia-uvm"]
+    GPU["RTX 4090 Silicon<br/>(Ada SM_89 · 128 SMs · 2730 MHz)"]
+
+    SPV --> P1 --> P15 --> P2 --> P4 --> P5 --> QMD --> NV --> GPU
+```
+
+1. **NVRM & UVM Bootstrap (`vk_init`):** Opens `/dev/nvidiactl`, `/dev/nvidia0`, and `/dev/nvidia-uvm` directly; allocates root client, device, subdevice, UVM VA space, `USERD` doorbell BAR, channel group, and GPFIFO; initializes compute subchannel 1 (`ADA_COMPUTE_A = 0xC9C0`) and copy subchannel 4 (`AMPERE_DMA_COPY_B = 0xC7B5`).
+2. **VRAM & Staging Memory (`ada_alloc_mem`):** Allocates GDDR6X VRAM arenas (`WORK`, `WT`, `LORA`) with **2 MiB huge pages** (`pg = 2097152`); maps `STAGE` as **CPU-cached coherent SYSMEM** (`NVOS32_ATTR_COHERENCY_CACHED = 0x3a000000`, `mode = 2`); keeps command, QMD, CB0, code, and semaphore rings uncached (`mode = 0`) for strict device visibility.
+3. **Hardware QMDv3.00 Chaining (`vk_cmd_dispatch` / `vk_cmd_submit_wait`):** Packs 512 B CB0 and 256 B `NVC9C0_QMDV03_00` descriptors via 2 contiguous `mapwrite` calls, chains `QMD[0..N-2]` via `DEPENDENT_QMD0` (`0x13` at byte 64 with `CWD_MEMBAR_TYPE=L1_SYSMEMBAR` + `INVALIDATE_SHADER_DATA_CACHE`), and attaches `RELEASE0` (`FE_SYSMEMBAR`) 1-word semaphore signaling to `QMD[N-1]`.
+4. **Pure-Omega 5-Pass SPIR-V 1.3 → 128-Bit `SM_89` SASS Compiler (`ada_compile_spv`):** Compiles every kernel (`Q8_0`, `Q4_K`, `Q6_K`, `BF16`, `AttnHd128`, `AdaLN`, `RMSNorm`, `SwiGLU`, `RoPE128`, `Conv3D`, 15 diffusion ops) directly in memory with zero external tools.
+
+---
+
+## 5. Engineering Postmortem — All 10 Problems Faced & Pure-Omega Solutions
+
+### Part A — Direct-to-Silicon `sm_89` Bring-Up Challenges (Stage 2 · `105686a`)
+
+| # | Symptom / Failure | Hardware Root Cause (`sm_89`) | Pure-Omega Fix |
+|---|---|---|---|
+| **1** | Non-deterministic `Q8_0` mismatches in `vk_gguf_test` | `LDS` set a write barrier (`wr=0`) for its destination but no read barrier (`rd`) for its address reg `R0`. The next `SHF.L R0` overwrote `R0` while `LDS` stalled on SMEM banks. | Tracked read barriers (`rd_bar`) for source GPRs on every decoupled op (`LDS`, `LDG`, `STS`, `STG`, `MUFU`, `I2F`, `F2I`, `F2F`) so writers stall until source consumption completes. |
+| **2** | `Q4_K` GPU hang + `Xid 13: Out Of Range Register` | Volta/Ampere/Ada reserves **2 extra GPRs** per thread for hardware PC (`hw_reserved_gprs = 2`). `round_up(scMaxReg + 1, 8)` faulted `R54` when `REGISTER_COUNT_V = 56`. | Updated `vk_create_pipeline` to `round_up(scMaxReg + 3, 8)`. |
+| **3** | `vk_dit_test` `AttnHd128` failed at `step=31` | Volta+ Independent Thread Scheduling (ITS) allowed divergent `if (d < st)` warps to reach `BAR.SYNC` split across paths, racing shared-memory tree reductions. | Emitted structured `BSSY B<b>, %merge` (`0x7945`, `yld=0x2000`) on `OpSelectionMerge` (`247`) and `BSYNC B<b>` (`0x7941`) on the merge `OpLabel` (`248`). |
+| **4** | `Qwen3-VL` weight upload crawled at `17 MB/s` | `STAGE` SYSMEM used uncached coherency (`0x1a000000`), penalizing every CPU write before DMA. | Switched `STAGE` (`mode = 2`) to `NVOS32_ATTR_COHERENCY_CACHED` (`0x3a000000`), lifting uploads ~300× to `~5 GB/s` (`load_ms = 712`). |
+| **5** | `flux3-klein` output pure noise (`F3_W_OUT = 0.0`) | **Two bugs:** (a) unchained `SEND_PCAS_A` lacked L1/L2 serialization across dispatches; (b) `single_blocks.6` `SwiGLU` hit `exp(-g) = +Inf` (`g < -88.7`), turning `OpFDiv` Newton-Raphson (`1.0 - Inf * 0.0`) into `NaN`. | (a) Hardware `DEPENDENT_QMD0` chaining + `RELEASE0` on tail QMD; (b) guarded `OpFDiv` refinement with finite-exponent predicate `((|rb| - 0x00800000) < 0x7f000000)` + `SEL`, cleanly returning `0.0` for `±Inf`. |
+
+---
+
+### Part B — Fine-Tuning Puzzles & Hardware Traps (Stage 3 · `d1b7aaf`)
+
+| # | Puzzle / Regression | Silicon Diagnostic Method | Root Cause & Pure-Omega Fix |
+|---|---|---|---|
+| **6** | **Phase 1 SASS tuning saved only `0.83s`** (`27.33s → 26.50s`) despite cutting ~60% of ALU stalls | Per-`PROG` cold+warm worker profiling + `nvidia-smi` + standalone `Q8_0`/`Attn` microbenchmark. | GPU was already at P0 (`2745 MHz`), drawing only **`182 W / 450 W`**; **96.2%** of warm time (`21.75s / 22.61s`) sat in 4 DiT steps (`5.43s/step`). Microbench proved `Q8_0 1024×9216×3072` (`269 ms`) and `AttnHd128` (`1407 ms`) were stalled on non-ALU walls. |
+| **7** | **`AttnHd128` burned `1,408 ms` (1.41s/step)** | Inspected `emit_dit_attn_hd128` (`src/gpu/spv_dit.om`): 9 `spv_wg_barrier` calls × 1,056 KV tokens = **9,504 barriers/workgroup**. | `sc_bar` emitted 6 instructions (`MEMBAR.CTA + NOP + BAR.SYNC + NOP + MEMBAR.CTA + NOP`). Collapsing to a single `BAR.SYNC` (`0x7b1d`, `wt = sc_clear_bars`) dropped `AttnHd128` **`1408 ms → 500 ms` (`2.82×`)**, cutting `flux3-klein` from `26.51s → 22.75s`. |
+| **8** | **False leads falsified directly on silicon** | 3-second A/B microbenchmarks + `journalctl -k` Xid audit. | Rejected global `0x2000` yield bit (`Xid 13`), unverified `0x780c` `ISETP.imm` (hang), QMD bit 198 (`355 ms` regression — `SM_GLOBAL_CACHING_ENABLE` is already bit `640`), and `LDG 0x000e0900` (`591 ms` vs `497 ms` — `0x001e0900` already enables L1+L2 caching). |
+| **9** | **Two cross-pipe `SM_89` latency traps** | `vk_gemm_test` infinite-loop hang (3-way bisect in 3s); `vk_dit_test` RMSNorm failure at `step=12`. | On Ada `SM_89`, both `INT/MOV → ISETP` and `FP32 FFMA → INT SEL` (inside `OpFDiv`) require **5 cycles**, not 4. Keeping `lat = 5` passed all parity suites at **0 extra cycles** in our unrolled `Q8_0` loop (7 instructions separate consecutive accumulator updates). |
+| **10** | **The `260 ms` wall:** 4× unrolled software-pipelined `Q8_0` loop (`672 → 360` insns) still took **exactly `260 ms`** | Set `Q8_0` inner loop trip count `32 → 0` in a 3s test: outer loop = **`93 ms`**, full kernel = **`260 ms`** → inner loop frozen at **`167 ms` (64%)** invariant to SASS! | **16-way shared-memory bank conflict:** `shB[lx * 32 + kk]` (`32 % 32 == 0`) sent all 16 lanes `lx = 0..15` to the same SMEM bank on every `LDS`. Padding row strides by `+1` float (`Q8_0`: `32→33`, `Q4_K`: `64→65`, `Q6_K`: `128→129`, `BF16`: `16→17`) collapsed the inner loop **`167 ms → 3 ms` (`55×` faster!)**, dropping `Q8_0` `322 ms → 64 ms` and `flux3-klein` `22.75s → 10.86s`. |
+
+---
+
+### Part C — Pure Omega (`omc 2.1.0`) Implementation Discipline
+
+- **Zero heap allocations in compiler loops:** All pass scratch tables (`scRegRdy[256]`, `scBarWr[256]`, `scBarRd[256]`, `scBbDep[64]`, `scUrTag[512]`, `scSkipIdx[2048]`, `adaCbBuf[512]`, `adaQmdBuf[256]`) are statically allocated `global` arrays with explicit `bound N` loop ceilings.
+- **Bitmask DAG scheduling (`ulong`):** Basic-block dependency graphs up to 64 instructions pack into one 64-bit `ulong` per node (`scBbDep[j]`), reducing readiness tests to `and dep not done_mask == 0`.
+- **Static language rules:** Avoided reserved keywords (`rem` → `rem_d`, `own`), chained strictly binary `and`/`or`, and used `bitcast ulong` on signed negative backward branch offsets (`sub long tip long ip`) to prevent `omc` runtime trap `105`.
+
+---
+
+## 6. Fine-Tuning Passes (`d1b7aaf`) & Emitted SASS
+
+| Pass | File(s) | Mechanism |
+|---|---|---|
+| **1. Dependency-Aware Delay Scheduler** | [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) | Issues independent ops at `delay=1`; back-patches `w3[9..12]` to exact `SM_89` latencies (`5` ALU/FMA, `6` CB, `8` `IMAD.WIDE`, `13` `ISETP`) only on true RAW/WAW/predicate hazards. |
+| **2. 6-Barrier Hardware Scoreboard** | [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) | Rotates `bar0..3` for decoupled writes and `bar4..5` for decoupled reads, paired with disjoint rotating address registers (`R0:R1`/`R6:R7` global, `R4`/`R5`/`R0`/`R1` shared). |
+| **3. Instruction Fusion & Zero-Copy** | [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) | `FFMA` fusion (`OpFMul` + `OpFAdd`/`OpFSub`), direct Function-var destination folding, Function-var `OpLoad` aliasing, zero-copy `OpBitcast` ownership transfer, compare-to-branch fusion, fallthrough-only `OpLabel` drain elision. |
+| **4. Critical-Path List Scheduler (`ada_sched_bb`)** | [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) | Pass 1.5 per-address-space DAG scheduler: hoists `LDG` (`lat=200`), `MUFU`/`FDiv` (`lat=30`), `I2F`/`F2F` (`lat=20`); sinks `STS`/`STG` (`lat=1`); preserves `FFMA`/direct-store adjacency via affinity bonus. |
+| **5. 4× Unrolled Software-Pipelined Dot Loops** | [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) | Recognizes canonical `N % 4 == 0` shared-memory dot loops (`Q8_0`, `Q4_K`, `Q6_K`); hoists `SHF.L` pre-loop; double-buffers `LDS` (`+0/+4/+8/+12`) overlapped with `FFMA`s; interleaves `k += 4`, `ISETP`, `ar += 16` into bottom-tested `@P0 BRA` (`regs=64`, zero occupancy loss). |
+| **6. Streamlined `BAR.SYNC` + Contiguous `mapwrite`** | [src/gpu/vk_rt.om](../src/gpu/vk_rt.om) | Single `BAR.SYNC` (`0x7b1d`, `wt = sc_clear_bars`); packs CB0 (`512 B`) and QMD (`256 B`) into 2 contiguous `mapwrite` calls instead of 192 `mapset` calls. |
+| **7. Zero-Bank-Conflict Stride Padding** | [src/gpu/spv_gguf.om](../src/gpu/spv_gguf.om), [src/gpu/spv_dit.om](../src/gpu/spv_dit.om), [src/gpu/spv_diff_a.om](../src/gpu/spv_diff_a.om) | Pads shared-memory row strides to odd lengths (`33`, `65`, `129`, `17`) across `Q8_0`, `Q4_K`, `Q6_K`, and `BF16`. |
+
+### Actual Emitted `Q8_0` Inner-Loop `SM_89` SASS (Before vs After)
+
+**Stage 2 (`0.8.0` untuned — 1 iter = 4 FMAs, ~215 stall cyc, 16-way SMEM bank conflicts):**
+```text
+MOV   R_k, R_var_k          (delay=6)
+MOV   R3, 32                (delay=6)
+ISETP.LT P0, R_k, R3        (delay=13)
+MOV   R4, 1                 (delay=6)
+SEL   R_cmp, R4, RZ, P0     (delay=6)
+ISETP.NE P0, R_cmp, RZ      (delay=13)
+@!P0 BRA %exit              (delay=5)
+; 4x sequential IADD3(6) + SHF.L R0(6, bar1 stall!) + LDS(bar0)
+; 4x MOV acc(6) + FMUL(6) + FADD(6) + MOV acc(6) = 96 cycles
+IADD3 R_k2, R_k, 1          (delay=6)
+MOV   R_var_k, R_k2         (delay=6)
+BRA   %loop                 (delay=5)
+--> 32 iters/block = 672+ insns, ~6,880 cycles + 16-way SMEM bank conflicts (167 ms inner)
+```
+
+**Stage 3 (`d1b7aaf` tuned — 4 unrolled iters = 16 FMAs, ~50 cycles, 0 bank conflicts):**
+```text
+; Pre-loop ONCE: SHF.L R4/R5/R0/R1 = base[0..3] << 2
+LDS  R50..R53, [R4/R5/R0/R1 + 0]    (delay=1, wr=bar0, rd=bar4)
+LDS  R54..R57, [R4/R5/R0/R1 + 4]    (delay=1, wr=bar1, rd=bar5) ; prefetch u=1
+FFMA R14..R17, R50..51, R52..53     (delay=1, wt=bar0)          ; overlaps u=1 LDS
+LDS  R50..R53, [R4/R5/R0/R1 + 8]    (delay=1, wr=bar2, rd=bar4) ; prefetch u=2
+FFMA R14..R17, R54..55, R56..57     (delay=1, wt=bar1)          ; overlaps u=2 LDS
+LDS  R54..R57, [R4/R5/R0/R1 + 12]   (delay=1, wr=bar3, rd=bar5) ; prefetch u=3
+FFMA R14..R17, R50..51, R52..53     (delay=1, wt=bar2)          ; overlaps u=3 LDS
+IADD3 R19, R19, 4                   (delay=1)                   ; interleaved
+MOV   R3, 32                        (delay=1)
+FFMA R14..R17, R54..55, R56..57     (delay=1, wt=bar3)
+ISETP.LT P0, R19, R3                (delay=1)                   ; 13-cyc pred starts
+IADD3 R4/R5/R0/R1 += 16             (delay=1,1,1,9, wt=bar4|5)  ; fills pred latency
+@P0 BRA %loop                       (delay=1)                   ; 1 branch / 4 iters
+--> 8 iters/block = 360 insns, ~400 cycles, 0 bank conflicts (3 ms inner — 55x faster!)
+```
+
+---
+
+## 7. Benchmark Suite, 2×2 Ablation & Quantitative Parity
+
+### 7.1 2×2 Factorial Ablation — Pure `SM_89` Compiler vs Shared-Memory Stride Padding
+
+#### End-to-End `flux3-klein` (`512×512`, 4 Steps, Seed 42, Cold Start)
+
+| Compiler \ Shader Strides | **Unpadded (`32/64/128/16`)** | **Padded (`33/65/129/17`)** | **Padding Gain Alone** |
+|---|---:|---:|---:|
+| **`0.8.0` Untuned `SM_89` Compiler (`7174a55`)** | `27.33s` (`5.60s/step` DiT) | `17.42s` (`3.19s/step` DiT) | **`1.57×`** (`-9.91s`) |
+| **`d1b7aaf` Tuned `SM_89` Compiler** | `22.75s` (`4.52s/step` DiT) | **`10.86s` (`1.54s/step` DiT)** | **`2.09×`** (`-11.89s`) |
+| **Pure Compiler Gain Alone** | **`1.20×`** (`-4.58s`) | **`1.60×` E2E · `2.06×` DiT** (`-6.56s`) | **Combined: `2.52×`** (`-16.47s`) |
+
+#### Kernel Microbenchmark 2×2 Ablation (Direct GPU Kernel Timing)
+
+| Microbenchmark | Unpadded + `0.8.0` | Unpadded + `d1b7aaf` | Padded + `0.8.0` | **Padded + `d1b7aaf`** | Pure Compiler Gain (Padded) | Combined Gain |
+|---|---:|---:|---:|---:|---:|---:|
+| **`Q8_0` `1024×3072×3072`** (×20) | `322 ms` | `173 ms` | `151 ms` | **`64 ms`** (`6.04 TFLOPs`) | **`2.36×`** | **`5.03×`** |
+| **`Q8_0` `1024×9216×3072`** (×10) | `266 ms` | `260 ms` | `129 ms` | **`96 ms`** (`6.04 TFLOPs`) | **`1.34×`** (inner: **`12×`**) | **`2.77×`** |
+| **`AttnHd128` `1056×24×128`** (×33) | `1,408 ms` | `500 ms` | `1,411 ms` | **`500 ms`** | **`2.82×`** | **`2.82×`** |
+
+**Key Ablation Finding:** On unpadded shaders, 16-way shared-memory bank conflicts masked the 4× unrolled software-pipelined inner loop (`266 ms → 260 ms`). Once bank conflicts were removed, the `0.8.0` compiler was still instruction-bound (`151 ms` / `17.42s` / `3.19s/step`), and our tuned `SM_89` compiler cut DiT step time in half (`3.19s → 1.54s/step`, **`2.06×`**) and `Q8_0` `1024×3072×3072` by **`2.36×`**.
+
+---
+
+### 7.2 Cold vs Warm-VRAM Steady-State Benchmark (`flux3-klein` `512×512`, 4 Steps, `d1b7aaf`)
+
+Measured directly on persistent `./bin/omega-flux3-worker` (1 cold run + 3 consecutive warm runs, seeds `42..45`):
+
+| Run | Mode | DiT Steps 1–4 (`s/step`) | Flux2 VAE Decode + PNG | **Total Wall Time** |
+|---|---|---|---:|---:|
+| **Run 0** (seed 42) | **Cold** (init `0.28s` + Qwen/DiT load `2.29s` + VAE load `1.54s`) | `1.552s` avg (`6.21s` total) | `0.599s` | **`10.910s`** |
+| **Run 1** (seed 43) | **Warm VRAM** (`13.5 GiB` resident) | `1.594 / 1.535 / 1.549 / 1.531s` | `0.610s` | **`6.819s`** |
+| **Run 2** (seed 44) | **Warm VRAM** (`13.5 GiB` resident) | `1.599 / 1.557 / 1.551 / 1.551s` | `0.631s` | **`6.889s`** |
+| **Run 3** (seed 45) | **Warm VRAM** (`13.5 GiB` resident) | `1.587 / 1.535 / 1.531 / 1.549s` | `0.606s` | **`6.808s`** |
+| **Warm Steady-State (`n=3`)** | **Mean ± StdDev (Min–Max)** | **`1.543s ± 0.010s/step`** *(steps 2–4)* | **`0.616s ± 0.013s`** | **`6.839s ± 0.044s`** (`CV = 0.64%`) |
+
+- **Warm speedup (`d1b7aaf` vs Phase 1 `22.61s` warm):** **`3.31×` faster** (`22.61s → 6.84s`).
+- **Flux2 VAE decode (`BF16` padded + tuned SASS):** **`1.39×` faster** (`0.859s → 0.616s`).
+- **Live RTX 4090 Telemetry under `d1b7aaf` DiT Compute:** `P0 · 2715–2730 MHz core · 10501 MHz mem · 340.9–344.6 W · 93–97% GPU util · 13,495 MiB VRAM` (**`1.89×` higher silicon power utilization** vs `182 W` pre-tuning).
+
+---
+
+### 7.3 Full End-to-End Progression (`recipes.tsv` Millisecond Ledger)
+
+```mermaid
+xychart-beta
+    title "FLUX.3 Klein 512x512 4-Step Runtime (Seconds — Lower is Better)"
+    x-axis ["NVIDIA ICD", "0.8.0 Base", "0.8.0+Pad", "d1b7aaf Cold", "d1b7aaf Warm"]
+    y-axis "Seconds" 0 --> 30
+    bar [18.43, 27.33, 17.42, 10.86, 6.84]
+```
+
+```mermaid
+xychart-beta
+    title "LTX-2.5 22B I2V 512x512 9f 8-Step Cold Runtime (Seconds — Lower is Better)"
+    x-axis ["NVIDIA ICD (0406)", "0.8.0 Base (0410)", "d1b7aaf Tuned (0415)"]
+    y-axis "Seconds" 0 --> 180
+    bar [155.88, 172.19, 92.72]
+```
+
+| Recipe Output | Model & Config | Stage / Commit | Exact Time | vs `0.8.0` | vs NVIDIA ICD |
+|---|---|---|---:|---:|---:|
+| `out/0405.png` | `flux3-klein` 512², 4s, seed 42 | Stage 1 · NVIDIA ICD (`eafab26`) | `18,426 ms` | `1.48×` | `1.00×` |
+| `out/0409.png` | `flux3-klein` 512², 4s, seed 42 | Stage 2 · Static `sm_89` (`0.8.0`) | `27,333 ms` | `1.00×` | `0.67×` |
+| `out/0411.png` | `flux3-klein` 512², 4s, seed 42 | Stage 3a · Delay + FFMA | `26,505 ms` | `1.03×` | `0.70×` |
+| `out/0413.png` | `flux3-klein` 512², 4s, seed 42 | Stage 3b · `BAR.SYNC` + 6-Bar | `22,748 ms` | `1.20×` | `0.81×` |
+| `out/0414.png` | `flux3-klein` 512², 4s, seed 42 | **Stage 3c · Final (`d1b7aaf`, cold)** | **`10,859 ms`** | **`2.52×`** | **`1.70×`** |
+| Warm steady-state (`n=3`) | `flux3-klein` 512², 4s, seeds 43–45 | **Stage 3c · Final (`d1b7aaf`, warm)** | **`6,839 ± 44 ms`** | **`3.31×`** *(warm)* | — |
+| `out/0406.spv` | `ltx25-22b` 512², 9f, 8s I2V, seed 42 | Stage 1 · NVIDIA ICD (`eafab26`) | `155,875 ms` | `1.10×` | `1.00×` |
+| `out/0410.spv` | `ltx25-22b` 512², 9f, 8s I2V, seed 42 | Stage 2 · Static `sm_89` (`0.8.0`) | `172,188 ms` | `1.00×` | `0.91×` |
+| `out/0415.spv` | `ltx25-22b` 512², 9f, 8s I2V, seed 42 | **Stage 3c · Final (`d1b7aaf`, cold)** | **`92,718 ms`** | **`1.86×`** | **`1.68×`** |
+
+---
+
+### 7.4 Quantitative Pixel & Numerical Parity Proof
+
+Exact RGB channel comparison across all `512 × 512 × 3 = 786,432` channels (`flux3-klein`, seed `42`):
+
+| Comparison Pair | MAE (`/255`) | RMSE (`/255`) | Max Channel Delta | Exact-Match Channels | **PSNR** |
+|---|---:|---:|---:|---:|---:|
+| **NVIDIA ICD (`0405.png`) vs `0.8.0` (`0409.png`)** | `0.0673` | `0.2613` | `6` | `93.31%` | `59.79 dB` |
+| **NVIDIA ICD (`0405.png`) vs `d1b7aaf` (`0414.png`)** | **`0.0645`** | **`0.2552`** | **`4`** | **`93.58%`** | **`59.99 dB`** |
+| **`0.8.0` (`0409.png`) vs `d1b7aaf` (`0414.png`)** | `0.0660` | `0.2584` | `6` | `93.44%` | `59.88 dB` |
+
+> [!TIP]
+> **`d1b7aaf` matches NVIDIA's proprietary Vulkan ICD *closer* than `0.8.0` did** (`59.99 dB` / `max_diff 4` vs `59.79 dB` / `max_diff 6`), because `d1b7aaf` fuses `OpFMul + OpFAdd` into single-rounding `FFMA` just like NVIDIA's own compiler, whereas `0.8.0` emitted separate double-rounding `FMUL + FADD`.
+
+---
+
+### 7.5 Release Gates, Parity & Zero-Xid Verification Matrix (`d1b7aaf`)
+
+| Gate / Suite | Result | Details |
+|---|---|---|
+| `./build release-gate` | **`PASS`** | `17/17` checks + `16/16` shadow-copy mutants |
+| `./build test` | **`PASS`** | `PURE_OMEGA_VK_GEMM` **`max_err_u32_ulp=0`**, `PURE_OMEGA_VK_GGUF` (`Q8_0`+`Q4_K` 5/5), `OS_CROSS_COMPILE_TEST` (`3/3`), `UI_OFFSCREEN_TEST`, `CLI_CONTRACT_TEST`, `WORKER_IPC_TEST` (`8/8`), `PIXEL_VERIFY_TEST` (`6/6`), `WEIGHT_SHA_TEST` (`4/4`) |
+| `vk_dit_test` (live `ltx-2.5-22b-distilled-Q6_K.gguf`) | **`PASS`** | `RMSNorm`, `SwiGLU`, `RoPE128` (modes 0 & 1), `AttnHd128-GQA`, and `Q6_K` GEMM verified `< 0.0002` / `< 0.005` vs CPU |
+| `vk_conv3d_test` | **`PASS`** | LTX causal-clamp + Wan causal-zero bit-exact on GPU |
+| `./bin/spv2mp4 --verify out/0415.mp4` | **`VERIFY PASS`** | Audio + 9-frame H.264/SPV1 container verified + frames visually inspected |
+| `journalctl -k` NVRM Xid audit | **`ZERO XID`** | Zero GPU exceptions across all final parity runs and live benchmarks |
+| Static ELF check (`ldd`) | **`5/5` static** | Every binary prints `not a dynamic executable` |
+
+---
+
+## 8. Roofline Analysis, Occupancy & Remaining Headroom
+
+### Achieved Hardware Utilization (`d1b7aaf` on RTX 4090 `SM_89`)
+
+| Kernel | Registers / Thread | Shared Mem / CTA | CTAs / SM (`SM_89` Occupancy) | Achieved Throughput | Primary Remaining Bottleneck |
+|---|---:|---:|---|---:|---|
+| **`Q8_0` GEMM** (`16×16` CTA, `32×32` tile) | `64` (`scMaxReg=57 + 3 → 64`) | `8,448 B` (`32 KiB` carveout) | `4 CTAs/SM` (`1,024` threads = **`66.7%`**) | **`6.04 TFLOPs`** (`7.3%` FP32 peak) | **97% outer-loop bound** (`93 ms / 96 ms`): `shB` loads read `col0 = wgX*32 + lx` across adjacent lanes (`nBlk * 34 B` stride → **16× uncoalesced L1/L2 sectors**). Inner loop is only `3 ms` (`3%`). |
+| **`AttnHd128`** (`128×1` CTA) | `40` | `1,024 B` | `12 CTAs/SM` (`1,536` threads = **`100%`**) | `15.2 ms/layer` (`33` layers = `500 ms`) | 7-step shared-memory reduction per KV token uses `BAR.SYNC` (`9,504` barriers/CTA) instead of warp-level `SHFL.SYNC` + tiled FlashAttention-2 `K/V` blocks. |
+
+### Known Limitations & Next Performance Levers (Post-`0.9.0` / `1.0.0`)
+1. **Coalesced `Q8_0`/`Q6_K` `shB` loader (biggest remaining non-Tensor-Core win):** Transposing the cooperative `shB` load mapping so adjacent threads in a warp load contiguous `uint32` words of the same weight row (instead of 16 different rows) would cut `Q8_0` outer-loop global traffic by ~8–16×, unlocking `15–25+ TFLOPs` FP32 (`flux3-klein` warm `< 3s`).
+2. **Warp-shuffle `SHFL.SYNC` (`0x7389`) in `AttnHd128`/`AdaLN`/`RMSNorm`:** Replacing intra-warp shared-memory reduction steps (`st = 16, 8, 4, 2, 1`) with register `SHFL.SYNC` eliminates 5 of every 7 `BAR.SYNC`s (`AttnHd128` `500 ms → ~150 ms`).
+3. **Ada `SM_89` Tensor Cores (`HMMA` / `MMA.SYNC`):** Currently all GEMMs execute on FP32 CUDA cores (`82.6 TFLOPs` peak); FP16/BF16 Tensor Cores offer `330 TFLOPs` (`4×` higher compute ceiling).
+4. **Architecture scope:** Direct NVRM/UVM/QMDv3.00 + `SM_89` SASS emitter targets Ada Lovelace (`sm_89`) on single-GPU Linux x86-64 only (`sm_80`/`sm_86`/`sm_90`/`sm_120` require architecture-specific QMD/SASS tables and are `NOT_RUN`).
