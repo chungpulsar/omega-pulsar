@@ -17,6 +17,9 @@ global g_sd_dlen ulong 1
 
 global g_sd_pr_cnt uint 1
 global g_sd_pr_sel uint 1
+global g_sd_max_w uint 1
+global g_sd_max_h uint 1
+global g_sd_max_fr uint 1
 global g_sd_pr_names uchar 1024
 global g_sd_pr_noff ulong 16
 global g_sd_pr_nlen ulong 16
@@ -206,6 +209,11 @@ text t_sd_out_dir "/out"
 text t_sd_sampling "Sampling "
 text t_sd_kkind "kind"
 text t_sd_knote "note"
+text t_sd_kmaxw "max_w"
+text t_sd_kmaxh "max_h"
+text t_sd_kmaxfr "max_frames"
+text t_sd_clamped "Clamped to model max"
+text t_sd_err_cap "Exceeds model max size/frames"
 text t_sd_vvid "vid"
 text t_sd_kvid "kind=vid"
 text t_sd_kframes "frames="
@@ -320,7 +328,7 @@ put g_sd_ref_len 0 0
 put g_sd_neg_len 0 0
 put g_sd_lora_len 0 0
 put g_sd_mode 0 0
-put g_sd_frames 0 16
+put g_sd_frames 0 9
 put g_sd_fps 0 16
 put g_sd_audio 0 0
 put g_sd_vid_init_len 0 0
@@ -457,6 +465,9 @@ end
 put g_sd_sampn 0 len t_sd_def_samp
 put g_sd_pr_kind ulong idx uchar 0
 put g_sd_note_n 0 0
+put g_sd_max_w 0 4096
+put g_sd_max_h 0 4096
+put g_sd_max_fr 0 121
 
 po = get g_sd_pr_poff ulong idx
 pl = get g_sd_pr_plen ulong idx
@@ -548,6 +559,24 @@ put g_sd_note ni get g_sd_fbuf add vo ni
 ni = add ni 1
 end
 put g_sd_note_n 0 ni
+end
+if eq sd_key_eq ls klen t_sd_kmaxw 1
+mw = sd_parse_u32_fbuf vo vlen
+if and ge mw 64 le mw 4096
+put g_sd_max_w 0 mw
+end
+end
+if eq sd_key_eq ls klen t_sd_kmaxh 1
+mh = sd_parse_u32_fbuf vo vlen
+if and ge mh 64 le mh 4096
+put g_sd_max_h 0 mh
+end
+end
+if eq sd_key_eq ls klen t_sd_kmaxfr 1
+mf = sd_parse_u32_fbuf vo vlen
+if and ge mf 1 le mf 256
+put g_sd_max_fr 0 mf
+end
 end
 if eq sd_key_eq ls klen t_sd_ksamp 1
 si = ulong 0
@@ -1670,6 +1699,9 @@ if eq get g_ed_len 0 0
 sp_set_err t_sd_err_prompt
 ret -1
 end
+if ne is_edit 2
+sd_clamp_caps 1
+end
 sp_clear_err
 put g_sd_unloaded 0 0
 bn = get g_sd_batch 0
@@ -1727,6 +1759,37 @@ sd_set_status t_sd_unloaded
 sp_set_toast t_sd_unloaded 2500
 end
 
+fn sd_clamp_caps warn uint to void
+cl = uint 0
+mw = get g_sd_max_w 0
+if eq mw 0
+mw = uint 4096
+end
+mh = get g_sd_max_h 0
+if eq mh 0
+mh = uint 4096
+end
+mf = get g_sd_max_fr 0
+if eq mf 0
+mf = uint 121
+end
+if gt get g_sd_w 0 mw
+put g_sd_w 0 mw
+cl = uint 1
+end
+if gt get g_sd_h 0 mh
+put g_sd_h 0 mh
+cl = uint 1
+end
+if and ne get g_sd_mode 0 0 gt get g_sd_frames 0 mf
+put g_sd_frames 0 mf
+cl = uint 1
+end
+if and ne warn 0 ne cl 0
+sp_set_toast t_sd_clamped 2200
+end
+end
+
 fn sd_switch_model idx uint to void
 if ge idx get g_sd_pr_cnt 0
 ret
@@ -1736,6 +1799,7 @@ ret
 end
 put g_sd_pr_sel 0 idx
 sd_load_preset idx
+sd_clamp_caps 1
 if eq uint get g_sd_pr_kind ulong idx 1
 put g_sd_last_vid 0 idx
 else
@@ -1966,7 +2030,7 @@ end
 if eq tier 1
 ret 8
 end
-ret 16
+ret 12
 end
 if ne get g_sd_mode 0 0
 if eq tier 0

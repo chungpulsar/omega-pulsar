@@ -58,9 +58,9 @@ text t_pe_refcur "Use current as reference"
 text t_pe_reffile "Choose reference image..."
 text t_pe_ref_f3 " (FLUX.3/MOSS)"
 text t_sp_ref_f3 "Ref (FLUX.3/MOSS): "
-text t_in_q0 "Draft"
-text t_in_q1 "Balanced"
-text t_in_q2 "Quality"
+text t_in_q0 "Low"
+text t_in_q1 "Mid"
+text t_in_q2 "High"
 text t_in_aud_ltx "Off (LTX-2.5)"
 text t_tip_up_p "Upscale 2x Crisp ("
 text t_tip_up_s ", instant)"
@@ -70,6 +70,9 @@ text t_pc_usep "Use prompt"
 text t_pc_del "Delete"
 
 text t_in_opts_h "Options"
+text t_in_max_p "max "
+text t_in_max_x "x"
+text t_in_max_f "f"
 text t_in_ag_h "Agent"
 text t_ag_send "Send"
 text t_ag_run "Run Action"
@@ -1365,8 +1368,15 @@ v = add get g_sp_scrub_v0 0 mul st 64
 if lt v 64
 v = int 64
 end
-if gt v 4096
-v = int 4096
+mxlim = int get g_sd_max_w 0
+if eq foc FOC_H
+mxlim = int get g_sd_max_h 0
+end
+if le mxlim 0
+mxlim = int 4096
+end
+if gt v mxlim
+v = mxlim
 end
 if eq foc FOC_W
 put g_sd_w 0 uint v
@@ -1379,8 +1389,12 @@ if eq foc FOC_FRAMES
 if lt v 1
 v = int 1
 end
-if gt v 256
-v = int 256
+mflim = int get g_sd_max_fr 0
+if le mflim 0
+mflim = int 121
+end
+if gt v mflim
+v = mflim
 end
 put g_sd_frames 0 uint v
 ret
@@ -1632,11 +1646,13 @@ end
 end
 put g_sp_focus 0 FOC_PROMPT
 put g_sp_num_fresh 0 0
+sd_clamp_caps 1
 end
 
 fn sp_num_cancel to void
 put g_sp_focus 0 FOC_PROMPT
 put g_sp_num_fresh 0 0
+sd_clamp_caps 1
 end
 
 fn sp_num_begin foc uint to void
@@ -1880,8 +1896,23 @@ x = add ix pad
 w = sub iw mul pad 2
 y = uint 16
 
-note Header: Options | Reset x
+note Header: Options (max WxH) | Reset x
 dl_text_s x add y 3 16 COL_TEXT t_in_opts_h
+mw_l = get g_sd_max_w 0
+mh_l = get g_sd_max_h 0
+if and gt mw_l 0 gt mh_l 0
+tb_reset
+tb_app t_in_max_p
+tb_app_u32 mw_l
+tb_app t_in_max_x
+tb_app_u32 mh_l
+if and ne get g_sd_mode 0 0 gt get g_sd_max_fr 0 0
+tb_app t_sp_dot
+tb_app_u32 get g_sd_max_fr 0
+tb_app t_in_max_f
+end
+dl_text add x 72 add y 5 12 COL_MUTED g_tbuf 0 tb_len
+end
 rw = fb_measure_s t_in_reset 14
 dl_text_s sub add x w add rw 34 add y 4 14 COL_MUTED t_in_reset
 dl_text_s sub add x w 14 add y 3 15 COL_MUTED t_sp_x
@@ -1940,7 +1971,7 @@ tb_app_u32 get g_sd_steps 0
 sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_st tb_len FOC_STEPS
 y = add y 34
 
-note Per-model Step Quick-Pills (Draft / Balanced / Quality)
+note Per-model Step Quick-Pills (Low / Mid / High)
 put g_hb_in_qst_y 0 y
 qbw = div sub w 12 3
 st_v = get g_sd_steps 0
@@ -3390,6 +3421,7 @@ if eq ui_inrc mx my rx 52 rbw 26 1
 rd = sp_ratio_dims k mul ulong get g_sd_w 0 ulong get g_sd_h 0
 put g_sd_w 0 uint and rd 4294967295
 put g_sd_h 0 uint shr rd 32
+sd_clamp_caps 1
 ret 1
 end
 k = add k 1
@@ -3444,7 +3476,7 @@ end
 end
 ret 1
 end
-note Step Quick-Pills row (Draft / Balanced / Quality)
+note Step Quick-Pills row (Low / Mid / High)
 qsty = get g_hb_in_qst_y 0
 if and gt qsty 0 eq ui_inrc mx my x qsty w 24 1
 qbw = div sub w 12 3
@@ -4247,6 +4279,9 @@ if ge get g_sd_str100 0 15
 put g_sd_str100 0 sub get g_sd_str100 0 5
 end
 end
+end
+if or or eq foc FOC_W eq foc FOC_H eq foc FOC_FRAMES
+sd_clamp_caps 1
 end
 end
 

@@ -415,7 +415,9 @@ Tracked backlog items for future sessions (kept out of scope until the 3 pinned 
   - Add full UTF-8 byte-level BPE mapping in `moss_tok.om` for Chinese / non-ASCII prompts.
 - [ ] **UI labels, tooltips & inline reminders:**
   - Add clear hover tooltips / inline hints on `./omegapulsar-ui` controls (Steps, CFG, Seed, Size, Unload VRAM, and per-model recommended defaults like `flux3-klein: 12-16 steps / cfg 1.0`, `moss-image-sft: 16-28 steps / cfg 3.0`, `ltx25-22b: 8 steps / cfg 1.0`) plus short plain-English explanations so users don't have to guess what each dial does.
-- [ ] **Deferred editing & LoRA add-ons:**
+- [ ] **Deferred editing, AI upscaling & LoRA add-ons:**
+  - Replace `2× Crisp` CPU bicubic+sharpen (`meActive=1`) with real GPU diffusion img2img refine (`flux2_vae.om` encode → partial noise → DiT denoise → tiled VAE decode) for genuine high-res detail up to 4K (`4096×2304`).
+  - Lift `ltx25_worker.om` bring-up caps (`<=512`, `tLat<=4`, 16 MiB `spvoOut`) + stream SPV1 frames to disk for full `768×512` / `832×480` 5-second (`121`-frame) video.
   - Re-enable masked edit on `moss-image-sft` (reuses `flux2_vae.om` + `mask_edit.om`).
   - Shared Pure-Omega `.safetensors` LoRA loader (`st_read.om`) + per-model key mapper.
   - Optional `--init <png>` I2V on `ltx25-22b` Distilled.
