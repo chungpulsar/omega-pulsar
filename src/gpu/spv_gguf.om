@@ -11,7 +11,7 @@ note   pc[4]=offB_bytes (byte offset in WT0/WT1), pc[5]=offC (f32 idx in WORK)
 note LocalSize(16, 16, 1): dispatch gx = (N+31)/32, gy = (M+31)/32
 note =========================================================================
 fn emit_gguf_q8_0_gemm_buf buf_var uint to ulong
-spv_preamble 340 16 16 1
+spv_preamble 360 16 16 1
 note Shared memory: %190=uint 1056 (32x33 padded, 0 bank conflicts!), %191=float[1056], %192=Ptr Wg %191, %193=Ptr Wg %8, %194=shA, %195=shB
 spv_i3 43 6 190 1056
 spv_i3 28 191 8 190
@@ -21,6 +21,7 @@ spv_i3 59 192 194 4
 spv_i3 59 192 195 4
 spv_i3 43 6 196 528
 spv_i3 43 6 335 33
+spv_i3 43 6 336 7
 note %40=vec2(float), %41=16, %42=4, %43=5, %44=32, %45=34, %46=8, %47=24, %48=3, %49=0xFFFF
 spv_i3 23 40 8 2
 spv_i3 43 6 41 16
@@ -81,29 +82,39 @@ spv_i2 62 52 31
 spv_i2 62 53 31
 spv_i2 62 54 27
 
-note Precompute row/col base offsets & shared indices
+note Precompute row/col base offsets & shared indices (branchless clamped for 7x LDG MLP!)
+spv_i5 169 6 343 82 68 27
+spv_i5 169 6 344 83 69 27
 spv_i4 132 6 86 75 44
-spv_i4 132 6 87 68 86
+spv_i4 132 6 87 343 86
 spv_i4 128 6 88 77 87
-spv_i4 132 6 89 69 86
+spv_i4 132 6 89 344 86
 spv_i4 128 6 90 77 89
 spv_i4 132 6 91 75 45
-spv_i4 132 6 92 65 91
+note Coalesced shB mapping: tid=ly*16+lx, bRow=tid>>3 (0..31), bLane=tid&7 (0..7) -> 8 contiguous lanes/row!
+spv_i4 196 6 337 63 42
+spv_i4 128 6 338 337 61
+spv_i4 194 6 339 338 48
+spv_i4 199 6 340 338 336
+spv_i4 128 6 341 64 339
+spv_i4 176 9 342 341 73
+spv_i5 169 6 345 342 341 27
+spv_i4 132 6 92 345 91
 spv_i4 128 6 93 79 92
-spv_i4 132 6 94 66 91
-spv_i4 128 6 95 79 94
+spv_i4 196 6 94 340 30
+spv_i4 128 6 95 94 30
 spv_i4 132 6 96 63 335
 spv_i4 128 6 97 96 196
 spv_i4 132 6 98 61 335
 spv_i4 128 6 99 98 196
-spv_i4 196 6 100 63 28
+spv_i4 132 6 100 339 335
 spv_i4 128 6 101 96 61
 spv_i4 128 6 102 101 41
 spv_i4 128 6 103 97 61
 spv_i4 128 6 104 103 41
-spv_i4 128 6 105 98 100
+spv_i4 128 6 105 100 94
 spv_i4 128 6 106 105 28
-spv_i4 128 6 107 99 100
+spv_i4 128 6 107 106 28
 spv_i4 128 6 108 107 28
 spv_i1 249 110
 
@@ -121,58 +132,46 @@ note blkA = blk * 32 (%115), blkB = blk * 34 (%116)
 spv_i4 132 6 115 112 44
 spv_i4 132 6 116 112 45
 
-note 1a. Load shA row0 (if r0Ok)
-spv_i2 247 130 0
-spv_i3 250 82 117 130
-spv_i1 248 117
+note 1+2. Branchless coalesced shA + shB load: issue all 7 LDGs back-to-back first for 7x MLP!
 spv_i4 128 6 118 88 115
 spv_i4 128 6 119 118 61
-spv_load_f32 15 120 121 122 119
-spv_i4 65 193 123 194 101
-spv_i2 62 123 122
 spv_i4 128 6 124 119 41
-spv_load_f32 15 125 126 127 124
-spv_i4 65 193 128 194 102
-spv_i2 62 128 127
-spv_i1 249 130
-
-spv_i1 248 130
-note 1b. Load shA row1 (if r1Ok)
-spv_i2 247 145 0
-spv_i3 250 83 131 145
-spv_i1 248 131
 spv_i4 128 6 132 90 115
 spv_i4 128 6 133 132 61
-spv_load_f32 15 134 135 136 133
-spv_i4 65 193 137 194 103
-spv_i2 62 137 136
 spv_i4 128 6 138 133 41
-spv_load_f32 15 139 140 141 138
-spv_i4 65 193 142 194 104
-spv_i2 62 142 141
-spv_i1 249 145
-
-spv_i1 248 145
-note 2a. Load & dequant shB col0 (if c0Ok)
-spv_i2 247 185 0
-spv_i3 250 84 146 185
-spv_i1 248 146
 spv_i4 128 6 147 93 116
 spv_i4 194 6 148 147 30
+spv_i4 128 6 157 147 95
+spv_i4 194 6 159 157 30
+spv_i4 128 6 198 157 30
+spv_i4 194 6 199 198 30
+
+spv_load_f32 15 120 121 122 119
+spv_load_f32 15 125 126 127 124
+spv_load_f32 15 134 135 136 133
+spv_load_f32 15 139 140 141 138
+spv_load_u32 buf_var 151 152 148
+spv_load_u32 buf_var 162 163 159
+spv_load_u32 buf_var 202 203 199
+
+spv_i4 65 193 123 194 101
+spv_i2 62 123 122
+spv_i4 65 193 128 194 102
+spv_i2 62 128 127
+spv_i4 65 193 137 194 103
+spv_i2 62 137 136
+spv_i4 65 193 142 194 104
+spv_i2 62 142 141
+
 spv_i4 199 6 149 147 30
 spv_i4 132 6 150 149 46
-spv_load_u32 buf_var 151 152 148
+spv_i4 130 6 161 41 150
 spv_i4 194 6 153 152 150
 spv_i4 199 6 154 153 49
 spv_i5 12 40 155 1 62 154
 spv_i4 81 8 156 155 0
-spv_i4 128 6 157 147 30
-spv_i4 128 6 158 157 100
-spv_i4 194 6 159 158 30
-spv_i4 199 6 160 158 30
-spv_i4 132 6 161 160 46
-spv_load_u32 buf_var 162 163 159
 spv_i4 194 6 164 163 161
+spv_i4 194 6 204 203 150
 spv_i4 196 6 165 164 47
 spv_i3 124 7 166 165
 spv_i4 195 7 167 166 47
@@ -180,55 +179,27 @@ spv_i3 111 8 168 167
 spv_i4 133 8 169 156 168
 spv_i4 65 193 170 195 105
 spv_i2 62 170 169
-spv_i4 194 6 171 164 46
-spv_i4 196 6 172 171 47
+spv_i4 196 6 172 164 41
 spv_i3 124 7 173 172
 spv_i4 195 7 174 173 47
 spv_i3 111 8 175 174
 spv_i4 133 8 176 156 175
 spv_i4 65 193 177 195 106
 spv_i2 62 177 176
-spv_i1 249 185
-
-spv_i1 248 185
-note 2b. Load & dequant shB col1 (if c1Ok)
-spv_i2 247 235 0
-spv_i3 250 85 197 235
-spv_i1 248 197
-spv_i4 128 6 198 95 116
-spv_i4 194 6 199 198 30
-spv_i4 199 6 200 198 30
-spv_i4 132 6 201 200 46
-spv_load_u32 buf_var 202 203 199
-spv_i4 194 6 204 203 201
-spv_i4 199 6 205 204 49
-spv_i5 12 40 206 1 62 205
-spv_i4 81 8 207 206 0
-spv_i4 128 6 208 198 30
-spv_i4 128 6 209 208 100
-spv_i4 194 6 210 209 30
-spv_i4 199 6 211 209 30
-spv_i4 132 6 212 211 46
-spv_load_u32 buf_var 213 214 210
-spv_i4 194 6 215 214 212
-spv_i4 196 6 216 215 47
+spv_i4 196 6 216 204 47
 spv_i3 124 7 217 216
 spv_i4 195 7 218 217 47
 spv_i3 111 8 219 218
-spv_i4 133 8 220 207 219
+spv_i4 133 8 220 156 219
 spv_i4 65 193 221 195 107
 spv_i2 62 221 220
-spv_i4 194 6 222 215 46
-spv_i4 196 6 223 222 47
+spv_i4 196 6 223 204 41
 spv_i3 124 7 224 223
 spv_i4 195 7 225 224 47
 spv_i3 111 8 226 225
-spv_i4 133 8 227 207 226
+spv_i4 133 8 227 156 226
 spv_i4 65 193 228 195 108
 spv_i2 62 228 227
-spv_i1 249 235
-
-spv_i1 248 235
 spv_wg_barrier
 
 note 3. 2x2 Register-Blocked Inner Loop kk = 0..31 (4 FMAs per 4 shA/shB loads!)

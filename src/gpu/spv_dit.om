@@ -496,7 +496,7 @@ note Push constants: pc[0]=M, pc[1]=N, pc[2]=nSb (K/256), pc[3]=offA, pc[4]=offB
 note LocalSize(16, 16, 1): gid.x = n (col), gid.y = m (row)
 note =========================================================================
 fn emit_gguf_q6_k_gemm to ulong
-spv_preamble 360 16 16 1
+spv_preamble 440 16 16 1
 note Shared memory: %290=uint 2064 (16x129 padded, 0 bank conflicts!), %291=float[2064], %292=Ptr Wg %291, %293=Ptr Wg %8, %294=shA, %295=shB
 spv_i3 43 6 290 2064
 spv_i3 28 291 8 290
@@ -523,6 +523,9 @@ spv_i3 43 7 194 32
 spv_i3 43 6 195 6
 spv_i3 43 6 196 96
 spv_i3 43 6 296 16
+spv_i3 43 6 367 48
+spv_i3 43 6 368 80
+spv_i3 43 6 369 112
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
@@ -556,12 +559,19 @@ spv_i4 176 9 71 55 61
 spv_i4 167 9 72 70 71
 spv_i2 62 50 31
 spv_i2 62 51 27
-note K = nSb * 256 (%74), rowA = offA + row * K (%76), rowB = offB_bytes + col * nSb * 210 (%79)
-note ly128 = ly * 128 (%302), lx128 = lx * 128 (%303)
+note K = nSb * 256 (%74), branchless clamped rowA (%76) & coalesced bCol = wgX*16 + ly (%363) -> rowB (%79)
+note ly129 = ly * 129 (%302), lx129 = lx * 129 (%303)
+spv_i4 65 24 360 34 27
+spv_i3 61 6 361 360
+spv_i4 132 6 362 361 296
+spv_i4 128 6 363 362 301
+spv_i4 176 9 364 363 61
+spv_i5 169 6 365 70 57 27
+spv_i5 169 6 366 364 363 27
 spv_i4 132 6 74 63 35
-spv_i4 132 6 75 57 74
+spv_i4 132 6 75 365 74
 spv_i4 128 6 76 65 75
-spv_i4 132 6 77 55 63
+spv_i4 132 6 77 366 63
 spv_i4 132 6 78 77 45
 spv_i4 128 6 79 67 78
 spv_i4 132 6 302 301 356
@@ -578,11 +588,20 @@ spv_i4 176 9 83 82 63
 spv_i3 250 83 84 235
 
 spv_i1 248 84
-note sbB = rowB + sb * 210 (%86), sbA = rowA + sb * 256 (%98)
+note sbB = rowB + sb * 210 (%86), sbA = rowA + sb * 256 (%98); hoist fp16 d once per sb!
 spv_i4 132 6 85 82 45
 spv_i4 128 6 86 79 85
 spv_i4 132 6 97 82 35
 spv_i4 128 6 98 76 97
+spv_i4 128 6 87 86 192
+spv_i4 194 6 88 87 30
+spv_i4 199 6 89 87 30
+spv_i4 132 6 90 89 46
+spv_load_u32 16 91 92 88
+spv_i4 194 6 93 92 90
+spv_i4 199 6 94 93 193
+spv_i5 12 40 95 1 62 94
+spv_i4 81 8 96 95 0
 
 note Middle loop half = 0..1 (128 weights per half)
 spv_i2 62 52 27
@@ -608,51 +627,49 @@ spv_i4 128 6 112 111 110
 spv_i4 132 6 113 102 190
 spv_i4 128 6 114 98 113
 
-note 1. Cooperatively load 16x128 tile of A into shA (8 floats/thread via u=0..7)
-spv_i2 247 315 0
-spv_i3 250 70 304 315
-spv_i1 248 304
-spv_i2 62 297 27
-spv_i1 249 305
-spv_i1 248 305
-spv_i3 246 314 313 0
-spv_i1 249 306
-spv_i1 248 306
-spv_i3 61 6 307 297
-spv_i4 176 9 308 307 46
-spv_i3 250 308 309 314
-spv_i1 248 309
-spv_i4 132 6 310 307 296
-spv_i4 128 6 311 310 299
-spv_i4 128 6 312 114 311
-spv_load_f32 15 251 252 253 312
-spv_i4 128 6 250 302 311
-spv_i4 65 293 254 294 250
-spv_i2 62 254 253
-spv_i1 249 313
-spv_i1 248 313
-spv_i4 128 6 255 307 28
-spv_i2 62 297 255
-spv_i1 249 305
-spv_i1 248 314
-spv_i1 249 315
+note 1. Unrolled branchless 8-way load of 16x128 tile of A into shA (8x LDG MLP!)
+spv_i4 128 6 370 114 299
+spv_i4 128 6 371 302 299
+spv_i4 128 6 372 370 296
+spv_i4 128 6 373 370 44
+spv_i4 128 6 374 370 367
+spv_i4 128 6 375 370 49
+spv_i4 128 6 376 370 368
+spv_i4 128 6 377 370 196
+spv_i4 128 6 378 370 369
+spv_load_f32 15 379 380 381 370
+spv_load_f32 15 382 383 384 372
+spv_load_f32 15 385 386 387 373
+spv_load_f32 15 388 389 390 374
+spv_load_f32 15 391 392 393 375
+spv_load_f32 15 394 395 396 376
+spv_load_f32 15 397 398 399 377
+spv_load_f32 15 400 401 402 378
+spv_i4 65 293 403 294 371
+spv_i2 62 403 381
+spv_i4 128 6 404 371 296
+spv_i4 65 293 405 294 404
+spv_i2 62 405 384
+spv_i4 128 6 406 371 44
+spv_i4 65 293 407 294 406
+spv_i2 62 407 387
+spv_i4 128 6 408 371 367
+spv_i4 65 293 409 294 408
+spv_i2 62 409 390
+spv_i4 128 6 410 371 49
+spv_i4 65 293 411 294 410
+spv_i2 62 411 393
+spv_i4 128 6 412 371 368
+spv_i4 65 293 413 294 412
+spv_i2 62 413 396
+spv_i4 128 6 414 371 196
+spv_i4 65 293 415 294 414
+spv_i2 62 415 399
+spv_i4 128 6 416 371 369
+spv_i4 65 293 417 294 416
+spv_i2 62 417 402
 
-spv_i1 248 315
-note 2. Cooperatively dequant 16x128 tile of B into shB (u=0..1 -> l=ly+u*16, 4 weights/iter = 8 weights/thread)
-spv_i2 247 330 0
-spv_i3 250 71 316 330
-spv_i1 248 316
-note Load fp16 d at sbB + 208 (%96)
-spv_i4 128 6 87 86 192
-spv_i4 194 6 88 87 30
-spv_i4 199 6 89 87 30
-spv_i4 132 6 90 89 46
-spv_load_u32 16 91 92 88
-spv_i4 194 6 93 92 90
-spv_i4 199 6 94 93 193
-spv_i5 12 40 95 1 62 94
-spv_i4 81 8 96 95 0
-
+note 2. Branchless coalesced dequant 16x128 tile of B into shB (bCol=wgX*16+ly, l=lx+u*16, 7x LDG MLP!)
 spv_i2 62 297 27
 spv_i1 249 317
 spv_i1 248 317
@@ -664,30 +681,42 @@ spv_i4 176 9 320 319 30
 spv_i3 250 320 321 329
 
 spv_i1 248 321
-note l = ly + u*16 (%117), is = u (%120 since l>>4 == u!)
+note l = lx + u*16 (%117), is = u (%120 since l>>4 == u!)
 spv_i4 132 6 322 319 296
-spv_i4 128 6 117 301 322
+spv_i4 128 6 117 299 322
 spv_i4 194 6 120 117 42
-note Load byte ql0 = WT_byte[hQl + l], ql1 = WT_byte[hQl + l + 32], qh = WT_byte[hQh + l]
+note Issue all 7 coalesced LDGs (ql0, ql1, qh, sc0, sc2, sc4, sc6) back-to-back first!
 spv_i4 128 6 121 106 117
 spv_i4 194 6 122 121 30
-spv_i4 199 6 123 121 41
-spv_i4 132 6 124 123 46
-spv_load_u32 16 125 126 122
-spv_i4 194 6 127 126 124
-
 spv_i4 128 6 128 121 44
 spv_i4 194 6 129 128 30
-spv_i4 199 6 130 128 41
-spv_i4 132 6 131 130 46
-spv_load_u32 16 132 133 129
-spv_i4 194 6 134 133 131
-
 spv_i4 128 6 135 109 117
 spv_i4 194 6 136 135 30
+spv_i4 128 6 175 112 120
+spv_i4 194 6 176 175 30
+spv_i4 128 6 186 175 30
+spv_i4 194 6 187 186 30
+spv_i4 128 6 204 175 42
+spv_i4 194 6 205 204 30
+spv_i4 128 6 215 175 195
+spv_i4 194 6 216 215 30
+
+spv_load_u32 16 125 126 122
+spv_load_u32 16 132 133 129
+spv_load_u32 16 139 140 136
+spv_load_u32 16 179 180 176
+spv_load_u32 16 197 198 187
+spv_load_u32 16 208 209 205
+spv_load_u32 16 219 220 216
+
+spv_i4 199 6 123 121 41
+spv_i4 132 6 124 123 46
+spv_i4 194 6 127 126 124
+spv_i4 199 6 130 128 41
+spv_i4 132 6 131 130 46
+spv_i4 194 6 134 133 131
 spv_i4 199 6 137 135 41
 spv_i4 132 6 138 137 46
-spv_load_u32 16 139 140 136
 spv_i4 194 6 141 140 138
 
 note q1..q4
@@ -728,53 +757,41 @@ spv_i3 124 7 172 171
 spv_i4 130 7 173 172 194
 spv_i3 111 8 174 173
 
-note Load 4 signed int8 scales: sc[is+0/2/4/6]
-spv_i4 128 6 175 112 120
-spv_i4 194 6 176 175 30
+note Unpack 4 signed int8 scales: sc[is+0/2/4/6]
 spv_i4 199 6 177 175 41
 spv_i4 132 6 178 177 46
-spv_load_u32 16 179 180 176
 spv_i4 194 6 181 180 178
 spv_i4 196 6 182 181 47
 spv_i3 124 7 183 182
 spv_i4 195 7 184 183 47
 spv_i3 111 8 185 184
 
-spv_i4 128 6 186 175 30
-spv_i4 194 6 187 186 30
 spv_i4 199 6 188 186 41
 spv_i4 132 6 189 188 46
-spv_load_u32 16 197 198 187
 spv_i4 194 6 199 198 189
 spv_i4 196 6 200 199 47
 spv_i3 124 7 201 200
 spv_i4 195 7 202 201 47
 spv_i3 111 8 203 202
 
-spv_i4 128 6 204 175 42
-spv_i4 194 6 205 204 30
 spv_i4 199 6 206 204 41
 spv_i4 132 6 207 206 46
-spv_load_u32 16 208 209 205
 spv_i4 194 6 210 209 207
 spv_i4 196 6 211 210 47
 spv_i3 124 7 212 211
 spv_i4 195 7 213 212 47
 spv_i3 111 8 214 213
 
-spv_i4 128 6 215 175 195
-spv_i4 194 6 216 215 30
 spv_i4 199 6 217 215 41
 spv_i4 132 6 218 217 46
-spv_load_u32 16 219 220 216
 spv_i4 194 6 221 220 218
 spv_i4 196 6 222 221 47
 spv_i3 124 7 223 222
 spv_i4 195 7 224 223 47
 spv_i3 111 8 228 224
 
-note Store 4 dequantized weights to shB[lx128 + l + 0/32/64/96]
-spv_i4 128 6 323 303 117
+note Store 4 dequantized weights to shB[ly129 + l + 0/32/64/96]
+spv_i4 128 6 323 302 117
 spv_i4 133 8 256 185 148
 spv_i4 133 8 257 96 256
 spv_i4 65 293 258 295 323
@@ -804,9 +821,6 @@ spv_i4 128 6 327 319 28
 spv_i2 62 297 327
 spv_i1 249 317
 spv_i1 248 329
-spv_i1 249 330
-
-spv_i1 248 330
 spv_wg_barrier
 
 note 3. Pure shared-memory dot product: l = 0..31 (4 FMAs/iter)
