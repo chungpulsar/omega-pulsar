@@ -43,7 +43,11 @@ const VK_QUEUE_WAIT_IDLE ulong 39
 const VK_CMD_BARRIER ulong 40
 const VK_CMD_COPY_BUF ulong 41
 const VK_RESET_CPOOL ulong 42
+const VK_ICD_NEGOTIATE ulong 43
+const VK_ICD_GIPA ulong 44
+const VK_GET_DEV_PROC ulong 45
 const VK_MEMCPY ulong 64
+const VK_ICD_GOT_VA ulong 251789312
 
 const VK_BUF_WORK ulong 0
 const VK_BUF_WT ulong 1
@@ -60,6 +64,50 @@ global vkMemH ulong 8
 global vkBufSz ulong 8
 global vkMtFlags uint 32
 global vkFrame ulong 9
+
+text t_vk_s01 "vkCreateInstance"
+text t_vk_s02 "vkDestroyInstance"
+text t_vk_s03 "vkEnumeratePhysicalDevices"
+text t_vk_s04 "vkGetPhysicalDeviceProperties"
+text t_vk_s05 "vkGetPhysicalDeviceMemoryProperties"
+text t_vk_s06 "vkGetPhysicalDeviceQueueFamilyProperties"
+text t_vk_s07 "vkCreateDevice"
+text t_vk_s08 "vkDestroyDevice"
+text t_vk_s09 "vkGetDeviceQueue"
+text t_vk_s10 "vkCreateBuffer"
+text t_vk_s11 "vkDestroyBuffer"
+text t_vk_s12 "vkGetBufferMemoryRequirements"
+text t_vk_s13 "vkAllocateMemory"
+text t_vk_s14 "vkFreeMemory"
+text t_vk_s15 "vkBindBufferMemory"
+text t_vk_s16 "vkMapMemory"
+text t_vk_s17 "vkUnmapMemory"
+text t_vk_s18 "vkCreateShaderModule"
+text t_vk_s19 "vkDestroyShaderModule"
+text t_vk_s20 "vkCreateDescriptorSetLayout"
+text t_vk_s21 "vkDestroyDescriptorSetLayout"
+text t_vk_s22 "vkCreatePipelineLayout"
+text t_vk_s23 "vkDestroyPipelineLayout"
+text t_vk_s24 "vkCreateComputePipelines"
+text t_vk_s25 "vkDestroyPipeline"
+text t_vk_s26 "vkCreateDescriptorPool"
+text t_vk_s27 "vkDestroyDescriptorPool"
+text t_vk_s28 "vkAllocateDescriptorSets"
+text t_vk_s29 "vkUpdateDescriptorSets"
+text t_vk_s30 "vkCreateCommandPool"
+text t_vk_s31 "vkAllocateCommandBuffers"
+text t_vk_s32 "vkBeginCommandBuffer"
+text t_vk_s33 "vkEndCommandBuffer"
+text t_vk_s34 "vkCmdBindPipeline"
+text t_vk_s35 "vkCmdBindDescriptorSets"
+text t_vk_s36 "vkCmdPushConstants"
+text t_vk_s37 "vkCmdDispatch"
+text t_vk_s38 "vkQueueSubmit"
+text t_vk_s39 "vkQueueWaitIdle"
+text t_vk_s40 "vkCmdPipelineBarrier"
+text t_vk_s41 "vkCmdCopyBuffer"
+text t_vk_s42 "vkResetCommandPool"
+text t_vk_s45 "vkGetDeviceProcAddr"
 
 fn vk_w32 o ulong v uint to void
 put vkIo o uchar and v 255
@@ -202,12 +250,208 @@ end
 ret true
 end
 
+fn vk_got_set slot ulong fptr ulong to void
+base = get vkState 14
+vk_w64 4096 fptr
+put vkFrame 0 add VK_ICD_GOT_VA mul slot 8
+put vkFrame 1 add base 4096
+put vkFrame 2 8
+ign = vk_call_rt VK_MEMCPY
+end
+
+fn vk_icd_load_inst inst ulong slot ulong s view uchar * to bool
+base = get vkState 14
+n = len s
+i = ulong 0
+while lt i n bound 128
+put vkIo add 4128 i get s i
+i = add i 1
+end
+put vkIo add 4128 n 0
+put vkFrame 0 inst
+put vkFrame 1 add base 4128
+fp = vk_call_rt VK_ICD_GIPA
+if eq fp 0
+ret false
+end
+vk_got_set slot fp
+ret true
+end
+
+fn vk_icd_load_dev dev ulong inst ulong slot ulong s view uchar * to bool
+base = get vkState 14
+n = len s
+i = ulong 0
+while lt i n bound 128
+put vkIo add 4128 i get s i
+i = add i 1
+end
+put vkIo add 4128 n 0
+put vkFrame 0 dev
+put vkFrame 1 add base 4128
+fp = vk_call_rt VK_GET_DEV_PROC
+if eq fp 0
+put vkFrame 0 inst
+put vkFrame 1 add base 4128
+fp = vk_call_rt VK_ICD_GIPA
+end
+if eq fp 0
+ret false
+end
+vk_got_set slot fp
+ret true
+end
+
+fn vk_icd_bind_inst inst ulong to bool
+if not vk_icd_load_inst inst VK_DESTROY_INSTANCE t_vk_s02
+ret false
+end
+if not vk_icd_load_inst inst VK_ENUM_PHYS_DEVS t_vk_s03
+ret false
+end
+if not vk_icd_load_inst inst VK_GET_PHYS_PROPS t_vk_s04
+ret false
+end
+if not vk_icd_load_inst inst VK_GET_PHYS_MEM_PROPS t_vk_s05
+ret false
+end
+if not vk_icd_load_inst inst VK_GET_PHYS_QFAM t_vk_s06
+ret false
+end
+if not vk_icd_load_inst inst VK_CREATE_DEVICE t_vk_s07
+ret false
+end
+if not vk_icd_load_inst inst VK_GET_DEV_PROC t_vk_s45
+ret false
+end
+ret true
+end
+
+fn vk_icd_bind_dev dev ulong inst ulong to bool
+if not vk_icd_load_dev dev inst VK_DESTROY_DEVICE t_vk_s08
+ret false
+end
+if not vk_icd_load_dev dev inst VK_GET_DEV_QUEUE t_vk_s09
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CREATE_BUFFER t_vk_s10
+ret false
+end
+if not vk_icd_load_dev dev inst VK_DESTROY_BUFFER t_vk_s11
+ret false
+end
+if not vk_icd_load_dev dev inst VK_GET_BUF_MEM_REQ t_vk_s12
+ret false
+end
+if not vk_icd_load_dev dev inst VK_ALLOC_MEM t_vk_s13
+ret false
+end
+if not vk_icd_load_dev dev inst VK_FREE_MEM t_vk_s14
+ret false
+end
+if not vk_icd_load_dev dev inst VK_BIND_BUF_MEM t_vk_s15
+ret false
+end
+if not vk_icd_load_dev dev inst VK_MAP_MEM t_vk_s16
+ret false
+end
+if not vk_icd_load_dev dev inst VK_UNMAP_MEM t_vk_s17
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CREATE_SHADER t_vk_s18
+ret false
+end
+if not vk_icd_load_dev dev inst VK_DESTROY_SHADER t_vk_s19
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CREATE_DSL t_vk_s20
+ret false
+end
+if not vk_icd_load_dev dev inst VK_DESTROY_DSL t_vk_s21
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CREATE_PL t_vk_s22
+ret false
+end
+if not vk_icd_load_dev dev inst VK_DESTROY_PL t_vk_s23
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CREATE_CPIPE t_vk_s24
+ret false
+end
+if not vk_icd_load_dev dev inst VK_DESTROY_PIPE t_vk_s25
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CREATE_DPOOL t_vk_s26
+ret false
+end
+if not vk_icd_load_dev dev inst VK_DESTROY_DPOOL t_vk_s27
+ret false
+end
+if not vk_icd_load_dev dev inst VK_ALLOC_DSETS t_vk_s28
+ret false
+end
+if not vk_icd_load_dev dev inst VK_UPDATE_DSETS t_vk_s29
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CREATE_CPOOL t_vk_s30
+ret false
+end
+if not vk_icd_load_dev dev inst VK_ALLOC_CBUFS t_vk_s31
+ret false
+end
+if not vk_icd_load_dev dev inst VK_BEGIN_CBUF t_vk_s32
+ret false
+end
+if not vk_icd_load_dev dev inst VK_END_CBUF t_vk_s33
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CMD_BIND_PIPE t_vk_s34
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CMD_BIND_DSETS t_vk_s35
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CMD_PUSH_CONST t_vk_s36
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CMD_DISPATCH t_vk_s37
+ret false
+end
+if not vk_icd_load_dev dev inst VK_QUEUE_SUBMIT t_vk_s38
+ret false
+end
+if not vk_icd_load_dev dev inst VK_QUEUE_WAIT_IDLE t_vk_s39
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CMD_BARRIER t_vk_s40
+ret false
+end
+if not vk_icd_load_dev dev inst VK_CMD_COPY_BUF t_vk_s41
+ret false
+end
+if not vk_icd_load_dev dev inst VK_RESET_CPOOL t_vk_s42
+ret false
+end
+ret true
+end
+
 fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
 base = vk_verify_io_base
 if eq base 0
 ret false
 end
 put vkState 14 base
+
+note 0. Pure-Omega Vulkan ICD v5 bootstrap (zero libvulkan.so.1)
+vk_w32 4096 5
+put vkFrame 0 add base 4096
+if ne and vk_call_rt VK_ICD_NEGOTIATE 4294967295 0
+ret false
+end
+if not vk_icd_load_inst 0 VK_CREATE_INSTANCE t_vk_s01
+ret false
+end
 
 note 1. VkApplicationInfo at +0 (48B), VkInstanceCreateInfo at +64 (64B)
 vk_zfill 0 256
@@ -223,6 +467,9 @@ ret false
 end
 inst = vk_r64 128
 put vkState 0 inst
+if not vk_icd_bind_inst inst
+ret false
+end
 
 note 2. Enumerate physical devices (pick first)
 vk_w32 144 8
@@ -301,6 +548,9 @@ ret false
 end
 dev = vk_r64 840
 put vkState 2 dev
+if not vk_icd_bind_dev dev inst
+ret false
+end
 
 put vkFrame 0 dev
 put vkFrame 1 ulong qfam

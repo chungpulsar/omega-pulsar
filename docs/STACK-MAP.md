@@ -12,19 +12,16 @@ flowchart TD
         MP4["./bin/spv2mp4<br/>Pure-OM H.264 + FLAC + MP4 mux"]
     end
 
-    subgraph OM_WORKERS["100% Pure Omega Code — Dynamic ELF (Only 1 Link: libvulkan.so.1)"]
-        F3["bin/omega-flux3-worker<br/>FLUX.3 Klein + Qwen3-VL-4B + FLUX.2 VAE"]
-        LTX["bin/omega-ltx25-worker<br/>LTX-2.5 22B Distilled + Gemma-4 + LTX VAEs"]
-        CORE["Shared Pure-Omega Core<br/>gguf.om · st_read.om · qwen_bpe.om · gguf_tok.om<br/>SPIR-V 1.3 Emitters: spv_asm, spv_diff_a/b, spv_gguf, spv_dit, spv_conv3d<br/>ELF Linker Boundary: vk_slot.om + vk_link.om + vk_rt.om"]
+    subgraph OM_WORKERS["100% Pure Omega Code — Dynamic ELF (0 libvulkan.so.1; 2 ICD symbols from libGLX_nvidia.so.0)"]
+        F3["bin/omega-flux3-worker<br/>FLUX.3 Klein + Qwen3-VL-4B (Q8_0) + FLUX.2 VAE"]
+        LTX["bin/omega-ltx25-worker<br/>LTX-2.5 22B Distilled (Q6_K) + Gemma-4 + LTX VAEs"]
+        CORE["Shared Pure-Omega Core<br/>gguf.om · st_read.om · qwen_bpe.om · gguf_tok.om<br/>SPIR-V 1.3 Emitters: spv_asm, spv_diff_a/b, spv_gguf, spv_dit, spv_conv3d<br/>Pure-Omega Vulkan ICD Loader: vk_slot.om + vk_link.om + vk_rt.om"]
         F3 --> CORE
         LTX --> CORE
     end
 
-    subgraph NON_OM_USER["Non-Omega User Space (System + NVIDIA Driver)"]
-        AUD["/usr/bin/pw-play or /usr/bin/aplay<br/>(spawned by UI audio playback)"]
-        VKL["libvulkan.so.1<br/>(Khronos Vulkan ICD Loader via ld-linux-x86-64.so.2)"]
-        NVICD["libGLX_nvidia.so / libnvidia-glcore.so<br/>Compiles Pure-OM SPIR-V 1.3 → RTX 4090 SM_89 SASS<br/>Packs NVRM / UVM / GPFIFO / QMD packets"]
-        VKL --> NVICD
+    subgraph NON_OM_USER["Non-Omega User Space (NVIDIA Vendor ICD Only)"]
+        NVICD["libGLX_nvidia.so.0 / libnvidia-glcore.so<br/>Compiles Pure-OM SPIR-V 1.3 → RTX 4090 SM_89 SASS<br/>Packs NVRM / UVM / GPFIFO / QMD packets"]
     end
 
     subgraph KERNEL["Linux Kernel Space (Non-Omega)"]
@@ -37,10 +34,9 @@ flowchart TD
 
     CLI -->|"stdin/stdout TSV pipe (syscalls)"| F3
     CLI -->|"stdin/stdout TSV pipe (syscalls)"| LTX
-    UI -->|"Wayland UNIX socket (syscalls)"| DEV
-    UI -->|"execve() (non-OM)"| AUD
+    UI -->|"Wayland & PipeWire/Pulse UNIX sockets (syscalls)"| DEV
     MP4 -->|"direct file syscalls"| DEV
-    CORE -->|"INTERP: ld-linux · NEEDED: libvulkan.so.1"| VKL
+    CORE -->|"INTERP: ld-linux · NEEDED: libGLX_nvidia.so.0 (2 ICD syms)"| NVICD
     NVICD -->|"Linux ioctl() + mmap() syscalls"| DEV
     DEV -->|"PCIe / GSP RPC"| GPU
 ```
@@ -52,26 +48,23 @@ flowchart TD
                         OMEGAPULSAR (0.7.0) STACK MAP
 ================================================================================
 
-  [ 100% PURE OMEGA — STATIC ELF (ZERO SHARED LIBS, ZERO LIBC) ]
+  [ 100% PURE OMEGA — STATIC ELF (ZERO SHARED LIBS, ZERO LIBC, ZERO EXTERNAL BINS) ]
   +----------------------+    +-----------------------+    +------------------+
   | ./omegapulsar        |    | ./omegapulsar-ui      |    | ./bin/spv2mp4    |
   | CLI / --agent /      |    | Native Wayland wl_shm |    | Pure-OM H.264 +  |
-  | --pipe / --pull      |    | TTF / PNG / QOI / UI  |    | FLAC + MP4 mux   |
-  +----------+-----------+    +-----+-----------+-----+    +--------+---------+
-             |                      |           |                   |
-             | stdin/stdout TSV     | Wayland   | execve()          | direct
-             | pipe (syscalls)      | UNIX sock | [NON-OM]          | syscalls
-             |                      |           v                   |
-             |                      |    /usr/bin/pw-play           |
-             |                      |    or /usr/bin/aplay          |
-             v                      |                               |
-  +---------------------------------+-------------------------------+---------+
-  | [ 100% PURE OMEGA CODE — DYNAMIC ELF: ONLY 1 LINK (libvulkan.so.1) ]      |
+  | --pipe / --pull      |    | TTF / PNG / QOI / WAV |    | FLAC + MP4 mux   |
+  +----------+-----------+    +-----------+-----------+    +--------+---------+
+             |                            |                         |
+             | stdin/stdout TSV           | Wayland & Pulse/PW      | direct
+             | pipe (syscalls)            | UNIX sockets (syscalls) | syscalls
+             v                            |                         |
+  +---------------------------------------+-------------------------+---------+
+  | [ 100% PURE OMEGA CODE — DYNAMIC ELF: ZERO libvulkan.so.1 ]               |
   |                                                                           |
   |  +----------------------------------+  +--------------------------------+ |
   |  | omega-flux3-worker               |  | omega-ltx25-worker             | |
-  |  |  - FLUX.3 Klein (Q8_0)           |  |  - LTX-2.5 22B Distilled       | |
-  |  |  - Qwen3-VL-4B (Q4_K_M)          |  |  - Gemma-4 12B (Q8_0)          | |
+  |  |  - FLUX.3 Klein (Q8_0)           |  |  - LTX-2.5 22B Distilled (Q6_K)| |
+  |  |  - Qwen3-VL-4B (Q8_0)            |  |  - Gemma-4 12B (Q8_0)          | |
   |  |  - FLUX.2 VAE                    |  |  - LTX 3D Video & Audio VAEs   | |
   |  |  [VISUALLY_VERIFIED]             |  |  [VISUALLY_VERIFIED]           | |
   |  +----------------+-----------------+  +---------------+----------------+ |
@@ -82,19 +75,17 @@ flowchart TD
   |   - Loaders & Tokenizers: gguf.om, st_read.om, qwen_bpe.om, gguf_tok.om   |
   |   - SPIR-V 1.3 Emitters:  spv_asm, spv_diff_a/b, spv_gguf, spv_dit,       |
   |                           spv_conv3d (all compute shaders emitted in .om) |
-  |   - ELF Linker Boundary:  vk_slot.om + vk_link.om + vk_rt.om              |
+  |   - Pure-OM ICD Loader:   vk_slot.om + vk_link.om + vk_rt.om              |
+  |                           (bypasses libvulkan.so.1; 2 ICD symbols only)   |
   +-------------------------------------+-------------------------------------+
                                         |
 ========= OMEGA / NON-OMEGA BOUNDARY ===|======================================
                                         | INTERP: /lib64/ld-linux-x86-64.so.2
-                                        | NEEDED: libvulkan.so.1
+                                        | NEEDED: libGLX_nvidia.so.0 (2 syms)
                                         v
-  [ NON-OMEGA USER SPACE (SYSTEM + NVIDIA DRIVER) ]
+  [ NON-OMEGA USER SPACE (NVIDIA VENDOR ICD ONLY) ]
   +---------------------------------------------------------------------------+
-  |  libvulkan.so.1 (Khronos Vulkan ICD Loader)                               |
-  |        |                                                                  |
-  |        v                                                                  |
-  |  libGLX_nvidia.so / libnvidia-glcore.so  (pulls in libc, libpthread, ...) |
+  |  libGLX_nvidia.so.0 / libnvidia-glcore.so  (pulls in libc, libpthread)    |
   |   - Compiles our Pure-OM SPIR-V 1.3 -> RTX 4090 SM_89 SASS machine code   |
   |   - Packs NVRM / UVM / GPFIFO / QMD GPU command buffers                   |
   +-------------------------------------+-------------------------------------+
@@ -120,8 +111,8 @@ flowchart TD
 
 | Layer | 100% Pure Omega? | Notes |
 |---|---|---|
-| CLI, Wayland UI, `.mp4`/H.264/FLAC/PNG codecs | **Yes (100%)** | Static ELFs, direct Linux syscalls, 0 shared libs |
-| Model loaders, tokenizers, DiT/LLM/VAE logic, SPIR-V kernels | **Yes (100%)** | All `.om` compiled by `omc 2.1.0` |
-| UI audio playback (`pw-play` / `aplay`) | **No** | External binary spawned by `src/ui/08_canvas_gallery.om` |
-| SPIR-V → `SM_89` SASS compiler & NVRM `ioctl` submission | **No** | Handled by `libvulkan.so.1` → NVIDIA Vulkan ICD |
+| CLI, Wayland UI, WAV audio, `.mp4`/H.264/FLAC/PNG codecs | **Yes (100%)** | Static ELFs, direct Linux syscalls & UNIX sockets, 0 shared libs, 0 external binaries |
+| Model loaders, tokenizers, DiT/LLM/VAE logic, SPIR-V kernels | **Yes (100%)** | All `.om` compiled by `omc` |
+| Vulkan ICD Loader (`vk_link.om` + `vk_rt.om`) | **Yes (100%)** | Bypasses `libvulkan.so.1` completely; imports only 2 ICD bootstrap symbols from `libGLX_nvidia.so.0` and resolves all 42 Vulkan 1.1 function pointers into GOT slots |
+| SPIR-V → `SM_89` SASS compiler & NVRM `ioctl` submission | **No** | Handled by `libGLX_nvidia.so.0` / `libnvidia-glcore.so` (Note: `omc-2.0.3`'s direct NVRM/SASS backend targets `sm_121` Blackwell GB10 ABI `580.173.02`, not Ada `sm_89` ABI `620.85.02`) |
 | OS kernel, NVIDIA `.ko` drivers, GSP firmware | **No** | Standard Linux + NVIDIA kernel space |

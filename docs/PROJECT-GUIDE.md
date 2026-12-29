@@ -108,8 +108,8 @@ omega-pulsar/
 │
 ├── bin/                    # Built helper & GPU worker binaries
 │   ├── spv2mp4                   # Static .spv → .mp4 + --verify exporter
-│   ├── omega-flux3-worker        # FLUX.3 Klein GPU worker (links libvulkan.so.1)
-│   └── omega-ltx25-worker        # LTX-2.5 22B Distilled GPU worker (links libvulkan.so.1)
+│   ├── omega-flux3-worker        # FLUX.3 Klein GPU worker (direct NVIDIA ICD, 0 libvulkan.so.1)
+│   └── omega-ltx25-worker        # LTX-2.5 22B Distilled GPU worker (direct NVIDIA ICD, 0 libvulkan.so.1)
 │
 ├── models/                 # Pinned model presets (.tsv, tracked) + downloaded weights (gitignored)
 │   ├── flux3-klein.tsv           # Preset 1: FLUX.3 Klein Q8_0 + Qwen3-VL-4B + FLUX.2 VAE
