@@ -328,8 +328,53 @@ Eliminating shared-memory bank conflicts and pipeline stalls increased instantan
 | **`Q8_0` GEMM** (`16×16` CTA, `32×32` tile) | `64` (`scMaxReg=57 + 3 → 64`) | `8,448 B` (`32 KiB` carveout) | `4 CTAs/SM` (`1,024` threads = **`66.7%`**) | **`6.04 TFLOPs`** (`7.3%` FP32 peak) | **97% outer-loop bound** (`93 ms / 96 ms`): `shB` loads read `col0 = wgX*32 + lx` across adjacent lanes (`nBlk * 34 B` stride → **16× uncoalesced L1/L2 sectors**). Inner loop is only `3 ms` (`3%`). |
 | **`AttnHd128`** (`128×1` CTA) | `40` | `1,024 B` | `12 CTAs/SM` (`1,536` threads = **`100%`**) | `15.2 ms/layer` (`33` layers = `500 ms`) | 7-step shared-memory reduction per KV token uses `BAR.SYNC` (`9,504` barriers/CTA) instead of warp-level `SHFL.SYNC` + tiled FlashAttention-2 `K/V` blocks. |
 
-### Known Limitations & Next Performance Levers (Post-`0.9.0` / `1.0.0`)
-1. **Coalesced `Q8_0`/`Q6_K` `shB` loader (biggest remaining non-Tensor-Core win):** Transposing the cooperative `shB` load mapping so adjacent threads in a warp load contiguous `uint32` words of the same weight row (instead of 16 different rows) would cut `Q8_0` outer-loop global traffic by ~8–16×, unlocking `15–25+ TFLOPs` FP32 (`flux3-klein` warm `< 3s`).
-2. **Warp-shuffle `SHFL.SYNC` (`0x7389`) in `AttnHd128`/`AdaLN`/`RMSNorm`:** Replacing intra-warp shared-memory reduction steps (`st = 16, 8, 4, 2, 1`) with register `SHFL.SYNC` eliminates 5 of every 7 `BAR.SYNC`s (`AttnHd128` `500 ms → ~150 ms`).
-3. **Ada `SM_89` Tensor Cores (`HMMA` / `MMA.SYNC`):** Currently all GEMMs execute on FP32 CUDA cores (`82.6 TFLOPs` peak); FP16/BF16 Tensor Cores offer `330 TFLOPs` (`4×` higher compute ceiling).
-4. **Architecture scope:** Direct NVRM/UVM/QMDv3.00 + `SM_89` SASS emitter targets Ada Lovelace (`sm_89`) on single-GPU Linux x86-64 only (`sm_80`/`sm_86`/`sm_90`/`sm_120` require architecture-specific QMD/SASS tables and are `NOT_RUN`).
+### 8.1 Compute-Kernel Fine-Tuning Tiers (`PROPOSED` — Projected)
+
+All numbers below are engineering projections anchored to Section 7's measured `d1b7aaf` baseline (`flux3-klein` `6.84s` warm / `10.86s` cold; `ltx25-22b` `92.72s` cold).
+
+| Tier | Optimization | Mechanism & Bottleneck Removed | Projected RTX 4090 Speed |
+|---|---|---|---|
+| **Tier 1** *(Best ROI · Medium)* | Coalesced `Q8_0`/`Q6_K` `shB` loader + warp-shuffle `SHFL.SYNC` (`0x7389`) in `AttnHd128`/`AdaLN`/`RMSNorm` | Transposes cooperative `shB` loads so adjacent warp lanes fetch contiguous `uint32` words of the same weight row (`93 ms → ~20–30 ms`, `15–20 TFLOPs`) and replaces intra-warp SMEM reductions (`st = 16..1`), removing 5 of every 7 `BAR.SYNC`s in `AttnHd128` (`500 ms → ~150–200 ms`). | `flux3-klein`: **warm `~2.5–3.5s`** (cold `~6.5–7.5s`) · `ltx25-22b` 9f I2V: **`~50–60s`** |
+| **Tier 2** *(High Effort · FP32)* | `4×4` Register-Blocked GEMM (`64×64` tile) + `LDG.128` / `LDS.128` 16-byte vector loads | Doubles FMA-to-LDS arithmetic intensity (`16` FMAs per `8` `LDS`) and cuts load instruction count `4×` → `~25–35 TFLOPs` FP32. | `flux3-klein`: **warm `~1.8–2.5s`** · `ltx25-22b` 9f I2V: **`~40–50s`** |
+| **Tier 3** *(Hardest · Tensor Cores)* | Direct `SM_89` `HMMA.16816.F32.BF16/F16` + `LDSM` SASS emitter | Unlocks Ada's `330 TFLOPs` Tensor Core pipe (`4×` FP32 peak) directly from Pure Omega. | `flux3-klein`: **warm `~1.0–1.5s`** · `ltx25-22b` 9f I2V: **`~25–35s`** |
+
+> [!NOTE]
+> On cold `flux3-klein` runs, `~4.11s` is fixed startup/weight loading (`0.28s` init + `2.29s` Qwen/DiT load + `1.54s` VAE load), so Tiers 1–3 show up most dramatically on warm VRAM, `1024×1024` / `2048×2048` stills, higher step counts, and `ltx25-22b` video. Attacking cold load and PCIe streaming requires the system-level levers in **Section 8.2**.
+
+---
+
+### 8.2 System, Memory, I/O, Fusion & Compiler Levers (`PROPOSED`)
+
+Independent of Tiers 1–3 — these attack PCIe streaming, cold load, VRAM bandwidth, VAE decode, and global register pressure, and multiply directly with kernel gains:
+
+1. **Full-VRAM `ltx25-22b` DiT Residency + Async DMA Overlap (Biggest Non-Kernel Win for Video):**
+   - [src/gpu/ltx25_worker.om](../src/gpu/ltx25_worker.om) currently caps its `WT` arena at `3.5 GiB`, re-streaming all `17 GiB` of `Q6_K` DiT weights across PCIe on every denoising step (`8 × 17 GiB ≈ 136 GiB`). On a `24 GiB` RTX 4090 (`~21.8 GiB` free VRAM), keeping the entire `17 GiB` `Q6_K` DiT resident in VRAM after Gemma-4 finishes (and warm across renders) removes per-step PCIe transfer and sync stalls without downgrading quantization.
+   - Double-buffering Copy Engine (`0xC7B5`) DMA uploads against Compute Engine (`0xC9C0`) execution hides streaming latency for `Gemma-4 12B` (`15 GiB`) and any streamed blocks.
+2. **Cold-Start & Upload Pipeline (Attacks `4.11s` Fixed `flux3-klein` Cold Load):**
+   - Widen `DF_STAGE_SZ` in [src/gpu/vk_diff_rt.om](../src/gpu/vk_diff_rt.om) from `16 MiB` → `128–256 MiB` (cutting `~630` chunked upload round-trips for `~10.1 GiB` of weights down by `8–16×`, targeting `~4.1s → ~1.5–2.0s` cold load).
+   - Add an on-disk `SM_89` SASS binary cache keyed by SPIR-V hash to skip kernel compilation (`~0.28s`) on cold CLI launches.
+3. **Operator Fusion & `BF16` Intermediate Activations / KV Cache:**
+   - Fuse `QKV` (`3 → 1`) and `Gate+Up` (`2 → 1`) GEMM projections to read identical input activations once instead of 2–3×.
+   - Fuse elementwise chains (`RMSNorm + RoPE`, `AdaLN + Residual`, `SwiGLU`) to cut full-tensor VRAM round-trips per DiT block.
+   - Store intermediate DiT activations and KV caches in `BF16` (instead of `FP32`), halving activation bandwidth and expanding max frame count / resolution (`49–121` frames, `768×512`) inside VRAM.
+4. **Non-DiT Kernels & Quadratic Attention Scaling:**
+   - Tiled **FlashAttention-2** (`K/V` blocks in shared memory) — critical multiplier for `1024×1024` (`4,096` tokens) and longer `ltx25-22b` videos where attention scales as `O(N²)`.
+   - Optimize **Flux2 VAE decode** (`0.616s` at `512×512`, scaling `4×–16×` at `1024²`/`2048²`) and **LTX `Conv3D` VAE** ([src/gpu/spv_conv3d.om](../src/gpu/spv_conv3d.om)).
+5. **`SM_89` Compiler Upgrades (Automatic Speedup Across Every Kernel):**
+   - Emit Ada **Uniform Datapath** instructions (`UR0..UR63`, `ULDC`, `UIADD3`) for loop counters, grid dimensions, and constant-buffer loads to offload the main warp pipe and reduce scalar `R` register usage.
+   - Live-range / graph-coloring register allocation (`64 → 48` regs/thread) to raise `Q8_0` occupancy from `66.7%` (`4 CTAs/SM`) toward `83–100%` (`5–6 CTAs/SM`) with zero shader rewrites.
+
+---
+
+### 8.3 Recommended Execution Order (Best Effort-to-Speedup ROI)
+
+1. **Tier 1 (`shB` coalescing + `SHFL.SYNC`)** — highest universal speedup across both `flux3-klein` (`6.8s → ~2.5–3.5s` warm) and `ltx25-22b`.
+2. **Full-VRAM `ltx25-22b` `Q6_K` DiT residency + wider `flux3-klein` `STAGE` buffer (`16 → 128–256 MiB`)** — large real-world wall-time cut on video and cold starts at much lower complexity than Tiers 2–3.
+3. **Fused `QKV`/elementwise + Tiled FlashAttention-2 + `BF16` activations** — biggest multiplier for `1024×1024` / `2048×2048` stills and `25–49+` frame videos.
+4. **Tier 2 (`4×4` register blocking + `LDG.128`)** → **Tier 3 (`HMMA.16816` Tensor Cores)** — chasing the RTX 4090 silicon ceiling (`~1–2s` warm stills, `~25–35s` video).
+
+---
+
+### 8.4 Known Architecture Scope
+
+- Direct NVRM/UVM/QMDv3.00 + `SM_89` SASS emitter targets Ada Lovelace (`sm_89`) on single-GPU Linux x86-64 only (`sm_80`/`sm_86`/`sm_90`/`sm_120` require architecture-specific QMD/SASS tables and remain `NOT_RUN`).
