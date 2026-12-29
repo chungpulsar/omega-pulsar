@@ -2,7 +2,9 @@
 
 [chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar)
 
-**Local AI image & video generation studio written in 100% Pure [Omega `2.1.0` (`omega-compiler`)](https://github.com/drakestapleton/omega-compiler).**
+**Local AI image & video generation studio written in 100% Pure Omega `2.1.0`.**
+
+**Ω** Powered by [Omega](https://omegese.com/) · [`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton)
 
 Fast, private, offline generation on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
 
@@ -58,19 +60,10 @@ Run from the repo root after building and pulling weights:
 
 Layout: `models/{diffusion,llm,vae,ltx2.5}` for split weights, plus `.tsv` presets in `models/`. `--model` takes a preset name (`flux3-klein` or `ltx25-22b`).
 
-| Preset | Weights | Defaults | Status |
-|---|---|---|---|
-| `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q8_0.gguf`, `flux2-vae.safetensors` | `16 steps`, `cfg 1.0`, `euler` | **VISUALLY_VERIFIED** |
-| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q6_K.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `8 steps`, `cfg 1.0`, 24 fps | **VISUALLY_VERIFIED** |
-
-Recorded 2026-12-29. Steps and CFG defaults are the current preset values, except removed models, which use their last preset. The CLI default size is `512x512`. "4090 max today" is the cap this repo enforces now, not the publisher's advertised maximum. A steps or CFG maximum is listed only where the publisher states one.
-
-| Model | Steps default | Steps max | CFG default | CFG max | Default resolution | Advertised max resolution | 4090 max today |
-|---|---|---|---|---|---|---|---|
-| `flux3-klein` | 16 | not stated | 1.0 | not stated | `512x512` | up to 4K | `2048x2048` |
-| `ltx25-22b` distilled | 8 | fixed 8-step schedule | 1.0 | 1.0 | `512x512`, 1 frame unless `--frames` is set | up to 4K; open-weights 4K is `3840x2176`; distilled example uses 121 frames | `832x512`, 49 frames |
-| `ltx-2.5-22b-dev-Q4_K_M` | 8 | not stated | 3.0 | not stated | `512x512` | same LTX-2.5 claim, up to 4K | removed; saved run `832x480`, 73 frames |
-| Wan 2.2 TI2V-5B | 16 | not stated | 5.0 | not stated | `512x512` | 720P at 24 fps, `1280x704` or `704x1280`, 5-second clip | removed; saved run `832x480`, 49 frames at 16 fps |
+| Preset | Weights | Defaults | 4090 Max | Status |
+|---|---|---|---|---|
+| `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q8_0.gguf`, `flux2-vae.safetensors` | `512x512`, `16 steps`, `cfg 1.0`, `euler` | `2048x2048` | **VISUALLY_VERIFIED** |
+| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q6_K.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `512x512`, `8 steps`, `cfg 1.0`, `24 fps` | `832x512`, `49 frames` | **VISUALLY_VERIFIED** |
 
 
 ## Samples
