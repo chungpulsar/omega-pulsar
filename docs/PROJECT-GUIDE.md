@@ -397,6 +397,26 @@ end
 | `RELEASE_GATE FAIL` on commit | Version string drifted across files or new `.om` file missing from `src/UNITS.tsv` | Sync version across `release/CURRENT.tsv`, `src/01_rt.om`, `README.md`, `tests/cli_contract_test.om`, and register new `.om` files in `src/UNITS.tsv`. |
 | `VERIFY FAIL` on `.mp4` | Corrupted or truncated `.spv` input | Re-export with `./bin/spv2mp4 <in.spv> <out.mp4>` and re-run `--verify`. |
 
+---
 
+## 10. Remarks & Work-On Later
 
-${/^$/d;}
+Tracked backlog items for future sessions (kept out of scope until the 3 pinned prompt-gen models are all `VISUALLY_VERIFIED`):
+
+- [ ] **Live VRAM / RAM visibility & clear OOM errors:**
+  - Return explicit `ERR insufficient VRAM` when `vk_init` fails (`rc = 1`) instead of generic `ERR generation failed`.
+  - Read `/proc/meminfo` (direct syscalls) for host RAM and query `VK_EXT_memory_budget` in `vk_rt.om` for live GPU VRAM used/free; display both in `./omegapulsar-ui` and the interactive CLI status bar.
+  - Add dynamic Vulkan arena sizing so `flux3-klein` and `moss-image-sft` can also fit 12 GB GPUs.
+- [ ] **Finish `ltx25-22b` Distilled (`out/0371.spv` still noisy):**
+  - Run stage-by-stage parity isolation (`ltx25_vae.om` decode first, then 1-block DiT + Gemma-4 sliding/global RoPE) instead of full 2-minute renders.
+- [ ] **`moss-image-sft` polish & speed:**
+  - Move Qwen3.5 `Q5_K` dequant from CPU to GPU (cuts ~40 s off cold start).
+  - Wire CLI `--cfg` override into `moss_worker.om : fw_generate` (currently hardcoded to `3.0`).
+  - Add full UTF-8 byte-level BPE mapping in `moss_tok.om` for Chinese / non-ASCII prompts.
+- [ ] **UI labels, tooltips & inline reminders:**
+  - Add clear hover tooltips / inline hints on `./omegapulsar-ui` controls (Steps, CFG, Seed, Size, Unload VRAM, and per-model recommended defaults like `flux3-klein: 12-16 steps / cfg 1.0`, `moss-image-sft: 16-28 steps / cfg 3.0`, `ltx25-22b: 8 steps / cfg 1.0`) plus short plain-English explanations so users don't have to guess what each dial does.
+- [ ] **Deferred editing & LoRA add-ons:**
+  - Re-enable masked edit on `moss-image-sft` (reuses `flux2_vae.om` + `mask_edit.om`).
+  - Shared Pure-Omega `.safetensors` LoRA loader (`st_read.om`) + per-model key mapper.
+  - Optional `--init <png>` I2V on `ltx25-22b` Distilled.
+  - Replace UI audio `pw-play`/`aplay` exec with direct PipeWire/ALSA syscalls if full 0-external-binary UI is desired.
