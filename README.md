@@ -16,13 +16,13 @@ Fast, private, offline generation on Linux. No node graphs, no config or UI maze
 > | `flux3-klein` (FLUX.3 Image Klein `Q8_0` + Qwen3-VL-4B `Q8_0` + FLUX.2 VAE) | `bin/omega-flux3-worker` | **VISUALLY_VERIFIED** |
 > | `ltx25-22b` (LTX-2.5 22B Distilled `Q6_K` + Gemma-4 12B `Q8_0`) | `bin/omega-ltx25-worker` | **VISUALLY_VERIFIED** |
 
-**Documentation:** [Project & Codebase Guide (`docs/PROJECT-GUIDE.md`)](docs/PROJECT-GUIDE.md) · [App-to-Kernel Stack Map (`docs/STACK-MAP.md`)](docs/STACK-MAP.md) · [Compatibility Matrix (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md)
+**Documentation:** [SM_89 Benchmarks & Postmortem (`docs/SM89-BENCHMARKS-AND-POSTMORTEM.md`)](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · [Project & Codebase Guide (`docs/PROJECT-GUIDE.md`)](docs/PROJECT-GUIDE.md) · [App-to-Kernel Stack Map (`docs/STACK-MAP.md`)](docs/STACK-MAP.md) · [Compatibility Matrix (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md)
 
 ![OmegaPulsar desktop UI — Mask Editing & Options](docs/ui-main.png)
 
 ![OmegaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
 
-- **100% Pure-Omega MIT studio (zero userspace libraries)** — all 5 binaries (`./omegapulsar`, `./omegapulsar-ui`, `./bin/spv2mp4`, `./bin/omega-flux3-worker`, `./bin/omega-ltx25-worker`) are statically linked Pure-Omega ELFs (`not a dynamic executable`). Native Wayland UI, PipeWire/Pulse WAV playback, H.264 + FLAC `.mp4` codec, and direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00/DMA + SPIR-V 1.3 → `SM_89` SASS compiler (`src/gpu/vk_rt.om`). Zero `libc`, zero `libvulkan.so.1`, zero `libGLX_nvidia.so.0`, zero `ld-linux`, zero C/C++/Python/Node.
+- **100% Pure-Omega MIT studio (zero userspace libraries, zero `make`)** — all binaries (`./build`, `./omegapulsar`, `./omegapulsar-ui`, `./bin/spv2mp4`, `./bin/omega-flux3-worker`, `./bin/omega-ltx25-worker`) are statically linked Pure-Omega ELFs (`not a dynamic executable`). Native Wayland UI, PipeWire/Pulse WAV playback, H.264 + FLAC `.mp4` codec, and direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00/DMA + SPIR-V 1.3 → `SM_89` Tensor-Core SASS compiler (`HMMA.16816.F32.BF16`, `LDSM.16.{M88,MT88}.4`, Tiled FlashAttention-2, up to **`143.2 TFLOPs`** — `flux3-klein` `1.02s` warm `512²` / `3.06s` warm `1024²`, `ltx25-22b` `29.6s` cold 9f I2V on RTX 4090; see [postmortem](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md)). Zero `libc`, zero `libvulkan.so.1`, zero `libGLX_nvidia.so.0`, zero `ld-linux`, zero `make`, zero C/C++/Python/Node.
 - **Warm-VRAM workers over pipes** — Pure-Omega static GPU workers (`omega-flux3-worker`, `omega-ltx25-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
 - **Self-contained** — models, outputs, and `recipes.tsv` live in one folder with no dotfiles or scattered state.
 

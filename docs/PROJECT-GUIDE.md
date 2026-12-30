@@ -87,8 +87,7 @@ sequenceDiagram
 ```text
 omega-pulsar/
 ├── omc-x86_64              # Pinned Pure-Omega 2.1.0 compiler binary (only build tool)
-├── build.om  →  ./build    # Pure-Omega build, test, report, and release coordinator
-├── Makefile                # Thin convenience wrapper calling ./build
+├── build.om  →  ./build    # 100% Pure-Omega build, test, report, and release coordinator (0 make)
 ├── ./omegapulsar           # Built CLI binary (static ELF, 0 shared libs)
 ├── ./omegapulsar-ui        # Built Wayland desktop UI binary (static ELF, 0 shared libs)
 ├── README.md               # Main user-facing overview, showcase & CLI reference
@@ -113,7 +112,7 @@ omega-pulsar/
 │
 ├── models/                 # Pinned model presets (.tsv, tracked) + downloaded weights (gitignored)
 │   ├── flux3-klein.tsv           # Preset 1: FLUX.3 Klein Q8_0 + Qwen3-VL-4B + FLUX.2 VAE
-│   ├── ltx25-22b.tsv             # Preset 2: LTX-2.5 22B Distilled Q4_K_M + Gemma-4 + VAEs
+│   ├── ltx25-22b.tsv             # Preset 2: LTX-2.5 22B Distilled Q6_K + Gemma-4 + VAEs
 │   └── {diffusion,llm,vae,ltx2.5,lora,tokenizer}/   # Local model weight files on disk
 │
 ├── tests/                  # All host, governance, and GPU tests
@@ -131,9 +130,10 @@ omega-pulsar/
 │   ├── gpu-gate-*.tsv            # Commit-bound SHA-256 receipts from clean GPU runs
 │   └── FAILURE_LEDGER.tsv        # Append-only ADMIT / REJECT audit ledger
 │
-├── docs/                   # Governance, roadmaps, architecture diagrams & screenshots
+├── docs/                   # Governance, roadmaps, architecture diagrams & benchmarks
+│   ├── SM89-BENCHMARKS-AND-POSTMORTEM.md # Direct SM_89 postmortem, ISA ref & Step 0->7 benchmarks
 │   ├── PROJECT-GUIDE.md          # This guide (whole-repo map & om2 cheat sheet)
-│   ├── STACK-MAP.md              # App → Vulkan → Kernel Space linking map
+│   ├── STACK-MAP.md              # App → Direct SM_89 Silicon → Kernel Space map
 │   ├── ROADMAP-1.0.md            # Staged release milestones & exit criteria
 │   ├── COMPATIBILITY.md          # Hardware & per-model qualification matrix
 │   ├── ENGINEERING-HANDBOOK.md   # Verification doctrine & release rules

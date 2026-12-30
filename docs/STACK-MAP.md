@@ -1,6 +1,6 @@
 # OmegaPulsar Stack Map (App → Kernel Space → Silicon)
 
-Verified on `omega-pulsar` (`0.8.0`) via `file` and `ldd` — **all 5 binaries are 100% statically linked Pure-Omega ELFs (`not a dynamic executable`, 0 shared libraries, 0 `libc`, 0 `ld-linux`, 0 non-Omega user space)**.
+Verified on `omega-pulsar` (`0.8.0`+) via `file` and `ldd` — **all 6 binaries (`./build`, `./omegapulsar`, `./omegapulsar-ui`, `./bin/spv2mp4`, `./bin/omega-flux3-worker`, `./bin/omega-ltx25-worker`) are 100% statically linked Pure-Omega ELFs (`not a dynamic executable`, 0 shared libraries, 0 `libc`, 0 `ld-linux`, 0 `make`, 0 non-Omega user space)**.
 
 ## Architecture Diagram (Mermaid)
 
@@ -67,7 +67,10 @@ flowchart TD
   |                           spv_conv3d (all compute shaders emitted in .om) |
   |   - Direct SM_89 Backend: vk_rt.om                                        |
   |       * Pure-OM SPIR-V 1.3 -> Ada Lovelace SM_89 128-bit SASS compiler    |
-  |         (linear-scan regalloc, BSSY/BSYNC reconvergence, scoreboards)     |
+  |         (critical-path DAG list sched, live-range + buddy-quad regalloc,  |
+  |          BSSY/BSYNC reconvergence, 6-bar scoreboard, SHFL.BFLY,           |
+  |          LDG/LDS/STS.128, HMMA.16816.F32.BF16 + LDSM.16.{M88,MT88}.4 TC,  |
+  |          Tiled FlashAttention-2, dynamic sm_cfg=9/17/26 SMEM carveout)    |
   |       * Direct NVRM / UVM ioctls, AMPERE_CHANNEL_GPFIFO_A (0xc56f),       |
   |         ADA_COMPUTE_A (0xc9c0) QMDv3.00 hardware chaining + RELEASE0,     |
   |         AMPERE_DMA_COPY_B (0xc7b5) async PCIe DMA, VOLTA_USERMODE_A       |
@@ -95,6 +98,6 @@ flowchart TD
 |---|---|---|
 | CLI, Wayland UI, WAV audio, `.mp4`/H.264/FLAC/PNG codecs | **Yes (100%)** | Static ELFs, direct Linux syscalls & UNIX sockets, 0 shared libs, 0 external binaries |
 | Model loaders, tokenizers, DiT/LLM/VAE logic, SPIR-V kernels | **Yes (100%)** | All `.om` compiled by `omc` |
-| SPIR-V 1.3 → `SM_89` 128-bit SASS compiler (`vk_rt.om`) | **Yes (100%)** | Compiles all OmegaPulsar SPIR-V 1.3 kernels directly to RTX 4090 Ada `SM_89` SASS with linear-scan register allocation, `BSSY`/`BSYNC` warp reconvergence, and scoreboard tracking |
+| SPIR-V 1.3 → `SM_89` 128-bit SASS compiler (`vk_rt.om`) | **Yes (100%)** | Compiles all ~35 SPIR-V 1.3 kernels directly to RTX 4090 `SM_89` SASS in `~4 ms` (critical-path list scheduling, live-range/buddy-quad regalloc, `BSSY`/`BSYNC`, 6-bar scoreboards, `SHFL.BFLY`, `LDG/LDS/STS.128`, direct `HMMA.16816.F32.BF16` + `LDSM.16.{M88,MT88}.4` Tensor Cores, Tiled FlashAttention-2) |
 | NVRM / UVM / GPFIFO / QMDv3.00 / DMA GPU runtime (`vk_rt.om`) | **Yes (100%)** | Static ELFs talking directly to `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` — zero `libvulkan.so.1`, zero `libGLX_nvidia.so.0`, zero `libnvidia-glcore.so`, zero `libc`, zero `ld-linux` |
 | OS kernel, NVIDIA `.ko` drivers, GSP firmware | **No** | Standard Linux + NVIDIA kernel space |
