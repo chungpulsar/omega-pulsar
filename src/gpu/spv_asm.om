@@ -244,9 +244,14 @@ fn spv_shfl_xor res_ty uint res_id uint scope_id uint val_id uint mask_id uint t
 spv_i5 346 res_ty res_id scope_id val_id mask_id
 end
 
-note GLSL.std.450 unary float ops: Tanh=21, Exp=27, Sqrt=31
+note GLSL.std.450 unary float ops: Tanh=21, Exp=27, Exp2=29, Sqrt=31
 fn spv_glsl1 res_id uint ext_op uint x_id uint to void
 spv_i5 12 8 res_id 1 ext_op x_id
+end
+
+note Fast single-instruction SM_89 MUFU.EX2: res_f32 = exp2(x_f32)
+fn spv_exp2 res_id uint x_id uint to void
+spv_i5 12 8 res_id 1 29 x_id
 end
 
 note GLSL.std.450 binary float ops: FMax=40
@@ -330,7 +335,37 @@ fn spv_quad_zero dummy_id uint acc_var uint to void
 spv_i5 12 6 dummy_id 1 210 acc_var
 end
 
-note Scale 4-aligned v4f FP32 accumulator quad variable in-place by f32 scalar (for FlashAttention-2!)
-fn spv_quad_scale dummy_id uint acc_var uint scale_f32 uint to void
-spv_i6 12 6 dummy_id 1 211 acc_var scale_f32
+note Scale 4-aligned v4f FP32 HMMA accumulator quad in-place by per-row scalars:
+note   acc.{x,y} (row g) *= scale0_f32; acc.{z,w} (row g+8) *= scale1_f32
+fn spv_quad_scale2 dummy_id uint acc_var uint scale0_f32 uint scale1_f32 uint to void
+spv_op 8 12
+spv_w 6
+spv_w dummy_id
+spv_w 1
+spv_w 211
+spv_w acc_var
+spv_w scale0_f32
+spv_w scale1_f32
+end
+
+note Pack 8 FP32 values (HMMA C-fragment pair S_lo.{0..3}, S_hi.{0..3}) directly in-register
+note into a 4-aligned v4u BF16x2 HMMA Ra fragment {pack(f0,f1), pack(f2,f3), pack(f4,f5), pack(f6,f7)}
+note Emit via spv_pack_ra_lo followed immediately by spv_pack_ra_hi!
+fn spv_pack_ra_lo v4u_ty uint res_id uint f0 uint f1 uint f2 uint f3 uint to void
+spv_op 13 12
+spv_w v4u_ty
+spv_w res_id
+spv_w 1
+spv_w 212
+spv_w f0
+spv_w f1
+spv_w f2
+spv_w f3
+end
+
+fn spv_pack_ra_hi f4 uint f5 uint f6 uint f7 uint to void
+spv_w f4
+spv_w f5
+spv_w f6
+spv_w f7
 end
