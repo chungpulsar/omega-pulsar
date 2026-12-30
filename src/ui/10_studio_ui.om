@@ -24,8 +24,16 @@ text t_sp_pct "%"
 text t_sp_edit "Edit"
 text t_sp_edit_on "Edit ·"
 text t_sp_opts "Options"
-text t_sp_gen "Generate"
+text t_sp_gen "Manifest"
 text t_sp_editm "Edit Masked"
+text t_sp_fillmr "Fill Mask + Ref"
+text t_sp_genref "Manifest Ref"
+text t_sp_atmo0 "Aurora"
+text t_sp_atmo1 "Snow"
+text t_sp_atmo2 "Pulsar"
+text t_sp_atmo3 "Still"
+text t_sp_neg_chip "Avoid · CFG 2.5  ·  ×"
+text t_sp_lora_chip "LoRA  ·  ×"
 text t_sp_cancel "Cancel"
 text t_sp_load_m "Loading model..."
 text t_sp_load_p "Loading · "
@@ -171,6 +179,12 @@ global g_hb_ch_sd_x uint 1
 global g_hb_ch_sd_w uint 1
 global g_hb_ch_mk_x uint 1
 global g_hb_ch_mk_w uint 1
+global g_hb_ch_neg_x uint 1
+global g_hb_ch_neg_w uint 1
+global g_hb_ch_lora_x uint 1
+global g_hb_ch_lora_w uint 1
+global g_hb_atmo_x uint 1
+global g_hb_atmo_w uint 1
 global g_hb_err_x uint 1
 global g_hb_err_y uint 1
 global g_hb_err_w uint 1
@@ -300,6 +314,60 @@ end
 ret 1
 end
 
+fn sp_emit_atmo_pill right uint mx uint my uint to uint
+am = get g_atmo_mode 0
+aw = add fb_measure_s t_sp_atmo0 14 26
+if eq am 1
+aw = add fb_measure_s t_sp_atmo1 14 26
+end
+if eq am 2
+aw = add fb_measure_s t_sp_atmo2 14 26
+end
+if eq am 3
+aw = add fb_measure_s t_sp_atmo3 14 26
+end
+if le right add aw 24
+put g_hb_atmo_w 0 0
+ret right
+end
+ax0 = sub right add aw 16
+ahov = ui_inrc mx my ax0 14 aw 24
+abg = COL_CHIP
+abdr = COL_BORDER
+if ne ahov 0
+abg = COL_CHIPHI
+abdr = COL_BORDER_HI
+end
+dl_rrect ax0 14 aw 24 12 abg
+dl_rstr ax0 14 aw 24 12 1 abdr
+adot = COL_GLACIAL_CYAN
+if eq am 1
+adot = COL_WHITEHI
+end
+if eq am 2
+adot = COL_GLACIAL_VIOLET
+end
+if eq am 3
+adot = COL_DIM
+end
+dl_rrect add ax0 9 23 6 6 3 adot
+if eq am 0
+dl_text_s add ax0 19 18 14 COL_TEXT t_sp_atmo0
+end
+if eq am 1
+dl_text_s add ax0 19 18 14 COL_TEXT t_sp_atmo1
+end
+if eq am 2
+dl_text_s add ax0 19 18 14 COL_TEXT t_sp_atmo2
+end
+if eq am 3
+dl_text_s add ax0 19 18 14 COL_MUTED t_sp_atmo3
+end
+put g_hb_atmo_x 0 ax0
+put g_hb_atmo_w 0 aw
+ret sub ax0 10
+end
+
 fn sp_emit_topbar cw uint to void
 th = sp_top_h
 if eq th 0
@@ -313,8 +381,11 @@ put g_hb_anim_w 0 0
 put g_hb_up_w 0 0
 put g_hb_cmp_w 0 0
 put g_hb_mp4_w 0 0
+put g_hb_atmo_w 0 0
 mx = get g_sp_mx 0
 my = get g_sp_my 0
+right_end = add ax cw
+atmo_left = sp_emit_atmo_pill right_end mx my
 
 if eq get g_img_ok 0 0
 dl_text_s add ax 16 18 15 COL_MUTED t_sp_empty
@@ -530,11 +601,8 @@ x = add add x mw 10
 end
 end
 
-note Right-aligned timestamp
-rx = uint 0
-if gt right 16
-rx = sub right 16
-end
+note Right-aligned timestamp (left of Atmosphere pill)
+rx = atmo_left
 if gt get g_cur_ts_n 0 0
 tw = fb_measure_utf8 g_cur_ts 0 get g_cur_ts_n 0 15
 if gt rx add add x tw 16
@@ -781,7 +849,14 @@ mx = get g_sp_mx 0
 my = get g_sp_my 0
 
 dl_rrect cx cy cw ch 16 COL_CARD
-dl_rstr cx cy cw ch 16 1 COL_BORDER
+cbdr = COL_BORDER
+if or eq get g_sp_focus 0 FOC_PROMPT ne get g_sd_state 0 SD_ST_IDLE
+cbdr = COL_CATCHLIGHT
+end
+dl_rstr cx cy cw ch 16 1 cbdr
+if gt cw 32
+dl_line add cx 16 cy sub add cx cw 16 cy COL_BORDER_HI
+end
 
 note Top progress bar when busy
 busy = ne get g_sd_state 0 SD_ST_IDLE
@@ -814,6 +889,8 @@ put g_hb_ch_ref_w 0 0
 put g_hb_ch_sd_w 0 0
 put g_hb_ch_mk_w 0 0
 put g_hb_ch_init_w 0 0
+put g_hb_ch_neg_w 0 0
+put g_hb_ch_lora_w 0 0
 if ne get g_sp_chips_on 0 0
 chx = add cx 14
 chy = sp_chips_y lh
@@ -884,12 +961,16 @@ chx = add add chx iw_c 6
 end
 
 if gt get g_sd_neg_len 0 0
-dl_text_s chx add chy 6 13 COL_MUTED t_sp_neg_c
-chx = add chx 34
+put g_hb_ch_neg_x 0 chx
+nw_c = sp_pill or ulong chx shl ulong chy 32 or 26 shl uint 13 16 or ulong COL_CHIP shl ulong COL_GLACIAL_ROSE 32 t_sp_neg_chip 0 len t_sp_neg_chip
+put g_hb_ch_neg_w 0 nw_c
+chx = add add chx nw_c 6
 end
 if gt get g_sd_lora_len 0 0
-dl_text_s chx add chy 6 13 COL_MUTED t_sp_lora_c
-chx = add chx 34
+put g_hb_ch_lora_x 0 chx
+lw_c = sp_pill or ulong chx shl ulong chy 32 or 26 shl uint 13 16 or ulong COL_CHIP shl ulong COL_GLACIAL_CYAN 32 t_sp_lora_chip 0 len t_sp_lora_chip
+put g_hb_ch_lora_w 0 lw_c
+chx = add add chx lw_c 6
 end
 if gt get g_sd_batch 0 1
 tb_reset
@@ -1001,9 +1082,21 @@ end
 end
 else
 if and eq get g_sd_mode 0 0 and gt get g_msk_cnt 0 0 ne get g_img_ok 0 0
+if gt get g_sd_ref_len 0 0
+tb_app t_sp_fillmr
+else
 tb_app t_sp_editm
+end
+else
+if and eq get g_sd_mode 0 0 gt get g_sd_ref_len 0 0
+tb_app t_sp_genref
+else
+if and ne get g_sd_mode 0 0 gt get g_sd_vid_init_len 0 0
+tb_app t_sp_anim
 else
 tb_app t_sp_gen
+end
+end
 end
 end
 gn = tb_len
@@ -2517,6 +2610,14 @@ if and gt get g_hb_up_w 0 0 eq ui_inrc mx my get g_hb_up_x 0 14 get g_hb_up_w 0 
 tip_anchor 26 get g_hb_up_x 0 14 get g_hb_up_w 0
 ret 26
 end
+if and gt get g_hb_atmo_w 0 0 eq ui_inrc mx my get g_hb_atmo_x 0 14 get g_hb_atmo_w 0 24 1
+am = add get g_atmo_mode 0 1
+if ge am 4
+am = uint 0
+end
+put g_atmo_mode 0 am
+ret 1
+end
 if and gt get g_hb_zoom_w 0 0 eq ui_inrc mx my get g_hb_zoom_x 0 14 get g_hb_zoom_w 0 24 1
 tip_anchor 4 get g_hb_zoom_x 0 14 get g_hb_zoom_w 0
 ret 4
@@ -3053,11 +3154,28 @@ cmp_act = uint 1
 end
 cv_cmp_set cmp_act
 dl_reset
-dl_clear COL_BG
+dl_aurora get g_atmo_mode 0
 cw = sp_cw lw
 
-note Center image canvas
+note Center image canvas + Cut-Quartz Glacial Corner Facets
 dl_img cv_x cv_y cw cv_h lh 8 255 0
+if and ne get g_img_ok 0 0 eq get g_sp_full 0 0
+ch_v = cv_h lh
+if and gt cw 48 gt ch_v 48
+fx0 = add cv_x 10
+fy0 = add cv_y 10
+fx1 = sub add cv_x cw 10
+fy1 = sub add cv_y ch_v 10
+dl_line fx0 fy0 add fx0 14 fy0 COL_BORDER_HI
+dl_line fx0 fy0 fx0 add fy0 14 COL_BORDER_HI
+dl_line sub fx1 14 fy0 fx1 fy0 COL_BORDER_HI
+dl_line fx1 fy0 fx1 add fy0 14 COL_BORDER_HI
+dl_line fx0 fy1 add fx0 14 fy1 COL_BORDER_HI
+dl_line fx0 sub fy1 14 fx0 fy1 COL_BORDER_HI
+dl_line sub fx1 14 fy1 fx1 fy1 COL_BORDER_HI
+dl_line fx1 sub fy1 14 fx1 fy1 COL_BORDER_HI
+end
+end
 if ne get g_cmp_swapped 0 0
 dl_rrect add cv_x 16 add cv_y 16 74 24 6 COL_CARD
 dl_text_s add cv_x 26 add cv_y 22 12 COL_WHITE t_cmp_lbl
@@ -3975,6 +4093,14 @@ if and gt get g_hb_mp4_w 0 0 eq ui_inrc mx my get g_hb_mp4_x 0 14 get g_hb_mp4_w
 ign_mp4 = sd_export_mp4
 ret 1
 end
+if and gt get g_hb_atmo_w 0 0 eq ui_inrc mx my get g_hb_atmo_x 0 14 get g_hb_atmo_w 0 24 1
+am = add get g_atmo_mode 0 1
+if ge am 4
+am = uint 0
+end
+put g_atmo_mode 0 am
+ret 1
+end
 if and gt get g_hb_zoom_w 0 0 eq ui_inrc mx my get g_hb_zoom_x 0 14 get g_hb_zoom_w 0 24 1
 cv_reset_view lw lh
 ret 1
@@ -4122,6 +4248,15 @@ ret 1
 end
 if and gt get g_hb_ch_init_w 0 0 eq ui_inrc mx my get g_hb_ch_init_x 0 chy get g_hb_ch_init_w 0 26 1
 put g_sd_vid_init_len 0 0
+ret 1
+end
+if and gt get g_hb_ch_neg_w 0 0 eq ui_inrc mx my get g_hb_ch_neg_x 0 chy get g_hb_ch_neg_w 0 26 1
+put g_sd_neg_len 0 0
+sd_sync_cfg_str
+ret 1
+end
+if and gt get g_hb_ch_lora_w 0 0 eq ui_inrc mx my get g_hb_ch_lora_x 0 chy get g_hb_ch_lora_w 0 26 1
+put g_sd_lora_len 0 0
 ret 1
 end
 end
