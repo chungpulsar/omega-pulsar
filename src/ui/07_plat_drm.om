@@ -1,0 +1,2414 @@
+note SPDX-License-Identifier: MIT
+note OmegaPulsar 07_plat_drm.om: Direct-to-kernel Linux DRM/KMS display + evdev HID + VT restore backend.
+note Zero Wayland, zero X11, zero userspace display/input libraries, zero sockets of any kind.
+
+const POLLIN int 1
+const POLLERR_HUP_NVAL uint 56
+const BTN_LEFT uint 272
+const BTN_RIGHT uint 273
+const BTN_MIDDLE uint 274
+
+const DIRTY_FULL uint 1
+const DIRTY_ED uint 2
+const DIRTY_STAT uint 3
+const DIRTY_CANVAS uint 4
+const DIRTY_MASK uint 5
+const DIRTY_CARD uint 6
+const DIRTY_INSP uint 7
+const DIRTY_BOTH uint 8
+const DIRTY_GAL uint 9
+
+const DRM_O_RDWR_CLO int 524290
+const EV_O_RD_NB_CLO int 526336
+
+const DRM_IOCTL_SET_MASTER ulong 0x0000641e
+const DRM_IOCTL_DROP_MASTER ulong 0x0000641f
+const DRM_IOCTL_MODE_GETRESOURCES ulong 0xc04064a0
+const DRM_IOCTL_MODE_GETCRTC ulong 0xc06864a1
+const DRM_IOCTL_MODE_SETCRTC ulong 0xc06864a2
+const DRM_IOCTL_MODE_GETENCODER ulong 0xc01464a6
+const DRM_IOCTL_MODE_GETCONNECTOR ulong 0xc05064a7
+const DRM_IOCTL_MODE_ADDFB ulong 0xc01c64ae
+const DRM_IOCTL_MODE_RMFB ulong 0xc00464af
+const DRM_IOCTL_MODE_PAGE_FLIP ulong 0xc01864b0
+const DRM_IOCTL_MODE_CREATE_DUMB ulong 0xc02064b2
+const DRM_IOCTL_MODE_MAP_DUMB ulong 0xc01064b3
+const DRM_IOCTL_MODE_DESTROY_DUMB ulong 0xc00464b4
+
+const DRM_MODE_CONNECTED uint 1
+const DRM_MODE_TYPE_PREFERRED uint 8
+const DRM_MODE_PAGE_FLIP_EVENT uint 1
+const DRM_EVENT_FLIP_COMPLETE uint 2
+
+const KDSETMODE ulong 0x00004b3a
+const KDGETMODE ulong 0x00004b3b
+const KD_TEXT ulong 0
+const KD_GRAPHICS ulong 1
+
+const EVIOCGBIT_0_8 ulong 0x80084520
+const EVIOCGABS_X ulong 0x80184540
+const EVIOCGABS_Y ulong 0x80184541
+
+const DRM_IO_MAP_SZ ulong 65536
+const DRM_OFF_FBS ulong 256
+const DRM_OFF_CRTCS ulong 512
+const DRM_OFF_CONNS ulong 768
+const DRM_OFF_ENCS ulong 1280
+const DRM_OFF_CONN ulong 2048
+const DRM_OFF_CENCS ulong 2304
+const DRM_OFF_CPROPS ulong 2560
+const DRM_OFF_CPVALS ulong 3584
+const DRM_OFF_SETCONN ulong 5632
+const DRM_OFF_MODES ulong 8192
+
+const EV_MAX_DEVS uint 32
+
+global g_win_w uint 1
+global g_win_h uint 1
+global g_scale_120 uint 1
+global g_fb_init uint 1
+global g_cv_fitted uint 1
+
+global g_mx uint 1
+global g_my uint 1
+global g_kbd_mods uint 1
+global g_rep_rate uint 1
+global g_rep_delay uint 1
+global g_rep_active uint 1
+global g_rep_key uint 1
+global g_rep_next long 1
+global g_rep_iv long 1
+
+global g_dirty uint 1
+global g_cur_moved uint 1
+global g_card_h_prev uint 1
+global g_quit uint 1
+
+global g_farg uchar 1024
+global g_parg uchar 1024
+global g_parg_n ulong 1
+global g_arg uchar 64
+
+global g_drm_io_map long 1
+global g_drm_io_va ulong 1
+global g_drm_fd int 1
+global g_drm_master uint 1
+global g_drm_crtc_id uint 1
+global g_drm_conn_id uint 1
+global g_drm_mode uchar 68
+global g_drm_saved_crtc uchar 104
+global g_drm_has_saved uint 1
+
+global g_drm_handle uint 2
+global g_drm_fb_id uint 2
+global g_drm_pitch uint 2
+global g_drm_size ulong 2
+global g_drm_map long 2
+global g_drm_front uint 1
+global g_drm_flip_pend uint 1
+global g_drm_no_flip uint 1
+global g_drm_need_full uint 2
+global g_drm_prev_dy0 uint 1
+global g_drm_prev_dy1 uint 1
+global g_drm_cur_drawn uint 2
+global g_drm_cur_x uint 2
+global g_drm_cur_y uint 2
+
+global g_drm_sc uchar 256
+global g_drm_evbuf uchar 256
+global g_drm_row uchar 65536
+global g_cur_patch uchar 1280
+global g_drm_path uchar 32
+
+global g_tty_fd int 1
+global g_tty_orig_mode ulong 1
+global g_tty_changed uint 1
+global g_tty_owned uint 1
+
+global g_ev_fds int 32
+global g_ev_has_abs uchar 32
+global g_ev_min_x int 32
+global g_ev_max_x int 32
+global g_ev_min_y int 32
+global g_ev_max_y int 32
+global g_ev_cnt uint 1
+global g_ev_path uchar 32
+global g_ev_rbuf uchar 768
+global g_poll_buf uchar 512
+
+text t_ver_arg "--version"
+text t_help_arg "--help"
+text t_offs_arg "--offscreen"
+text t_font_arg "--font"
+text t_dir_arg "--dir"
+text t_ver_out "omegapulsar 0.8.0\n"
+text t_help_out "Usage: ./omegapulsar-drm [--version] [--help] [--offscreen] [--font <ttf>] [--dir <studio_dir>] [path]\n"
+text t_err_opt "omegapulsar-drm: unknown option\n"
+text t_err_drm "omegapulsar-drm: cannot acquire DRM/KMS master or connected display on /dev/dri/card0..7 (switch to a free Linux VT or run ./omegapulsar-ui on Wayland)\n"
+text t_err_offs "omegapulsar-drm: offscreen self-test failed\n"
+text t_err_present "omegapulsar-drm: failed to present DRM scanout frame\n"
+text t_dri_pfx "/dev/dri/card"
+text t_ev_pfx "/dev/input/event"
+text t_tty_cur "/dev/tty"
+text t_tty_0 "/dev/tty0"
+
+fn drm_w32 off ulong v uint to void
+put g_drm_sc off uchar and v 255
+put g_drm_sc add off 1 uchar and shr v 8 255
+put g_drm_sc add off 2 uchar and shr v 16 255
+put g_drm_sc add off 3 uchar and shr v 24 255
+end
+
+fn drm_w64 off ulong v ulong to void
+drm_w32 off uint and v 0xffffffff
+drm_w32 add off 4 uint shr v 32
+end
+
+fn drm_r16 buf view uchar * off ulong to uint
+ret or uint get buf off shl uint get buf add off 1 8
+end
+
+fn drm_r32 buf view uchar * off ulong to uint
+b0 = uint get buf off
+b1 = shl uint get buf add off 1 8
+b2 = shl uint get buf add off 2 16
+b3 = shl uint get buf add off 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn drm_ri32 buf view uchar * off ulong to int
+u = drm_r32 buf off
+if ge u 2147483648
+ret int sub long u 4294967296
+end
+ret int u
+end
+
+fn drm_r64 buf view uchar * off ulong to ulong
+lo = ulong drm_r32 buf off
+hi = shl ulong drm_r32 buf add off 4 32
+ret or lo hi
+end
+
+fn drm_sc_zero n ulong to void
+i = ulong 0
+while lt i n bound 256
+put g_drm_sc i uchar 0
+i = add i 1
+end
+end
+
+fn set_dirty mode uint to void
+cur = get g_dirty 0
+if eq cur 0
+put g_dirty 0 mode
+ret
+end
+if and ne cur mode or eq cur DIRTY_GAL eq mode DIRTY_GAL
+put g_dirty 0 DIRTY_FULL
+ret
+end
+if and ne cur mode or eq cur DIRTY_INSP eq mode DIRTY_INSP
+if or or eq cur DIRTY_INSP eq mode DIRTY_INSP or eq cur DIRTY_BOTH eq mode DIRTY_BOTH
+put g_dirty 0 DIRTY_FULL
+ret
+end
+end
+if lt mode cur
+put g_dirty 0 mode
+end
+end
+
+note ---- Internal Zero-Socket Studio Clipboard ----
+
+fn drm_field_append foc uint buf view uchar * n ulong to void
+if eq n 0
+ret
+end
+if ne get g_sp_fld_fresh 0 0
+put g_sp_fld_fresh 0 0
+if eq foc FOC_NEG
+put g_sd_neg_len 0 0
+end
+if eq foc FOC_SEED
+put g_sd_seed_len 0 0
+end
+if eq foc FOC_LORA
+put g_sd_lora_len 0 0
+end
+if eq foc FOC_AGENT
+put g_ag_in_len 0 0
+end
+end
+i = ulong 0
+while lt i n bound 1024
+c = get buf i
+if or eq c 10 eq c 13
+c = uchar 32
+end
+if and ge c 32 lt c 127
+if eq foc FOC_NEG
+nl = get g_sd_neg_len 0
+if lt nl 1020
+put g_sd_neg_buf nl c
+put g_sd_neg_len 0 add nl 1
+end
+end
+if eq foc FOC_SEED
+if and ge c 48 le c 57
+sl = get g_sd_seed_len 0
+if lt sl 30
+put g_sd_seed_buf sl c
+put g_sd_seed_len 0 add sl 1
+end
+end
+end
+if eq foc FOC_LORA
+ll = get g_sd_lora_len 0
+if lt ll 124
+put g_sd_lora_buf ll c
+put g_sd_lora_len 0 add ll 1
+end
+end
+if eq foc FOC_AGENT
+al_p = get g_ag_in_len 0
+if lt al_p 1020
+put g_ag_in_buf al_p c
+put g_ag_in_len 0 add al_p 1
+end
+end
+end
+i = add i 1
+end
+end
+
+fn drm_copy_field foc uint to void
+ci = ulong 0
+if eq foc FOC_NEG
+n = get g_sd_neg_len 0
+while and lt ci n lt ci 1020 bound 1024
+put g_clip_buf ci get g_sd_neg_buf ci
+ci = add ci 1
+end
+end
+if eq foc FOC_SEED
+n = get g_sd_seed_len 0
+while and lt ci n lt ci 30 bound 32
+put g_clip_buf ci get g_sd_seed_buf ci
+ci = add ci 1
+end
+end
+if eq foc FOC_LORA
+n = get g_sd_lora_len 0
+while and lt ci n lt ci 124 bound 128
+put g_clip_buf ci get g_sd_lora_buf ci
+ci = add ci 1
+end
+end
+if eq foc FOC_AGENT
+n = get g_ag_in_len 0
+while and lt ci n lt ci 1020 bound 1024
+put g_clip_buf ci get g_ag_in_buf ci
+ci = add ci 1
+end
+end
+put g_clip_len 0 ci
+end
+
+fn drm_paste_field foc uint to void
+if gt get g_clip_len 0 0
+drm_field_append foc g_clip_buf get g_clip_len 0
+end
+end
+
+fn drm_paste to void
+if gt get g_clip_len 0 0
+ed_insert_slice g_clip_buf 0 get g_clip_len 0
+end
+end
+
+note ---- VT Graphics Mode Save & Guaranteed Exit Restore ----
+
+fn vt_try_enter fd int owned uint to int
+mh = get g_drm_io_map 0
+va = get g_drm_io_va 0
+drm_sc_zero 8
+ign_z = mapwrite mh 0 g_drm_sc 0 8
+if lt kioctl fd KDGETMODE va 0
+ret -1
+end
+ign_r = mapread mh 0 g_drm_sc 0 8
+orig = ulong drm_r32 g_drm_sc 0
+if lt kioctl fd KDSETMODE KD_GRAPHICS 0
+ret -1
+end
+put g_tty_fd 0 fd
+put g_tty_orig_mode 0 orig
+put g_tty_changed 0 1
+put g_tty_owned 0 owned
+ret 0
+end
+
+fn vt_enter_graphics to void
+put g_tty_fd 0 -1
+put g_tty_changed 0 0
+put g_tty_owned 0 0
+if eq vt_try_enter 0 0 0
+ret
+end
+f1 = fopen t_tty_cur 0 len t_tty_cur DRM_O_RDWR_CLO 0
+if ge f1 0
+if eq vt_try_enter int f1 1 0
+ret
+end
+ign1 = fclose int f1
+end
+f2 = fopen t_tty_0 0 len t_tty_0 DRM_O_RDWR_CLO 0
+if ge f2 0
+if eq vt_try_enter int f2 1 0
+ret
+end
+ign2 = fclose int f2
+end
+end
+
+fn vt_restore_text to void
+if ne get g_tty_changed 0 0
+tfd = get g_tty_fd 0
+if ge tfd 0
+orig = get g_tty_orig_mode 0
+if ne orig KD_TEXT
+orig = KD_TEXT
+end
+ign_k = kioctl tfd KDSETMODE orig
+end
+put g_tty_changed 0 0
+end
+if ne get g_tty_owned 0 0
+tfd2 = get g_tty_fd 0
+if ge tfd2 0
+ign_c = fclose tfd2
+end
+put g_tty_owned 0 0
+end
+put g_tty_fd 0 -1
+end
+
+note ---- Software Cursor & Scanout Row Blitter (Cached g_fb -> WC Dumb Buffer) ----
+
+fn drm_cursor_masks row uint is_ptr uint to uint
+note Low 16 bits = outline mask, High 16 bits = fill mask (MSB bit 11 = x+0 .. bit 0 = x+11)
+if eq row 0
+ret 0x00000800
+end
+if eq row 1
+ret 0x00000c00
+end
+if eq row 2
+ret 0x04000a00
+end
+if eq row 3
+ret 0x06000900
+end
+if eq row 4
+ret 0x07000880
+end
+if eq row 5
+ret 0x07800840
+end
+if eq row 6
+ret 0x07c00820
+end
+if eq row 7
+ret 0x07e00810
+end
+if eq row 8
+ret 0x07f00808
+end
+if eq row 9
+ret 0x07f80804
+end
+if eq row 10
+ret 0x07fc0802
+end
+if eq row 11
+ret 0x0780087e
+end
+if eq row 12
+ret 0x06c00920
+end
+if eq row 13
+ret 0x04c00b20
+end
+if eq row 14
+ret 0x00600c90
+end
+if eq row 15
+ret 0x00600890
+end
+if eq row 16
+ret 0x00300048
+end
+if eq row 17
+if ne is_ptr 0
+ret 0x00300048
+end
+ret 0x00000030
+end
+ret 0
+end
+
+fn drm_put_patch_px px uint py uint cw uint col uint to void
+o = mul add mul ulong py ulong cw ulong px 4
+put g_cur_patch o uchar and col 255
+put g_cur_patch add o 1 uchar and shr col 8 255
+put g_cur_patch add o 2 uchar and shr col 16 255
+put g_cur_patch add o 3 uchar 255
+end
+
+fn drm_restore_cursor_box idx ulong to void
+if eq get g_drm_cur_drawn idx 0
+ret
+end
+put g_drm_cur_drawn idx 0
+mh = get g_drm_map idx
+if le mh 0
+ret
+end
+pw = get g_fb_w 0
+ph = get g_fb_h 0
+cx = get g_drm_cur_x idx
+cy = get g_drm_cur_y idx
+if or ge cx pw ge cy ph
+ret
+end
+cw = uint 16
+if gt add cx cw pw
+cw = sub pw cx
+end
+ch = uint 20
+if gt add cy ch ph
+ch = sub ph cy
+end
+pitch = ulong get g_drm_pitch idx
+rbytes = mul ulong cw 4
+ry = uint 0
+while lt ry ch bound 20
+src_o = mul add mul ulong add cy ry ulong pw ulong cx 4
+dst_o = add mul ulong add cy ry pitch mul ulong cx 4
+bi = ulong 0
+while lt bi rbytes bound 64
+put g_cur_patch bi get g_fb add src_o bi
+bi = add bi 1
+end
+ign_w = mapwrite mh dst_o g_cur_patch 0 rbytes
+ry = add ry 1
+end
+end
+
+fn drm_draw_sw_cursor idx ulong lw uint lh uint to void
+if ne brush_on lw lh 0
+ret
+end
+mh = get g_drm_map idx
+if le mh 0
+ret
+end
+pw = get g_fb_w 0
+ph = get g_fb_h 0
+mx = get g_mx 0
+my = get g_my 0
+if or eq pw 0 eq ph 0
+ret
+end
+if ge mx pw
+mx = sub pw 1
+end
+if ge my ph
+my = sub ph 1
+end
+sh = sp_cursor_at mx my lw lh
+cx = mx
+cy = my
+if eq sh CUR_TXT
+if ge cx 4
+cx = sub cx 4
+else
+cx = uint 0
+end
+if ge cy 8
+cy = sub cy 8
+else
+cy = uint 0
+end
+end
+cw = uint 16
+if gt add cx cw pw
+cw = sub pw cx
+end
+ch = uint 20
+if gt add cy ch ph
+ch = sub ph cy
+end
+if or eq cw 0 eq ch 0
+ret
+end
+note 1. Copy clean background patch from cached g_fb
+ry = uint 0
+while lt ry ch bound 20
+src_o = mul add mul ulong add cy ry ulong pw ulong cx 4
+dst_p = mul mul ulong ry ulong cw 4
+rbytes = mul ulong cw 4
+bi = ulong 0
+while lt bi rbytes bound 64
+put g_cur_patch add dst_p bi get g_fb add src_o bi
+bi = add bi 1
+end
+ry = add ry 1
+end
+note 2. Composite vector pointer or I-beam into g_cur_patch
+col_out = uint 0xff06070a
+col_fill = uint 0xfff8fafc
+if eq sh CUR_PTR
+col_fill = uint 0xffe8ecf4
+end
+if eq sh CUR_TXT
+ry2 = uint 0
+while and lt ry2 17 lt ry2 ch bound 20
+rx2 = uint 0
+while and lt rx2 9 lt rx2 cw bound 16
+is_s = uint 0
+is_b = uint 0
+if or eq ry2 1 eq ry2 15
+if or and ge rx2 1 le rx2 3 and ge rx2 5 le rx2 7
+is_s = uint 1
+end
+end
+if and ge ry2 2 le ry2 14
+if eq rx2 4
+is_s = uint 1
+end
+if or eq rx2 3 eq rx2 5
+is_b = uint 1
+end
+end
+if or eq ry2 0 eq ry2 16
+if and ge rx2 1 le rx2 7
+is_b = uint 1
+end
+end
+if ne is_s 0
+drm_put_patch_px rx2 ry2 cw col_fill
+else
+if ne is_b 0
+drm_put_patch_px rx2 ry2 cw col_out
+end
+end
+rx2 = add rx2 1
+end
+ry2 = add ry2 1
+end
+else
+is_p = uint 0
+if eq sh CUR_PTR
+is_p = uint 1
+end
+ry3 = uint 0
+while and lt ry3 18 lt ry3 ch bound 20
+msk = drm_cursor_masks ry3 is_p
+om = and msk 65535
+fm = shr msk 16
+rx3 = uint 0
+while and lt rx3 12 lt rx3 cw bound 16
+bit = shl uint 1 sub 11 rx3
+if ne and fm bit 0
+drm_put_patch_px rx3 ry3 cw col_fill
+else
+if ne and om bit 0
+drm_put_patch_px rx3 ry3 cw col_out
+end
+end
+rx3 = add rx3 1
+end
+ry3 = add ry3 1
+end
+end
+note 3. Write patched 16x20 box to DRM scanout backbuffer
+pitch = ulong get g_drm_pitch idx
+rbytes2 = mul ulong cw 4
+ry4 = uint 0
+while lt ry4 ch bound 20
+p_off = mul mul ulong ry4 ulong cw 4
+d_off = add mul ulong add cy ry4 pitch mul ulong cx 4
+ign_mw = mapwrite mh d_off g_cur_patch p_off rbytes2
+ry4 = add ry4 1
+end
+put g_drm_cur_drawn idx 1
+put g_drm_cur_x idx cx
+put g_drm_cur_y idx cy
+end
+
+fn drm_blit_rows idx ulong y0 uint y1 uint to int
+mh = get g_drm_map idx
+if le mh 0
+ret -1
+end
+pw = get g_fb_w 0
+ph = get g_fb_h 0
+ry0 = y0
+ry1 = y1
+if gt ry0 ph
+ry0 = ph
+end
+if gt ry1 ph
+ry1 = ph
+end
+if ge ry0 ry1
+ret 0
+end
+row_b = mul ulong pw 4
+pitch = ulong get g_drm_pitch idx
+if eq pitch row_b
+note Fast contiguous multi-row chunk copy (64 KiB chunks)
+cur_off = mul ulong ry0 row_b
+end_off = mul ulong ry1 row_b
+while lt cur_off end_off bound 4096
+rem_b = sub end_off cur_off
+chunk = rem_b
+if gt chunk 65536
+chunk = ulong 65536
+end
+bi = ulong 0
+while lt bi chunk bound 65536
+put g_drm_row bi get g_fb add cur_off bi
+bi = add bi 1
+end
+if lt mapwrite mh cur_off g_drm_row 0 chunk 0
+ret -1
+end
+cur_off = add cur_off chunk
+end
+ret 0
+end
+note Padded pitch scanline-by-scanline copy
+y = ry0
+while lt y ry1 bound 4096
+s_off = mul ulong y row_b
+d_off = mul ulong y pitch
+bi2 = ulong 0
+while lt bi2 row_b bound 16384
+put g_drm_row bi2 get g_fb add s_off bi2
+bi2 = add bi2 1
+end
+if lt mapwrite mh d_off g_drm_row 0 row_b 0
+ret -1
+end
+y = add y 1
+end
+ret 0
+end
+
+note ---- Direct DRM/KMS Device Discovery, Dumb Buffers & Page-Flipping ----
+
+fn drm_free_dumb idx ulong to void
+fd = get g_drm_fd 0
+mh = get g_drm_map idx
+if gt mh 0
+ign_m = mapdrop mh
+put g_drm_map idx -1
+end
+fbid = get g_drm_fb_id idx
+if and ne fbid 0 ge fd 0
+iom = get g_drm_io_map 0
+iova = get g_drm_io_va 0
+drm_w32 0 fbid
+ign_w1 = mapwrite iom 0 g_drm_sc 0 4
+ign_rm = kioctl fd DRM_IOCTL_MODE_RMFB iova
+put g_drm_fb_id idx 0
+end
+hnd = get g_drm_handle idx
+if and ne hnd 0 ge fd 0
+iom2 = get g_drm_io_map 0
+iova2 = get g_drm_io_va 0
+drm_w32 0 hnd
+ign_w2 = mapwrite iom2 0 g_drm_sc 0 4
+ign_dd = kioctl fd DRM_IOCTL_MODE_DESTROY_DUMB iova2
+put g_drm_handle idx 0
+end
+put g_drm_pitch idx 0
+put g_drm_size idx 0
+end
+
+fn drm_alloc_dumb idx ulong w uint h uint to int
+fd = get g_drm_fd 0
+iom = get g_drm_io_map 0
+iova = get g_drm_io_va 0
+note 1. DRM_IOCTL_MODE_CREATE_DUMB (32 bytes): height, width, bpp=32, flags=0
+drm_sc_zero 32
+drm_w32 0 h
+drm_w32 4 w
+drm_w32 8 32
+drm_w32 12 0
+ign_w1 = mapwrite iom 0 g_drm_sc 0 32
+if lt kioctl fd DRM_IOCTL_MODE_CREATE_DUMB iova 0
+ret -1
+end
+ign_r1 = mapread iom 0 g_drm_sc 0 32
+hnd = drm_r32 g_drm_sc 16
+pitch = drm_r32 g_drm_sc 20
+sz = drm_r64 g_drm_sc 24
+if or eq hnd 0 or lt pitch mul w 4 eq sz 0
+ret -1
+end
+put g_drm_handle idx hnd
+put g_drm_pitch idx pitch
+put g_drm_size idx sz
+
+note 2. DRM_IOCTL_MODE_ADDFB (28 bytes): fb_id(out), width, height, pitch, bpp=32, depth=24, handle
+drm_sc_zero 28
+drm_w32 4 w
+drm_w32 8 h
+drm_w32 12 pitch
+drm_w32 16 32
+drm_w32 20 24
+drm_w32 24 hnd
+ign_w2 = mapwrite iom 0 g_drm_sc 0 28
+if lt kioctl fd DRM_IOCTL_MODE_ADDFB iova 0
+drm_free_dumb idx
+ret -1
+end
+ign_r2 = mapread iom 0 g_drm_sc 0 28
+fbid = drm_r32 g_drm_sc 0
+if eq fbid 0
+drm_free_dumb idx
+ret -1
+end
+put g_drm_fb_id idx fbid
+
+note 3. DRM_IOCTL_MODE_MAP_DUMB (16 bytes): handle, pad=0, offset(out u64)
+drm_sc_zero 16
+drm_w32 0 hnd
+ign_w3 = mapwrite iom 0 g_drm_sc 0 16
+if lt kioctl fd DRM_IOCTL_MODE_MAP_DUMB iova 0
+drm_free_dumb idx
+ret -1
+end
+ign_r3 = mapread iom 0 g_drm_sc 0 16
+moff = drm_r64 g_drm_sc 8
+mh = mapnew fd moff sz 3 1
+if le mh 0
+drm_free_dumb idx
+ret -1
+end
+put g_drm_map idx mh
+put g_drm_need_full idx 1
+put g_drm_cur_drawn idx 0
+ret 0
+end
+
+fn drm_set_crtc fbid uint to int
+fd = get g_drm_fd 0
+iom = get g_drm_io_map 0
+iova = get g_drm_io_va 0
+drm_w32 0 get g_drm_conn_id 0
+ign_wc = mapwrite iom DRM_OFF_SETCONN g_drm_sc 0 4
+drm_sc_zero 104
+drm_w64 0 add iova DRM_OFF_SETCONN
+drm_w32 8 1
+drm_w32 12 get g_drm_crtc_id 0
+drm_w32 16 fbid
+drm_w32 20 0
+drm_w32 24 0
+drm_w32 28 0
+drm_w32 32 1
+mi = ulong 0
+while lt mi 68 bound 68
+put g_drm_sc add 36 mi get g_drm_mode mi
+mi = add mi 1
+end
+ign_ws = mapwrite iom 0 g_drm_sc 0 104
+if lt kioctl fd DRM_IOCTL_MODE_SETCRTC iova 0
+ret -1
+end
+ret 0
+end
+
+fn drm_find_crtc fd int n_crtcs uint enc_id uint n_cencs uint to uint
+iom = get g_drm_io_map 0
+iova = get g_drm_io_va 0
+if ne enc_id 0
+drm_sc_zero 20
+drm_w32 0 enc_id
+ign_we = mapwrite iom 0 g_drm_sc 0 20
+if ge kioctl fd DRM_IOCTL_MODE_GETENCODER iova 0
+ign_re = mapread iom 0 g_drm_sc 0 20
+cid = drm_r32 g_drm_sc 8
+if ne cid 0
+ret cid
+end
+end
+end
+ei = uint 0
+while lt ei n_cencs bound 64
+ign_rc = mapread iom add DRM_OFF_CENCS mul ulong ei 4 g_drm_sc 0 4
+ce = drm_r32 g_drm_sc 0
+if ne ce 0
+drm_sc_zero 20
+drm_w32 0 ce
+ign_we2 = mapwrite iom 0 g_drm_sc 0 20
+if ge kioctl fd DRM_IOCTL_MODE_GETENCODER iova 0
+ign_re2 = mapread iom 0 g_drm_sc 0 20
+poss = drm_r32 g_drm_sc 12
+ci = uint 0
+while and lt ci n_crtcs lt ci 32 bound 32
+if ne and poss shl uint 1 ci 0
+ign_k = mapread iom add DRM_OFF_CRTCS mul ulong ci 4 g_drm_sc 0 4
+cand = drm_r32 g_drm_sc 0
+if ne cand 0
+ret cand
+end
+end
+ci = add ci 1
+end
+end
+end
+ei = add ei 1
+end
+if gt n_crtcs 0
+ign_f = mapread iom DRM_OFF_CRTCS g_drm_sc 0 4
+ret drm_r32 g_drm_sc 0
+end
+ret 0
+end
+
+fn drm_try_card card_idx uint to int
+plen = len t_dri_pfx
+i = ulong 0
+while lt i plen bound 16
+put g_drm_path i get t_dri_pfx i
+i = add i 1
+end
+put g_drm_path plen uchar add 48 card_idx
+f = fopen g_drm_path 0 add plen 1 DRM_O_RDWR_CLO 0
+if lt f 0
+ret -1
+end
+fd = int f
+put g_drm_fd 0 fd
+put g_drm_master 0 0
+if ge kioctl fd DRM_IOCTL_SET_MASTER 0 0
+put g_drm_master 0 1
+end
+
+iom = get g_drm_io_map 0
+iova = get g_drm_io_va 0
+note 1. Query DRM resources (two-pass GETRESOURCES)
+drm_sc_zero 64
+ign_w0 = mapwrite iom 0 g_drm_sc 0 64
+if lt kioctl fd DRM_IOCTL_MODE_GETRESOURCES iova 0
+if ne get g_drm_master 0 0
+ign_dm0 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c0 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+ign_r0 = mapread iom 0 g_drm_sc 0 64
+nfbs = drm_r32 g_drm_sc 32
+ncrtcs = drm_r32 g_drm_sc 36
+nconns = drm_r32 g_drm_sc 40
+nencs = drm_r32 g_drm_sc 44
+if or eq ncrtcs 0 eq nconns 0
+if ne get g_drm_master 0 0
+ign_dm1 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c1 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+if gt nfbs 64
+nfbs = uint 64
+end
+if gt ncrtcs 64
+ncrtcs = uint 64
+end
+if gt nconns 128
+nconns = uint 128
+end
+if gt nencs 128
+nencs = uint 128
+end
+drm_sc_zero 64
+if gt nfbs 0
+drm_w64 0 add iova DRM_OFF_FBS
+end
+drm_w64 8 add iova DRM_OFF_CRTCS
+drm_w64 16 add iova DRM_OFF_CONNS
+if gt nencs 0
+drm_w64 24 add iova DRM_OFF_ENCS
+end
+drm_w32 32 nfbs
+drm_w32 36 ncrtcs
+drm_w32 40 nconns
+drm_w32 44 nencs
+ign_w1 = mapwrite iom 0 g_drm_sc 0 64
+if lt kioctl fd DRM_IOCTL_MODE_GETRESOURCES iova 0
+if ne get g_drm_master 0 0
+ign_dm2 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c2 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+
+note 2. Scan connectors for first CONNECTED connector with a valid <= 4K mode
+found = uint 0
+chosen_w = uint 0
+chosen_h = uint 0
+ci = uint 0
+while and eq found 0 lt ci nconns bound 128
+ign_rc = mapread iom add DRM_OFF_CONNS mul ulong ci 4 g_drm_sc 0 4
+conn_id = drm_r32 g_drm_sc 0
+ci = add ci 1
+if eq conn_id 0
+continue
+end
+drm_sc_zero 80
+drm_w32 48 conn_id
+ign_wc1 = mapwrite iom DRM_OFF_CONN g_drm_sc 0 80
+if lt kioctl fd DRM_IOCTL_MODE_GETCONNECTOR add iova DRM_OFF_CONN 0
+continue
+end
+ign_rc1 = mapread iom DRM_OFF_CONN g_drm_sc 0 80
+nmodes = drm_r32 g_drm_sc 32
+nprops = drm_r32 g_drm_sc 36
+ncencs = drm_r32 g_drm_sc 40
+conn_st = drm_r32 g_drm_sc 60
+if or ne conn_st DRM_MODE_CONNECTED eq nmodes 0
+continue
+end
+if gt nmodes 128
+nmodes = uint 128
+end
+if gt nprops 256
+nprops = uint 256
+end
+if gt ncencs 64
+ncencs = uint 64
+end
+drm_sc_zero 80
+if gt ncencs 0
+drm_w64 0 add iova DRM_OFF_CENCS
+end
+drm_w64 8 add iova DRM_OFF_MODES
+if gt nprops 0
+drm_w64 16 add iova DRM_OFF_CPROPS
+drm_w64 24 add iova DRM_OFF_CPVALS
+end
+drm_w32 32 nmodes
+drm_w32 36 nprops
+drm_w32 40 ncencs
+drm_w32 48 conn_id
+ign_wc2 = mapwrite iom DRM_OFF_CONN g_drm_sc 0 80
+if lt kioctl fd DRM_IOCTL_MODE_GETCONNECTOR add iova DRM_OFF_CONN 0
+continue
+end
+ign_rc2 = mapread iom DRM_OFF_CONN g_drm_sc 0 80
+got_modes = drm_r32 g_drm_sc 32
+got_cencs = drm_r32 g_drm_sc 40
+cur_enc = drm_r32 g_drm_sc 44
+if gt got_modes nmodes
+got_modes = nmodes
+end
+if gt got_cencs ncencs
+got_cencs = ncencs
+end
+if eq got_modes 0
+continue
+end
+note Prefer DRM_MODE_TYPE_PREFERRED within 64..3840 x 64..2160; fallback to first valid mode
+best_idx = int -1
+fall_idx = int -1
+mi = uint 0
+while lt mi got_modes bound 128
+ign_rm = mapread iom add DRM_OFF_MODES mul ulong mi 68 g_drm_sc 0 68
+mw = drm_r16 g_drm_sc 4
+mh_v = drm_r16 g_drm_sc 14
+mtyp = drm_r32 g_drm_sc 32
+if and and ge mw 64 le mw 3840 and ge mh_v 64 le mh_v 2160
+if lt fall_idx 0
+fall_idx = int mi
+end
+if and lt best_idx 0 ne and mtyp DRM_MODE_TYPE_PREFERRED 0
+best_idx = int mi
+end
+end
+mi = add mi 1
+end
+if lt best_idx 0
+best_idx = fall_idx
+end
+if lt best_idx 0
+continue
+end
+crtc_id = drm_find_crtc fd ncrtcs cur_enc got_cencs
+if eq crtc_id 0
+continue
+end
+ign_bm = mapread iom add DRM_OFF_MODES mul ulong uint best_idx 68 g_drm_sc 0 68
+chosen_w = drm_r16 g_drm_sc 4
+chosen_h = drm_r16 g_drm_sc 14
+mk = ulong 0
+while lt mk 68 bound 68
+put g_drm_mode mk get g_drm_sc mk
+mk = add mk 1
+end
+put g_drm_conn_id 0 conn_id
+put g_drm_crtc_id 0 crtc_id
+found = uint 1
+end
+
+if eq found 0
+if ne get g_drm_master 0 0
+ign_dm3 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c3 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+
+note 3. Snapshot original CRTC state before takeover for clean exit restoration
+put g_drm_has_saved 0 0
+drm_sc_zero 104
+drm_w32 12 get g_drm_crtc_id 0
+ign_wg = mapwrite iom 0 g_drm_sc 0 104
+if ge kioctl fd DRM_IOCTL_MODE_GETCRTC iova 0
+ign_rg = mapread iom 0 g_drm_sc 0 104
+sk = ulong 0
+while lt sk 104 bound 104
+put g_drm_saved_crtc sk get g_drm_sc sk
+sk = add sk 1
+end
+put g_drm_has_saved 0 1
+end
+
+note 4. Allocate double-buffered XRGB8888 dumb scanout buffers
+if lt drm_alloc_dumb 0 chosen_w chosen_h 0
+if ne get g_drm_master 0 0
+ign_dm4 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c4 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+if lt drm_alloc_dumb 1 chosen_w chosen_h 0
+drm_free_dumb 0
+if ne get g_drm_master 0 0
+ign_dm5 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c5 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+
+note 5. Pre-render initial studio frame into front buffer (idx 0) before SETCRTC so zero black flash occurs
+put g_win_w 0 chosen_w
+put g_win_h 0 chosen_h
+put g_scale_120 0 120
+put g_scale 0 120
+put g_win_max 0 1
+put g_win_foc 0 1
+put g_mx 0 shr chosen_w 1
+put g_my 0 shr chosen_h 1
+put g_sp_mx 0 get g_mx 0
+put g_sp_my 0 get g_my 0
+if lt fb_ensure chosen_w chosen_h 0
+drm_free_dumb 1
+drm_free_dumb 0
+if ne get g_drm_master 0 0
+ign_dm6 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c6 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+put g_ui_lw 0 chosen_w
+sp_sync_flags
+if and eq get g_cv_fitted 0 0 ne get g_img_ok 0 0
+cv_fit chosen_w chosen_h
+put g_cv_fitted 0 1
+end
+sp_emit_frame chosen_w chosen_h
+if lt dl_replay_fb chosen_w chosen_h chosen_w chosen_h 120 0
+drm_free_dumb 1
+drm_free_dumb 0
+if ne get g_drm_master 0 0
+ign_dm7 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c7 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+cv_record_brush_bbox chosen_w chosen_h
+put g_fb_init 0 1
+put g_card_h_prev 0 sp_card_h
+if lt drm_blit_rows 0 0 chosen_h 0
+drm_free_dumb 1
+drm_free_dumb 0
+if ne get g_drm_master 0 0
+ign_dm8 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c8 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+drm_draw_sw_cursor 0 chosen_w chosen_h
+put g_drm_need_full 0 0
+put g_drm_need_full 1 1
+put g_drm_prev_dy0 0 0
+put g_drm_prev_dy1 0 chosen_h
+
+note 6. Enter VT graphics mode and bind CRTC (authoritative DRM Master check)
+vt_enter_graphics
+if lt drm_set_crtc get g_drm_fb_id 0 0
+vt_restore_text
+drm_free_dumb 1
+drm_free_dumb 0
+if ne get g_drm_master 0 0
+ign_dm9 = kioctl fd DRM_IOCTL_DROP_MASTER 0
+end
+ign_c9 = fclose fd
+put g_drm_fd 0 -1
+ret -1
+end
+
+put g_drm_front 0 0
+put g_drm_flip_pend 0 0
+put g_drm_no_flip 0 0
+put g_dirty 0 0
+put g_cur_moved 0 0
+ret 0
+end
+
+fn drm_init to int
+put g_drm_fd 0 -1
+put g_drm_map 0 -1
+put g_drm_map 1 -1
+put g_drm_fb_id 0 0
+put g_drm_fb_id 1 0
+put g_drm_handle 0 0
+put g_drm_handle 1 0
+mh = mapnew -1 0 DRM_IO_MAP_SZ 3 34
+if le mh 0
+ret -1
+end
+put g_drm_io_map 0 mh
+put g_drm_io_va 0 mapaddr mh
+card = uint 0
+while lt card 8 bound 8
+if eq drm_try_card card 0
+ret 0
+end
+card = add card 1
+end
+ign_d = mapdrop mh
+put g_drm_io_map 0 -1
+ret -1
+end
+
+fn drm_pump_events to void
+fd = get g_drm_fd 0
+if lt fd 0
+ret
+end
+r = read fd g_drm_evbuf 0 256
+if lt r 8
+ret
+end
+tot = ulong r
+off = ulong 0
+while le add off 8 tot bound 32
+etyp = drm_r32 g_drm_evbuf off
+elen = ulong drm_r32 g_drm_evbuf add off 4
+if lt elen 8
+break
+end
+if eq etyp DRM_EVENT_FLIP_COMPLETE
+put g_drm_flip_pend 0 0
+end
+off = add off elen
+end
+end
+
+fn drm_cleanup to void
+fd = get g_drm_fd 0
+if ge fd 0
+note Drain any in-flight page-flip before restoring original CRTC
+tries = uint 0
+while and ne get g_drm_flip_pend 0 0 lt tries 10 bound 10
+wr = waitio fd POLLIN 10000000
+if gt wr 0
+drm_pump_events
+end
+tries = add tries 1
+end
+if ne get g_drm_has_saved 0 0
+saved_fb = drm_r32 g_drm_saved_crtc 16
+saved_mv = drm_r32 g_drm_saved_crtc 32
+if and ne saved_fb 0 ne saved_mv 0
+iom = get g_drm_io_map 0
+iova = get g_drm_io_va 0
+drm_w32 0 get g_drm_conn_id 0
+ign_wc = mapwrite iom DRM_OFF_SETCONN g_drm_sc 0 4
+sk = ulong 0
+while lt sk 104 bound 104
+put g_drm_sc sk get g_drm_saved_crtc sk
+sk = add sk 1
+end
+drm_w64 0 add iova DRM_OFF_SETCONN
+drm_w32 8 1
+ign_ws = mapwrite iom 0 g_drm_sc 0 104
+ign_rs = kioctl fd DRM_IOCTL_MODE_SETCRTC iova
+end
+put g_drm_has_saved 0 0
+end
+drm_free_dumb 1
+drm_free_dumb 0
+if ne get g_drm_master 0 0
+ign_dm = kioctl fd DRM_IOCTL_DROP_MASTER 0
+put g_drm_master 0 0
+end
+ign_cl = fclose fd
+put g_drm_fd 0 -1
+end
+vt_restore_text
+iom2 = get g_drm_io_map 0
+if gt iom2 0
+ign_md = mapdrop iom2
+put g_drm_io_map 0 -1
+end
+end
+
+fn drm_flip_back back ulong dy0 uint dy1 uint lw uint lh uint to int
+drm_restore_cursor_box back
+by0 = dy0
+by1 = dy1
+if ne get g_drm_need_full back 0
+by0 = uint 0
+by1 = lh
+else
+p0 = get g_drm_prev_dy0 0
+p1 = get g_drm_prev_dy1 0
+if lt p0 by0
+by0 = p0
+end
+if gt p1 by1
+by1 = p1
+end
+end
+if lt drm_blit_rows back by0 by1 0
+ret -1
+end
+put g_drm_need_full back 0
+put g_drm_prev_dy0 0 dy0
+put g_drm_prev_dy1 0 dy1
+drm_draw_sw_cursor back lw lh
+
+fd = get g_drm_fd 0
+fbid = get g_drm_fb_id back
+if eq get g_drm_no_flip 0 0
+iom = get g_drm_io_map 0
+iova = get g_drm_io_va 0
+drm_sc_zero 24
+drm_w32 0 get g_drm_crtc_id 0
+drm_w32 4 fbid
+drm_w32 8 DRM_MODE_PAGE_FLIP_EVENT
+drm_w32 12 0
+drm_w64 16 0
+ign_wf = mapwrite iom 0 g_drm_sc 0 24
+rc = kioctl fd DRM_IOCTL_MODE_PAGE_FLIP iova
+if ge rc 0
+put g_drm_front 0 uint back
+put g_drm_flip_pend 0 1
+ret 0
+end
+if eq rc -16
+ret 0
+end
+put g_drm_no_flip 0 1
+end
+if lt drm_set_crtc fbid 0
+ret -1
+end
+put g_drm_front 0 uint back
+put g_drm_flip_pend 0 0
+ret 0
+end
+
+fn drm_present to int
+if ne get g_drm_flip_pend 0 0
+ret 0
+end
+lw = get g_win_w 0
+lh = get g_win_h 0
+if or eq lw 0 eq lh 0
+ret 0
+end
+if lt fb_ensure lw lh 0
+ret -1
+end
+back = sub 1 ulong get g_drm_front 0
+mode = get g_dirty 0
+if eq mode 0
+if eq get g_cur_moved 0 0
+ret 0
+end
+put g_cur_moved 0 0
+ret drm_flip_back back 0 0 lw lh
+end
+if eq get g_fb_init 0 0
+mode = uint DIRTY_FULL
+end
+dy0 = uint 0
+dy1 = lh
+put g_ui_lw 0 lw
+sp_sync_flags
+card_now = sp_card_h
+if ne card_now get g_card_h_prev 0
+put g_card_h_prev 0 card_now
+if ne mode DIRTY_FULL
+mode = uint DIRTY_FULL
+end
+end
+if or eq mode DIRTY_INSP eq mode DIRTY_BOTH
+if or or eq get g_fb_init 0 0 eq sp_insp_w lw 0 or ne get g_fp_open 0 0 ne get g_sp_pop 0 POP_NONE
+mode = uint DIRTY_FULL
+else
+if or ne sp_tip_crosses lw lh 0 ne get g_tip_spill 0 0
+mode = uint DIRTY_FULL
+end
+end
+end
+if eq mode DIRTY_GAL
+if or or eq get g_fb_init 0 0 ne get g_fp_open 0 0 ne get g_sp_pop 0 POP_NONE
+mode = uint DIRTY_FULL
+end
+end
+if eq mode DIRTY_CARD
+if or eq get g_fb_init 0 0 or ne get g_sp_full 0 0 or ne get g_fp_open 0 0 ne get g_sp_pop 0 POP_NONE
+mode = uint DIRTY_FULL
+end
+end
+
+if or eq mode DIRTY_INSP eq mode DIRTY_BOTH
+put g_scale 0 120
+dl_reset
+ixp = sp_insp_x lw
+iy0 = sp_top_h
+dl_clip ixp iy0 sub lw ixp sub lh iy0
+dl_aurora get g_atmo_mode 0
+sp_emit_inspector lw lh
+sp_emit_tip lw lh
+if lt dl_replay_fb lw lh lw lh 120 0
+ret -1
+end
+dy0 = iy0
+dy1 = lh
+put g_tip_spill 0 0
+if eq mode DIRTY_BOTH
+dl_reset
+dl_clip sp_card_x lw sp_card_y lh sp_card_w lw sp_card_h
+dl_aurora get g_atmo_mode 0
+sp_emit_composer lw lh
+if lt dl_replay_fb lw lh lw lh 120 0
+ret -1
+end
+end
+else
+if eq mode DIRTY_CARD
+put g_scale 0 120
+dl_reset
+ccx = sp_card_x lw
+ccy = sp_card_y lh
+dl_clip ccx ccy sp_card_w lw sp_card_h
+dl_aurora get g_atmo_mode 0
+sp_emit_composer lw lh
+if lt dl_replay_fb lw lh lw lh 120 0
+ret -1
+end
+dy0 = ccy
+dy1 = add ccy sp_card_h
+if gt dy1 lh
+dy1 = lh
+end
+else
+if eq mode DIRTY_GAL
+rw_g = sp_rail_w lw
+if eq rw_g 0
+put g_dirty 0 0
+ret 0
+end
+put g_scale 0 120
+dl_reset
+rx_g = sp_rail_x lw
+ry_g = sp_top_h
+dl_clip rx_g ry_g rw_g sub lh ry_g
+dl_aurora get g_atmo_mode 0
+sp_emit_filmstrip lw lh
+if lt dl_replay_fb lw lh lw lh 120 0
+ret -1
+end
+dy0 = ry_g
+dy1 = lh
+else
+if or eq mode DIRTY_FULL eq mode DIRTY_ED
+put g_scale 0 120
+if and eq get g_cv_fitted 0 0 ne get g_img_ok 0 0
+sp_sync_flags
+cv_fit lw lh
+put g_cv_fitted 0 1
+end
+sp_emit_frame lw lh
+if lt dl_replay_fb lw lh lw lh 120 0
+ret -1
+end
+cv_record_brush_bbox lw lh
+put g_fb_init 0 1
+else
+if eq mode DIRTY_MASK
+put g_scale 0 120
+if eq cv_blit_mask_and_brush lw lh 0
+put g_dirty 0 0
+ret 0
+end
+dy0 = get g_cv_fl_y0 0
+dy1 = get g_cv_fl_y1 0
+else
+if eq mode DIRTY_CANVAS
+put g_scale 0 120
+cv_blit_canvas lw lh
+sp_draw_brush_overlay lw lh
+cv_record_brush_bbox lw lh
+dy0 = cv_y
+dy1 = add cv_y cv_h lh
+if gt dy1 lh
+dy1 = lh
+end
+else
+put g_scale 0 120
+sp_emit_frame lw lh
+if lt dl_replay_fb lw lh lw lh 120 0
+ret -1
+end
+cv_record_brush_bbox lw lh
+end
+end
+end
+end
+end
+end
+put g_tip_spill 0 sp_tip_crosses lw lh
+put g_dirty 0 0
+put g_cur_moved 0 0
+ret drm_flip_back back dy0 dy1 lw lh
+end
+
+note ---- Direct Evdev HID Input (/dev/input/event0..31) ----
+
+fn handle_key_action code uint to void
+lw = get g_win_w 0
+lh = get g_win_h 0
+mods = get g_kbd_mods 0
+ctrl = and mods 4
+alt = and mods 8
+if and ne alt 0 eq code 62
+put g_quit 0 1
+ret
+end
+if and ne ctrl 0 eq code 16
+put g_quit 0 1
+ret
+end
+foc = get g_sp_focus 0
+if and ne ctrl 0 or eq foc FOC_NEG or eq foc FOC_SEED or eq foc FOC_LORA eq foc FOC_AGENT
+if eq code 30
+put g_sp_fld_fresh 0 1
+if eq foc FOC_AGENT
+set_dirty DIRTY_FULL
+else
+set_dirty DIRTY_INSP
+end
+ret
+end
+if eq code 46
+drm_copy_field foc
+ret
+end
+if eq code 45
+drm_copy_field foc
+if eq foc FOC_NEG
+put g_sd_neg_len 0 0
+end
+if eq foc FOC_SEED
+put g_sd_seed_len 0 0
+end
+if eq foc FOC_LORA
+put g_sd_lora_len 0 0
+end
+if eq foc FOC_AGENT
+put g_ag_in_len 0 0
+end
+put g_sp_fld_fresh 0 0
+if eq foc FOC_AGENT
+set_dirty DIRTY_FULL
+else
+set_dirty DIRTY_INSP
+end
+ret
+end
+if eq code 47
+drm_paste_field foc
+if eq foc FOC_AGENT
+set_dirty DIRTY_FULL
+else
+set_dirty DIRTY_INSP
+end
+ret
+end
+end
+kr = sp_handle_key code mods lw lh
+if ne get g_sp_copy_req 0 0
+put g_sp_copy_req 0 0
+pn = get g_cur_prompt_n 0
+if gt pn ED_CAP
+pn = ED_CAP
+end
+ci = ulong 0
+while lt ci pn bound 16384
+put g_clip_buf ci get g_cur_prompt ci
+ci = add ci 1
+end
+put g_clip_len 0 pn
+end
+if eq kr 8
+set_dirty DIRTY_BOTH
+ret
+end
+if eq kr 7
+set_dirty DIRTY_INSP
+ret
+end
+if eq kr 6
+set_dirty DIRTY_CARD
+ret
+end
+if ne kr 0
+set_dirty DIRTY_FULL
+ret
+end
+if and eq get g_sp_focus 0 FOC_PROMPT ne get g_ed_foc 0 0
+act = ed_handle_key code mods
+if eq act 4
+put g_quit 0 1
+ret
+end
+if eq act 2
+set_dirty DIRTY_CARD
+ret
+end
+if eq act 3
+drm_paste
+set_dirty DIRTY_CARD
+ret
+end
+if eq act 1
+set_dirty DIRTY_CARD
+ret
+end
+end
+note Exit safety on unconsumed Esc or idle Ctrl+C when no modal/selection intercepted it
+if eq code 1
+put g_quit 0 1
+ret
+end
+if and ne ctrl 0 eq code 46
+put g_quit 0 1
+end
+end
+
+fn drm_on_move mx uint my uint to void
+put g_mx 0 mx
+put g_my 0 my
+put g_cur_moved 0 1
+lw = get g_win_w 0
+lh = get g_win_h 0
+if ne get g_fp_open 0 0
+fp_move mx my lw lh
+set_dirty DIRTY_FULL
+ret
+end
+if ne get g_ed_drag 0 0
+put g_ed_cur 0 ed_hit_pos mx my lw lh
+set_dirty DIRTY_CARD
+ret
+end
+cm = sp_handle_move mx my lw lh
+if eq cm 3
+set_dirty DIRTY_MASK
+ret
+end
+if eq cm 2
+set_dirty DIRTY_CANVAS
+ret
+end
+if eq cm 7
+set_dirty DIRTY_INSP
+ret
+end
+if eq cm 8
+set_dirty DIRTY_BOTH
+ret
+end
+if eq cm 1
+if and ne get g_sp_tuning 0 0 and gt sp_insp_w lw 0 ge mx sp_cw lw
+set_dirty DIRTY_INSP
+else
+set_dirty DIRTY_FULL
+end
+end
+end
+
+fn drm_on_button btn uint bst uint to void
+mx = get g_mx 0
+my = get g_my 0
+lw = get g_win_w 0
+lh = get g_win_h 0
+if ne get g_fp_open 0 0
+if and eq btn BTN_LEFT ne bst 0
+fp_click mx my lw lh
+if and eq get g_fp_open 0 0 gt get g_sel_plen 0 0
+pl = get g_sel_plen 0
+ri = ulong 0
+while and lt ri pl lt ri 1020 bound 1024
+put g_sd_ref_path ri get g_sel_path ri
+ri = add ri 1
+end
+put g_sd_ref_len 0 ri
+end
+set_dirty DIRTY_FULL
+end
+ret
+end
+if and eq btn BTN_LEFT ne bst 0
+if and eq get g_sp_full 0 0 eq get g_sp_pop 0 POP_NONE
+if eq ui_inrc mx my ui_ed_x lw ui_ed_y lh ui_ed_w lw ui_ed_h 1
+put g_sp_focus 0 FOC_PROMPT
+put g_ed_foc 0 1
+put g_ed_drag 0 1
+ed_click mx my lw lh get g_kbd_mods 0
+set_dirty DIRTY_CARD
+ret
+end
+end
+end
+if eq bst 0
+put g_ed_drag 0 0
+end
+cb = sp_handle_btn btn bst mx my lw lh get g_kbd_mods 0
+wa = get g_win_act 0
+if ne wa 0
+put g_win_act 0 0
+if eq wa 3
+put g_quit 0 1
+ret
+end
+end
+if ne get g_sp_copy_req 0 0
+put g_sp_copy_req 0 0
+pn = get g_cur_prompt_n 0
+if gt pn ED_CAP
+pn = ED_CAP
+end
+ci = ulong 0
+while lt ci pn bound 16384
+put g_clip_buf ci get g_cur_prompt ci
+ci = add ci 1
+end
+put g_clip_len 0 pn
+end
+if ne cb 0
+if and ne bst 0 eq get g_sp_focus 0 FOC_PROMPT
+if and ne get g_ed_foc 0 0 eq ui_inrc mx my sp_card_x lw sp_card_y lh sp_card_w lw sp_card_h 0
+put g_ed_foc 0 0
+end
+end
+if eq cb 3
+set_dirty DIRTY_MASK
+else
+if eq cb 2
+set_dirty DIRTY_CANVAS
+else
+if eq cb 8
+set_dirty DIRTY_BOTH
+else
+if eq cb 7
+set_dirty DIRTY_INSP
+else
+if eq cb 6
+set_dirty DIRTY_CARD
+else
+set_dirty DIRTY_FULL
+end
+end
+end
+end
+end
+end
+end
+
+fn drm_on_wheel step int to void
+if eq step 0
+ret
+end
+if ne get g_fp_open 0 0
+fp_scroll step
+set_dirty DIRTY_FULL
+ret
+end
+lw = get g_win_w 0
+lh = get g_win_h 0
+mx = get g_mx 0
+my = get g_my 0
+cw_r = sp_handle_wheel mx my lw lh step get g_kbd_mods 0
+if eq cw_r 7
+set_dirty DIRTY_INSP
+ret
+end
+if eq cw_r 9
+set_dirty DIRTY_GAL
+ret
+end
+if eq cw_r 8
+set_dirty DIRTY_BOTH
+ret
+end
+if eq cw_r 2
+set_dirty DIRTY_CANVAS
+ret
+end
+if eq cw_r 1
+if and ne get g_sp_tuning 0 0 and gt sp_insp_w lw 0 ge mx sp_cw lw
+set_dirty DIRTY_INSP
+else
+if and eq get g_sp_full 0 0 eq ui_inrc mx my sp_card_x lw sp_card_y lh sp_card_w lw sp_card_h 1
+set_dirty DIRTY_CARD
+else
+set_dirty DIRTY_FULL
+end
+end
+end
+end
+
+fn evdev_init to void
+put g_ev_cnt 0 0
+iom = get g_drm_io_map 0
+iova = get g_drm_io_va 0
+plen = len t_ev_pfx
+i = ulong 0
+while lt i plen bound 20
+put g_ev_path i get t_ev_pfx i
+i = add i 1
+end
+idx = uint 0
+while lt idx EV_MAX_DEVS bound 32
+pn = plen
+if ge idx 10
+put g_ev_path pn uchar add 48 div idx 10
+put g_ev_path add pn 1 uchar add 48 rem idx 10
+pn = add pn 2
+else
+put g_ev_path pn uchar add 48 idx
+pn = add pn 1
+end
+f = fopen g_ev_path 0 pn EV_O_RD_NB_CLO 0
+if ge f 0
+fd = int f
+drm_sc_zero 8
+ign_w = mapwrite iom 0 g_drm_sc 0 8
+keep = uint 0
+has_abs = uchar 0
+min_x = int 0
+max_x = int 0
+min_y = int 0
+max_y = int 0
+if ge kioctl fd EVIOCGBIT_0_8 iova 0
+ign_r = mapread iom 0 g_drm_sc 0 8
+b0 = uint get g_drm_sc 0
+if ne and b0 14 0
+keep = uint 1
+end
+if ne and b0 8 0
+drm_sc_zero 24
+ign_wx = mapwrite iom 0 g_drm_sc 0 24
+if ge kioctl fd EVIOCGABS_X iova 0
+ign_rx = mapread iom 0 g_drm_sc 0 24
+min_x = drm_ri32 g_drm_sc 4
+max_x = drm_ri32 g_drm_sc 8
+end
+drm_sc_zero 24
+ign_wy = mapwrite iom 0 g_drm_sc 0 24
+if ge kioctl fd EVIOCGABS_Y iova 0
+ign_ry = mapread iom 0 g_drm_sc 0 24
+min_y = drm_ri32 g_drm_sc 4
+max_y = drm_ri32 g_drm_sc 8
+end
+if and gt max_x min_x gt max_y min_y
+has_abs = uchar 1
+end
+end
+end
+slot = ulong get g_ev_cnt 0
+if and ne keep 0 lt slot 32
+put g_ev_fds slot fd
+put g_ev_has_abs slot has_abs
+put g_ev_min_x slot min_x
+put g_ev_max_x slot max_x
+put g_ev_min_y slot min_y
+put g_ev_max_y slot max_y
+put g_ev_cnt 0 add get g_ev_cnt 0 1
+else
+ign_c = fclose fd
+end
+end
+idx = add idx 1
+end
+end
+
+fn evdev_drop_slot slot ulong to void
+cnt = ulong get g_ev_cnt 0
+if ge slot cnt
+ret
+end
+fd = get g_ev_fds slot
+if ge fd 0
+ign = fclose fd
+end
+last = sub cnt 1
+if lt slot last
+put g_ev_fds slot get g_ev_fds last
+put g_ev_has_abs slot get g_ev_has_abs last
+put g_ev_min_x slot get g_ev_min_x last
+put g_ev_max_x slot get g_ev_max_x last
+put g_ev_min_y slot get g_ev_min_y last
+put g_ev_max_y slot get g_ev_max_y last
+end
+put g_ev_cnt 0 uint last
+end
+
+fn evdev_close_all to void
+cnt = ulong get g_ev_cnt 0
+i = ulong 0
+while lt i cnt bound 32
+fd = get g_ev_fds i
+if ge fd 0
+ign = fclose fd
+end
+i = add i 1
+end
+put g_ev_cnt 0 0
+end
+
+fn evdev_pump_slot slot ulong to void
+fd = get g_ev_fds slot
+lw = get g_win_w 0
+lh = get g_win_h 0
+moved = uint 0
+nx = int get g_mx 0
+ny = int get g_my 0
+loops = uint 0
+while and eq get g_quit 0 0 lt loops 16 bound 16
+loops = add loops 1
+r = read fd g_ev_rbuf 0 768
+if le r 0
+if eq r -19
+evdev_drop_slot slot
+end
+break
+end
+tot = ulong r
+off = ulong 0
+while le add off 24 tot bound 32
+et = drm_r16 g_ev_rbuf add off 16
+ec = drm_r16 g_ev_rbuf add off 18
+ev = drm_ri32 g_ev_rbuf add off 20
+off = add off 24
+if eq et 2
+if eq ec 0
+nx = add nx ev
+moved = uint 1
+end
+if eq ec 1
+ny = add ny ev
+moved = uint 1
+end
+if eq ec 8
+if ne moved 0
+if lt nx 0
+nx = int 0
+end
+if ge nx int lw
+nx = sub int lw 1
+end
+if lt ny 0
+ny = int 0
+end
+if ge ny int lh
+ny = sub int lh 1
+end
+drm_on_move uint nx uint ny
+moved = uint 0
+end
+drm_on_wheel mul sub 0 ev 4
+end
+end
+if and eq et 3 ne get g_ev_has_abs slot 0
+if and eq ec 0 gt lw 1
+mnx = get g_ev_min_x slot
+mxx = get g_ev_max_x slot
+clx = ev
+if lt clx mnx
+clx = mnx
+end
+if gt clx mxx
+clx = mxx
+end
+nx = int div mul ulong uint sub clx mnx ulong sub lw 1 ulong uint sub mxx mnx
+moved = uint 1
+end
+if and eq ec 1 gt lh 1
+mny = get g_ev_min_y slot
+mxy = get g_ev_max_y slot
+cly = ev
+if lt cly mny
+cly = mny
+end
+if gt cly mxy
+cly = mxy
+end
+ny = int div mul ulong uint sub cly mny ulong sub lh 1 ulong uint sub mxy mny
+moved = uint 1
+end
+end
+if eq et 1
+if or eq ec BTN_LEFT or eq ec BTN_RIGHT eq ec BTN_MIDDLE
+if ne ev 2
+if ne moved 0
+if lt nx 0
+nx = int 0
+end
+if ge nx int lw
+nx = sub int lw 1
+end
+if lt ny 0
+ny = int 0
+end
+if ge ny int lh
+ny = sub int lh 1
+end
+drm_on_move uint nx uint ny
+moved = uint 0
+end
+bst = uint 0
+if ne ev 0
+bst = uint 1
+end
+drm_on_button ec bst
+end
+else
+if eq ec 57
+put g_sp_space 0 0
+if and ne ev 0 or eq get g_vid_active 0 0 ne get g_ed_foc 0 0
+put g_sp_space 0 1
+end
+end
+if eq ec 46
+if and eq get g_ed_foc 0 0 eq and get g_kbd_mods 0 4 0
+if ne ev 0
+put g_cmp_want 0 1
+else
+put g_cmp_want 0 0
+end
+end
+end
+if or eq ec 42 eq ec 54
+if ne ev 0
+put g_kbd_mods 0 or get g_kbd_mods 0 1
+else
+put g_kbd_mods 0 and get g_kbd_mods 0 4294967294
+end
+else
+if or eq ec 29 eq ec 97
+if ne ev 0
+put g_kbd_mods 0 or get g_kbd_mods 0 4
+else
+put g_kbd_mods 0 and get g_kbd_mods 0 4294967291
+end
+else
+if or eq ec 56 eq ec 100
+if ne ev 0
+put g_kbd_mods 0 or get g_kbd_mods 0 8
+else
+put g_kbd_mods 0 and get g_kbd_mods 0 4294967287
+end
+else
+if ne ev 0
+handle_key_action ec
+if and eq and get g_kbd_mods 0 12 0 ne ec 1
+if gt get g_rep_rate 0 0
+put g_rep_key 0 ec
+put g_rep_active 0 1
+if eq ev 1
+put g_rep_next 0 add monons mul long get g_rep_delay 0 1000000
+else
+put g_rep_next 0 add monons mul get g_rep_iv 0 2
+end
+end
+end
+else
+if eq ec get g_rep_key 0
+put g_rep_active 0 0
+end
+end
+end
+end
+end
+end
+end
+end
+end
+if ne moved 0
+if lt nx 0
+nx = int 0
+end
+if ge nx int lw
+nx = sub int lw 1
+end
+if lt ny 0
+ny = int 0
+end
+if ge ny int lh
+ny = sub int lh 1
+end
+drm_on_move uint nx uint ny
+end
+end
+
+fn poll_pack slot ulong fd int ev uint to ulong
+off = mul slot 8
+ufd = uint 0xffffffff
+if ge fd 0
+ufd = uint fd
+end
+put g_poll_buf off uchar and ufd 255
+put g_poll_buf add off 1 uchar and shr ufd 8 255
+put g_poll_buf add off 2 uchar and shr ufd 16 255
+put g_poll_buf add off 3 uchar and shr ufd 24 255
+put g_poll_buf add off 4 uchar and ev 255
+put g_poll_buf add off 5 uchar and shr ev 8 255
+put g_poll_buf add off 6 uchar 0
+put g_poll_buf add off 7 uchar 0
+ret add slot 1
+end
+
+fn poll_revents slot ulong to uint
+off = add mul slot 8 6
+ret or uint get g_poll_buf off shl uint get g_poll_buf add off 1 8
+end
+
+fn arg_eq i ulong s view uchar * to uint
+n = argread i g_arg 0 63
+if ne ulong n len s
+ret 0
+end
+j = ulong 0
+while lt j len s bound 64
+if ne get g_arg j get s j
+ret 0
+end
+j = add j 1
+end
+ret 1
+end
+
+fn drm_run_offscreen to int
+put g_win_w 0 1280
+put g_win_h 0 800
+put g_scale_120 0 120
+put g_scale 0 120
+put g_win_max 0 1
+put g_win_foc 0 1
+put g_mx 0 640
+put g_my 0 400
+put g_sp_mx 0 640
+put g_sp_my 0 400
+if lt fb_ensure 1280 800 0
+ret -1
+end
+mh = mapnew -1 0 4096000 3 34
+if le mh 0
+ret -1
+end
+put g_drm_map 0 mh
+put g_drm_pitch 0 5120
+put g_drm_size 0 4096000
+put g_drm_cur_drawn 0 0
+sp_emit_frame 1280 800
+if lt dl_replay_fb 1280 800 1280 800 120 0
+ign0 = mapdrop mh
+put g_drm_map 0 -1
+ret -1
+end
+if lt drm_blit_rows 0 0 800 0
+ign1 = mapdrop mh
+put g_drm_map 0 -1
+ret -1
+end
+drm_draw_sw_cursor 0 1280 800
+ign_rd = mapread mh 2050560 g_drm_sc 0 16
+nz = uint 0
+k = ulong 0
+while lt k 16 bound 16
+if ne get g_drm_sc k 0
+nz = uint 1
+end
+k = add k 1
+end
+drm_restore_cursor_box 0
+ign2 = mapdrop mh
+put g_drm_map 0 -1
+if eq nz 0
+ret -1
+end
+ret 0
+end
+
+fn main to int
+font_loaded = int 0
+offscreen = uint 0
+put g_parg_n 0 0
+put g_cv_fitted 0 0
+if ge argcnt 2
+ac = ulong argcnt
+ai = ulong 1
+while lt ai ac bound 16
+if eq arg_eq ai t_ver_arg 1
+ign_v = write 1 t_ver_out 0 len t_ver_out
+ret 0
+end
+if eq arg_eq ai t_help_arg 1
+ign_h = write 1 t_help_out 0 len t_help_out
+ret 0
+end
+if eq arg_eq ai t_offs_arg 1
+offscreen = uint 1
+ai = add ai 1
+else
+if and eq arg_eq ai t_font_arg 1 lt add ai 1 ac
+fn_len = argread add ai 1 g_farg 0 1023
+if gt fn_len 0
+if eq ttf_load_path g_farg 0 ulong fn_len 0
+font_loaded = int 1
+end
+end
+ai = add ai 2
+else
+if and eq arg_eq ai t_dir_arg 1 lt add ai 1 ac
+pn = argread add ai 1 g_parg 0 1023
+if gt pn 0
+put g_parg_n 0 ulong pn
+end
+ai = add ai 2
+else
+pn = argread ai g_parg 0 1023
+if and ge pn 2 and eq get g_parg 0 45 eq get g_parg 1 45
+ign_uo = write 2 t_err_opt 0 len t_err_opt
+ret 2
+end
+if gt pn 0
+put g_parg_n 0 ulong pn
+end
+ai = add ai 1
+end
+end
+end
+end
+end
+if eq font_loaded 0
+ign_f = ttf_load_default
+end
+put g_win_w 0 1280
+put g_win_h 0 800
+put g_scale_120 0 120
+put g_scale 0 120
+put g_rep_rate 0 45
+put g_rep_delay 0 250
+put g_rep_iv 0 22000000
+ed_init
+cv_init
+sd_init
+ag_init
+if gt get g_parg_n 0 0
+ign_op = cv_open_path g_parg 0 get g_parg_n 0 1280 800
+if eq cv_is_dir g_parg 0 get g_parg_n 0 1
+sd_set_studio_dir g_parg 0 get g_parg_n 0
+else
+if gt get g_gal_dlen 0 0
+sd_set_studio_dir g_gal_dir 0 get g_gal_dlen 0
+end
+end
+else
+cv_try_cwd_gallery 1280 800
+if gt get g_gal_dlen 0 0
+sd_set_studio_dir g_gal_dir 0 get g_gal_dlen 0
+end
+end
+
+if ne offscreen 0
+if lt drm_run_offscreen 0
+ign_eo = write 2 t_err_offs 0 len t_err_offs
+ret 1
+end
+ret 0
+end
+
+if lt drm_init 0
+ign_ed = write 2 t_err_drm 0 len t_err_drm
+ret 1
+end
+evdev_init
+
+while eq get g_quit 0 0 bound 100000000
+if ne get g_rep_active 0 0
+iv = get g_rep_iv 0
+if gt iv 0
+now_r = monons
+if ge now_r get g_rep_next 0
+handle_key_action get g_rep_key 0
+nx = add get g_rep_next 0 iv
+if le nx now_r
+nx = add now_r iv
+end
+put g_rep_next 0 nx
+end
+end
+end
+if ne sd_poll get g_win_w 0 get g_win_h 0 0
+set_dirty DIRTY_FULL
+end
+if ne ag_poll 0
+set_dirty DIRTY_FULL
+end
+if ne sd_watch_recipes get g_win_w 0 get g_win_h 0 0
+set_dirty DIRTY_FULL
+end
+if ne get g_sd_state 0 SD_ST_IDLE
+set_dirty DIRTY_CARD
+end
+if ne get g_sp_tuning 0 0
+if or eq get g_sd_ram_ts 0 0 ge sub monons get g_sd_ram_ts 0 2000000000
+set_dirty DIRTY_INSP
+end
+end
+if and gt get g_sp_toast_n 0 0 ge ulong monons get g_sp_toast_until 0
+put g_sp_toast_n 0 0
+set_dirty DIRTY_FULL
+end
+if ne vid_tick 0
+set_dirty DIRTY_FULL
+end
+gth = gal_thumb_tick get g_win_w 0 get g_win_h 0
+if ne gth 0
+set_dirty DIRTY_GAL
+end
+
+if and eq get g_drm_flip_pend 0 0 or ne get g_dirty 0 0 ne get g_cur_moved 0 0
+if lt drm_present 0
+ign_ep = write 2 t_err_present 0 len t_err_present
+break
+end
+end
+
+tmo = long 2000000000
+if ne get g_sd_state 0 SD_ST_IDLE
+tmo = long 16000000
+end
+if ne get g_rep_active 0 0
+if gt get g_rep_iv 0 0
+now_w = monons
+rem_ns = sub get g_rep_next 0 now_w
+if le rem_ns 0
+tmo = long 0
+else
+if lt rem_ns tmo
+tmo = rem_ns
+end
+end
+end
+end
+if and ne get g_vid_playing 0 0 gt tmo 8000000
+tmo = long 8000000
+end
+if and ne gth 0 gt tmo 8000000
+tmo = long 8000000
+end
+if and gt get g_sp_toast_n 0 0 gt tmo 100000000
+tmo = long 100000000
+end
+
+note Pack multi-FD pollfds table: [0]=drm_fd, [1..ev_n]=evdev fds, + worker/agent/gpu-mon pipe fds
+nslots = ulong 0
+nslots = poll_pack nslots get g_drm_fd 0 uint POLLIN
+ev_n = ulong get g_ev_cnt 0
+ei = ulong 0
+while lt ei ev_n bound 32
+nslots = poll_pack nslots get g_ev_fds ei uint POLLIN
+ei = add ei 1
+end
+if ge get g_sd_rfd 0 0
+nslots = poll_pack nslots get g_sd_rfd 0 uint POLLIN
+end
+if ge get g_ag_rfd 0 0
+nslots = poll_pack nslots get g_ag_rfd 0 uint POLLIN
+end
+if ge get g_gpu_mon_fd 0 0
+nslots = poll_pack nslots get g_gpu_mon_fd 0 uint POLLIN
+end
+
+pr = pollfds g_poll_buf 0 mul nslots 8 tmo
+if gt pr 0
+if ne and poll_revents 0 uint POLLIN 0
+drm_pump_events
+end
+note Scan evdev slots backwards so evdev_drop_slot on hot-unplug never shifts unvisited indices
+si = ev_n
+while gt si 0 bound 32
+si = sub si 1
+rev = poll_revents add 1 si
+if ne and rev POLLERR_HUP_NVAL 0
+evdev_drop_slot si
+else
+if ne and rev uint POLLIN 0
+evdev_pump_slot si
+end
+end
+end
+end
+end
+
+aud_stop
+sd_stop_worker
+sd_stop_gpu_mon
+evdev_close_all
+drm_cleanup
+ret 0
+end

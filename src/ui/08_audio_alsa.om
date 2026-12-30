@@ -1,0 +1,624 @@
+note SPDX-License-Identifier: MIT
+note OmegaPulsar 08_audio_alsa.om: Direct-to-kernel Linux ALSA PCM audio backend (/dev/snd/pcmC*D*p).
+note Zero userspace audio libraries, zero sockets of any kind. Paired with 07_plat_drm.om in ./omegapulsar-drm.
+
+const ALSA_O_WR_NB int 526337
+const ALSA_POLLOUT int 4
+
+const SNDRV_PCM_IOCTL_PVERSION ulong 0x80044100
+const SNDRV_PCM_IOCTL_HW_PARAMS ulong 0xc2604111
+const SNDRV_PCM_IOCTL_SW_PARAMS ulong 0xc0884113
+const SNDRV_PCM_IOCTL_PREPARE ulong 0x00004140
+const SNDRV_PCM_IOCTL_DROP ulong 0x00004143
+const SNDRV_PCM_IOCTL_DRAIN ulong 0x00004144
+const SNDRV_PCM_IOCTL_WRITEI_FRAMES ulong 0x40184150
+
+const ALSA_HW_SZ ulong 608
+const ALSA_SW_SZ ulong 136
+const ALSA_XF_SZ ulong 24
+const ALSA_MAP_SZ ulong 32768
+const ALSA_PCM_OFF ulong 4096
+
+global g_alsa_map long 1
+global g_alsa_va ulong 1
+global g_alsa_rate uint 1
+global g_alsa_period uint 1
+global g_alsa_bufsz uint 1
+global g_alsa_path uchar 32
+global g_alsa_scratch uchar 1024
+global g_alsa_inbuf uchar 8192
+global g_alsa_outbuf uchar 8192
+
+text t_alsa_pfx "/dev/snd/pcmC"
+
+note Direct Linux x86-64 ioctl syscall slot (patched in-place to __NR_ioctl=16 by build.om; traps fail-closed if unpatched).
+fn kioctl_sys ufd ulong cmd ulong arg ulong to long
+if ne ufd 0x5491a7c35e28f06a
+trap 14
+end
+if ne cmd 0x5491a7c35e28f06b
+trap 14
+end
+if ne arg 0x5491a7c35e28f06c
+trap 14
+end
+ret 0
+end
+
+fn kioctl fd int cmd ulong arg ulong to long
+if lt fd 0
+ret -9
+end
+ret kioctl_sys ulong fd cmd arg
+end
+
+fn alsa_w32 off ulong v uint to void
+put g_alsa_scratch off uchar and v 255
+put g_alsa_scratch add off 1 uchar and shr v 8 255
+put g_alsa_scratch add off 2 uchar and shr v 16 255
+put g_alsa_scratch add off 3 uchar and shr v 24 255
+end
+
+fn alsa_w64 off ulong v ulong to void
+alsa_w32 off uint and v 0xffffffff
+alsa_w32 add off 4 uint shr v 32
+end
+
+fn alsa_r32 off ulong to uint
+b0 = uint get g_alsa_scratch off
+b1 = shl uint get g_alsa_scratch add off 1 8
+b2 = shl uint get g_alsa_scratch add off 2 16
+b3 = shl uint get g_alsa_scratch add off 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn alsa_r64 off ulong to ulong
+lo = ulong alsa_r32 off
+hi = shl ulong alsa_r32 add off 4 32
+ret or lo hi
+end
+
+fn alsa_zero n ulong to void
+i = ulong 0
+while lt i n bound 1024
+put g_alsa_scratch i uchar 0
+i = add i 1
+end
+end
+
+fn alsa_try_hw fd int rmin uint rmax uint to int
+alsa_zero ALSA_HW_SZ
+note masks[0] = ACCESS @ 4: RW_INTERLEAVED (bit 3 = 8)
+alsa_w32 4 8
+note masks[1] = FORMAT @ 36: S16_LE (bit 2 = 4)
+alsa_w32 36 4
+note masks[2] = SUBFORMAT @ 68: STD (bit 0 = 1)
+alsa_w32 68 1
+note intervals[0..11] @ 260 (12 bytes each: min, max, flags)
+idx = ulong 0
+while lt idx 12 bound 12
+ioff = add 260 mul idx 12
+alsa_w32 ioff 0
+alsa_w32 add ioff 4 0xffffffff
+alsa_w32 add ioff 8 0
+idx = add idx 1
+end
+note CHANNELS (param 10 -> idx 2 @ 284): stereo 2ch, integer=4
+alsa_w32 284 2
+alsa_w32 288 2
+alsa_w32 292 4
+note RATE (param 11 -> idx 3 @ 296): [rmin .. rmax]
+alsa_w32 296 rmin
+alsa_w32 300 rmax
+alsa_w32 304 0
+note PERIOD_SIZE (param 13 -> idx 5 @ 320): [256 .. 2048] frames
+alsa_w32 320 256
+alsa_w32 324 2048
+alsa_w32 328 0
+note BUFFER_SIZE (param 17 -> idx 9 @ 368): [1024 .. 16384] frames
+alsa_w32 368 1024
+alsa_w32 372 16384
+alsa_w32 376 0
+note rmask @ 512 = 0xffffffff
+alsa_w32 512 0xffffffff
+mh = get g_alsa_map 0
+va = get g_alsa_va 0
+ign_w = mapwrite mh 0 g_alsa_scratch 0 ALSA_HW_SZ
+rc = kioctl fd SNDRV_PCM_IOCTL_HW_PARAMS va
+if lt rc 0
+ret -1
+end
+ign_r = mapread mh 0 g_alsa_scratch 0 ALSA_HW_SZ
+got_rate = alsa_r32 296
+got_per = alsa_r32 320
+got_buf = alsa_r32 368
+if or lt got_rate 8000 gt got_rate 192000
+ret -1
+end
+if eq got_per 0
+got_per = uint 1024
+end
+if lt got_buf got_per
+got_buf = mul got_per 4
+end
+put g_alsa_rate 0 got_rate
+put g_alsa_period 0 got_per
+put g_alsa_bufsz 0 got_buf
+ret 0
+end
+
+fn alsa_config_fd fd int want_rate uint to int
+mh = get g_alsa_map 0
+va = get g_alsa_va 0
+alsa_zero 16
+ign_z = mapwrite mh 832 g_alsa_scratch 0 4
+if lt kioctl fd SNDRV_PCM_IOCTL_PVERSION add va 832 0
+ret -1
+end
+ign_pv = mapread mh 832 g_alsa_scratch 0 4
+pver = alsa_r32 0
+if lt pver 131081
+ret -1
+end
+hw_ok = int -1
+if and ge want_rate 8000 le want_rate 192000
+hw_ok = alsa_try_hw fd want_rate want_rate
+end
+if and lt hw_ok 0 ne want_rate 48000
+hw_ok = alsa_try_hw fd 48000 48000
+end
+if and lt hw_ok 0 ne want_rate 44100
+hw_ok = alsa_try_hw fd 44100 44100
+end
+if lt hw_ok 0
+hw_ok = alsa_try_hw fd 8000 192000
+end
+if lt hw_ok 0
+ret -1
+end
+note Configure SW_PARAMS (136 bytes @ +640): immediate start_threshold=1, avail_min=period
+alsa_zero ALSA_SW_SZ
+per = ulong get g_alsa_period 0
+bsz = ulong get g_alsa_bufsz 0
+alsa_w32 0 0
+alsa_w32 4 1
+alsa_w32 8 0
+alsa_w64 16 per
+alsa_w64 24 1
+alsa_w64 32 1
+alsa_w64 40 bsz
+alsa_w64 48 0
+alsa_w64 56 0
+alsa_w64 64 shl bsz 20
+ign_sw = mapwrite mh 640 g_alsa_scratch 0 ALSA_SW_SZ
+ign_si = kioctl fd SNDRV_PCM_IOCTL_SW_PARAMS add va 640
+if lt kioctl fd SNDRV_PCM_IOCTL_PREPARE 0 0
+ret -1
+end
+ret 0
+end
+
+fn alsa_open_pcm want_rate uint to int
+mh = mapnew -1 0 ALSA_MAP_SZ 3 34
+if le mh 0
+ret -1
+end
+put g_alsa_map 0 mh
+put g_alsa_va 0 mapaddr mh
+plen = len t_alsa_pfx
+i = ulong 0
+while lt i plen bound 16
+put g_alsa_path i get t_alsa_pfx i
+i = add i 1
+end
+card = uint 0
+while lt card 4 bound 4
+dev = uint 0
+while lt dev 10 bound 10
+put g_alsa_path plen uchar add 48 card
+put g_alsa_path add plen 1 uchar 68
+put g_alsa_path add plen 2 uchar add 48 dev
+put g_alsa_path add plen 3 uchar 112
+f = fopen g_alsa_path 0 add plen 4 ALSA_O_WR_NB 0
+if ge f 0
+fd = int f
+if eq alsa_config_fd fd want_rate 0
+ret fd
+end
+ign_c = fclose fd
+end
+dev = add dev 1
+end
+card = add card 1
+end
+ign_d = mapdrop mh
+put g_alsa_map 0 -1
+ret -1
+end
+
+fn alsa_write_frames fd int nframes ulong to int
+if eq nframes 0
+ret 0
+end
+mh = get g_alsa_map 0
+va = get g_alsa_va 0
+ign_p = mapwrite mh ALSA_PCM_OFF g_alsa_outbuf 0 mul nframes 4
+done = ulong 0
+guard = uint 0
+while and lt done nframes lt guard 4096 bound 4096
+guard = add guard 1
+rem_f = sub nframes done
+buf_va = add add va ALSA_PCM_OFF mul done 4
+alsa_zero ALSA_XF_SZ
+alsa_w64 0 0
+alsa_w64 8 buf_va
+alsa_w64 16 rem_f
+ign_x = mapwrite mh 800 g_alsa_scratch 0 ALSA_XF_SZ
+rc = kioctl fd SNDRV_PCM_IOCTL_WRITEI_FRAMES add va 800
+if eq rc 0
+ign_xr = mapread mh 800 g_alsa_scratch 0 ALSA_XF_SZ
+wr = alsa_r64 0
+if and gt wr 0 le wr rem_f
+done = add done wr
+else
+if eq wr 0
+ign_w0 = waitio fd ALSA_POLLOUT 50000000
+else
+ret -1
+end
+end
+else
+if eq rc -11
+ign_w1 = waitio fd ALSA_POLLOUT 100000000
+else
+if or eq rc -32 eq rc -86
+if lt kioctl fd SNDRV_PCM_IOCTL_PREPARE 0 0
+ret -1
+end
+else
+if ne rc -4
+ret -1
+end
+end
+end
+end
+end
+if lt done nframes
+ret -1
+end
+ret 0
+end
+
+fn alsa_drain_close fd int to void
+ign_dr = kioctl fd SNDRV_PCM_IOCTL_DRAIN 0
+sr = ulong get g_alsa_rate 0
+bsz = ulong get g_alsa_bufsz 0
+if and gt sr 0 gt bsz 0
+ns = div mul bsz 1000000000 sr
+if gt ns 180000000
+ns = ulong 180000000
+end
+if gt ns 0
+ign_sl = sleepns long ns
+end
+end
+ign_cl = fclose fd
+mh = get g_alsa_map 0
+if gt mh 0
+ign_md = mapdrop mh
+put g_alsa_map 0 -1
+end
+end
+
+fn alsa_s16_at off ulong to int
+u = or uint get g_alsa_inbuf off shl uint get g_alsa_inbuf add off 1 8
+if ge u 32768
+ret sub int u 65536
+end
+ret int u
+end
+
+fn alsa_put_s16_st frame_idx ulong l_smp int r_smp int to void
+cl = l_smp
+if gt cl 32767
+cl = int 32767
+end
+if lt cl -32768
+cl = int -32768
+end
+cr = r_smp
+if gt cr 32767
+cr = int 32767
+end
+if lt cr -32768
+cr = int -32768
+end
+ul = uint and cl 65535
+ur = uint and cr 65535
+o = mul frame_idx 4
+put g_alsa_outbuf o uchar and ul 255
+put g_alsa_outbuf add o 1 uchar and shr ul 8 255
+put g_alsa_outbuf add o 2 uchar and ur 255
+put g_alsa_outbuf add o 3 uchar and shr ur 8 255
+end
+
+fn aud_play_child to void
+fd_in = fopen g_vid_wav_path 0 get g_vid_wav_len 0 O_RDONLY 0
+if lt fd_in 0
+ret
+end
+fi = int fd_in
+rh = read fi g_aud_seek_buf 0 12
+if ne rh 12
+ign0 = fclose fi
+ret
+end
+note Verify "RIFF" (0x46464952) and "WAVE" (0x45564157)
+if or ne aud_r32_le 0 0x46464952 ne aud_r32_le 8 0x45564157
+ign1 = fclose fi
+ret
+end
+fmt_ok = uint 0
+data_ok = uint 0
+ch = uint 0
+sr = uint 0
+align = uint 0
+bps = uint 0
+data_off = ulong 0
+dsz = ulong 0
+cpos = ulong 12
+citer = uint 0
+while and eq data_ok 0 lt citer 32 bound 32
+citer = add citer 1
+if lt fseek fi long cpos SEEK_SET 0
+break
+end
+if ne read fi g_aud_seek_buf 0 8 8
+break
+end
+cid = aud_r32_le 0
+csz = ulong aud_r32_le 4
+note "fmt " = 0x20746d66
+if eq cid 0x20746d66
+if ge csz 16
+if eq read fi g_aud_seek_buf 0 16 16
+afmt = aud_r16_le 0
+ch = aud_r16_le 2
+sr = aud_r32_le 4
+align = aud_r16_le 12
+bps = aud_r16_le 14
+if and eq afmt 1 eq bps 16
+fmt_ok = uint 1
+end
+end
+end
+end
+note "data" = 0x61746164
+if eq cid 0x61746164
+data_off = add cpos 8
+dsz = csz
+data_ok = uint 1
+break
+end
+pad = and csz 1
+cpos = add add add cpos 8 csz pad
+end
+if or eq fmt_ok 0 or eq data_ok 0 or eq ch 0 or gt ch 2 or eq sr 0 or eq align 0 eq dsz 0
+ign2 = fclose fi
+ret
+end
+skip_b = ulong 0
+f0 = ulong get g_vid_f0 0
+if gt f0 0
+fps_n = ulong get g_spv_fps_n 0
+fps_d = ulong get g_spv_fps_d 0
+if gt fps_n 0
+skip_samp = div mul mul f0 ulong sr fps_d fps_n
+skip_b = mul skip_samp ulong align
+if ge skip_b dsz
+ign3 = fclose fi
+ret
+end
+end
+end
+if lt fseek fi long add data_off skip_b SEEK_SET 0
+ign4 = fclose fi
+ret
+end
+rem_frames = div sub dsz skip_b ulong align
+if eq rem_frames 0
+ign5 = fclose fi
+ret
+end
+pcm_fd = alsa_open_pcm sr
+if lt pcm_fd 0
+ign6 = fclose fi
+ret
+end
+hw_sr = get g_alsa_rate 0
+if eq hw_sr sr
+note Exact 1:1 hardware sample-rate fast path
+while gt rem_frames 0 bound 10000000
+chunk_f = rem_frames
+if gt chunk_f 1024
+chunk_f = ulong 1024
+end
+need_b = mul chunk_f ulong align
+got_b = read fi g_alsa_inbuf 0 need_b
+if le got_b 0
+break
+end
+got_f = div ulong got_b ulong align
+if eq got_f 0
+break
+end
+if eq ch 2
+nb_cp = mul got_f 4
+bi = ulong 0
+while lt bi nb_cp bound 4096
+put g_alsa_outbuf bi get g_alsa_inbuf bi
+bi = add bi 1
+end
+else
+fi_k = ulong 0
+while lt fi_k got_f bound 1024
+ms = alsa_s16_at mul fi_k 2
+alsa_put_s16_st fi_k ms ms
+fi_k = add fi_k 1
+end
+end
+if lt alsa_write_frames pcm_fd got_f 0
+break
+end
+rem_frames = sub rem_frames got_f
+end
+else
+note Linear Q16 resampling path (e.g. LTX-2.5 24000 Hz -> 48000 Hz / 44100 Hz)
+step_q16 = div shl ulong sr 16 ulong hw_sr
+if eq step_q16 0
+step_q16 = ulong 65536
+end
+prev_l = int 0
+prev_r = int 0
+cur_l = int 0
+cur_r = int 0
+have_cur = uint 0
+ph_q16 = ulong 65536
+out_cnt = ulong 0
+while or gt rem_frames 0 lt ph_q16 65536 bound 10000000
+in_batch = rem_frames
+if gt in_batch 1024
+in_batch = ulong 1024
+end
+got_f = ulong 0
+if gt in_batch 0
+got_b = read fi g_alsa_inbuf 0 mul in_batch ulong align
+if gt got_b 0
+got_f = div ulong got_b ulong align
+end
+if eq got_f 0
+rem_frames = ulong 0
+else
+rem_frames = sub rem_frames got_f
+end
+end
+in_idx = ulong 0
+if and eq have_cur 0 gt got_f 0
+cur_l = alsa_s16_at 0
+if eq ch 2
+cur_r = alsa_s16_at 2
+else
+cur_r = cur_l
+end
+prev_l = cur_l
+prev_r = cur_r
+in_idx = ulong 1
+have_cur = uint 1
+ph_q16 = ulong 0
+end
+if eq have_cur 0
+break
+end
+while true bound 8192
+while and ge ph_q16 65536 lt in_idx got_f bound 1024
+prev_l = cur_l
+prev_r = cur_r
+boff = mul in_idx ulong align
+cur_l = alsa_s16_at boff
+if eq ch 2
+cur_r = alsa_s16_at add boff 2
+else
+cur_r = cur_l
+end
+in_idx = add in_idx 1
+ph_q16 = sub ph_q16 65536
+end
+if ge ph_q16 65536
+break
+end
+fr = int ph_q16
+inv = sub 65536 fr
+ol = shr add mul prev_l inv mul cur_l fr 16
+or_s = shr add mul prev_r inv mul cur_r fr 16
+alsa_put_s16_st out_cnt ol or_s
+out_cnt = add out_cnt 1
+if eq out_cnt 1024
+if lt alsa_write_frames pcm_fd 1024 0
+rem_frames = ulong 0
+ph_q16 = ulong 65536
+break
+end
+out_cnt = ulong 0
+end
+ph_q16 = add ph_q16 step_q16
+end
+if and eq got_f 0 ge ph_q16 65536
+break
+end
+end
+if gt out_cnt 0
+ign_wf = alsa_write_frames pcm_fd out_cnt
+end
+end
+alsa_drain_close pcm_fd
+ign7 = fclose fi
+end
+
+fn aud_chime_child to void
+pcm_fd = alsa_open_pcm 48000
+if lt pcm_fd 0
+ret
+end
+sr = get g_alsa_rate 0
+if eq sr 0
+sr = uint 48000
+end
+note ~218 ms Lunar Bokeh dual-harmonic (528 Hz + 792 Hz) stereo completion chime
+tot_s = div mul sr 9600 44100
+if lt tot_s 1024
+tot_s = uint 1024
+end
+atk_s = div mul sr 350 44100
+if lt atk_s 16
+atk_s = uint 16
+end
+dec_span = sub tot_s atk_s
+if lt dec_span 16
+dec_span = uint 16
+end
+dec_den = div mul int dec_span int dec_span 1000
+if lt dec_den 1
+dec_den = int 1
+end
+si = uint 0
+while lt si tot_s bound 64
+chunk = uint 1024
+if gt add si chunk tot_s
+chunk = sub tot_s si
+end
+k = uint 0
+while lt k chunk bound 1024
+t = add si k
+ph1 = uint and div mul ulong t 540672 ulong sr 1023
+ph2 = uint and div mul ulong t 811008 ulong sr 1023
+s1 = aud_sine_q15 ph1
+s2 = aud_sine_q15 ph2
+mix = add div mul s1 3 4 div s2 3
+env = int 1000
+if lt t atk_s
+env = div mul int t 1000 int atk_s
+else
+rem_t = sub tot_s t
+env = div mul int rem_t int rem_t dec_den
+end
+smp = div mul mix env 6400
+alsa_put_s16_st ulong k smp smp
+k = add k 1
+end
+if lt alsa_write_frames pcm_fd ulong chunk 0
+break
+end
+si = add si chunk
+end
+alsa_drain_close pcm_fd
+end

@@ -27,7 +27,7 @@ Both paths require **zero userspace libraries** (`libwayland`, `libdrm`, `libinp
    │ 06_plat_wayland.om     │          │ 07_plat_drm.om         │
    │  └─ AF_UNIX wayland-0  │          │  ├─ /dev/dri/card*     │  (DRM/KMS)
    │     + wl_shm           │          │  └─ /dev/input/event*  │  (evdev HID)
-   │ 08_canvas_gallery.om   │          │ 08_audio_alsa.om       │
+   │ 08_audio_pulse.om      │          │ 08_audio_alsa.om       │
    │  └─ AF_UNIX pulse/nat  │          │  └─ /dev/snd/pcmC*D*p  │  (ALSA PCM)
    └───────────┬────────────┘          └───────────┬────────────┘
                │                                   │
@@ -140,9 +140,10 @@ omegapulsar-ui / omegapulsar-drm
 
 ## 5. Verification & Build Integration
 
+- **Status:** `IMPLEMENTED` & `HOST_VERIFIED` (`src/ui/07_plat_drm.om`, `src/ui/08_audio_alsa.om`, desktop audio split to `src/ui/08_audio_pulse.om`; enforced by `CLI_CONTRACT_TEST` binary machine-code audit).
 - **Build targets (`build.om`):**
   - `./build ui` → `./omegapulsar-ui` (desktop Wayland + PipeWire, zero `AF_INET`).
-  - `./build ui-drm` *(when implemented)* → `./omegapulsar-drm` (direct DRM/KMS + evdev + ALSA, zero sockets of any kind).
+  - `./build ui-drm` → `./omegapulsar-drm` (direct DRM/KMS + evdev + ALSA, static ELF, zero sockets of any kind).
 - **Zero-network proof:**
   - Static ELF check: `ldd ./omegapulsar-ui` → `not a dynamic executable`.
   - Syscall proof: `unshare --net ./omegapulsar-ui` runs identically with zero network interfaces; `strace -e trace=network` shows zero `AF_INET` / `AF_INET6` calls (and zero `socket()` calls total on `omegapulsar-drm`).

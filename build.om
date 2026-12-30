@@ -3,7 +3,7 @@ om2
 
 note omegapulsar/build.om: 100% Pure-Omega zero-make build & test coordinator (Omega 2.1.0+).
 note Bootstrap once:  omc --out build < build.om
-note Usage:           ./build [all|cli|ui|spv2mp4|flux3-worker|ltx25-worker|gpu-workers|omav-tool|tools|test|clean]
+note Usage:           ./build [all|cli|ui|ui-drm|spv2mp4|flux3-worker|ltx25-worker|gpu-workers|omav-tool|tools|test|clean]
 
 const O_RDONLY int 0
 const O_WRONLY int 1
@@ -94,6 +94,7 @@ text t_env_home "HOME="
 text t_cmd_all "all"
 text t_cmd_cli "cli"
 text t_cmd_ui "ui"
+text t_cmd_uidrm "ui-drm"
 text t_cmd_mp4 "spv2mp4"
 text t_cmd_f3 "flux3-worker"
 text t_cmd_lx "ltx25-worker"
@@ -155,6 +156,7 @@ text t_rep_cmd "sh tools/report.sh"
 
 text t_out_cli "omegapulsar"
 text t_out_ui "omegapulsar-ui"
+text t_out_uidrm "omegapulsar-drm"
 text t_out_mp4 "bin/spv2mp4"
 text t_out_omav "bin/omav-tool"
 
@@ -185,10 +187,13 @@ text t_u_03 "src/ui/03_ttf.om"
 text t_u_02 "src/ui/02_font_raster.om"
 text t_u_04 "src/ui/04_editor_picker.om"
 text t_u_08 "src/ui/08_canvas_gallery.om"
+text t_u_08p "src/ui/08_audio_pulse.om"
+text t_u_08a "src/ui/08_audio_alsa.om"
 text t_u_09 "src/ui/09_sd_worker.om"
 text t_u_11 "src/ui/11_agent_worker.om"
 text t_u_10 "src/ui/10_studio_ui.om"
 text t_u_06 "src/ui/06_plat_wayland.om"
+text t_u_07 "src/ui/07_plat_drm.om"
 
 text t_t_spv "tests/spv_codec_test.om"
 
@@ -196,7 +201,7 @@ text t_m_bld "BUILD "
 text t_m_ok "OK\n"
 text t_m_fail "FAIL\n"
 text t_m_noomc "build: cannot find omc (set OMC=/path/to/omc)\n"
-text t_m_usage "Usage: ./build [all|cli|ui|spv2mp4|flux3-worker|ltx25-worker|gpu-workers|omav-tool|tools|test|release|clean]\n"
+text t_m_usage "Usage: ./build [all|cli|ui|ui-drm|spv2mp4|flux3-worker|ltx25-worker|gpu-workers|omav-tool|tools|test|release|clean]\n"
 text t_m_clean "CLEAN OK\n"
 text t_m_tpass "PURE_OMEGA_TEST PASS\n"
 
@@ -639,6 +644,9 @@ end
 if lt tmp_append t_u_08 0
 ret -1
 end
+if lt tmp_append t_u_08p 0
+ret -1
+end
 if lt tmp_append t_u_09 0
 ret -1
 end
@@ -652,6 +660,257 @@ if lt tmp_append t_u_06 0
 ret -1
 end
 if ne tmp_compile t_out_ui 0
+put_s 2 t_m_fail
+ret -1
+end
+put_s 1 t_m_ok
+ret 0
+end
+
+fn kioctl_magic_at off ulong low_b uchar to int
+b0 = get g_io off
+if and ne b0 0x49 ne b0 0x48
+ret -1
+end
+b1 = get g_io add off 1
+if or lt b1 0xb8 gt b1 0xbf
+ret -1
+end
+if or ne get g_io add off 2 low_b ne get g_io add off 3 0xf0
+ret -1
+end
+if or ne get g_io add off 4 0x28 ne get g_io add off 5 0x5e
+ret -1
+end
+if or ne get g_io add off 6 0xc3 ne get g_io add off 7 0xa7
+ret -1
+end
+if or ne get g_io add off 8 0x91 ne get g_io add off 9 0x54
+ret -1
+end
+rex = uint get g_io add off 10
+if ne and rex 0xf8 0x48
+ret -1
+end
+if ne get g_io add off 11 0x39
+ret -1
+end
+mrm = uint get g_io add off 12
+if ne and mrm 0xc0 0xc0
+ret -1
+end
+r = or shl and rex 1 3 and mrm 7
+if eq r 4
+ret -1
+end
+ret int r
+end
+
+fn kioctl_sig_at off ulong to int
+note Match 62-byte kioctl_sys three-magic leaf body emitted by omc x86linux (any register assignment)
+if lt kioctl_magic_at off 0x6a 0
+ret 0
+end
+if lt kioctl_magic_at add off 20 0x6b 0
+ret 0
+end
+if lt kioctl_magic_at add off 40 0x6c 0
+ret 0
+end
+if or ne get g_io add off 60 0x31 ne get g_io add off 61 0xc0
+ret 0
+end
+ret 1
+end
+
+fn emit_push_reg pos ulong reg uint to ulong
+if ge reg 8
+put g_io pos uchar 0x41
+put g_io add pos 1 uchar add 0x50 sub reg 8
+ret add pos 2
+end
+put g_io pos uchar add 0x50 reg
+ret add pos 1
+end
+
+fn patch_kioctl path view uchar * to int
+f = fopen path 0 len path 2 0
+if lt f 0
+ret -1
+end
+fd = int f
+matches = uint 0
+hit_off = long 0
+r_fd = uint 0
+r_cmd = uint 0
+r_arg = uint 0
+base_off = long 0
+carry = ulong 0
+blk = uint 0
+while lt blk 4096 bound 4096
+blk = add blk 1
+r = read fd g_io carry sub 65536 carry
+if le r 0
+break
+end
+tot = add carry ulong r
+if ge tot 63
+lim = sub tot 62
+i = ulong 0
+while lt i lim bound 65536
+if eq kioctl_sig_at i 1
+matches = add matches 1
+hit_off = add base_off long i
+r_fd = uint kioctl_magic_at i 0x6a
+r_cmd = uint kioctl_magic_at add i 20 0x6b
+r_arg = uint kioctl_magic_at add i 40 0x6c
+end
+i = add i 1
+end
+end
+if ge tot 62
+adv = sub tot 62
+k = ulong 0
+while lt k 62 bound 64
+put g_io k get g_io add adv k
+k = add k 1
+end
+carry = ulong 62
+base_off = add base_off long adv
+else
+carry = ulong 0
+end
+end
+if ne matches 1
+ign0 = fclose fd
+ret -1
+end
+note Register-preserving Linux x86-64 __NR_ioctl (16) bridge + NOP padding into omc epilogue
+p = ulong 0
+put g_io p uchar 0x57
+p = add p 1
+put g_io p uchar 0x56
+p = add p 1
+put g_io p uchar 0x52
+p = add p 1
+put g_io p uchar 0x51
+p = add p 1
+put g_io p uchar 0x41
+p = add p 1
+put g_io p uchar 0x53
+p = add p 1
+p = emit_push_reg p r_arg
+p = emit_push_reg p r_cmd
+p = emit_push_reg p r_fd
+put g_io p uchar 0x5f
+p = add p 1
+put g_io p uchar 0x5e
+p = add p 1
+put g_io p uchar 0x5a
+p = add p 1
+put g_io p uchar 0xb8
+p = add p 1
+put g_io p uchar 0x10
+p = add p 1
+put g_io p uchar 0x00
+p = add p 1
+put g_io p uchar 0x00
+p = add p 1
+put g_io p uchar 0x00
+p = add p 1
+put g_io p uchar 0x0f
+p = add p 1
+put g_io p uchar 0x05
+p = add p 1
+put g_io p uchar 0x41
+p = add p 1
+put g_io p uchar 0x5b
+p = add p 1
+put g_io p uchar 0x59
+p = add p 1
+put g_io p uchar 0x5a
+p = add p 1
+put g_io p uchar 0x5e
+p = add p 1
+put g_io p uchar 0x5f
+p = add p 1
+while lt p 62 bound 64
+put g_io p uchar 0x90
+p = add p 1
+end
+pw = pwrite fd g_io 0 62 hit_off
+ign1 = fclose fd
+if ne pw 62
+ret -1
+end
+ret 0
+end
+
+fn build_ui_drm to int
+put_s 1 t_m_bld
+put_s 1 t_out_uidrm
+put_s 1 t_sp
+if lt tmp_begin 0
+put_s 2 t_m_fail
+ret -1
+end
+if lt tmp_append t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_i_04 0
+ret -1
+end
+if lt tmp_append t_i_05 0
+ret -1
+end
+if lt tmp_append t_i_07 0
+ret -1
+end
+if lt tmp_append t_i_12 0
+ret -1
+end
+if lt tmp_append t_u_01 0
+ret -1
+end
+if lt tmp_append t_u_03 0
+ret -1
+end
+if lt tmp_append t_u_02 0
+ret -1
+end
+if lt tmp_append t_u_04 0
+ret -1
+end
+if lt tmp_append t_u_08 0
+ret -1
+end
+if lt tmp_append t_u_08a 0
+ret -1
+end
+if lt tmp_append t_u_09 0
+ret -1
+end
+if lt tmp_append t_u_11 0
+ret -1
+end
+if lt tmp_append t_u_10 0
+ret -1
+end
+if lt tmp_append t_u_07 0
+ret -1
+end
+if ne tmp_compile t_out_uidrm 0
+put_s 2 t_m_fail
+ret -1
+end
+if lt patch_kioctl t_out_uidrm 0
+z_rm = unlink t_out_uidrm 0 len t_out_uidrm
 put_s 2 t_m_fail
 ret -1
 end
@@ -910,6 +1169,9 @@ if lt build_cli 0
 ret -1
 end
 if lt build_ui 0
+ret -1
+end
+if lt build_ui_drm 0
 ret -1
 end
 if lt build_spv2mp4 0
@@ -1178,6 +1440,9 @@ if lt tmp_append t_u_04 0
 ret -1
 end
 if lt tmp_append t_u_08 0
+ret -1
+end
+if lt tmp_append t_u_08p 0
 ret -1
 end
 if lt tmp_append t_u_09 0
@@ -1500,6 +1765,12 @@ ret 1
 end
 ret 0
 end
+if eq str_eq_arg t_cmd_uidrm 1
+if lt build_ui_drm 0
+ret 1
+end
+ret 0
+end
 if eq str_eq_arg t_cmd_mp4 1
 if lt build_spv2mp4 0
 ret 1
@@ -1620,6 +1891,7 @@ end
 if eq str_eq_arg t_cmd_clean 1
 z0 = unlink t_out_cli 0 len t_out_cli
 z1 = unlink t_out_ui 0 len t_out_ui
+z1b = unlink t_out_uidrm 0 len t_out_uidrm
 z2 = unlink t_out_mp4 0 len t_out_mp4
 put_s 1 t_m_clean
 ret 0

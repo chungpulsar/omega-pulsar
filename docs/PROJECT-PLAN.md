@@ -115,6 +115,7 @@ Append-only milestone log tracking landed commits, measured deltas, and engineer
 | `2026-12-30` | `P1 Step 2` | `63bb08a` | `ISS-03`, `ISS-07` | Left Agent panel aligned with Lunar Bokeh & docked at `y=52` + `FOC_AGENT` clipboard; removed `--pull`, `/usr/bin/curl`, and all `https://` URLs (`0` network strings in `src/`). |
 | `2026-12-30` | `P1 Step 1a` | `f4236b4` | `ISS-04` | Ported `2×16 MiB` (`32 MiB`) double-buffered async `STAGE` DMA + `256 KiB` `pread` + lazy Flux2 VAE encoder onto 4-file `sm_89` stack; RTX 4090 `flux3-klein` `512²` cold `4.56s → 3.015s`, warm `1.002s`, `ZERO_XID`. |
 | `2026-12-30` | `P1 Step 1b` | `e30f7f9` | `ISS-04` | Full-VRAM `ltx25-22b` residency (`WT=13664 MiB`: 48 `Q6_K` DiT blocks + Video/Audio VAEs; `LORA=2048 MiB` Gemma-4 streaming scratch; `>5.1 GiB` VRAM free): I2V cold `28.56s → 10.62s` (`2.69×`), 8 DiT steps `22.45s → 2.85s` (`7.88×`), warm new prompt `7.12s`, warm same prompt `3.32s`, warm `--audio` `3.82s`, bit-exact `0 ULP` `.spv` SHA-256, `ZERO_XID`. |
+| `2026-12-30` | `P1 Step 3` | `pending` | `ISS-08a` | Landed zero-socket direct Linux kernel display (`src/ui/07_plat_drm.om`: DRM/KMS double-buffered `PAGE_FLIP`, software cursor, `/dev/input/event*` evdev HID, `pollfds` `0%` idle CPU, VT `KD_GRAPHICS`/`KD_TEXT` + CRTC restore) and direct ALSA kernel PCM (`src/ui/08_audio_alsa.om`: `/dev/snd/pcmC*D*p` `HW_PARAMS`/`WRITEI_FRAMES` + xrun recovery + Q16 resampler; desktop PipeWire split cleanly to `src/ui/08_audio_pulse.om`); `./build ui-drm` → static ELF `./omegapulsar-drm` (`0` socket syscalls, `HOST_VERIFIED`), Wayland `./omegapulsar-ui` preserved 100%. |
 
 ---
 
@@ -160,5 +161,5 @@ Log every open defect or architectural debt here (and mirror permanent root caus
 | `ISS-05` | `MINOR` | Law 2 | `tests/*.sh` and `tools/report.sh` remain POSIX shell wrappers instead of Pure `.om` | `M2 (0.9.0)` | `OPEN` |
 | `ISS-06` | `MINOR` | Law 3 | Formal UB & fail-closed negative-control audit across all CLI/UI/IPC/GPU entrypoints (`NOT_RUN`) | `M2 (0.9.0)` | `OPEN` |
 | `ISS-07` | `INFO` | Air-Gap | Removed CLI `--pull`, `/usr/bin/curl`, and all `https://` URLs from compiled binaries (100% air-gapped) | `Phase 1 (Step 2)` | `CLOSED` |
-| `ISS-08a` | `MAJOR` | Direct I/O | Build direct zero-socket Linux display (`07_plat_drm.om`) + direct ALSA audio (`08_audio_alsa.om`) + `./build ui-drm` | `Phase 1 (Step 3)` | `OPEN` |
+| `ISS-08a` | `MAJOR` | Direct I/O | Direct zero-socket Linux display (`07_plat_drm.om`) + direct ALSA audio (`08_audio_alsa.om`, desktop PipeWire split to `08_audio_pulse.om`) + `./build ui-drm` (`./omegapulsar-drm` static ELF, `0` socket syscalls) | `Phase 1 (Step 3)` | `CLOSED` |
 | `ISS-08b` | `INFO` | Post-1.0 | Standalone `omega-ui` extraction & macOS/Windows `plat/<os>/` + upstream PR to `omega-mv/ui/` | `Post-1.0 (1.1.0+)` | `DEFERRED` |
