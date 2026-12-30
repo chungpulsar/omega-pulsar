@@ -30,41 +30,46 @@ Every commit, milestone, and release is audited against the Six Laws tracked in 
 
 ---
 
-## 3. Staged Milestones & Bounded Scope
+## 3. Build-First → Single-Final-Qualification Order
 
-### Milestone M1 — `0.8.1` Closeout (UI & Parity Qualification)
-- **Status:** `IMPLEMENTED` / `HOST_VERIFIED` on `origin/main`; awaiting live GPU receipt (`EXERCISED` → `QUALIFIED`).
-- **In Scope:**
-  - Live GPU smoke test on RTX 4090 via `./omegapulsar-ui` & CLI:
-    - `flux3-klein`: `t2i`, `ref`, `mask`, `mask+ref`, `neg+Auto-CFG`, `lora`.
-    - `ltx25-22b`: `i2v` + `bin/spv2mp4 --verify`.
-  - Fix any `BLOCKER`/`MAJOR` UI or worker defect found during live runs.
-  - Bump `release/CURRENT.tsv` to `0.8.1`, refresh `docs/LAWS-STATUS.tsv` & `docs/COMPATIBILITY.md`, and mark `SM5-A1 = PASS` in `docs/ROADMAP-1.0.md`.
-- **Excludes:** New UI features, new models, `07_plat_drm.om`, `omega-ui` repo split.
-- **Exit Gate:** `dirty=0`, `./build release-gate PASS`, `./build test PASS`, live GPU cases `VISUALLY_VERIFIED`, clean-commit receipt recorded in `evidence/`.
+To avoid minting throwaway receipts while code is still moving, all real performance, UI, and direct-kernel changes land first (guarded by fast `./build test` + targeted timing checks), followed by **one single frozen qualification pass** at final `HEAD`:
 
-### Milestone M2 — `0.9.0` Release Candidate (Strict Feature Freeze — Perf, Soak & Hardening)
-- **Status:** `NOT_RUN` (starts immediately after M1 closes).
-- **Strict Rule:** **Zero new features, zero new UI controls, zero model roster changes.** Only performance tuning, testing, schema freeze, and `BLOCKER`/`MAJOR` fixes.
-- **Workstreams:**
-  1. **`ltx25-22b` Speed Tuning:** Full-VRAM DiT residency + `io-async-stage` async DMA overlap + `sm_89` kernel fusion profiling (with before/after wall-clock receipts and `ZERO_XID`).
-  2. **Contract Freeze (ADR):** Freeze CLI flags, `--agent` block format, `--pipe` protocol, `recipes.tsv`, and `models/*.tsv` schemas.
-  3. **Law 3 & Law 2 Hardening:** Complete fail-closed negative-control audit across CLI/UI/GPU/IPC; decide and record `--pull` air-gap disposition (keep opt-in CLI vs. docs-only removal).
-  4. **Warm-VRAM Multi-Job Soak:** Back-to-back mixed `flux3-klein` + `ltx25-22b` runs verifying zero VRAM leak, zero `Xid`, and deterministic outputs.
-  5. **Reproducible Static Tarball & Clean-Host Smoke:** Deterministic tarball (`--sort=name --owner=0 --group=0 --numeric-owner --mtime='UTC 2026-01-01' | gzip -n -9`), zero `/home/` paths, `ldd` 0 shared libs, `unshare --net` zero-network smoke.
-  6. **Hostile Review Dress Rehearsal:** Independent read-only audit yielding `BLOCKER 0, MAJOR 0`, plus clean-commit `evidence/` receipt, `RECEIPT.md`, and `SHA256SUMS.txt`.
-- **Exit Gate:** Clean-commit `./build release` (`dirty=0`, `0 FAIL`, `0 NOT_RUN`), Hostile Review `BLOCKER 0 / MAJOR 0`.
+### Phase 1 — Real Changes First *(fast `./build test` + targeted timing checks only)*
 
-### Milestone M3 — `1.0.0` Frozen Contract Promotion
-- **Status:** `NOT_RUN`.
-- **In Scope:** Zero-churn promotion of exact `0.9.0` code (version bump `0.9.0 → 1.0.0`, final clean-commit receipt, `SHA256SUMS.txt`, operator sign-off before `public` push).
-- **Exit Gate:** Final `./build release PASS` at `dirty=0` + explicit operator approval (`BLOCKED_OPERATOR` until approved).
+1. **GPU Speed Tuning (`ISS-04`)** *(`Gemini Carbon High`)*
+   - Rebase & merge `io-async-stage` (`e1a1ed3`: double-buffered async `STAGE` DMA, 256 KiB streaming, lazy Flux2 VAE encoder).
+   - `ltx25-22b` full-VRAM DiT residency + `sm_89` kernel fusion (before/after wall-clock receipts, `ZERO_XID`).
+2. **Final UI & Air-Gap Polish (`ISS-03`, `ISS-07`)** *(`Gemini Neon Medium`)*
+   - Align Left Agent panel (`Ctrl+I`, `sp_emit_agent_left`) with Lunar Bokeh & dock at `y=52`.
+   - Finalize CLI `--pull` / `/usr/bin/curl` air-gap removal so every compiled binary is 100% URL-free.
+3. **Direct-to-Kernel Display & Audio Rewrite (`ISS-08a`)** *(`Gemini Carbon High`)*
+   - Implement **`src/ui/07_plat_drm.om`** (`/dev/dri/card*` DRM/KMS double-buffered `PAGE_FLIP` + `/dev/input/event*` evdev + VT restore — zero Wayland, zero sockets) per [DIRECT-KERNEL-IO.md §2](DIRECT-KERNEL-IO.md#2-display--input-direct-drmkms--evdev-07_plat_drmom).
+   - Implement **`src/ui/08_audio_alsa.om`** (`/dev/snd/pcmC*D*p` direct ALSA kernel PCM — zero PipeWire/PulseAudio, zero sockets) per [DIRECT-KERNEL-IO.md §3](DIRECT-KERNEL-IO.md#3-audio-direct-alsa-kernel-pcm-08_audio_alsaom).
+   - Add `./build ui-drm` → `./omegapulsar-drm` (zero sockets of any kind), keeping `./omegapulsar-ui` (Wayland) intact for desktop windowed use.
+4. **Pure `.om` & Fail-Closed Hardening (`ISS-05`, `ISS-06`)** *(`Gemini Neon Medium` → `Carbon High`)*
+   - Migrate remaining `tests/*.sh` / `tools/report.sh` wrappers to Pure `.om` (zero `make`/`Makefile`).
+   - Complete fail-closed UB negative-control audit across CLI, UI, IPC, and GPU entrypoints.
+   - Freeze CLI flags, `--agent`, `--pipe`, `recipes.tsv`, and `models/*.tsv` schemas via ADR.
 
-### Milestone M4 — Post-`1.0.0` (`1.1.0+`, Explicitly Excluded from `1.0.0`)
-- Standalone **`omega-ui`** extraction & upstream PR to `omega-mv/ui/` (see [DIRECT-KERNEL-IO.md §6](DIRECT-KERNEL-IO.md#6-cross-platform-extraction-blueprint-omega-ui--omega-mvui)).
-- Direct zero-socket Linux VT backend (`07_plat_drm.om` + `08_audio_alsa.om`) and macOS/Windows `plat/<os>/` adapters.
-- Pure-Omega local offline VLM/chat agent worker (CPU-RAM resident `0 MiB` VRAM, reusing local weights in `models/`).
-- Dynamic VRAM arena sizing for smaller GPUs (e.g. 12 GB VRAM tier) and latent-space I2V on `ltx25-22b` if an encoder-equipped VAE checkpoint is adopted.
+### Phase 2 — Strict Feature Freeze & Single Final Qualification (`0.9.0` RC → `1.0.0`)
+
+**Strict Rule:** Zero new features, zero new UI controls, zero model changes — only `BLOCKER`/`MAJOR` fixes.
+
+5. **Full Qualification Sweep (`G-01..G-09`, `ISS-01`)** *(`Gemini Neon Medium`)*
+   - Live RTX 4090 qualification (`flux3-klein` `t2i`, `ref`, `mask`, `mask+ref`, `neg+Auto-CFG`, `lora` + `ltx25-22b` `i2v` + `spv2mp4 --verify`) — all `VISUALLY_VERIFIED`.
+   - Warm-VRAM multi-job soak (`G-08`, zero VRAM drift, `ZERO_XID`).
+   - Deterministic static tarball (`--sort=name --owner=0 --group=0 --numeric-owner --mtime='UTC 2026-01-01' | gzip -n -9`), `ldd` 0 shared libs, zero `/home/` paths, and `unshare --net` air-gap smoke (`G-09`).
+6. **Cold Independent Hostile Review** *(`Gemini Carbon High`, fresh read-only audit)*
+   - `non_self_cert=1`; must close at **`BLOCKER 0, MAJOR 0`**.
+7. **Final Receipt & `1.0.0` Promotion** *(`Gemini Neon Medium`)*
+   - Mint clean-commit (`dirty=0`) `evidence/gpu-gate-<sha>.tsv`, `RECEIPT.md`, `SHA256SUMS.txt`.
+   - Update `release/CURRENT.tsv` → `1.0.0`, `docs/LAWS-STATUS.tsv` (`6/6 PASS`), `docs/ROADMAP-1.0.md`.
+   - Wait for explicit operator sign-off (`BLOCKED_OPERATOR`) before pushing to `public`.
+
+### Post-`1.0.0` (`1.1.0+`, Explicitly Excluded from `1.0.0`)
+- Standalone **`omega-ui`** repo extraction & upstream PR to `omega-mv/ui/` + macOS (`cocoa.om` + `audio_ca.om`) & Windows (`win32.om` + `audio_wasapi.om`) adapters ([DIRECT-KERNEL-IO.md §6](DIRECT-KERNEL-IO.md#6-cross-platform-extraction-blueprint-omega-ui--omega-mvui)).
+- Pure-Omega local offline VLM/chat agent worker (`0 MiB` VRAM CPU-RAM resident, reusing local weights in `models/`).
+- Dynamic VRAM arena sizing for smaller GPUs (e.g. 12 GB tier) and latent-space I2V on `ltx25-22b` if an encoder-equipped VAE checkpoint is adopted.
 
 ---
 
@@ -145,4 +150,5 @@ Log every open defect or architectural debt here (and mirror permanent root caus
 | `ISS-05` | `MINOR` | Law 2 | `tests/*.sh` and `tools/report.sh` remain POSIX shell wrappers instead of Pure `.om` | `M2 (0.9.0)` | `OPEN` |
 | `ISS-06` | `MINOR` | Law 3 | Formal UB & fail-closed negative-control audit across all CLI/UI/IPC/GPU entrypoints (`NOT_RUN`) | `M2 (0.9.0)` | `OPEN` |
 | `ISS-07` | `INFO` | Air-Gap | Decide final disposition of CLI `--pull` (`/usr/bin/curl` in `src/08_agent.om`): keep opt-in or move to docs-only for 100% URL-free binaries | `M2 (0.9.0)` | `OPEN` |
-| `ISS-08` | `INFO` | Post-1.0 | Standalone `omega-ui` extraction + `07_plat_drm.om` / `08_audio_alsa.om` + cross-OS `plat/<os>/` | `M4 (1.1.0+)` | `DEFERRED` |
+| `ISS-08a` | `MAJOR` | Direct I/O | Build direct zero-socket Linux display (`07_plat_drm.om`) + direct ALSA audio (`08_audio_alsa.om`) + `./build ui-drm` | `Phase 1 (Step 3)` | `OPEN` |
+| `ISS-08b` | `INFO` | Post-1.0 | Standalone `omega-ui` extraction & macOS/Windows `plat/<os>/` + upstream PR to `omega-mv/ui/` | `Post-1.0 (1.1.0+)` | `DEFERRED` |
