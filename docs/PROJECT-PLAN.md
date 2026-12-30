@@ -145,10 +145,10 @@ Log every open defect or architectural debt here (and mirror permanent root caus
 |---|---|---|---|---|---|
 | `ISS-01` | `MAJOR` | Law 4 / GPU | No clean-commit GPU qualification receipt (`G-01..G-07`) at current `0.8.1` `HEAD` | `M1 (0.8.1)` | `OPEN` |
 | `ISS-02` | `MAJOR` | Law 1 | Refresh `docs/LAWS-STATUS.tsv` (stale `0.8.0` rows still list old `libvulkan` link & pre-split SHA) | `M1 (0.8.1)` | `CLOSED` |
-| `ISS-03` | `MINOR` | UI / Agent | Left Agent panel (`Ctrl+I`, `sp_emit_agent_left`) still uses pre-overhaul flat styling; needs Lunar Bokeh alignment + docking at `y=52` | `M1 (0.8.1)` | `OPEN` |
+| `ISS-03` | `MINOR` | UI / Agent | Left Agent panel (`Ctrl+I`, `sp_emit_agent_left`) aligned with Lunar Bokeh, docked at `y=52`, + `FOC_AGENT` copy/paste | `Phase 1 (Step 2)` | `CLOSED` |
 | `ISS-04` | `MAJOR` | Perf (`ltx25`) | `ltx25-22b` DiT residency & `io-async-stage` async DMA overlap not yet merged/benchmarked | `M2 (0.9.0)` | `OPEN` |
 | `ISS-05` | `MINOR` | Law 2 | `tests/*.sh` and `tools/report.sh` remain POSIX shell wrappers instead of Pure `.om` | `M2 (0.9.0)` | `OPEN` |
 | `ISS-06` | `MINOR` | Law 3 | Formal UB & fail-closed negative-control audit across all CLI/UI/IPC/GPU entrypoints (`NOT_RUN`) | `M2 (0.9.0)` | `OPEN` |
-| `ISS-07` | `INFO` | Air-Gap | Decide final disposition of CLI `--pull` (`/usr/bin/curl` in `src/08_agent.om`): keep opt-in or move to docs-only for 100% URL-free binaries | `M2 (0.9.0)` | `OPEN` |
+| `ISS-07` | `INFO` | Air-Gap | Removed CLI `--pull`, `/usr/bin/curl`, and all `https://` URLs from compiled binaries (100% air-gapped) | `Phase 1 (Step 2)` | `CLOSED` |
 | `ISS-08a` | `MAJOR` | Direct I/O | Build direct zero-socket Linux display (`07_plat_drm.om`) + direct ALSA audio (`08_audio_alsa.om`) + `./build ui-drm` | `Phase 1 (Step 3)` | `OPEN` |
 | `ISS-08b` | `INFO` | Post-1.0 | Standalone `omega-ui` extraction & macOS/Windows `plat/<os>/` + upstream PR to `omega-mv/ui/` | `Post-1.0 (1.1.0+)` | `DEFERRED` |

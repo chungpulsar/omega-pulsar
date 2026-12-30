@@ -34,9 +34,6 @@ message <reason>
 # Print version
 ./omegapulsar --version
 
-# Opt-in download of model weights for a preset (zero automatic network calls)
-./omegapulsar --pull <flux3-klein|ltx25-22b>
-
 # Inspect a past generation
 ./omegapulsar --recipe <id>
 
