@@ -64,6 +64,7 @@ Every commit, milestone, and release is audited against the Six Laws tracked in 
 - Standalone **`omega-ui`** extraction & upstream PR to `omega-mv/ui/` (see [DIRECT-KERNEL-IO.md §6](DIRECT-KERNEL-IO.md#6-cross-platform-extraction-blueprint-omega-ui--omega-mvui)).
 - Direct zero-socket Linux VT backend (`07_plat_drm.om` + `08_audio_alsa.om`) and macOS/Windows `plat/<os>/` adapters.
 - Pure-Omega local offline VLM/chat agent worker (CPU-RAM resident `0 MiB` VRAM, reusing local weights in `models/`).
+- Dynamic VRAM arena sizing for smaller GPUs (e.g. 12 GB VRAM tier) and latent-space I2V on `ltx25-22b` if an encoder-equipped VAE checkpoint is adopted.
 
 ---
 

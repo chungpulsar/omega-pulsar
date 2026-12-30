@@ -388,26 +388,10 @@ end
 
 ---
 
-## 10. Remarks & Work-On Later
+## 10. Where Plans, Milestones & Backlog Live
 
-Tracked roadmap for the pinned 2-model distilled studio (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K`, both `VISUALLY_VERIFIED` on RTX 4090):
+This file (`PROJECT-GUIDE.md`) is strictly the **how-it-works reference** (repo map, execution flow, Omega cheat sheet, glossary, and troubleshooting).
 
-- [x] **Live VRAM / RAM visibility & clear OOM errors:**
-  - Explicit `ERR insufficient VRAM or Vulkan init failed` when `vk_init` fails (`flux3_worker.om`, `ltx25_worker.om`).
-  - `/proc/meminfo` host RAM + Vulkan `DEVICE_LOCAL` heap VRAM readout (`RAM X/YG · VRAM X/YG`) in `./omegapulsar-ui` Options drawer.
-- [x] **Finish `ltx25-22b` Distilled (`VISUALLY_VERIFIED`) & upgrade to `Q6_K` + SPV1 disk streaming:**
-  - Upgraded to `ltx-2.5-22b-distilled-Q6_K.gguf` (16.58 GB) + `shA`/`shB`-tiled `Q6_K` GEMM + 128 MiB DMA staging + SPV1 disk streaming (cap lifted to `832×512 · 49f`) + bilinear `--init` I2V anchoring (`out/0403.spv`, 16 MB, `640×384` 17f, `spv2mp4 --verify PASS`).
-- [x] **Upgrade `flux3-klein` (`Q8_0` text encoder, real `2x` AI upscale, feathered tiled VAE up to `2048×2048`, warm VRAM cache, `heun` sampler, `--lora`):**
-  - Upgraded text encoder to `Qwen3VL-4B-Instruct-Q8_0.gguf`, added dynamic resolution-aware flow shift `mu`, warm prompt/DiT/VAE VRAM caching, 128px linear-feathered tiled Flux2 VAE (`out/0404.png`, `1280×768` seamless), 2×2 register-blocked `Q8_0` GEMM, `heun` 2nd-order sampler, and `.safetensors` `--lora` loader.
-- [x] **Per-model caps, `Low`/`Mid`/`High` step pills & UI reminders:**
-  - Enforced `max_w`/`max_h`/`max_frames` in CLI (`--models` + fail-fast) and UI (`max WxH` header + auto-clamp toast + `Low`/`Mid`/`High` step pills).
-- [x] **Eliminate `libvulkan.so.1` & `pw-play`/`aplay` (Pure-Omega Vulkan ICD Loader + Pure-Omega UI WAV Player):**
-  - Replaced Khronos `libvulkan.so.1` (42 imports) with a Pure-Omega Vulkan ICD v5 loader (`vk_link.om` + `vk_rt.om`) importing only 2 ICD symbols directly from `libGLX_nvidia.so.0` (live-verified on both `flux3-klein` `out/0405.png` and `ltx25-22b` `out/0406.spv`/`0406.mp4`).
-  - Replaced `/usr/bin/pw-play` & `/usr/bin/aplay` in `src/ui/08_canvas_gallery.om` with a Pure-Omega PipeWire/Pulse native UNIX-socket WAV player (0 external binaries, 0 shared libs across `omegapulsar`, `omegapulsar-ui`, and `spv2mp4`).
-- [ ] **Next-phase GPU performance (3–5× faster compute on RTX 4090):**
-  - Add optional **Vulkan Tensor Core** path (`VK_KHR_cooperative_matrix`) for `Q8_0`/`Q6_K`/`BF16` GEMM.
-  - Upgrade `emit_dit_attn_hd128` to **tiled `Br×Bc` shared-memory FlashAttention** to cut `1280×768`–`2048×2048` attention latency.
-  - Add dynamic Vulkan arena sizing so `flux3-klein` can also fit 12 GB GPUs.
-- [ ] **Future quality & zero-userspace roadmap:**
-  - True latent-space I2V on `ltx25-22b` if/when an encoder-equipped LTX-2.5 video VAE checkpoint is used.
-  - Direct `sm_89` SASS + NVRM/UVM runner (`devctl`/`uvmctl`) if/when `omc` adds an Ada `sm_89` backend (matching `omc`'s existing Blackwell `sm_121` direct-to-silicon path).
+- **Active plan, milestones (`M1..M4`), test cases, issues & work-on-later backlog:** [PROJECT-PLAN.md](PROJECT-PLAN.md)
+- **Staged release scope contract (`0.6.0 → 1.0.0`):** [ROADMAP-1.0.md](ROADMAP-1.0.md)
+- **Six-Law standing:** [LAWS-STATUS.tsv](LAWS-STATUS.tsv)
