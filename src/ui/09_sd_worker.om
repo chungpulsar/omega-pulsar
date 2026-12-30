@@ -127,6 +127,14 @@ global g_gpu_mon_fail uint 1
 global g_gpu_mon_pipe uchar 8
 global g_gpu_mon_pkt uchar 256
 global g_gpu_mon_buf uchar 256
+global g_sd_disk_free_gb uint 1
+global g_sd_disk_tot_gb uint 1
+global g_sd_disk_pct uint 1
+global g_sd_disk_ok uint 1
+global g_sd_disk_ts long 1
+global g_disk_pipe uchar 8
+global g_disk_pkt uchar 64
+global g_disk_buf uchar 512
 global g_sd_membuf uchar 1024
 global g_sd_mp4_ok_ns long 1
 global g_sd_rec_sz long 1
@@ -189,6 +197,10 @@ text t_sd_nvq "--query-gpu=memory.used,memory.total,utilization.gpu"
 text t_sd_nvf "--format=csv,noheader,nounits"
 text t_sd_nvl "-l"
 text t_sd_nv2 "2"
+text t_sd_df "/usr/bin/df"
+text t_sd_df_b "-B1"
+text t_sd_df_p "-P"
+text t_sd_df_d "."
 text t_sd_ok "OK"
 text t_sd_err "ERR"
 
@@ -1191,8 +1203,120 @@ iter = add iter 1
 end
 end
 
+fn sd_disk_pkt_add s view uchar * off ulong to ulong
+n = len s
+i = ulong 0
+while lt i n bound 32
+put g_disk_pkt add off i get s i
+i = add i 1
+end
+put g_disk_pkt add off n 0
+ret add off add n 1
+end
+
+fn sd_poll_disk to void
+now = monons
+ts0 = get g_sd_disk_ts 0
+if and gt ts0 0 lt sub now ts0 30000000000
+ret
+end
+put g_sd_disk_ts 0 now
+if lt pipefds g_disk_pipe 0 8 0 0
+ret
+end
+out_r = sd_fd_le g_disk_pipe 0
+out_w = sd_fd_le g_disk_pipe 4
+p = ulong 0
+p = sd_disk_pkt_add t_sd_df p
+p = sd_disk_pkt_add t_sd_df_b p
+p = sd_disk_pkt_add t_sd_df_p p
+p = sd_disk_pkt_add t_sd_df_d p
+put g_disk_pkt p 0
+plen = add p 1
+pid = fork
+if lt pid 0
+ign1 = fclose out_r
+ign2 = fclose out_w
+ret
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+ignc1 = fclose out_r
+if ne out_w 1
+ignc2 = fclose out_w
+end
+ex = execprog g_disk_pkt 0 plen
+exit 127
+end
+ignp = fclose out_w
+rn = read out_r g_disk_buf 0 500
+ignc3 = fclose out_r
+ignw = waitpid int pid g_sd_wst 0 4 0
+if le rn 16
+ret
+end
+un = ulong rn
+i = ulong 0
+while and lt i un ne get g_disk_buf i 10 bound 256
+i = add i 1
+end
+i = add i 1
+if ge i un
+ret
+end
+note Skip filesystem column (non-space)
+while and lt i un ne get g_disk_buf i 32 bound 256
+i = add i 1
+end
+tot_b = ulong 0
+used_b = ulong 0
+avail_b = ulong 0
+col = uint 0
+while and lt i un lt col 3 bound 8
+while and lt i un eq get g_disk_buf i 32 bound 64
+i = add i 1
+end
+v = ulong 0
+while lt i un bound 32
+c = get g_disk_buf i
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+else
+break
+end
+i = add i 1
+end
+if eq col 0
+tot_b = v
+end
+if eq col 1
+used_b = v
+end
+if eq col 2
+avail_b = v
+end
+col = add col 1
+end
+if gt tot_b 0
+gb = ulong 1073741824
+put g_sd_disk_tot_gb 0 uint div add tot_b shr gb 1 gb
+put g_sd_disk_free_gb 0 uint div add avail_b shr gb 1 gb
+dp = uint div mul used_b 100 tot_b
+if gt dp 100
+dp = uint 100
+end
+put g_sd_disk_pct 0 dp
+put g_sd_disk_ok 0 1
+end
+end
+
 fn sd_poll_mem to void
 sd_poll_gpu_mon
+sd_poll_disk
 now = monons
 lt0 = get g_sd_ram_ts 0
 if and gt lt0 0 lt sub now lt0 2000000000
