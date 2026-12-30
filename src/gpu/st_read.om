@@ -186,9 +186,15 @@ text stDtF32    "F32"
 text stDtF16    "F16"
 text stDtBF16   "BF16"
 
+fn st_fail to bool
+st_close
+ret false
+end
+
 fn st_open path view uchar * plen ulong to bool
 fdl = fopen path 0 plen 0 0
 if lt fdl 0
+put stFd 0 -1
 ret false
 end
 fd = int fdl
@@ -196,60 +202,82 @@ put stFd 0 fd
 put stCount 0 0
 put stNamesPos 0 0
 
+fsize = fseek fd 0 2
+if le fsize 8
+ret st_fail
+end
+ufsz = ulong fsize
+
 hb = new uchar 8 0
 rr = pread fd hb 0 8 0
 if ne rr 8
-ign = fclose fd
-ret false
+ret st_fail
 end
 hlen = ulong 0
 for i ulong 8
 hlen = or hlen shl ulong get hb i mul i 8
 end
 if or eq hlen 0 gt hlen ST_HDR_CAP
-ign = fclose fd
-ret false
+ret st_fail
 end
-put stDataBase 0 add 8 hlen
+dbase = add 8 hlen
+if gt dbase ufsz
+ret st_fail
+end
+avail = sub ufsz dbase
+put stDataBase 0 dbase
 put stLen 0 hlen
 
 got = ulong 0
 while lt got hlen bound 64
 r2 = pread fd stHdrBuf got sub hlen got long add 8 got
 if le r2 0
-ign = fclose fd
-ret false
+ret st_fail
 end
 got = add got ulong r2
 end
 
 put stPos 0 0
 st_skip_ws
-if ne get stHdrBuf get stPos 0 123
-ign = fclose fd
-ret false
+if or ge get stPos 0 hlen ne get stHdrBuf get stPos 0 123
+ret st_fail
 end
 put stPos 0 add get stPos 0 1
 
+closed_obj = false
 while lt get stPos 0 hlen bound 8192
 st_skip_ws
 p = get stPos 0
-if or ge p hlen eq get stHdrBuf p 125
+if ge p hlen
+break
+end
+if eq get stHdrBuf p 125
+put stPos 0 add p 1
+closed_obj = true
 break
 end
 if eq get stHdrBuf p 44
 put stPos 0 add p 1
 st_skip_ws
+p2 = get stPos 0
+if and lt p2 hlen eq get stHdrBuf p2 125
+put stPos 0 add p2 1
+closed_obj = true
+break
+end
 end
 kpack = st_parse_str
 if eq kpack 0
-break
+ret st_fail
 end
 koff = shr kpack 32
 klen = and kpack 0xffffffff
+if or eq klen 0 gt klen 256
+ret st_fail
+end
 st_skip_ws
-if ne get stHdrBuf get stPos 0 58
-break
+if or ge get stPos 0 hlen ne get stHdrBuf get stPos 0 58
+ret st_fail
 end
 put stPos 0 add get stPos 0 1
 
@@ -258,12 +286,11 @@ st_skip_val
 else
 ti = get stCount 0
 if ge ti ST_MAX_TENSORS
-st_skip_val
-else
+ret st_fail
+end
 npos = get stNamesPos 0
 if gt add npos klen ST_NAMES_CAP
-ign = fclose fd
-ret false
+ret st_fail
 end
 put stNameOff ti npos
 put stNameLen ti klen
@@ -280,33 +307,51 @@ put stD3 ti 1
 put stD4 ti 1
 put stOff ti 0
 put stSize ti 0
+has_off = false
 
 st_skip_ws
-if eq get stHdrBuf get stPos 0 123
+if or ge get stPos 0 hlen ne get stHdrBuf get stPos 0 123
+ret st_fail
+end
 put stPos 0 add get stPos 0 1
+closed_t = false
 while lt get stPos 0 hlen bound 16
 st_skip_ws
 q = get stPos 0
-if or ge q hlen eq get stHdrBuf q 125
+if ge q hlen
+break
+end
+if eq get stHdrBuf q 125
 put stPos 0 add q 1
+closed_t = true
 break
 end
 if eq get stHdrBuf q 44
 put stPos 0 add q 1
 st_skip_ws
+q2 = get stPos 0
+if and lt q2 hlen eq get stHdrBuf q2 125
+put stPos 0 add q2 1
+closed_t = true
+break
+end
 end
 fp = st_parse_str
 if eq fp 0
-break
+ret st_fail
 end
 foff = shr fp 32
 flen = and fp 0xffffffff
 st_skip_ws
-if eq get stHdrBuf get stPos 0 58
-put stPos 0 add get stPos 0 1
+if or ge get stPos 0 hlen ne get stHdrBuf get stPos 0 58
+ret st_fail
 end
+put stPos 0 add get stPos 0 1
 if st_str_eq foff flen stKeyDt
 vp = st_parse_str
+if eq vp 0
+ret st_fail
+end
 voff = shr vp 32
 vlen = and vp 0xffffffff
 if st_str_eq voff vlen stDtF32
@@ -321,7 +366,9 @@ end
 else
 if st_str_eq foff flen stKeySh
 st_skip_ws
-if eq get stHdrBuf get stPos 0 91
+if or ge get stPos 0 hlen ne get stHdrBuf get stPos 0 91
+ret st_fail
+end
 put stPos 0 add get stPos 0 1
 nd = ulong 0
 while lt get stPos 0 hlen bound 8
@@ -354,32 +401,41 @@ end
 nd = add nd 1
 end
 put stNdims ti uint nd
-end
 else
 if st_str_eq foff flen stKeyOff
 st_skip_ws
-if eq get stHdrBuf get stPos 0 91
+if or ge get stPos 0 hlen ne get stHdrBuf get stPos 0 91
+ret st_fail
+end
 put stPos 0 add get stPos 0 1
 o0 = st_parse_u64
 st_skip_ws
-if eq get stHdrBuf get stPos 0 44
-put stPos 0 add get stPos 0 1
+if or ge get stPos 0 hlen ne get stHdrBuf get stPos 0 44
+ret st_fail
 end
+put stPos 0 add get stPos 0 1
 o1 = st_parse_u64
 st_skip_ws
-if eq get stHdrBuf get stPos 0 93
+if or ge get stPos 0 hlen ne get stHdrBuf get stPos 0 93
+ret st_fail
+end
 put stPos 0 add get stPos 0 1
+if or gt o0 o1 gt o1 avail
+ret st_fail
 end
 put stOff ti o0
 put stSize ti sub o1 o0
 put st_doff_start ti o0
 put st_doff_end ti o1
-end
+has_off = true
 else
 st_skip_val
 end
 end
 end
+end
+if or not closed_t not has_off
+ret st_fail
 end
 put st_name_off ti get stNameOff ti
 put st_name_len ti get stNameLen ti
@@ -389,18 +445,17 @@ put st_s1 ti get stD1 ti
 put st_s2 ti get stD2 ti
 put st_s3 ti get stD3 ti
 put stCount 0 add ti 1
-else
-st_skip_val
 end
 end
-end
+if or not closed_obj eq get stCount 0 0
+ret st_fail
 end
 put st_data_base 0 get stDataBase 0
 put st_count 0 get stCount 0
 for ni ulong get stNamesPos 0 bound 262144
 put st_hdr_buf ni get stNames ni
 end
-ret gt get stCount 0 0
+ret true
 end
 
 fn st_close to void

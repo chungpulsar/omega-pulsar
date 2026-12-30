@@ -2,6 +2,8 @@ note =========================================================================
 note Public OmegaPulsar GPU Runtime API (100% Pure-Omega Direct Ada SM_89)
 note =========================================================================
 
+global adaDispErr ulong 1
+
 fn vk_call_rt slot ulong to ulong
   if eq slot VK_MEMCPY
     dst = get vkFrame 0
@@ -53,6 +55,7 @@ fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
   put adaCodeUsed 0 0
   put adaCmdUsed 0 0
   put adaDispCnt 0 0
+  put adaDispErr 0 0
   put adaBatLen 0 0
   put adaBatHalf 0 0
   put adaDmaPend 0 0
@@ -338,12 +341,19 @@ end
 fn vk_cmd_begin to bool
   put adaCmdUsed 0 0
   put adaDispCnt 0 0
+  put adaDispErr 0 0
   ada_cmd_mth 1 0x021c 1
   ada_cmd_w 0x1015
   ret true
 end
 
 fn vk_cmd_submit_wait to bool
+  if ne get adaDispErr 0 0
+    put adaCmdUsed 0 0
+    put adaDispCnt 0 0
+    put adaDispErr 0 0
+    ret false
+  end
   nd = get adaDispCnt 0
   if eq nd 0
     put adaCmdUsed 0 0
@@ -391,7 +401,8 @@ fn vk_cmd_barrier to void
 end
 
 fn vk_cmd_dispatch pipe ulong pc_off ulong pc_sz ulong gx ulong gy ulong gz ulong to void
-  if or eq pipe 0 gt pipe get adaPipeCnt 0
+  if or eq pipe 0 or gt pipe get adaPipeCnt 0 or eq gx 0 or eq gy 0 or eq gz 0 or gt gx 2147483647 or gt gy 65535 or gt gz 65535 or gt pc_sz 64 gt add pc_off pc_sz 65536
+    put adaDispErr 0 1
     ret
   end
   if or ge get adaDispCnt 0 sub ADA_MAX_DISPS 2 gt get adaCmdUsed 0 sub ADA_CMD_CAP 128

@@ -38,11 +38,18 @@ text t_tmp_mrt "/tmp/sp_build_mp4_read_test"
 text t_tmp_uit "/tmp/sp_build_ui_test"
 text t_tmp_cct "/tmp/sp_build_cli_contract_test"
 text t_tmp_age "/tmp/sp_agent_echo_test"
+text t_tmp_mpw "/tmp/sp_pipe_mock_worker"
 text t_tmp_agt "/tmp/sp_build_agent_pipe_test"
 text t_tmp_met "/tmp/sp_build_mask_edit_test"
 text t_tmp_wit "/tmp/sp_build_worker_ipc_test"
 text t_tmp_pvt "/tmp/sp_build_pixel_verify_test"
 text t_tmp_wst "/tmp/sp_build_weight_sha_test"
+text t_tmp_xct "/tmp/sp_build_xcomp_test"
+text t_tmp_ubt "/tmp/sp_build_ub_audit_test"
+text t_tmp_rgt "/tmp/sp_build_rgate"
+text t_tmp_rts "/tmp/sp_build_rgate_selftest"
+text t_tmp_rep "/tmp/sp_build_report"
+text t_tmp_rlk "/tmp/sp_build_rlock"
 text t_pv_st   "--self-test"
 text t_om2_hdr "target x86linux\nom2\n"
 text t_tmp_bad "/tmp/sp_build_bad.spv"
@@ -53,11 +60,18 @@ text t_t_mp4r "tests/mp4_read_test.om"
 text t_t_ui "tests/ui_offscreen_test.om"
 text t_t_cct "tests/cli_contract_test.om"
 text t_t_age "examples/agent-echo.om"
+text t_t_mpw "tests/mock_pipe_worker.om"
 text t_t_agt "tests/agent_pipe_test.om"
 text t_t_met "tests/mask_edit_test.om"
 text t_t_wit "tests/worker_ipc_test.om"
 text t_t_pvt "tests/pixel_verify.om"
 text t_t_wst "tests/weight_sha_test.om"
+text t_t_xct "tests/cross_compile_test.om"
+text t_t_ubt "tests/ub_audit_test.om"
+text t_t_rgt "tests/release_gate.om"
+text t_t_rts "tests/release_gate_test.om"
+text t_tl_rep "tools/report.om"
+text t_tl_rlk "tools/release_lock.om"
 text t_g_wio "src/gpu/worker_io.om"
 text t_g_png "src/gpu/png_out.om"
 text t_g_me  "src/gpu/mask_edit.om"
@@ -90,6 +104,8 @@ text t_c_omc_usr2 "/usr/bin/omc"
 
 text t_env_omc "OMC="
 text t_env_home "HOME="
+text t_env_allow "ALLOW_HOST_ONLY_RELEASE=1"
+text t_f_allow "--allow-host-only"
 
 text t_cmd_all "all"
 text t_cmd_cli "cli"
@@ -150,10 +166,6 @@ text t_tmp_vkg "/tmp/sp_vk_gemm"
 text t_m_relok "RELEASE OK dist/omegapulsar-linux-x86_64.tar.gz\n"
 text t_m_tgpuok "GPU_FEATURE_MATRIX_TEST PASS\n"
 text t_tgpu_cmd "sh tests/gpu_receipt.sh"
-text t_rgate_cmd "OMC=\"$1\" sh tests/test_release_gate.sh"
-text t_xcomp_cmd "OMC=\"$1\" sh tests/test_cross_compile.sh"
-text t_rlock_cmd "if [ \"${ALLOW_HOST_ONLY_RELEASE:-0}\" = \"1\" ]; then echo 'RELEASE_LOCK HOST_VERIFIED (ALLOW_HOST_ONLY_RELEASE=1)'; exit 0; fi; H=$(git rev-parse --short HEAD 2>/dev/null || echo unknown); D=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' '); if [ \"$D\" != \"0\" ]; then echo \"RELEASE_LOCK FAIL dirty tree (dirty=$D)\" >&2; exit 1; fi; F=$(ls evidence/gpu-gate-${H}.*.tsv 2>/dev/null | head -n 1 || true); if [ -z \"$F\" ]; then for cand in $(ls -t evidence/gpu-gate-*.tsv 2>/dev/null || true); do CH=$(awk -F'\t' '$1==\"git_head\"{print $2}' \"$cand\"); if [ -n \"$CH\" ] && git merge-base --is-ancestor \"$CH\" HEAD 2>/dev/null && [ -z \"$(git diff --name-only ${CH}..HEAD -- src/ models/)\" ]; then F=\"$cand\"; break; fi; done; fi; if [ -z \"$F\" ]; then echo \"RELEASE_LOCK FAIL missing clean-commit GPU receipt evidence/gpu-gate-${H}.*.tsv (run ./build test-gpu on clean tree or set ALLOW_HOST_ONLY_RELEASE=1)\" >&2; exit 1; fi; SUITE=$(awk -F'\t' '$1==\"suite\"{print $2}' \"$F\"); FAILN=$(awk -F'\t' '$1==\"case\" && $3==\"FAIL\"{n++} END{print n+0}' \"$F\"); PASSN=$(awk -F'\t' '$1==\"case\" && $3==\"PASS\"{n++} END{print n+0}' \"$F\"); NR=$(awk -F'\t' '$1==\"case\" && $3==\"NOT_RUN\"{n++} END{print n+0}' \"$F\"); if [ \"$FAILN\" -gt 0 ]; then echo \"RELEASE_LOCK FAIL receipt $F has $FAILN FAIL cases\" >&2; exit 1; fi; if [ \"$SUITE\" = \"wan22\" ]; then if [ \"$PASSN\" -lt 10 ]; then echo \"RELEASE_LOCK FAIL wan22 receipt $F has only $PASSN PASS cases\" >&2; exit 1; fi; elif [ \"$NR\" -gt 0 ]; then echo \"RELEASE_LOCK FAIL receipt $F has $NR NOT_RUN cases\" >&2; exit 1; fi; echo \"RELEASE_LOCK PASS receipt=$F suite=$SUITE pass=$PASSN\""
-text t_rep_cmd "sh tools/report.sh"
 
 text t_out_cli "omegapulsar"
 text t_out_ui "omegapulsar-ui"
@@ -1252,6 +1264,97 @@ put_s 1 t_m_ok
 ret 0
 end
 
+fn run_release_gate to int
+if lt tmp_begin 0
+ret -1
+end
+ign_rg = write get g_tmp_fd 0 t_om2_hdr 0 len t_om2_hdr
+if lt tmp_append t_i_08 0
+ret -1
+end
+if lt tmp_append t_t_rgt 0
+ret -1
+end
+if ne tmp_compile t_tmp_rgt 0
+ret -1
+end
+if lt tmp_begin 0
+z_rg0 = unlink t_tmp_rgt 0 len t_tmp_rgt
+ret -1
+end
+if lt tmp_append t_t_rts 0
+z_rg1 = unlink t_tmp_rgt 0 len t_tmp_rgt
+ret -1
+end
+if ne tmp_compile t_tmp_rts 0
+z_rg2 = unlink t_tmp_rgt 0 len t_tmp_rgt
+ret -1
+end
+av_reset
+av_push_t t_tmp_rts
+av_push_t t_tmp_rgt
+av_push_t t_dot
+rc = spawn_cmd -1 -1
+z_rg3 = unlink t_tmp_rts 0 len t_tmp_rts
+z_rg4 = unlink t_tmp_rgt 0 len t_tmp_rgt
+ret rc
+end
+
+fn run_report to int
+if lt tmp_begin 0
+ret -1
+end
+if lt tmp_append t_tl_rep 0
+ret -1
+end
+if ne tmp_compile t_tmp_rep 0
+ret -1
+end
+av_reset
+av_push_t t_tmp_rep
+av_push_t t_dot
+rc = spawn_cmd -1 -1
+z_rp = unlink t_tmp_rep 0 len t_tmp_rep
+ret rc
+end
+
+fn has_allow_host_env to int
+ec = envcnt
+idx = ulong 0
+while lt long idx ec bound 512
+k = envread idx g_env 0 4095
+if eq k long len t_env_allow
+if eq env_starts_with ulong k t_env_allow 1
+ret 1
+end
+end
+idx = add idx 1
+end
+ret 0
+end
+
+fn run_release_lock to int
+if lt tmp_begin 0
+ret -1
+end
+if lt tmp_append t_tl_rlk 0
+ret -1
+end
+if ne tmp_compile t_tmp_rlk 0
+ret -1
+end
+av_reset
+av_push_t t_tmp_rlk
+if eq has_allow_host_env 1
+av_push_t t_f_allow
+else
+av_push_t t_dot
+end
+rc = spawn_cmd -1 -1
+z_rl = unlink t_tmp_rlk 0 len t_tmp_rlk
+ret rc
+end
+
 fn run_tests to int
 if lt build_cli 0
 ret -1
@@ -1260,6 +1363,9 @@ if lt build_ui 0
 ret -1
 end
 if lt build_ui_drm 0
+ret -1
+end
+if lt build_ui_rec 0
 ret -1
 end
 if lt build_spv2mp4 0
@@ -1578,7 +1684,7 @@ if ne rc_cc 0
 ret -1
 end
 
-note 5c. Pure-Omega right-panel Agent pipe protocol test
+note 5c. Pure-Omega right-panel Agent pipe protocol test (100% Pure-Omega mock worker, zero /bin/sh)
 if lt tmp_begin 0
 ret -1
 end
@@ -1589,12 +1695,30 @@ if ne tmp_compile t_tmp_age 0
 ret -1
 end
 if lt tmp_begin 0
+z14a = unlink t_tmp_age 0 len t_tmp_age
+ret -1
+end
+if lt tmp_append t_t_mpw 0
+z14b = unlink t_tmp_age 0 len t_tmp_age
+ret -1
+end
+if ne tmp_compile t_tmp_mpw 0
+z14c = unlink t_tmp_age 0 len t_tmp_age
+ret -1
+end
+if lt tmp_begin 0
+z14d = unlink t_tmp_age 0 len t_tmp_age
+z14e = unlink t_tmp_mpw 0 len t_tmp_mpw
 ret -1
 end
 if lt tmp_append t_t_agt 0
+z14f = unlink t_tmp_age 0 len t_tmp_age
+z14g = unlink t_tmp_mpw 0 len t_tmp_mpw
 ret -1
 end
 if ne tmp_compile t_tmp_agt 0
+z14h = unlink t_tmp_age 0 len t_tmp_age
+z14i = unlink t_tmp_mpw 0 len t_tmp_mpw
 ret -1
 end
 av_reset
@@ -1602,6 +1726,7 @@ av_push_t t_tmp_agt
 rc_ag = spawn_cmd -1 -1
 z13 = unlink t_tmp_agt 0 len t_tmp_agt
 z14 = unlink t_tmp_age 0 len t_tmp_age
+z14j = unlink t_tmp_mpw 0 len t_tmp_mpw
 if ne rc_ag 0
 ret -1
 end
@@ -1711,14 +1836,110 @@ if ne rc_ws 0
 ret -1
 end
 
-note 5h. Cross-platform OS target compile gate (x86linux, a64linux, a64macos)
+note 5h. Pure-Omega Cross-platform OS target compile gate (x86linux, a64linux, a64macos)
+if lt tmp_begin 0
+ret -1
+end
+if lt tmp_append t_t_xct 0
+ret -1
+end
+if ne tmp_compile t_tmp_xct 0
+ret -1
+end
 av_reset
-av_push_t t_sh
-av_push_t t_sh_c
-av_push_t t_xcomp_cmd
-av_push_t t_sh
+av_push_t t_tmp_xct
 av_push g_omc get g_omc_n 0
-if ne spawn_cmd -1 -1 0
+rc_xc = spawn_cmd -1 -1
+z19 = unlink t_tmp_xct 0 len t_tmp_xct
+if ne rc_xc 0
+ret -1
+end
+
+note 6. Pure-Omega Formal Fail-Closed UB & Negative-Control Audit Suite (ISS-06)
+if lt tmp_begin 0
+ret -1
+end
+if lt tmp_append t_tl_rlk 0
+ret -1
+end
+if ne tmp_compile t_tmp_rlk 0
+ret -1
+end
+if lt tmp_begin 0
+z_ub0 = unlink t_tmp_rlk 0 len t_tmp_rlk
+ret -1
+end
+if lt tmp_append t_g_slot 0
+z_ub1 = unlink t_tmp_rlk 0 len t_tmp_rlk
+ret -1
+end
+if lt tmp_append t_g_nvrm 0
+ret -1
+end
+if lt tmp_append t_g_sm89 0
+ret -1
+end
+if lt tmp_append t_g_spvcc 0
+ret -1
+end
+if lt tmp_append t_g_qmd 0
+ret -1
+end
+if lt tmp_append t_g_gg 0
+ret -1
+end
+if lt tmp_append t_g_st 0
+ret -1
+end
+if lt tmp_append_skip2 t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_i_04 0
+ret -1
+end
+if lt tmp_append t_i_05 0
+ret -1
+end
+if lt tmp_append t_i_07 0
+ret -1
+end
+if lt tmp_append t_i_08 0
+ret -1
+end
+if lt tmp_append t_i_09 0
+ret -1
+end
+if lt tmp_append t_i_10 0
+ret -1
+end
+if lt tmp_append t_i_10b 0
+ret -1
+end
+if lt tmp_append t_g_vko 0
+ret -1
+end
+if lt tmp_append t_g_wio 0
+ret -1
+end
+if lt tmp_append t_t_ubt 0
+ret -1
+end
+if ne tmp_compile t_tmp_ubt 0
+z_ub2 = unlink t_tmp_rlk 0 len t_tmp_rlk
+ret -1
+end
+av_reset
+av_push_t t_tmp_ubt
+rc_ub = spawn_cmd -1 -1
+z_ub3 = unlink t_tmp_ubt 0 len t_tmp_ubt
+z_ub4 = unlink t_tmp_rlk 0 len t_tmp_rlk
+if ne rc_ub 0
 ret -1
 end
 
@@ -1922,42 +2143,22 @@ put_s 1 t_m_tgpuok
 ret 0
 end
 if eq str_eq_arg t_cmd_rgate 1
-av_reset
-av_push_t t_sh
-av_push_t t_sh_c
-av_push_t t_rgate_cmd
-av_push_t t_sh
-av_push g_omc get g_omc_n 0
-if ne spawn_cmd -1 -1 0
+if ne run_release_gate 0
 ret 1
 end
 ret 0
 end
 if eq str_eq_arg t_cmd_rep 1
-av_reset
-av_push_t t_sh
-av_push_t t_sh_c
-av_push_t t_rep_cmd
-if ne spawn_cmd -1 -1 0
+if ne run_report 0
 ret 1
 end
 ret 0
 end
 if eq str_eq_arg t_cmd_rel 1
-av_reset
-av_push_t t_sh
-av_push_t t_sh_c
-av_push_t t_rgate_cmd
-av_push_t t_sh
-av_push g_omc get g_omc_n 0
-if ne spawn_cmd -1 -1 0
+if ne run_release_gate 0
 ret 1
 end
-av_reset
-av_push_t t_sh
-av_push_t t_sh_c
-av_push_t t_rlock_cmd
-if ne spawn_cmd -1 -1 0
+if ne run_release_lock 0
 ret 1
 end
 if lt build_cli 0

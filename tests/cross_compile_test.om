@@ -1,0 +1,461 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note tests/cross_compile_test.om: 100% Pure-Omega cross-platform compilation & binary-magic gate.
+note Verifies x86linux (ELF64 x86-64), a64linux (ELF64 ARM64), a64macos (Mach-O 64-bit arm64),
+note runtime execution + negative controls on x86linux, and invalid-target compiler refusal.
+
+const O_RDONLY int 0
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_TRUNC int 512
+const MODE_0644 int 420
+
+global xc_omc uchar 1024
+global xc_omc_n ulong 1
+global xc_io uchar 65536
+global xc_hdr uchar 64
+global xc_av uchar 2048
+global xc_av_n ulong 1
+global xc_av_c ulong 1
+global xc_st uchar 4
+global xc_src_fd int 1
+
+text t_tmp_src "/tmp/sp_xc_src.om"
+text t_cli_x86 "/tmp/sp_xc_cli_x86linux"
+text t_mp4_x86 "/tmp/sp_xc_mp4_x86linux"
+text t_cli_a64 "/tmp/sp_xc_cli_a64linux"
+text t_mp4_a64 "/tmp/sp_xc_mp4_a64linux"
+text t_cli_mac "/tmp/sp_xc_cli_a64macos"
+text t_mp4_mac "/tmp/sp_xc_mp4_a64macos"
+text t_bad_mp4 "/tmp/sp_xc_bad.mp4"
+text t_bad_tgt "/tmp/sp_xc_bad_tgt"
+text t_devnull "/dev/null"
+
+text t_tgt_pfx "target "
+text t_om2_nl "\nom2\n"
+text t_empty ""
+text t_x86 "x86linux"
+text t_a64 "a64linux"
+text t_mac "a64macos"
+text t_bad_src "target bogustarget\nom2\nfn main to int\nret 0\nend\n"
+text t_bad_hdr "BAD!"
+
+text t_f_tgt "--target"
+text t_f_out "--out"
+text t_f_ver "--version"
+text t_f_hlp "--help"
+text t_f_bog "--bogus-flag"
+text t_f_vfy "--verify"
+
+text t_s_01 "src/01_rt.om"
+text t_os_lin "src/os/00_linux.om"
+text t_os_mac "src/os/00_macos.om"
+text t_s_02 "src/02_buf.om"
+text t_s_03 "src/03_config.om"
+text t_s_04 "src/04_recipes.om"
+text t_s_05 "src/05_worker.om"
+text t_s_06 "src/06_presets.om"
+text t_s_07 "src/07_repl.om"
+text t_s_08 "src/08_agent.om"
+
+text t_i_01 "src/img/01_io.om"
+text t_i_02 "src/img/02_deflate.om"
+text t_i_03 "src/img/03_png.om"
+text t_i_04 "src/img/04_qoi.om"
+text t_i_05 "src/img/05_raw.om"
+text t_i_07 "src/img/07_spv.om"
+text t_i_08 "src/img/08_sha256.om"
+text t_i_09 "src/img/09_wav.om"
+text t_i_10 "src/img/10_mp4_av.om"
+text t_i_11 "src/img/11_spv2mp4.om"
+
+text t_ok "OS_CROSS_COMPILE_TEST PASS targets=3/3 (x86linux,a64linux,a64macos)\n"
+text t_fail "OS_CROSS_COMPILE_TEST FAIL\n"
+
+fn xc_puts fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn xc_av_reset to void
+put xc_av 0 0
+put xc_av 1 0
+put xc_av_n 0 2
+put xc_av_c 0 0
+end
+
+fn xc_av_push buf view uchar * n ulong to void
+p = get xc_av_n 0
+if gt add add p 2 n 2040
+ret
+end
+put xc_av p uchar and n 255
+put xc_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put xc_av add add p 2 i get buf i
+i = add i 1
+end
+put xc_av_n 0 add add p 2 n
+c = add get xc_av_c 0 1
+put xc_av_c 0 c
+put xc_av 0 uchar and c 255
+put xc_av 1 uchar and shr c 8 255
+end
+
+fn xc_spawn fi int quiet int to int
+pid = fork
+if lt pid 0
+if ge fi 0
+ign0 = fclose fi
+end
+ret -1
+end
+if eq pid 0
+if ge fi 0
+if ne dupfd fi 0 0 0
+exit 127
+end
+if ne fi 0
+ign_c0 = fclose fi
+end
+end
+if ne quiet 0
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if ge dn 0
+ign_d1 = dupfd int dn 1 0
+ign_d2 = dupfd int dn 2 0
+if and ne int dn 1 ne int dn 2
+ign_dc = fclose int dn
+end
+end
+end
+ex = execprog xc_av 0 get xc_av_n 0
+exit 127
+end
+if ge fi 0
+ign1 = fclose fi
+end
+w = waitpid int pid xc_st 0 4 0
+if or ne w pid ne get xc_st 0 0
+ret -1
+end
+ret int get xc_st 1
+end
+
+fn xc_begin tgt view uchar * to int
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdl = fopen t_tmp_src 0 len t_tmp_src fl MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+put xc_src_fd 0 fd
+ign1 = write fd t_tgt_pfx 0 len t_tgt_pfx
+ign2 = write fd tgt 0 len tgt
+ign3 = write fd t_om2_nl 0 len t_om2_nl
+ret 0
+end
+
+fn xc_append path view uchar * skip2 int to int
+ifd = fopen path 0 len path O_RDONLY 0
+if lt ifd 0
+ret -1
+end
+ofd = get xc_src_fd 0
+skipped = ulong 0
+while true bound 10000
+n = read int ifd xc_io 0 65536
+if lt n 0
+ign0 = fclose int ifd
+ret -1
+end
+if eq n 0
+break
+end
+p = ulong 0
+un = ulong n
+if ne skip2 0
+while and lt p un lt skipped 2 bound 65536
+if eq get xc_io p 10
+skipped = add skipped 1
+end
+p = add p 1
+end
+end
+while lt p un bound 1000
+w = write ofd xc_io p sub un p
+if le w 0
+ign1 = fclose int ifd
+ret -1
+end
+p = add p ulong w
+end
+end
+ign2 = fclose int ifd
+ret 0
+end
+
+fn xc_finish_compile tgt view uchar * dst view uchar * quiet int to int
+ign0 = fclose get xc_src_fd 0
+ifd = fopen t_tmp_src 0 len t_tmp_src O_RDONLY 0
+if lt ifd 0
+ign_u0 = unlink t_tmp_src 0 len t_tmp_src
+ret -1
+end
+xc_av_reset
+xc_av_push xc_omc get xc_omc_n 0
+if gt len tgt 0
+xc_av_push t_f_tgt len t_f_tgt
+xc_av_push tgt len tgt
+end
+xc_av_push t_f_out len t_f_out
+xc_av_push dst len dst
+rc = xc_spawn int ifd quiet
+ign_u1 = unlink t_tmp_src 0 len t_tmp_src
+ret rc
+end
+
+fn xc_compile_cli tgt view uchar * is_mac int dst view uchar * to int
+if lt xc_begin tgt 0
+ret -1
+end
+if lt xc_append t_s_01 1 0
+ret -1
+end
+if ne is_mac 0
+if lt xc_append t_os_mac 0 0
+ret -1
+end
+else
+if lt xc_append t_os_lin 0 0
+ret -1
+end
+end
+if lt xc_append t_s_02 0 0
+ret -1
+end
+if lt xc_append t_s_03 0 0
+ret -1
+end
+if lt xc_append t_s_04 0 0
+ret -1
+end
+if lt xc_append t_s_05 0 0
+ret -1
+end
+if lt xc_append t_s_06 0 0
+ret -1
+end
+if lt xc_append t_s_07 0 0
+ret -1
+end
+if lt xc_append t_s_08 0 0
+ret -1
+end
+ret xc_finish_compile tgt dst 0
+end
+
+fn xc_compile_mp4 tgt view uchar * dst view uchar * to int
+if lt xc_begin tgt 0
+ret -1
+end
+if lt xc_append t_i_01 1 0
+ret -1
+end
+if lt xc_append t_i_02 0 0
+ret -1
+end
+if lt xc_append t_i_03 0 0
+ret -1
+end
+if lt xc_append t_i_04 0 0
+ret -1
+end
+if lt xc_append t_i_05 0 0
+ret -1
+end
+if lt xc_append t_i_07 0 0
+ret -1
+end
+if lt xc_append t_i_08 0 0
+ret -1
+end
+if lt xc_append t_i_09 0 0
+ret -1
+end
+if lt xc_append t_i_10 0 0
+ret -1
+end
+if lt xc_append t_i_11 0 0
+ret -1
+end
+ret xc_finish_compile tgt dst 0
+end
+
+fn xc_read_hdr path view uchar * to int
+fdl = fopen path 0 len path O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+r = read int fdl xc_hdr 0 32
+ign = fclose int fdl
+if lt r 32
+ret -1
+end
+ret 0
+end
+
+note Verify ELF 64-bit LSB executable magic + e_machine (0x003E = x86-64, 0x00B7 = ARM aarch64)
+fn xc_check_elf64 path view uchar * mach uint to int
+if lt xc_read_hdr path 0
+ret -1
+end
+if or or ne get xc_hdr 0 127 ne get xc_hdr 1 69 or ne get xc_hdr 2 76 ne get xc_hdr 3 70
+ret -1
+end
+if or ne get xc_hdr 4 2 ne get xc_hdr 5 1
+ret -1
+end
+et = or uint get xc_hdr 16 shl uint get xc_hdr 17 8
+if and ne et 2 ne et 3
+ret -1
+end
+em = or uint get xc_hdr 18 shl uint get xc_hdr 19 8
+if ne em mach
+ret -1
+end
+ret 0
+end
+
+note Verify Mach-O 64-bit arm64 executable magic (MH_MAGIC_64=0xFEEDFACF, CPU_TYPE_ARM64=0x0100000C, MH_EXECUTE=2)
+fn xc_check_macho_a64 path view uchar * to int
+if lt xc_read_hdr path 0
+ret -1
+end
+if or or ne get xc_hdr 0 207 ne get xc_hdr 1 250 or ne get xc_hdr 2 237 ne get xc_hdr 3 254
+ret -1
+end
+if or or ne get xc_hdr 4 12 ne get xc_hdr 5 0 or ne get xc_hdr 6 0 ne get xc_hdr 7 1
+ret -1
+end
+if or or ne get xc_hdr 12 2 ne get xc_hdr 13 0 or ne get xc_hdr 14 0 ne get xc_hdr 15 0
+ret -1
+end
+ret 0
+end
+
+fn xc_cleanup to void
+z0 = unlink t_tmp_src 0 len t_tmp_src
+z1 = unlink t_cli_x86 0 len t_cli_x86
+z2 = unlink t_mp4_x86 0 len t_mp4_x86
+z3 = unlink t_cli_a64 0 len t_cli_a64
+z4 = unlink t_mp4_a64 0 len t_mp4_a64
+z5 = unlink t_cli_mac 0 len t_cli_mac
+z6 = unlink t_mp4_mac 0 len t_mp4_mac
+z7 = unlink t_bad_mp4 0 len t_bad_mp4
+z8 = unlink t_bad_tgt 0 len t_bad_tgt
+end
+
+fn xc_abort code int to int
+xc_cleanup
+xc_puts 2 t_fail
+ret code
+end
+
+fn main to int
+if lt argcnt 2
+ret xc_abort 1
+end
+on = argread 1 xc_omc 0 1020
+if le on 0
+ret xc_abort 2
+end
+put xc_omc_n 0 ulong on
+
+note 1. x86linux: compile, verify ELF64 x86-64 (0x003E), positive runs + negative controls
+if ne xc_compile_cli t_x86 0 t_cli_x86 0
+ret xc_abort 10
+end
+if ne xc_compile_mp4 t_x86 t_mp4_x86 0
+ret xc_abort 11
+end
+if or lt xc_check_elf64 t_cli_x86 62 0 lt xc_check_elf64 t_mp4_x86 62 0
+ret xc_abort 12
+end
+
+xc_av_reset
+xc_av_push t_cli_x86 len t_cli_x86
+xc_av_push t_f_ver len t_f_ver
+if ne xc_spawn -1 1 0
+ret xc_abort 13
+end
+
+xc_av_reset
+xc_av_push t_cli_x86 len t_cli_x86
+xc_av_push t_f_hlp len t_f_hlp
+if ne xc_spawn -1 1 0
+ret xc_abort 14
+end
+
+xc_av_reset
+xc_av_push t_cli_x86 len t_cli_x86
+xc_av_push t_f_bog len t_f_bog
+if eq xc_spawn -1 1 0
+ret xc_abort 15
+end
+
+fl = or or O_WRONLY O_CREAT O_TRUNC
+bfd = fopen t_bad_mp4 0 len t_bad_mp4 fl MODE_0644
+if lt bfd 0
+ret xc_abort 16
+end
+ign_bw = write int bfd t_bad_hdr 0 len t_bad_hdr
+ign_bc = fclose int bfd
+
+xc_av_reset
+xc_av_push t_mp4_x86 len t_mp4_x86
+xc_av_push t_f_vfy len t_f_vfy
+xc_av_push t_bad_mp4 len t_bad_mp4
+if eq xc_spawn -1 1 0
+ret xc_abort 17
+end
+
+note 2. a64linux: compile and verify ELF64 ARM aarch64 (0x00B7 = 183)
+if ne xc_compile_cli t_a64 0 t_cli_a64 0
+ret xc_abort 20
+end
+if ne xc_compile_mp4 t_a64 t_mp4_a64 0
+ret xc_abort 21
+end
+if or lt xc_check_elf64 t_cli_a64 183 0 lt xc_check_elf64 t_mp4_a64 183 0
+ret xc_abort 22
+end
+
+note 3. a64macos: compile and verify Apple Silicon Mach-O 64-bit arm64
+if ne xc_compile_cli t_mac 1 t_cli_mac 0
+ret xc_abort 30
+end
+if ne xc_compile_mp4 t_mac t_mp4_mac 0
+ret xc_abort 31
+end
+if or lt xc_check_macho_a64 t_cli_mac 0 lt xc_check_macho_a64 t_mp4_mac 0
+ret xc_abort 32
+end
+
+note 4. Negative control: invalid target must fail compilation
+sfd = fopen t_tmp_src 0 len t_tmp_src fl MODE_0644
+if lt sfd 0
+ret xc_abort 40
+end
+ign_sw = write int sfd t_bad_src 0 len t_bad_src
+put xc_src_fd 0 int sfd
+if eq xc_finish_compile t_empty t_bad_tgt 1 0
+ret xc_abort 41
+end
+
+xc_cleanup
+xc_puts 1 t_ok
+ret 0
+end

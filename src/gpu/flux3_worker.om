@@ -253,26 +253,32 @@ un = ulong n
 if fw_starts_with fwArg un fwKDiff
 pl = len fwKDiff
 vl = sub un pl
+if le vl 510
 for j ulong vl bound 510
 put fwDiffPath j get fwArg add pl j
 end
 put fwDiffLen 0 vl
 end
+end
 if fw_starts_with fwArg un fwKLlm
 pl = len fwKLlm
 vl = sub un pl
+if le vl 510
 for j ulong vl bound 510
 put fwLlmPath j get fwArg add pl j
 end
 put fwLlmLen 0 vl
 end
+end
 if fw_starts_with fwArg un fwKVae
 pl = len fwKVae
 vl = sub un pl
+if le vl 510
 for j ulong vl bound 510
 put fwVaePath j get fwArg add pl j
 end
 put fwVaeLen 0 vl
+end
 end
 end
 i = add i 1
@@ -1404,6 +1410,10 @@ end
 note out = col 0, w = col 1, h = col 2, steps = col 3, seed = col 5, prompt = col 9 (or col 8 if 9-col!)
 note init = col 11, mask = col 12, strength = col 13
 ol = sub get ce 0 get cs 0
+if or eq ol 0 gt ol 510
+ign_ep0 = write 1 fwErrParse 0 len fwErrParse
+continue
+end
 for j ulong ol bound 510
 put fwOutPath j get fwLine add get cs 0 j
 end
@@ -1411,7 +1421,19 @@ put fwOutLen 0 ol
 W = fw_parse_u64 get cs 1 get ce 1
 H = fw_parse_u64 get cs 2 get ce 2
 steps = fw_parse_u64 get cs 3 get ce 3
-cfgVal = fw_parse_f32 get cs 4 get ce 4 1.0f32
+if or lt steps 1 gt steps 100
+ign_ep1 = write 1 fwErrParse 0 len fwErrParse
+continue
+end
+if and lt get cs 4 get ce 4 eq get fwLine get cs 4 45
+ign_ep1b = write 1 fwErrParse 0 len fwErrParse
+continue
+end
+cfgVal = fw_parse_f32 get cs 4 get ce 4 -1.0f32
+if or lt cfgVal 0.0f32 gt cfgVal 30.0f32
+ign_ep1c = write 1 fwErrParse 0 len fwErrParse
+continue
+end
 seed = fw_parse_u64 get cs 5 get ce 5
 put fwHeun 0 0
 if ge nc 7
@@ -1429,6 +1451,10 @@ if lt nc 10
 pcol = ulong 8
 else
 nl = sub get ce 8 get cs 8
+if gt nl 4094
+ign_epn = write 1 fwErrParse 0 len fwErrParse
+continue
+end
 for j ulong nl bound 4094
 put fwNeg j get fwLine add get cs 8 j
 end
@@ -1439,6 +1465,10 @@ cfgVal = f32 2.5
 end
 put fwCfg 0 cfgVal
 pl = sub get ce pcol get cs pcol
+if gt pl 4094
+ign_epp = write 1 fwErrParse 0 len fwErrParse
+continue
+end
 for j ulong pl bound 4094
 put fwPrompt j get fwLine add get cs pcol j
 end
@@ -1448,6 +1478,10 @@ put fwLoraLen 0 0
 put fwLoraScale 0 1.0f32
 if ge nc 11
 ll = sub get ce 10 get cs 10
+if gt ll 450
+ign_epl = write 1 fwErrParse 0 len fwErrParse
+continue
+end
 if gt ll 0
 lcol = ll
 for j ulong ll bound 510
@@ -1516,6 +1550,10 @@ end
 me_reset
 if ge nc 8
 rl = sub get ce 7 get cs 7
+if gt rl 510
+ign_epr = write 1 fwErrParse 0 len fwErrParse
+continue
+end
 for j ulong rl bound 510
 put meRefPath j get fwLine add get cs 7 j
 end
@@ -1523,6 +1561,10 @@ put meRefLen 0 rl
 end
 if ge nc 12
 il = sub get ce 11 get cs 11
+if gt il 510
+ign_epi = write 1 fwErrParse 0 len fwErrParse
+continue
+end
 for j ulong il bound 510
 put meInitPath j get fwLine add get cs 11 j
 end
@@ -1530,6 +1572,10 @@ put meInitLen 0 il
 end
 if ge nc 13
 ml = sub get ce 12 get cs 12
+if gt ml 510
+ign_epm = write 1 fwErrParse 0 len fwErrParse
+continue
+end
 for j ulong ml bound 510
 put meMaskPath j get fwLine add get cs 12 j
 end
@@ -1537,6 +1583,10 @@ put meMaskLen 0 ml
 end
 if ge nc 14
 sl = sub get ce 13 get cs 13
+if gt sl 16
+ign_eps = write 1 fwErrParse 0 len fwErrParse
+continue
+end
 if gt sl 0
 sv = f32 0.0
 sf = f32 0.1
@@ -1561,9 +1611,22 @@ put meStrength 0 sv
 end
 end
 
-if and eq get fwPromptLen 0 0 eq get meInitLen 0 0
+if eq get meInitLen 0 0
+nonws = false
+pbi = ulong 0
+pbn = get fwPromptLen 0
+while lt pbi pbn bound 4096
+pbc = get fwPrompt pbi
+if and and ne pbc 32 ne pbc 9 and ne pbc 13 ne pbc 10
+nonws = true
+break
+end
+pbi = add pbi 1
+end
+if not nonws
 ign_ep2 = write 1 fwErrParse 0 len fwErrParse
 continue
+end
 end
 if not me_prepare W H
 ign_eg = write 1 fwErrGen 0 len fwErrGen

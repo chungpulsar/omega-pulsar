@@ -1,0 +1,1372 @@
+note SPDX-License-Identifier: MIT
+note tests/ub_audit_test.om: Formal Drake's Law 3 Fail-Closed UB & Negative-Control Audit Suite (ISS-06).
+note Composes after:
+note   src/img/01_io.om, 02_deflate.om, 03_png.om, 04_qoi.om, 05_raw.om, 07_spv.om,
+note   08_sha256.om, 09_wav.om, 10_mp4_av.om, 10b_h264_enc.om,
+note   src/gpu/gguf.om, st_read.om, worker_io.om,
+note   src/gpu/vk_slot.om, nvrm_ctx.om, sm89_enc.om, spv_sm89_cc.om, qmd_v3.om, vk_ops.om.
+note Asserts deterministic fail-closed refusal + zero corrupt output bytes across 70+ boundary cases.
+
+global ub_av uchar 4096
+global ub_av_n ulong 1
+global ub_av_c ulong 1
+global ub_env uchar 512
+global ub_st uchar 4
+global ub_buf uchar 8192
+global ub_num uchar 32
+global ub_checks ulong 1
+
+text t_ub_devnull "/dev/null"
+text t_ub_cli "./omegapulsar"
+text t_ub_ui "./omegapulsar-ui"
+text t_ub_drm "./omegapulsar-drm"
+text t_ub_rec "./omegapulsar-rec"
+text t_ub_mp4 "./bin/spv2mp4"
+text t_ub_rlock "/tmp/sp_build_rlock"
+
+text t_ub_f_sz "--size"
+text t_ub_f_st "--steps"
+text t_ub_f_cfg "--cfg"
+text t_ub_f_sd "--seed"
+text t_ub_f_n "--n"
+text t_ub_f_fr "--frames"
+text t_ub_f_fps "--fps"
+text t_ub_f_mdl "--model"
+text t_ub_f_wrk "--worker"
+text t_ub_f_ref "--ref"
+text t_ub_f_lra "--lora"
+text t_ub_f_ini "--init"
+text t_ub_f_msk "--mask"
+text t_ub_f_reg "--region"
+text t_ub_f_str "--strength"
+text t_ub_f_agt "--agent"
+text t_ub_f_scr "--script"
+text t_ub_f_out "--out"
+text t_ub_f_fnt "--font"
+text t_ub_f_dir "--dir"
+text t_ub_f_ver "--version"
+text t_ub_f_vers "-V"
+text t_ub_f_hlp "--help"
+text t_ub_f_hlps "-h"
+text t_ub_f_vfy "--verify"
+text t_ub_f_bog "--bogus-flag"
+text t_ub_f_sdsh "-z"
+text t_ub_word "fox"
+text t_ub_emp ""
+text t_ub_ws "   \t  "
+
+text t_ub_sz_0 "0x0"
+text t_ub_sz_odd "13x13"
+text t_ub_sz_big "4160x512"
+text t_ub_sz_px "4096x4096"
+text t_ub_sz_ovf "99999999999x512"
+text t_ub_sz_nox "512"
+text t_ub_sz_rodd1 "321x240"
+text t_ub_sz_rodd2 "1280x241"
+text t_ub_sz_rbig "9999x9999"
+
+text t_ub_v_0 "0"
+text t_ub_v_101 "101"
+text t_ub_v_abc "abc"
+text t_ub_v_neg1 "-1"
+text t_ub_v_negf "-1.0"
+text t_ub_v_nan "NaN"
+text t_ub_v_305 "30.5"
+text t_ub_v_1dot "1."
+text t_ub_v_dot5 ".5"
+text t_ub_v_sdhi "2147483648"
+text t_ub_v_17 "17"
+text t_ub_v_257 "257"
+text t_ub_v_61 "61"
+text t_ub_v_15 "1.5"
+
+text t_ub_no_mdl "/tmp/sp_ub_no_such_model.gguf"
+text t_ub_bad_mdl "/tmp/sp_ub_bad_model.gguf"
+text t_ub_f0 "/tmp/sp_ub_zero.png"
+text t_ub_f10 "/tmp/sp_ub_trunc10.png"
+text t_ub_ftxt "/tmp/sp_ub_text.png"
+text t_ub_vpng "/tmp/sp_ub_valid64.png"
+text t_ub_out_mp4 "/tmp/sp_ub_out.mp4"
+text t_ub_scr "/tmp/sp_ub_script.tsv"
+text t_ub_spv "/tmp/sp_ub_clip.spv"
+text t_ub_wav "/tmp/sp_ub_clip.wav"
+text t_ub_gg "/tmp/sp_ub_test.gguf"
+text t_ub_stf "/tmp/sp_ub_test.safetensors"
+text t_ub_nodir "/tmp/sp_ub_no_such_dir"
+text t_ub_nofnt "/tmp/sp_ub_no_such_font.ttf"
+text t_ub_tmpdir "/tmp"
+
+text t_ub_reg_z1 "10,10,0,0"
+text t_ub_reg_z2 "10,10,64,0"
+text t_ub_mreg_bad "region:bad"
+text t_ub_mreg_z "region:0,0,0,0"
+
+text t_ub_lra_miss "nonexistent_ub_lora"
+text t_ub_lra_c0 ":1.0"
+text t_ub_lra_ce "foo:"
+text t_ub_lra_bad "foo:notanumber"
+text t_ub_lra_hi "foo:15.0"
+
+text t_ub_sc_bog "BOGUS_CMD 123\n"
+text t_ub_sc_hld "HOLD 999999\n"
+text t_ub_sc_hlda "HOLD abc\n"
+text t_ub_sc_mdl "MODEL nonexistent_preset_xyz\n"
+text t_ub_sc_opn "OPEN /tmp/sp_ub_no_such_img.png\n"
+text t_ub_sc_aud "AUDIO /tmp/sp_ub_text.png\n"
+
+text t_ub_allow "ALLOW_HOST_ONLY_RELEASE=1"
+text t_ub_txt_payload "not_a_valid_binary_header_payload_1234567890"
+text t_ub_st_empty "{}"
+text t_ub_st_malf "{\"w\":"
+text t_ub_st_inv "{\"w\":{\"dtype\":\"F32\",\"shape\":[4],\"data_offsets\":[64,32]}}"
+text t_ub_st_good "{\"w\":{\"dtype\":\"F32\",\"shape\":[4],\"data_offsets\":[0,16]}}"
+
+text t_ub_wio_trunc "out/0001.png\t512\t512\t4"
+text t_ub_wio_w0 "out/0001.png\t0\t512\t4\t1.0\t42\teuler\t\tfox"
+text t_ub_wio_wodd "out/0001.png\t65\t512\t4\t1.0\t42\teuler\t\tfox"
+text t_ub_wio_wbig "out/0001.png\t4160\t512\t4\t1.0\t42\teuler\t\tfox"
+text t_ub_wio_px "out/0001.png\t4096\t4096\t4\t1.0\t42\teuler\t\tfox"
+text t_ub_wio_st0 "out/0001.png\t512\t512\t0\t1.0\t42\teuler\t\tfox"
+text t_ub_wio_sthi "out/0001.png\t512\t512\t101\t1.0\t42\teuler\t\tfox"
+text t_ub_wio_stabc "out/0001.png\t512\t512\tabc\t1.0\t42\teuler\t\tfox"
+text t_ub_wio_cneg "out/0001.png\t512\t512\t4\t-1.0\t42\teuler\t\tfox"
+text t_ub_wio_cnan "out/0001.png\t512\t512\t4\tNaN\t42\teuler\t\tfox"
+text t_ub_wio_chi "out/0001.png\t512\t512\t4\t35.0\t42\teuler\t\tfox"
+text t_ub_wio_ws "out/0001.png\t512\t512\t4\t1.0\t42\teuler\t\t   "
+text t_ub_wio_fr0 "out/0002.spv\t384\t256\t4\t1.0\t42\teuler\t\t\tfox\t\tvid\tframes=0"
+text t_ub_wio_frhi "out/0002.spv\t384\t256\t4\t1.0\t42\teuler\t\t\tfox\t\tvid\tframes=300"
+text t_ub_wio_fps0 "out/0002.spv\t384\t256\t4\t1.0\t42\teuler\t\t\tfox\t\tvid\tfps=0"
+text t_ub_wio_fpshi "out/0002.spv\t384\t256\t4\t1.0\t42\teuler\t\t\tfox\t\tvid\tfps=90"
+
+text t_ub_ok1 "UB_AUDIT_TEST PASS checks="
+text t_ub_fail "UB_AUDIT_TEST FAIL at code="
+text t_ub_nl "\n"
+
+fn ub_puts fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn ub_putu fd int v ulong to void
+if eq v 0
+put ub_num 0 48
+ign = write fd ub_num 0 1
+ret
+end
+p = ulong 31
+x = v
+while gt x 0 bound 24
+put ub_num p uchar add 48 rem x 10
+x = div x 10
+if eq p 0
+break
+end
+p = sub p 1
+end
+st = add p 1
+ign = write fd ub_num st sub 32 st
+end
+
+fn ub_pass to void
+put ub_checks 0 add get ub_checks 0 1
+end
+
+fn ub_exists path view uchar * to int
+fdl = fopen path 0 len path O_RDONLY 0
+if lt fdl 0
+ret 0
+end
+ign = fclose int fdl
+ret 1
+end
+
+fn ub_write_bytes path view uchar * buf view uchar * n ulong to int
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdl = fopen path 0 len path fl MODE_0644
+if lt fdl 0
+ret -1
+end
+if gt n 0
+if ne write int fdl buf 0 n long n
+ign0 = fclose int fdl
+ret -1
+end
+end
+ign1 = fclose int fdl
+ret 0
+end
+
+fn ub_av_reset to void
+put ub_av 0 0
+put ub_av 1 0
+put ub_av_n 0 2
+put ub_av_c 0 0
+end
+
+fn ub_av_push s view uchar * to void
+p = get ub_av_n 0
+n = len s
+put ub_av p uchar and n 255
+put ub_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put ub_av add add p 2 i get s i
+i = add i 1
+end
+put ub_av_n 0 add add p 2 n
+c = add get ub_av_c 0 1
+put ub_av_c 0 c
+put ub_av 0 uchar and c 255
+put ub_av 1 uchar and shr c 8 255
+end
+
+fn ub_run_quiet use_allow_env int to int
+pid = fork
+if lt pid 0
+ret -1
+end
+if eq pid 0
+dn = fopen t_ub_devnull 0 len t_ub_devnull O_WRONLY 0
+if ge dn 0
+ign1 = dupfd int dn 1 0
+ign2 = dupfd int dn 2 0
+if and ne int dn 1 ne int dn 2
+ign3 = fclose int dn
+end
+end
+if ne use_allow_env 0
+el = len t_ub_allow
+put ub_env 0 1
+put ub_env 1 0
+put ub_env 2 uchar and el 255
+put ub_env 3 uchar and shr el 8 255
+k = ulong 0
+while lt k el bound 64
+put ub_env add 4 k get t_ub_allow k
+k = add k 1
+end
+ex1 = execenv ub_av 0 get ub_av_n 0 ub_env 0 add 4 el
+exit 127
+end
+ex0 = execprog ub_av 0 get ub_av_n 0
+exit 127
+end
+w = waitpid int pid ub_st 0 4 0
+if ne w pid
+ret -1
+end
+if ne get ub_st 0 0
+note Killed by signal or runtime trap: return 128 + sig
+ret add 128 int get ub_st 0
+end
+ret int get ub_st 1
+end
+
+fn ub_cli2 a1 view uchar * a2 view uchar * to int
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push a1
+ub_av_push a2
+ret ub_run_quiet 0
+end
+
+fn ub_cli3 a1 view uchar * a2 view uchar * a3 view uchar * to int
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push a1
+ub_av_push a2
+ub_av_push a3
+ret ub_run_quiet 0
+end
+
+fn ub_cli4w a1 view uchar * a2 view uchar * a3 view uchar * a4 view uchar * to int
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push a1
+ub_av_push a2
+ub_av_push a3
+ub_av_push a4
+ub_av_push t_ub_word
+ret ub_run_quiet 0
+end
+
+fn ub_wio_load s view uchar * to ulong
+n = len s
+i = ulong 0
+while lt i n bound 1024
+put wioLine i get s i
+i = add i 1
+end
+ret n
+end
+
+fn ub_put_u32_le off ulong v ulong to void
+put ub_buf off uchar and v 255
+put ub_buf add off 1 uchar and shr v 8 255
+put ub_buf add off 2 uchar and shr v 16 255
+put ub_buf add off 3 uchar and shr v 24 255
+end
+
+fn ub_put_u64_le off ulong v ulong to void
+ub_put_u32_le off and v 0xffffffff
+ub_put_u32_le add off 4 shr v 32
+end
+
+fn ub_cleanup to void
+z0 = unlink t_ub_bad_mdl 0 len t_ub_bad_mdl
+z1 = unlink t_ub_f0 0 len t_ub_f0
+z2 = unlink t_ub_f10 0 len t_ub_f10
+z3 = unlink t_ub_ftxt 0 len t_ub_ftxt
+z4 = unlink t_ub_vpng 0 len t_ub_vpng
+z5 = unlink t_ub_out_mp4 0 len t_ub_out_mp4
+z6 = unlink t_ub_scr 0 len t_ub_scr
+z7 = unlink t_ub_spv 0 len t_ub_spv
+z8 = unlink t_ub_wav 0 len t_ub_wav
+z9 = unlink t_ub_gg 0 len t_ub_gg
+z10 = unlink t_ub_stf 0 len t_ub_stf
+end
+
+fn ub_abort code int to int
+ub_cleanup
+ub_puts 2 t_ub_fail
+ub_putu 2 ulong code
+ub_puts 2 t_ub_nl
+ret code
+end
+
+fn main to int
+crc32_init
+put ub_checks 0 0
+ub_cleanup
+
+note Prepare synthetic fixtures: 0-byte, 10-byte truncated PNG sig, non-PNG text, bad GGUF, and valid 64x64 PNG
+if lt ub_write_bytes t_ub_f0 ub_buf 0 0
+ret ub_abort 1
+end
+put ub_buf 0 137
+put ub_buf 1 80
+put ub_buf 2 78
+put ub_buf 3 71
+put ub_buf 4 13
+put ub_buf 5 10
+put ub_buf 6 26
+put ub_buf 7 10
+put ub_buf 8 0
+put ub_buf 9 0
+if lt ub_write_bytes t_ub_f10 ub_buf 10 0
+ret ub_abort 2
+end
+if lt ub_write_bytes t_ub_ftxt t_ub_txt_payload len t_ub_txt_payload 0
+ret ub_abort 3
+end
+if lt ub_write_bytes t_ub_bad_mdl t_ub_txt_payload len t_ub_txt_payload 0
+ret ub_abort 4
+end
+if lt rgba_alloc 64 64 0
+ret ub_abort 5
+end
+pi = ulong 0
+while lt pi 16384 bound 16384
+put g_rgba pi uchar and pi 255
+pi = add pi 1
+end
+if lt png_encode 0
+ret ub_abort 6
+end
+fpng = fopen t_ub_vpng 0 len t_ub_vpng or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt fpng 0
+ret ub_abort 7
+end
+ign_pw = write int fpng g_out 0 get g_out_len 0
+ign_pc = fclose int fpng
+
+note ========================================================================
+note SECTION 1: CLI (omegapulsar) Fail-Closed Negative Controls
+note ========================================================================
+if eq ub_cli3 t_ub_f_sz t_ub_sz_0 t_ub_word 0
+ret ub_abort 10
+end
+ub_pass
+if eq ub_cli3 t_ub_f_sz t_ub_sz_odd t_ub_word 0
+ret ub_abort 11
+end
+ub_pass
+if eq ub_cli3 t_ub_f_sz t_ub_sz_big t_ub_word 0
+ret ub_abort 12
+end
+ub_pass
+if eq ub_cli3 t_ub_f_sz t_ub_sz_px t_ub_word 0
+ret ub_abort 13
+end
+ub_pass
+if eq ub_cli3 t_ub_f_sz t_ub_sz_ovf t_ub_word 0
+ret ub_abort 14
+end
+ub_pass
+if eq ub_cli3 t_ub_f_sz t_ub_sz_nox t_ub_word 0
+ret ub_abort 15
+end
+ub_pass
+
+if eq ub_cli3 t_ub_f_st t_ub_v_0 t_ub_word 0
+ret ub_abort 16
+end
+ub_pass
+if eq ub_cli3 t_ub_f_st t_ub_v_101 t_ub_word 0
+ret ub_abort 17
+end
+ub_pass
+if eq ub_cli3 t_ub_f_st t_ub_v_abc t_ub_word 0
+ret ub_abort 18
+end
+ub_pass
+if eq ub_cli3 t_ub_f_st t_ub_v_neg1 t_ub_word 0
+ret ub_abort 19
+end
+ub_pass
+
+if eq ub_cli3 t_ub_f_cfg t_ub_v_negf t_ub_word 0
+ret ub_abort 20
+end
+ub_pass
+if eq ub_cli3 t_ub_f_cfg t_ub_v_nan t_ub_word 0
+ret ub_abort 21
+end
+ub_pass
+if eq ub_cli3 t_ub_f_cfg t_ub_v_305 t_ub_word 0
+ret ub_abort 22
+end
+ub_pass
+if eq ub_cli3 t_ub_f_cfg t_ub_v_1dot t_ub_word 0
+ret ub_abort 23
+end
+ub_pass
+if eq ub_cli3 t_ub_f_cfg t_ub_v_dot5 t_ub_word 0
+ret ub_abort 24
+end
+ub_pass
+
+if eq ub_cli3 t_ub_f_sd t_ub_v_neg1 t_ub_word 0
+ret ub_abort 25
+end
+ub_pass
+if eq ub_cli3 t_ub_f_sd t_ub_v_sdhi t_ub_word 0
+ret ub_abort 26
+end
+ub_pass
+if eq ub_cli3 t_ub_f_n t_ub_v_0 t_ub_word 0
+ret ub_abort 27
+end
+ub_pass
+if eq ub_cli3 t_ub_f_n t_ub_v_17 t_ub_word 0
+ret ub_abort 28
+end
+ub_pass
+if eq ub_cli3 t_ub_f_fr t_ub_v_0 t_ub_word 0
+ret ub_abort 29
+end
+ub_pass
+if eq ub_cli3 t_ub_f_fr t_ub_v_257 t_ub_word 0
+ret ub_abort 30
+end
+ub_pass
+if eq ub_cli3 t_ub_f_fps t_ub_v_0 t_ub_word 0
+ret ub_abort 31
+end
+ub_pass
+if eq ub_cli3 t_ub_f_fps t_ub_v_61 t_ub_word 0
+ret ub_abort 32
+end
+ub_pass
+
+note Unknown flags (double-dash and single-dash) + missing option values + empty/whitespace prompts
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_bog
+if eq ub_run_quiet 0 0
+ret ub_abort 33
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_sdsh
+if eq ub_run_quiet 0 0
+ret ub_abort 34
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_sz
+if eq ub_run_quiet 0 0
+ret ub_abort 35
+end
+ub_pass
+
+if eq ub_cli2 t_ub_f_agt t_ub_emp 0
+ret ub_abort 36
+end
+ub_pass
+
+if eq ub_cli2 t_ub_f_agt t_ub_ws 0
+ret ub_abort 37
+end
+ub_pass
+
+note Missing/corrupt model, truncated/non-PNG --ref/--init/--mask, 0-area region, --mask region:bad, bad --lora
+if eq ub_cli3 t_ub_f_mdl t_ub_no_mdl t_ub_word 0
+ret ub_abort 38
+end
+ub_pass
+
+if eq ub_cli4w t_ub_f_mdl t_ub_bad_mdl t_ub_f_wrk t_ub_cli 0
+ret ub_abort 39
+end
+ub_pass
+
+if eq ub_cli4w t_ub_f_mdl t_ub_bad_mdl t_ub_f_ref t_ub_f0 0
+ret ub_abort 40
+end
+ub_pass
+if eq ub_cli4w t_ub_f_mdl t_ub_bad_mdl t_ub_f_ref t_ub_f10 0
+ret ub_abort 41
+end
+ub_pass
+if eq ub_cli4w t_ub_f_mdl t_ub_bad_mdl t_ub_f_ref t_ub_ftxt 0
+ret ub_abort 42
+end
+ub_pass
+
+if eq ub_cli3 t_ub_f_ini t_ub_f0 t_ub_word 0
+ret ub_abort 43
+end
+ub_pass
+if eq ub_cli3 t_ub_f_ini t_ub_f10 t_ub_word 0
+ret ub_abort 44
+end
+ub_pass
+if eq ub_cli3 t_ub_f_ini t_ub_ftxt t_ub_word 0
+ret ub_abort 45
+end
+ub_pass
+if eq ub_cli4w t_ub_f_ini t_ub_vpng t_ub_f_msk t_ub_f10 0
+ret ub_abort 46
+end
+ub_pass
+if eq ub_cli4w t_ub_f_ini t_ub_vpng t_ub_f_reg t_ub_reg_z1 0
+ret ub_abort 47
+end
+ub_pass
+if eq ub_cli4w t_ub_f_ini t_ub_vpng t_ub_f_reg t_ub_reg_z2 0
+ret ub_abort 48
+end
+ub_pass
+if eq ub_cli4w t_ub_f_ini t_ub_vpng t_ub_f_msk t_ub_mreg_bad 0
+ret ub_abort 49
+end
+ub_pass
+if eq ub_cli4w t_ub_f_ini t_ub_vpng t_ub_f_msk t_ub_mreg_z 0
+ret ub_abort 50
+end
+ub_pass
+if eq ub_cli4w t_ub_f_ini t_ub_vpng t_ub_f_str t_ub_v_15 0
+ret ub_abort 51
+end
+ub_pass
+
+note --lora fail-closed checks (missing file, :1.0, foo:, foo:notanumber, foo:15.0) using dummy valid safetensors model
+ub_put_u64_le 0 ulong len t_ub_st_good
+si = ulong 0
+while lt si len t_ub_st_good bound 128
+put ub_buf add 8 si get t_ub_st_good si
+si = add si 1
+end
+zi = ulong 0
+while lt zi 16 bound 16
+put ub_buf add add 8 len t_ub_st_good zi 0
+zi = add zi 1
+end
+if lt ub_write_bytes t_ub_stf ub_buf add add 8 len t_ub_st_good 16 0
+ret ub_abort 52
+end
+
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_mdl
+ub_av_push t_ub_stf
+ub_av_push t_ub_f_wrk
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_lra
+ub_av_push t_ub_lra_miss
+ub_av_push t_ub_word
+if eq ub_run_quiet 0 0
+ret ub_abort 53
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_mdl
+ub_av_push t_ub_stf
+ub_av_push t_ub_f_wrk
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_lra
+ub_av_push t_ub_lra_c0
+ub_av_push t_ub_word
+if eq ub_run_quiet 0 0
+ret ub_abort 54
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_mdl
+ub_av_push t_ub_stf
+ub_av_push t_ub_f_wrk
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_lra
+ub_av_push t_ub_lra_ce
+ub_av_push t_ub_word
+if eq ub_run_quiet 0 0
+ret ub_abort 55
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_mdl
+ub_av_push t_ub_stf
+ub_av_push t_ub_f_wrk
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_lra
+ub_av_push t_ub_lra_bad
+ub_av_push t_ub_word
+if eq ub_run_quiet 0 0
+ret ub_abort 56
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_mdl
+ub_av_push t_ub_stf
+ub_av_push t_ub_f_wrk
+ub_av_push t_ub_cli
+ub_av_push t_ub_f_lra
+ub_av_push t_ub_lra_hi
+ub_av_push t_ub_word
+if eq ub_run_quiet 0 0
+ret ub_abort 57
+end
+ub_pass
+
+note ========================================================================
+note SECTION 2: UI, DRM, Recorder, spv2mp4 & release_lock Binary Boundaries
+note ========================================================================
+ub_av_reset
+ub_av_push t_ub_ui
+ub_av_push t_ub_f_ver
+if ne ub_run_quiet 0 0
+ret ub_abort 60
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_ui
+ub_av_push t_ub_f_hlp
+if ne ub_run_quiet 0 0
+ret ub_abort 61
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_ui
+ub_av_push t_ub_f_bog
+if eq ub_run_quiet 0 0
+ret ub_abort 62
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_ui
+ub_av_push t_ub_f_sdsh
+if eq ub_run_quiet 0 0
+ret ub_abort 63
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_ui
+ub_av_push t_ub_f_dir
+ub_av_push t_ub_nodir
+if eq ub_run_quiet 0 0
+ret ub_abort 64
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_drm
+ub_av_push t_ub_f_sdsh
+if eq ub_run_quiet 0 0
+ret ub_abort 65
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_drm
+ub_av_push t_ub_f_fnt
+ub_av_push t_ub_nofnt
+if eq ub_run_quiet 0 0
+ret ub_abort 66
+end
+ub_pass
+
+note omegapulsar-rec CLI & script negative controls (must exit non-zero AND write 0 bytes to --out)
+if eq ub_exists t_ub_rec 1
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_ver
+if ne ub_run_quiet 0 0
+ret ub_abort 70
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_bog
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or eq ub_run_quiet 0 0 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 71
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_sz
+ub_av_push t_ub_sz_rodd1
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or eq ub_run_quiet 0 0 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 72
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_sz
+ub_av_push t_ub_sz_rodd2
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or eq ub_run_quiet 0 0 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 73
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_sz
+ub_av_push t_ub_sz_rbig
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or eq ub_run_quiet 0 0 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 74
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_fps
+ub_av_push t_ub_v_0
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or eq ub_run_quiet 0 0 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 75
+end
+ub_pass
+
+note Unknown script command, HOLD 999999, HOLD abc, bad MODEL, bad OPEN, bad AUDIO
+if lt ub_write_bytes t_ub_scr t_ub_sc_bog len t_ub_sc_bog 0
+ret ub_abort 76
+end
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_scr
+ub_av_push t_ub_scr
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or ne ub_run_quiet 0 1 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 77
+end
+ub_pass
+
+if lt ub_write_bytes t_ub_scr t_ub_sc_hld len t_ub_sc_hld 0
+ret ub_abort 78
+end
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_scr
+ub_av_push t_ub_scr
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or ne ub_run_quiet 0 1 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 79
+end
+ub_pass
+
+if lt ub_write_bytes t_ub_scr t_ub_sc_hlda len t_ub_sc_hlda 0
+ret ub_abort 80
+end
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_scr
+ub_av_push t_ub_scr
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or ne ub_run_quiet 0 1 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 81
+end
+ub_pass
+
+if lt ub_write_bytes t_ub_scr t_ub_sc_mdl len t_ub_sc_mdl 0
+ret ub_abort 82
+end
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_scr
+ub_av_push t_ub_scr
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or ne ub_run_quiet 0 1 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 83
+end
+ub_pass
+
+if lt ub_write_bytes t_ub_scr t_ub_sc_opn len t_ub_sc_opn 0
+ret ub_abort 84
+end
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_scr
+ub_av_push t_ub_scr
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or ne ub_run_quiet 0 1 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 85
+end
+ub_pass
+
+if lt ub_write_bytes t_ub_scr t_ub_sc_aud len t_ub_sc_aud 0
+ret ub_abort 86
+end
+ub_av_reset
+ub_av_push t_ub_rec
+ub_av_push t_ub_f_scr
+ub_av_push t_ub_scr
+ub_av_push t_ub_f_out
+ub_av_push t_ub_out_mp4
+if or ne ub_run_quiet 0 1 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 87
+end
+ub_pass
+end
+
+note spv2mp4 CLI flags + 0-byte SPV + corrupt companion WAV (zero MP4 bytes created!)
+ub_av_reset
+ub_av_push t_ub_mp4
+ub_av_push t_ub_f_ver
+if ne ub_run_quiet 0 0
+ret ub_abort 90
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_mp4
+ub_av_push t_ub_f_bog
+if eq ub_run_quiet 0 0
+ret ub_abort 91
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_mp4
+ub_av_push t_ub_f_vfy
+if eq ub_run_quiet 0 0
+ret ub_abort 92
+end
+ub_pass
+
+if lt ub_write_bytes t_ub_spv ub_buf 0 0
+ret ub_abort 93
+end
+ub_av_reset
+ub_av_push t_ub_mp4
+ub_av_push t_ub_spv
+ub_av_push t_ub_out_mp4
+if or eq ub_run_quiet 0 0 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 94
+end
+ub_pass
+
+note Valid 1-frame 16x16 SPV1 with corrupt companion .wav MUST refuse and write zero MP4 bytes
+if lt rgba_alloc 16 16 0
+ret ub_abort 95
+end
+if lt spv_write_begin 16 16 24 1 1 1 0
+ret ub_abort 96
+end
+if lt spv_write_frame 0 0
+ret ub_abort 97
+end
+if lt spv_write_file t_ub_spv 0 len t_ub_spv 0
+ret ub_abort 98
+end
+if lt ub_write_bytes t_ub_wav t_ub_txt_payload len t_ub_txt_payload 0
+ret ub_abort 99
+end
+ub_av_reset
+ub_av_push t_ub_mp4
+ub_av_push t_ub_spv
+ub_av_push t_ub_out_mp4
+if or eq ub_run_quiet 0 0 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 100
+end
+ub_pass
+
+note release_lock positive (ALLOW_HOST_ONLY_RELEASE=1) + negative (/tmp non-repo refusal)
+if eq ub_exists t_ub_rlock 1
+ub_av_reset
+ub_av_push t_ub_rlock
+if ne ub_run_quiet 1 0
+ret ub_abort 101
+end
+ub_pass
+
+ub_av_reset
+ub_av_push t_ub_rlock
+ub_av_push t_ub_tmpdir
+if eq ub_run_quiet 0 0
+ret ub_abort 102
+end
+ub_pass
+end
+
+note ========================================================================
+note SECTION 3: In-Process Weight, Worker IPC, Codec & GPU Dispatch Guards
+note ========================================================================
+note 3A. GGUF parser boundaries (0-byte, 12-byte, bad magic, bad version, nkv>65536, nlen>512, nd=0, nd=9, offset>EOF + valid positive)
+if gguf_open t_ub_f0 len t_ub_f0
+ret ub_abort 110
+end
+ub_pass
+
+ub_put_u32_le 0 0x46554747
+ub_put_u32_le 4 3
+ub_put_u32_le 8 0
+if lt ub_write_bytes t_ub_gg ub_buf 12 0
+ret ub_abort 111
+end
+if gguf_open t_ub_gg len t_ub_gg
+ret ub_abort 112
+end
+ub_pass
+
+note Bad magic
+ub_put_u32_le 0 0x58554747
+ub_put_u32_le 4 3
+ub_put_u64_le 8 0
+ub_put_u64_le 16 0
+if lt ub_write_bytes t_ub_gg ub_buf 32 0
+ret ub_abort 113
+end
+if gguf_open t_ub_gg len t_ub_gg
+ret ub_abort 114
+end
+ub_pass
+
+note Unsupported version 99
+ub_put_u32_le 0 0x46554747
+ub_put_u32_le 4 99
+if lt ub_write_bytes t_ub_gg ub_buf 32 0
+ret ub_abort 115
+end
+if gguf_open t_ub_gg len t_ub_gg
+ret ub_abort 116
+end
+ub_pass
+
+note Excessive nkv = 70000 (> 65536, must fail closed without trap 104)
+ub_put_u32_le 4 3
+ub_put_u64_le 8 0
+ub_put_u64_le 16 70000
+if lt ub_write_bytes t_ub_gg ub_buf 32 0
+ret ub_abort 117
+end
+if gguf_open t_ub_gg len t_ub_gg
+ret ub_abort 118
+end
+ub_pass
+
+note Excessive tensor name nlen = 600 (> 512, must fail closed without trap 104)
+ub_put_u64_le 8 1
+ub_put_u64_le 16 0
+ub_put_u64_le 24 600
+if lt ub_write_bytes t_ub_gg ub_buf 64 0
+ret ub_abort 119
+end
+if gguf_open t_ub_gg len t_ub_gg
+ret ub_abort 120
+end
+ub_pass
+
+note Tensor ndims = 0 and ndims = 9, then tensor offset past EOF, then valid 1-tensor GGUF
+ub_put_u64_le 24 1
+put ub_buf 32 119
+ub_put_u32_le 33 0
+ub_put_u32_le 37 0
+ub_put_u64_le 41 0
+if lt ub_write_bytes t_ub_gg ub_buf 64 0
+ret ub_abort 121
+end
+if gguf_open t_ub_gg len t_ub_gg
+ret ub_abort 122
+end
+ub_pass
+
+ub_put_u32_le 33 9
+if lt ub_write_bytes t_ub_gg ub_buf 64 0
+ret ub_abort 123
+end
+if gguf_open t_ub_gg len t_ub_gg
+ret ub_abort 124
+end
+ub_pass
+
+note Valid 1D tensor header, offset = 4096 past 96-byte EOF -> must fail closed
+ub_put_u32_le 33 1
+ub_put_u64_le 37 4
+ub_put_u32_le 45 0
+ub_put_u64_le 49 4096
+if lt ub_write_bytes t_ub_gg ub_buf 96 0
+ret ub_abort 125
+end
+if gguf_open t_ub_gg len t_ub_gg
+ret ub_abort 126
+end
+ub_pass
+
+note Valid 1D tensor header, offset = 0 within 96-byte file -> must succeed and close cleanly
+ub_put_u64_le 49 0
+if lt ub_write_bytes t_ub_gg ub_buf 96 0
+ret ub_abort 127
+end
+if not gguf_open t_ub_gg len t_ub_gg
+ret ub_abort 128
+end
+gguf_close
+ub_pass
+
+note 3B. Safetensors parser boundaries (0-byte, hlen=0, hlen>524288, truncated JSON, empty {}, malformed JSON, inverted offsets, truncated payload + valid positive)
+if st_open t_ub_f0 len t_ub_f0
+ret ub_abort 130
+end
+ub_pass
+
+ub_put_u64_le 0 0
+if lt ub_write_bytes t_ub_stf ub_buf 16 0
+ret ub_abort 131
+end
+if st_open t_ub_stf len t_ub_stf
+ret ub_abort 132
+end
+ub_pass
+
+ub_put_u64_le 0 999999
+if lt ub_write_bytes t_ub_stf ub_buf 32 0
+ret ub_abort 133
+end
+if st_open t_ub_stf len t_ub_stf
+ret ub_abort 134
+end
+ub_pass
+
+note Truncated JSON (hlen = 64 on 16-byte file)
+ub_put_u64_le 0 64
+if lt ub_write_bytes t_ub_stf ub_buf 16 0
+ret ub_abort 135
+end
+if st_open t_ub_stf len t_ub_stf
+ret ub_abort 136
+end
+ub_pass
+
+note Empty "{}" (0 tensors)
+ub_put_u64_le 0 ulong len t_ub_st_empty
+put ub_buf 8 123
+put ub_buf 9 125
+if lt ub_write_bytes t_ub_stf ub_buf 16 0
+ret ub_abort 137
+end
+if st_open t_ub_stf len t_ub_stf
+ret ub_abort 138
+end
+ub_pass
+
+note Malformed JSON `{"w":`
+ub_put_u64_le 0 ulong len t_ub_st_malf
+si = ulong 0
+while lt si len t_ub_st_malf bound 32
+put ub_buf add 8 si get t_ub_st_malf si
+si = add si 1
+end
+if lt ub_write_bytes t_ub_stf ub_buf add 8 len t_ub_st_malf 0
+ret ub_abort 139
+end
+if st_open t_ub_stf len t_ub_stf
+ret ub_abort 140
+end
+ub_pass
+
+note Inverted data_offsets [64, 32]
+ub_put_u64_le 0 ulong len t_ub_st_inv
+si = ulong 0
+while lt si len t_ub_st_inv bound 128
+put ub_buf add 8 si get t_ub_st_inv si
+si = add si 1
+end
+if lt ub_write_bytes t_ub_stf ub_buf add 88 len t_ub_st_inv 0
+ret ub_abort 141
+end
+if st_open t_ub_stf len t_ub_stf
+ret ub_abort 142
+end
+ub_pass
+
+note Truncated payload: data_offsets [0, 16] with only 4 bytes after header
+ub_put_u64_le 0 ulong len t_ub_st_good
+si = ulong 0
+while lt si len t_ub_st_good bound 128
+put ub_buf add 8 si get t_ub_st_good si
+si = add si 1
+end
+if lt ub_write_bytes t_ub_stf ub_buf add 12 len t_ub_st_good 0
+ret ub_abort 143
+end
+if st_open t_ub_stf len t_ub_stf
+ret ub_abort 144
+end
+ub_pass
+
+note Positive safetensors: data_offsets [0, 16] with full 16 bytes present
+if lt ub_write_bytes t_ub_stf ub_buf add 24 len t_ub_st_good 0
+ret ub_abort 145
+end
+if not st_open t_ub_stf len t_ub_stf
+ret ub_abort 146
+end
+st_close
+ub_pass
+
+note 3C. Worker IPC (worker_io.om) negative controls
+wio_parse_tsv ub_wio_load t_ub_wio_trunc 4 16 0
+if wio_validate_req 1
+ret ub_abort 150
+end
+ub_pass
+
+note Oversized >510-byte output path in col 0 (must fail closed without trap 104)
+oi = ulong 0
+while lt oi 540 bound 540
+put wioLine oi 97
+oi = add oi 1
+end
+ti = ulong 0
+while lt ti 8 bound 8
+put wioLine add 540 mul ti 2 9
+put wioLine add 541 mul ti 2 49
+ti = add ti 1
+end
+wio_parse_tsv 556 4 16 0
+if wio_validate_req 0
+ret ub_abort 151
+end
+ub_pass
+
+wio_parse_tsv ub_wio_load t_ub_wio_w0 4 16 0
+if wio_validate_req 0
+ret ub_abort 152
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_wodd 4 16 0
+if wio_validate_req 0
+ret ub_abort 153
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_wbig 4 16 0
+if wio_validate_req 0
+ret ub_abort 154
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_px 4 16 0
+if wio_validate_req 0
+ret ub_abort 155
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_st0 4 16 0
+if wio_validate_req 0
+ret ub_abort 156
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_sthi 4 16 0
+if wio_validate_req 0
+ret ub_abort 157
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_stabc 4 16 0
+if wio_validate_req 0
+ret ub_abort 158
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_cneg 4 16 0
+if wio_validate_req 0
+ret ub_abort 159
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_cnan 4 16 0
+if wio_validate_req 0
+ret ub_abort 160
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_chi 4 16 0
+if wio_validate_req 0
+ret ub_abort 161
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_ws 4 16 0
+if wio_validate_req 0
+ret ub_abort 162
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_fr0 4 16 0
+if wio_validate_req 0
+ret ub_abort 163
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_frhi 4 16 0
+if wio_validate_req 0
+ret ub_abort 164
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_fps0 4 16 0
+if wio_validate_req 0
+ret ub_abort 165
+end
+ub_pass
+wio_parse_tsv ub_wio_load t_ub_wio_fpshi 4 16 0
+if wio_validate_req 0
+ret ub_abort 166
+end
+ub_pass
+
+note 3D. Media codec zero/odd dimensions & empty-payload zero-output checks
+put g_spv_wlen 0 0
+u_s0 = unlink t_ub_spv 0 len t_ub_spv
+if or ge spv_write_file t_ub_spv 0 len t_ub_spv 0 eq ub_exists t_ub_spv 1
+ret ub_abort 170
+end
+ub_pass
+
+mp4_reset
+if ge mp4_push_video_frame_in 0 16 0
+ret ub_abort 171
+end
+ub_pass
+if ge mp4_push_video_frame_in 15 16 0
+ret ub_abort 172
+end
+ub_pass
+if ge mp4_push_video_frame_in 16 15 0
+ret ub_abort 173
+end
+ub_pass
+if ge h264_push_video_frame_in 0 16 24 0
+ret ub_abort 174
+end
+ub_pass
+if ge h264_push_video_frame_in 17 16 24 0
+ret ub_abort 175
+end
+ub_pass
+if ge h264_push_video_frame_in 16 16 52 0
+ret ub_abort 176
+end
+ub_pass
+if or ge mp4_finalize_write t_ub_out_mp4 len t_ub_out_mp4 16 16 24 0 0 eq ub_exists t_ub_out_mp4 1
+ret ub_abort 177
+end
+ub_pass
+
+note 3E. GPU QMDv3 & vk_ops dispatch guard negative controls (no GPU hardware required!)
+if vko_disp 0 4 1 1 1
+ret ub_abort 180
+end
+ub_pass
+if vko_disp 1 4 0 1 1
+ret ub_abort 181
+end
+ub_pass
+if vko_disp 1 17 1 1 1
+ret ub_abort 182
+end
+ub_pass
+if vko_disp 1 4 1 65536 1
+ret ub_abort 183
+end
+ub_pass
+if vko_disp 1 4 1 1 65536
+ret ub_abort 184
+end
+ub_pass
+
+put adaPipeCnt 0 1
+ign_cb0 = vk_cmd_begin
+vk_cmd_dispatch 0 0 16 1 1 1
+if vk_cmd_submit_wait
+ret ub_abort 185
+end
+ub_pass
+
+ign_cb1 = vk_cmd_begin
+vk_cmd_dispatch 1 0 16 0 1 1
+if vk_cmd_submit_wait
+ret ub_abort 186
+end
+ub_pass
+
+ign_cb2 = vk_cmd_begin
+vk_cmd_dispatch 1 0 16 1 65536 1
+if vk_cmd_submit_wait
+ret ub_abort 187
+end
+ub_pass
+
+ign_cb3 = vk_cmd_begin
+vk_cmd_dispatch 1 0 68 1 1 1
+if vk_cmd_submit_wait
+ret ub_abort 188
+end
+ub_pass
+
+ign_cb4 = vk_cmd_begin
+vk_cmd_dispatch 1 65530 16 1 1 1
+if vk_cmd_submit_wait
+ret ub_abort 189
+end
+ub_pass
+
+ub_cleanup
+ub_puts 1 t_ub_ok1
+ub_putu 1 get ub_checks 0
+ub_puts 1 t_ub_nl
+ret 0
+end

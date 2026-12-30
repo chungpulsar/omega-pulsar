@@ -146,6 +146,9 @@ if not gg_u64
 ret false
 end
 n = get ggVal 0
+if gt n 1048576
+ret false
+end
 if or eq etv 0 or eq etv 1 eq etv 7
 ret gg_skip n
 end
@@ -176,13 +179,23 @@ end
 ret false
 end
 
+fn gg_fail to bool
+gguf_close
+ret false
+end
+
 note Open and index a GGUF v2/v3 file. Keeps fd open in ggFd[0].
 fn gguf_open path view uchar * plen ulong to bool
 fdl = fopen path 0 plen 0 0
 if lt fdl 0
+put ggFd 0 -1
 ret false
 end
 put ggFd 0 int fdl
+fsize = fseek int fdl 0 2
+if lt fsize 24
+ret gg_fail
+end
 put ggBufPos 0 0
 put ggBufLen 0 0
 put ggFilePos 0 0
@@ -190,46 +203,52 @@ put ggAlignment 0 32
 put ggNamesPos 0 0
 
 if not gg_u32
-ret false
+ret gg_fail
 end
 if ne get ggVal 0 0x46554747
-ret false
+ret gg_fail
 end
 if not gg_u32
-ret false
+ret gg_fail
 end
 ver = get ggVal 0
 if and ne ver 2 ne ver 3
-ret false
+ret gg_fail
 end
 put ggVersion 0 uint ver
 if not gg_u64
-ret false
+ret gg_fail
 end
 nt = get ggVal 0
 if gt nt GG_MAX_TENSORS
-ret false
+ret gg_fail
 end
 put ggTensorCount 0 nt
 if not gg_u64
-ret false
+ret gg_fail
 end
 nkv = get ggVal 0
+if gt nkv 65536
+ret gg_fail
+end
 put ggKvCount 0 nkv
 
 note Stream through KV metadata (capturing general.alignment if present)
 ki = ulong 0
 while lt ki nkv bound 65536
 if not gg_u64
-ret false
+ret gg_fail
 end
 klen = get ggVal 0
+if gt klen 65536
+ret gg_fail
+end
 is_al = eq klen len ggKeyAlign
 if is_al
 j = ulong 0
 while lt j klen bound 64
 if not gg_u8
-ret false
+ret gg_fail
 end
 if ne uchar get ggVal 0 get ggKeyAlign j
 is_al = false
@@ -238,23 +257,25 @@ j = add j 1
 end
 else
 if not gg_skip klen
-ret false
+ret gg_fail
 end
 end
 if not gg_u32
-ret false
+ret gg_fail
 end
 vt = get ggVal 0
 if and is_al eq vt 4
 if not gg_u32
-ret false
+ret gg_fail
 end
-if gt get ggVal 0 0
-put ggAlignment 0 get ggVal 0
+alv = get ggVal 0
+if or eq alv 0 gt alv 65536
+ret gg_fail
 end
+put ggAlignment 0 alv
 else
 if not gg_skip_val vt
-ret false
+ret gg_fail
 end
 end
 ki = add ki 1
@@ -264,19 +285,22 @@ note Read tensor descriptors
 ti = ulong 0
 while lt ti nt bound 8192
 if not gg_u64
-ret false
+ret gg_fail
 end
 nlen = get ggVal 0
+if or eq nlen 0 gt nlen 512
+ret gg_fail
+end
 npos = get ggNamesPos 0
 if gt add npos nlen GG_NAMES_CAP
-ret false
+ret gg_fail
 end
 put ggNameOff ti npos
 put ggNameLen ti nlen
 j = ulong 0
 while lt j nlen bound 512
 if not gg_u8
-ret false
+ret gg_fail
 end
 put ggNames add npos j uchar get ggVal 0
 j = add j 1
@@ -284,9 +308,12 @@ end
 put ggNamesPos 0 add npos nlen
 
 if not gg_u32
-ret false
+ret gg_fail
 end
 nd = get ggVal 0
+if or eq nd 0 gt nd 8
+ret gg_fail
+end
 put ggNdims ti uint nd
 put ggD0 ti 1
 put ggD1 ti 1
@@ -295,7 +322,10 @@ put ggD3 ti 1
 di = ulong 0
 while lt di nd bound 8
 if not gg_u64
-ret false
+ret gg_fail
+end
+if eq get ggVal 0 0
+ret gg_fail
 end
 if eq di 0
 put ggD0 ti get ggVal 0
@@ -315,22 +345,34 @@ end
 di = add di 1
 end
 if not gg_u32
-ret false
+ret gg_fail
 end
 put ggType ti uint get ggVal 0
 if not gg_u64
-ret false
+ret gg_fail
 end
 put ggOff ti get ggVal 0
 ti = add ti 1
 end
 
-note Align data base to ggAlignment (default 32)
+note Align data base to ggAlignment (default 32) and verify against actual file size
 al = get ggAlignment 0
 cur = gg_cur_off
 rem_a = rem cur al
 if ne rem_a 0
 cur = add cur sub al rem_a
+end
+ufsz = ulong fsize
+if gt cur ufsz
+ret gg_fail
+end
+avail = sub ufsz cur
+vi = ulong 0
+while lt vi nt bound 8192
+if gt get ggOff vi avail
+ret gg_fail
+end
+vi = add vi 1
 end
 put ggDataBase 0 cur
 ret true

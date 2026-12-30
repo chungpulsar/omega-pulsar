@@ -1,0 +1,1200 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note tests/release_gate_test.om: 100% Pure-Omega self-testing Release Governance Gate harness.
+note Runs live release_gate, src/UNITS.tsv 1:1 audit, docs/LESSONS.tsv gate-name audit,
+note and all 16 isolated shadow-copy negative-control mutants (zero /bin/sh, zero awk/sed).
+
+const O_RDONLY int 0
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_TRUNC int 512
+const O_APPEND int 1024
+const MODE_0644 int 420
+const MODE_0755 int 493
+
+global gt_bin uchar 1024
+global gt_bin_n ulong 1
+global gt_root uchar 512
+global gt_root_n ulong 1
+global gt_srcp uchar 1024
+global gt_srcp_n ulong 1
+global gt_dstp uchar 1024
+global gt_dstp_n ulong 1
+global gt_buf uchar 262144
+global gt_buf2 uchar 262144
+global gt_units uchar 65536
+global gt_units_n ulong 1
+global gt_lessons uchar 65536
+global gt_lessons_n ulong 1
+global gt_cur uchar 16384
+global gt_cur_n ulong 1
+global gt_val uchar 256
+global gt_val_n ulong 1
+global gt_dent uchar 32768
+global gt_dent2 uchar 32768
+global gt_av uchar 2048
+global gt_av_n ulong 1
+global gt_av_c ulong 1
+global gt_pipe uchar 8
+global gt_st uchar 4
+global gt_out uchar 16384
+global gt_out_n ulong 1
+global gt_rel uchar 512
+
+text t_dot "."
+text t_empty ""
+text t_shd "/tmp/sp_relgate_shd"
+text t_shd_rel "/tmp/sp_relgate_shd/release"
+text t_shd_mod "/tmp/sp_relgate_shd/models"
+text t_shd_doc "/tmp/sp_relgate_shd/docs"
+text t_shd_adr "/tmp/sp_relgate_shd/docs/adr"
+text t_shd_src "/tmp/sp_relgate_shd/src"
+
+text t_f_lic "LICENSE"
+text t_f_rdm "README.md"
+text t_f_agt "AGENTS.md"
+text t_f_bld "build.om"
+text t_f_rvl "REVIEW-LESSONS.md"
+text t_f_cur "release/CURRENT.tsv"
+text t_f_p1 "models/flux3-klein.tsv"
+text t_f_p2 "models/ltx25-22b.tsv"
+text t_f_rod "docs/ROADMAP-1.0.md"
+text t_f_les "docs/LESSONS.tsv"
+text t_f_cmp "docs/COMPATIBILITY.md"
+text t_f_hnd "docs/ENGINEERING-HANDBOOK.md"
+text t_f_ad1 "docs/adr/0001-worker-ipc-and-gates.md"
+text t_f_ad2 "docs/adr/0002-staged-release-and-hardware-contract.md"
+text t_f_ad3 "docs/adr/0003-hardening-and-rc-milestones.md"
+text t_f_unt "src/UNITS.tsv"
+text t_f_rt  "src/01_rt.om"
+text t_f_env ".env"
+
+text t_d_src "src"
+text t_d_tst "tests"
+text t_d_tls "tools"
+text t_d_wf  ".github/workflows"
+text t_sfx_om ".om"
+text t_skip_gate "PRE_COMMIT_AND_CI"
+
+text t_k_omc "omc_sha256"
+text t_k_ver "release_version"
+text t_k_cli "cli_version_line"
+
+text t_m2_inj "\ntampered\n"
+text t_m3_z64 "0000000000000000000000000000000000000000000000000000000000000000"
+text t_m5_a   "\n<!-- SPDX-License-Identifier: License"
+text t_m5_b   "Ref-SRCL-1.3 -->\n"
+text t_leak_a "\n/ho"
+text t_leak_b "me/dev/leak\n"
+text t_m8_inj "L99\tbroken_row\tSOME_GATE\n"
+text t_m11_bad "0.0.0-bad"
+text t_m15_inj "API_KEY=secret\n"
+text t_m16_bad "omegapulsar 0.0.0-bad"
+
+text t_w_m1  "missing or invalid release/CURRENT.tsv"
+text t_w_m2  "LICENSE sha256 mismatch"
+text t_w_m3  "AGENTS.md omc_sha256 drift"
+text t_w_m4  "missing model preset"
+text t_w_m5  "SRCL license string detected"
+text t_w_m6  "path leak detected"
+text t_w_m7  "missing governance doc"
+text t_w_m8  "malformed docs/LESSONS.tsv"
+text t_w_m11 "README.md release_version drift"
+text t_w_m15 "plaintext .env secret file detected"
+text t_w_m16 "src/01_rt.om cli_version_line drift"
+
+text t_n_m1  "missing_current_tsv"
+text t_n_m2  "tampered_license"
+text t_n_m3  "drifted_omc_sha256"
+text t_n_m4  "missing_preset"
+text t_n_m5  "injected_srcl"
+text t_n_m6  "leaked_home_path"
+text t_n_m7  "missing_lessons_tsv"
+text t_n_m8  "malformed_lessons_tsv"
+text t_n_m9  "missing_compatibility"
+text t_n_m10 "missing_units_tsv"
+text t_n_m11 "drifted_readme_version"
+text t_n_m12 "leaked_home_adr"
+text t_n_m13 "missing_handbook"
+text t_n_m14 "leaked_home_handbook"
+text t_n_m15 "plaintext_dotenv"
+text t_n_m16 "drifted_cli_version"
+
+text t_e_unreg "RELEASE_GATE FAIL unregistered module in src/UNITS.tsv: "
+text t_e_umiss "RELEASE_GATE FAIL missing file registered in src/UNITS.tsv: "
+text t_e_unkg  "RELEASE_GATE FAIL docs/LESSONS.tsv references unknown gate: "
+text t_e_mpass "RELEASE_GATE_SELFTEST FAIL mutant unexpectedly PASSED: "
+text t_e_merr  "RELEASE_GATE_SELFTEST FAIL mutant wrong error: "
+text t_nl      "\n"
+text t_ok      "RELEASE_GATE_SELFTEST PASS positive=1 mutants=16/16\n"
+
+fn gt_puts fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn gt_putb fd int buf view uchar * off ulong n ulong to void
+if gt n 0
+ign = write fd buf off n
+end
+end
+
+fn gt_av_reset to void
+put gt_av 0 0
+put gt_av 1 0
+put gt_av_n 0 2
+put gt_av_c 0 0
+end
+
+fn gt_av_push buf view uchar * n ulong to void
+p = get gt_av_n 0
+if gt add add p 2 n 2040
+ret
+end
+put gt_av p uchar and n 255
+put gt_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put gt_av add add p 2 i get buf i
+i = add i 1
+end
+put gt_av_n 0 add add p 2 n
+c = add get gt_av_c 0 1
+put gt_av_c 0 c
+put gt_av 0 uchar and c 255
+put gt_av 1 uchar and shr c 8 255
+end
+
+fn gt_fd_le off ulong to int
+b0 = int get gt_pipe off
+b1 = shl int get gt_pipe add off 1 8
+b2 = shl int get gt_pipe add off 2 16
+b3 = shl int get gt_pipe add off 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn gt_run_live to int
+gt_av_reset
+gt_av_push gt_bin get gt_bin_n 0
+gt_av_push gt_root get gt_root_n 0
+pid = fork
+if lt pid 0
+ret -1
+end
+if eq pid 0
+ex = execprog gt_av 0 get gt_av_n 0
+exit 127
+end
+w = waitpid int pid gt_st 0 4 0
+if or ne w pid ne get gt_st 0 0
+ret -1
+end
+ret int get gt_st 1
+end
+
+fn gt_run_capture dir view uchar * to int
+put gt_out_n 0 0
+if lt pipefds gt_pipe 0 8 0 0
+ret -1
+end
+rfd = gt_fd_le 0
+wfd = gt_fd_le 4
+gt_av_reset
+gt_av_push gt_bin get gt_bin_n 0
+gt_av_push dir len dir
+pid = fork
+if lt pid 0
+ign0 = fclose rfd
+ign1 = fclose wfd
+ret -1
+end
+if eq pid 0
+if ne wfd 1
+if ne dupfd wfd 1 0 1
+exit 127
+end
+end
+if ne wfd 2
+if ne dupfd wfd 2 0 2
+exit 127
+end
+end
+ign_cr = fclose rfd
+if and ne wfd 1 ne wfd 2
+ign_cw = fclose wfd
+end
+ex = execprog gt_av 0 get gt_av_n 0
+exit 127
+end
+ign_pw = fclose wfd
+tot = ulong 0
+while lt tot 16380 bound 128
+r = read rfd gt_out tot sub 16380 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+ign_pr = fclose rfd
+put gt_out_n 0 tot
+w = waitpid int pid gt_st 0 4 0
+if or ne w pid ne get gt_st 0 0
+ret -1
+end
+ret int get gt_st 1
+end
+
+fn gt_join_root rel view uchar * rel_off ulong rel_n ulong to void
+rn = get gt_root_n 0
+i = ulong 0
+while lt i rn bound 512
+put gt_srcp i get gt_root i
+i = add i 1
+end
+put gt_srcp rn 47
+p = add rn 1
+j = ulong 0
+while lt j rel_n bound 510
+put gt_srcp add p j get rel add rel_off j
+j = add j 1
+end
+put gt_srcp_n 0 add p rel_n
+end
+
+fn gt_join_shd rel view uchar * to void
+bn = len t_shd
+i = ulong 0
+while lt i bn bound 128
+put gt_dstp i get t_shd i
+i = add i 1
+end
+put gt_dstp bn 47
+p = add bn 1
+sn = len rel
+j = ulong 0
+while lt j sn bound 510
+put gt_dstp add p j get rel j
+j = add j 1
+end
+put gt_dstp_n 0 add p sn
+end
+
+fn gt_read_src to long
+fdl = fopen gt_srcp 0 get gt_srcp_n 0 O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+tot = ulong 0
+while lt tot 262144 bound 256
+r = read fd gt_buf tot sub 262144 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+ign = fclose fd
+ret long tot
+end
+
+fn gt_contains hay view uchar * hlen ulong pat view uchar * poff ulong plen ulong to int
+if or eq plen 0 gt plen hlen
+ret 0
+end
+lim = add sub hlen plen 1
+i = ulong 0
+while lt i lim bound 262144
+ok = int 1
+j = ulong 0
+while lt j plen bound 256
+if ne get hay add i j get pat add poff j
+ok = int 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn gt_units_has rel view uchar * rlen ulong to int
+un = get gt_units_n 0
+p = ulong 0
+while lt p un bound 512
+ls = p
+while and lt p un ne get gt_units p 10 bound 1024
+p = add p 1
+end
+le0 = p
+if lt p un
+p = add p 1
+end
+tb = ls
+while and lt tb le0 ne get gt_units tb 9 bound 512
+tb = add tb 1
+end
+if eq sub tb ls rlen
+ok = int 1
+k = ulong 0
+while lt k rlen bound 256
+if ne get gt_units add ls k get rel k
+ok = int 0
+break
+end
+k = add k 1
+end
+if eq ok 1
+ret 1
+end
+end
+end
+ret 0
+end
+
+fn gt_ends_om buf view uchar * off ulong nl ulong to int
+if lt nl 3
+ret 0
+end
+if and eq get buf add off sub nl 3 46 and eq get buf add off sub nl 2 111 eq get buf add off sub nl 1 109
+ret 1
+end
+ret 0
+end
+
+fn gt_is_dot_or_dotdot buf view uchar * off ulong nl ulong to int
+if and eq nl 1 eq get buf off 46
+ret 1
+end
+if and eq nl 2 and eq get buf off 46 eq get buf add off 1 46
+ret 1
+end
+ret 0
+end
+
+note Audit A: every src/**/*.om file on disk is in src/UNITS.tsv AND every unit in src/UNITS.tsv exists on disk.
+fn gt_audit_units to int
+gt_join_root t_f_unt 0 len t_f_unt
+un = gt_read_src
+if le un 0
+ret -1
+end
+uun = ulong un
+if gt uun 65536
+uun = ulong 65536
+end
+ui0 = ulong 0
+while lt ui0 uun bound 65536
+put gt_units ui0 get gt_buf ui0
+ui0 = add ui0 1
+end
+put gt_units_n 0 uun
+
+gt_join_root t_d_src 0 len t_d_src
+fdl = fopen gt_srcp 0 get gt_srcp_n 0 O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+blk = ulong 0
+while lt blk 16 bound 16
+blk = add blk 1
+rd = getdnts fd gt_dent 0 32768
+if le rd 0
+break
+end
+pos = ulong 0
+tot = ulong rd
+while lt pos tot bound 256
+reclen = or ulong get gt_dent add pos 16 shl ulong get gt_dent add pos 17 8
+if lt reclen 20
+break
+end
+dt = get gt_dent add pos 18
+noff = add pos 19
+nl = ulong 0
+while and lt add noff nl add pos reclen ne get gt_dent add noff nl 0 bound 256
+nl = add nl 1
+end
+if eq gt_is_dot_or_dotdot gt_dent noff nl 0
+note Build "src/<name>" in gt_rel
+put gt_rel 0 115
+put gt_rel 1 114
+put gt_rel 2 99
+put gt_rel 3 47
+i = ulong 0
+while lt i nl bound 256
+put gt_rel add 4 i get gt_dent add noff i
+i = add i 1
+end
+rlen = add 4 nl
+if eq gt_ends_om gt_dent noff nl 1
+if eq gt_units_has gt_rel rlen 0
+ign_c0 = fclose fd
+gt_puts 2 t_e_unreg
+gt_putb 2 gt_rel 0 rlen
+gt_puts 2 t_nl
+ret -1
+end
+else
+note Try opening as a subdirectory (e.g. src/gpu, src/img, src/os, src/ui)
+is_sub = int 0
+if eq dt 4
+is_sub = int 1
+end
+if eq dt 0
+is_sub = int 1
+end
+if eq is_sub 1
+gt_join_root gt_rel 0 rlen
+fdl2 = fopen gt_srcp 0 get gt_srcp_n 0 O_RDONLY 0
+if ge fdl2 0
+fd2 = int fdl2
+blk2 = ulong 0
+while lt blk2 16 bound 16
+blk2 = add blk2 1
+rd2 = getdnts fd2 gt_dent2 0 32768
+if le rd2 0
+break
+end
+p2 = ulong 0
+t2 = ulong rd2
+while lt p2 t2 bound 256
+rl2 = or ulong get gt_dent2 add p2 16 shl ulong get gt_dent2 add p2 17 8
+if lt rl2 20
+break
+end
+no2 = add p2 19
+nl2 = ulong 0
+while and lt add no2 nl2 add p2 rl2 ne get gt_dent2 add no2 nl2 0 bound 256
+nl2 = add nl2 1
+end
+if and eq gt_is_dot_or_dotdot gt_dent2 no2 nl2 0 eq gt_ends_om gt_dent2 no2 nl2 1
+put gt_rel rlen 47
+k2 = ulong 0
+while lt k2 nl2 bound 256
+put gt_rel add add rlen 1 k2 get gt_dent2 add no2 k2
+k2 = add k2 1
+end
+rlen2 = add add rlen 1 nl2
+if eq gt_units_has gt_rel rlen2 0
+ign_c1 = fclose fd2
+ign_c2 = fclose fd
+gt_puts 2 t_e_unreg
+gt_putb 2 gt_rel 0 rlen2
+gt_puts 2 t_nl
+ret -1
+end
+end
+p2 = add p2 rl2
+end
+end
+ign_c3 = fclose fd2
+end
+end
+end
+end
+pos = add pos reclen
+end
+end
+ign_cf = fclose fd
+
+note Reverse check: every unit row (NR > 1) in src/UNITS.tsv must exist on disk
+ulen = get gt_units_n 0
+up = ulong 0
+row = ulong 0
+while lt up ulen bound 512
+ls = up
+while and lt up ulen ne get gt_units up 10 bound 1024
+up = add up 1
+end
+le0 = up
+if lt up ulen
+up = add up 1
+end
+if gt le0 ls
+row = add row 1
+if gt row 1
+tb = ls
+while and lt tb le0 ne get gt_units tb 9 bound 512
+tb = add tb 1
+end
+ul = sub tb ls
+gt_join_root gt_units ls ul
+fdu = fopen gt_srcp 0 get gt_srcp_n 0 O_RDONLY 0
+if lt fdu 0
+gt_puts 2 t_e_umiss
+gt_putb 2 gt_units ls ul
+gt_puts 2 t_nl
+ret -1
+end
+ign_cu = fclose int fdu
+end
+end
+end
+ret 0
+end
+
+fn gt_dir_contains_gate dir_rel view uchar * gate view uchar * goff ulong glen ulong to int
+gt_join_root dir_rel 0 len dir_rel
+fdl = fopen gt_srcp 0 get gt_srcp_n 0 O_RDONLY 0
+if lt fdl 0
+ret 0
+end
+fd = int fdl
+dl = len dir_rel
+i = ulong 0
+while lt i dl bound 128
+put gt_rel i get dir_rel i
+i = add i 1
+end
+put gt_rel dl 47
+
+blk = ulong 0
+while lt blk 16 bound 16
+blk = add blk 1
+rd = getdnts fd gt_dent 0 32768
+if le rd 0
+break
+end
+pos = ulong 0
+tot = ulong rd
+while lt pos tot bound 256
+reclen = or ulong get gt_dent add pos 16 shl ulong get gt_dent add pos 17 8
+if lt reclen 20
+break
+end
+noff = add pos 19
+nl = ulong 0
+while and lt add noff nl add pos reclen ne get gt_dent add noff nl 0 bound 256
+nl = add nl 1
+end
+if eq gt_is_dot_or_dotdot gt_dent noff nl 0
+j = ulong 0
+while lt j nl bound 256
+put gt_rel add add dl 1 j get gt_dent add noff j
+j = add j 1
+end
+gt_join_root gt_rel 0 add add dl 1 nl
+fn_r = gt_read_src
+if gt fn_r 0
+if eq gt_contains gt_buf ulong fn_r gate goff glen 1
+ign_c = fclose fd
+ret 1
+end
+end
+end
+pos = add pos reclen
+end
+end
+ign_c2 = fclose fd
+ret 0
+end
+
+fn gt_gate_exists gate view uchar * goff ulong glen ulong to int
+if eq glen len t_skip_gate
+ok_s = int 1
+i = ulong 0
+while lt i glen bound 32
+if ne get gate add goff i get t_skip_gate i
+ok_s = int 0
+break
+end
+i = add i 1
+end
+if eq ok_s 1
+ret 1
+end
+end
+gt_join_root t_f_bld 0 len t_f_bld
+bn = gt_read_src
+if gt bn 0
+if eq gt_contains gt_buf ulong bn gate goff glen 1
+ret 1
+end
+end
+if eq gt_dir_contains_gate t_d_tst gate goff glen 1
+ret 1
+end
+if eq gt_dir_contains_gate t_d_tls gate goff glen 1
+ret 1
+end
+if eq gt_dir_contains_gate t_d_wf gate goff glen 1
+ret 1
+end
+ret 0
+end
+
+note Audit E: every positive_gate in docs/LESSONS.tsv must exist in build.om, tests/, tools/, or .github/workflows/
+fn gt_audit_lessons to int
+gt_join_root t_f_les 0 len t_f_les
+ln = gt_read_src
+if le ln 0
+ret -1
+end
+uln = ulong ln
+if gt uln 65536
+uln = ulong 65536
+end
+li0 = ulong 0
+while lt li0 uln bound 65536
+put gt_lessons li0 get gt_buf li0
+li0 = add li0 1
+end
+put gt_lessons_n 0 uln
+un = uln
+p = ulong 0
+row = ulong 0
+while lt p un bound 512
+ls = p
+while and lt p un ne get gt_lessons p 10 bound 2048
+p = add p 1
+end
+le0 = p
+if lt p un
+p = add p 1
+end
+if and gt le0 ls eq get gt_lessons sub le0 1 13
+le0 = sub le0 1
+end
+if gt le0 ls
+row = add row 1
+if gt row 1
+t1 = ls
+while and lt t1 le0 ne get gt_lessons t1 9 bound 512
+t1 = add t1 1
+end
+t2 = add t1 1
+while and lt t2 le0 ne get gt_lessons t2 9 bound 512
+t2 = add t2 1
+end
+gs = add t2 1
+t3 = gs
+while and lt t3 le0 ne get gt_lessons t3 9 bound 512
+t3 = add t3 1
+end
+gl = sub t3 gs
+if gt gl 0
+if eq gt_gate_exists gt_lessons gs gl 0
+gt_puts 2 t_e_unkg
+gt_putb 2 gt_lessons gs gl
+gt_puts 2 t_nl
+ret -1
+end
+end
+end
+end
+end
+ret 0
+end
+
+fn gt_unlink_dir_files dir view uchar * to void
+fdl = fopen dir 0 len dir O_RDONLY 0
+if lt fdl 0
+ret
+end
+fd = int fdl
+dl = len dir
+i = ulong 0
+while lt i dl bound 256
+put gt_dstp i get dir i
+i = add i 1
+end
+put gt_dstp dl 47
+blk = ulong 0
+while lt blk 8 bound 8
+blk = add blk 1
+rd = getdnts fd gt_dent 0 32768
+if le rd 0
+break
+end
+pos = ulong 0
+tot = ulong rd
+while lt pos tot bound 256
+reclen = or ulong get gt_dent add pos 16 shl ulong get gt_dent add pos 17 8
+if lt reclen 20
+break
+end
+noff = add pos 19
+nl = ulong 0
+while and lt add noff nl add pos reclen ne get gt_dent add noff nl 0 bound 256
+nl = add nl 1
+end
+if eq gt_is_dot_or_dotdot gt_dent noff nl 0
+j = ulong 0
+while lt j nl bound 256
+put gt_dstp add add dl 1 j get gt_dent add noff j
+j = add j 1
+end
+ign_u = unlink gt_dstp 0 add add dl 1 nl
+end
+pos = add pos reclen
+end
+end
+ign_c = fclose fd
+end
+
+fn gt_clean_shadow to void
+gt_unlink_dir_files t_shd_adr
+gt_unlink_dir_files t_shd_doc
+gt_unlink_dir_files t_shd_rel
+gt_unlink_dir_files t_shd_mod
+gt_unlink_dir_files t_shd_src
+gt_unlink_dir_files t_shd
+r0 = rmdir t_shd_adr 0 len t_shd_adr
+r1 = rmdir t_shd_doc 0 len t_shd_doc
+r2 = rmdir t_shd_rel 0 len t_shd_rel
+r3 = rmdir t_shd_mod 0 len t_shd_mod
+r4 = rmdir t_shd_src 0 len t_shd_src
+r5 = rmdir t_shd 0 len t_shd
+end
+
+fn gt_copy_rel rel view uchar * to int
+gt_join_root rel 0 len rel
+n = gt_read_src
+if lt n 0
+ret -1
+end
+gt_join_shd rel
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdl = fopen gt_dstp 0 get gt_dstp_n 0 fl MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+tot = ulong n
+p = ulong 0
+while lt p tot bound 256
+w = write fd gt_buf p sub tot p
+if le w 0
+ign0 = fclose fd
+ret -1
+end
+p = add p ulong w
+end
+ign1 = fclose fd
+ret 0
+end
+
+fn gt_make_shadow to int
+gt_clean_shadow
+m0 = makedir t_shd 0 len t_shd MODE_0755
+m1 = makedir t_shd_rel 0 len t_shd_rel MODE_0755
+m2 = makedir t_shd_mod 0 len t_shd_mod MODE_0755
+m3 = makedir t_shd_doc 0 len t_shd_doc MODE_0755
+m4 = makedir t_shd_adr 0 len t_shd_adr MODE_0755
+m5 = makedir t_shd_src 0 len t_shd_src MODE_0755
+if or lt gt_copy_rel t_f_lic 0 or lt gt_copy_rel t_f_rdm 0 or lt gt_copy_rel t_f_agt 0 or lt gt_copy_rel t_f_bld 0 lt gt_copy_rel t_f_rvl 0
+ret -1
+end
+if or lt gt_copy_rel t_f_cur 0 or lt gt_copy_rel t_f_p1 0 lt gt_copy_rel t_f_p2 0
+ret -1
+end
+if or lt gt_copy_rel t_f_rod 0 or lt gt_copy_rel t_f_les 0 or lt gt_copy_rel t_f_cmp 0 lt gt_copy_rel t_f_hnd 0
+ret -1
+end
+if or lt gt_copy_rel t_f_ad1 0 or lt gt_copy_rel t_f_ad2 0 lt gt_copy_rel t_f_ad3 0
+ret -1
+end
+if or lt gt_copy_rel t_f_unt 0 lt gt_copy_rel t_f_rt 0
+ret -1
+end
+ret 0
+end
+
+fn gt_append_shd rel view uchar * s1 view uchar * s2 view uchar * to int
+gt_join_shd rel
+fl = or or O_WRONLY O_CREAT O_APPEND
+fdl = fopen gt_dstp 0 get gt_dstp_n 0 fl MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+if gt len s1 0
+ign1 = write fd s1 0 len s1
+end
+if gt len s2 0
+ign2 = write fd s2 0 len s2
+end
+ign3 = fclose fd
+ret 0
+end
+
+fn gt_unlink_shd rel view uchar * to void
+gt_join_shd rel
+ign = unlink gt_dstp 0 get gt_dstp_n 0
+end
+
+fn gt_cur_get key view uchar * to int
+kl = len key
+un = get gt_cur_n 0
+p = ulong 0
+while lt p un bound 256
+ls = p
+while and lt p un ne get gt_cur p 10 bound 1024
+p = add p 1
+end
+le0 = p
+if lt p un
+p = add p 1
+end
+tb = ls
+while and lt tb le0 ne get gt_cur tb 9 bound 512
+tb = add tb 1
+end
+if and eq sub tb ls kl lt add tb 1 le0
+ok = int 1
+k = ulong 0
+while lt k kl bound 64
+if ne get gt_cur add ls k get key k
+ok = int 0
+break
+end
+k = add k 1
+end
+if eq ok 1
+vs = add tb 1
+ve = le0
+if and gt ve vs eq get gt_cur sub ve 1 13
+ve = sub ve 1
+end
+vl = sub ve vs
+if gt vl 250
+vl = ulong 250
+end
+m = ulong 0
+while lt m vl bound 256
+put gt_val m get gt_cur add vs m
+m = add m 1
+end
+put gt_val_n 0 vl
+ret 1
+end
+end
+end
+ret 0
+end
+
+fn gt_replace_shd rel view uchar * old_buf view uchar * old_n ulong rep view uchar * to int
+if eq old_n 0
+ret -1
+end
+gt_join_shd rel
+fdl = fopen gt_dstp 0 get gt_dstp_n 0 O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+tot = ulong 0
+while lt tot 262000 bound 256
+r = read fd gt_buf tot sub 262000 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+ign_c = fclose fd
+
+outp = ulong 0
+i = ulong 0
+rl = len rep
+while lt i tot bound 262144
+matched = int 0
+if le add i old_n tot
+matched = int 1
+k = ulong 0
+while lt k old_n bound 256
+if ne get gt_buf add i k get old_buf k
+matched = int 0
+break
+end
+k = add k 1
+end
+end
+if eq matched 1
+m = ulong 0
+while and lt m rl lt outp 262100 bound 256
+put gt_buf2 outp get rep m
+outp = add outp 1
+m = add m 1
+end
+i = add i old_n
+else
+if lt outp 262140
+put gt_buf2 outp get gt_buf i
+outp = add outp 1
+end
+i = add i 1
+end
+end
+
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdo = fopen gt_dstp 0 get gt_dstp_n 0 fl MODE_0644
+if lt fdo 0
+ret -1
+end
+f2 = int fdo
+wp = ulong 0
+while lt wp outp bound 256
+w = write f2 gt_buf2 wp sub outp wp
+if le w 0
+ign_c2 = fclose f2
+ret -1
+end
+wp = add wp ulong w
+end
+ign_c3 = fclose f2
+ret 0
+end
+
+fn gt_expect_fail name view uchar * want view uchar * to int
+rc = gt_run_capture t_shd
+if eq rc 0
+gt_clean_shadow
+gt_puts 2 t_e_mpass
+gt_puts 2 name
+gt_puts 2 t_nl
+ret -1
+end
+if eq gt_contains gt_out get gt_out_n 0 want 0 len want 0
+gt_clean_shadow
+gt_puts 2 t_e_merr
+gt_puts 2 name
+gt_puts 2 t_nl
+gt_putb 2 gt_out 0 get gt_out_n 0
+ret -1
+end
+ret 0
+end
+
+fn main to int
+if lt argcnt 2
+ret 1
+end
+bn = argread 1 gt_bin 0 1020
+if le bn 0
+ret 2
+end
+put gt_bin_n 0 ulong bn
+
+put gt_root 0 46
+put gt_root_n 0 1
+if ge argcnt 3
+rn = argread 2 gt_root 0 510
+if gt rn 0
+put gt_root_n 0 ulong rn
+end
+end
+
+note 1. Positive test on live repo
+if ne gt_run_live 0
+ret 1
+end
+
+note 2. Audit A: src/UNITS.tsv 1:1 completeness
+if lt gt_audit_units 0
+ret 1
+end
+
+note 3. Audit E: docs/LESSONS.tsv positive_gate references
+if lt gt_audit_lessons 0
+ret 1
+end
+
+gt_join_root t_f_cur 0 len t_f_cur
+cn = gt_read_src
+if le cn 0
+ret 1
+end
+ucn = ulong cn
+if gt ucn 16384
+ucn = ulong 16384
+end
+ci0 = ulong 0
+while lt ci0 ucn bound 16384
+put gt_cur ci0 get gt_buf ci0
+ci0 = add ci0 1
+end
+put gt_cur_n 0 ucn
+
+note Mutant 1: missing release/CURRENT.tsv
+if lt gt_make_shadow 0
+ret 1
+end
+gt_unlink_shd t_f_cur
+if lt gt_expect_fail t_n_m1 t_w_m1 0
+ret 1
+end
+
+note Mutant 2: tampered LICENSE
+if lt gt_make_shadow 0
+ret 1
+end
+if lt gt_append_shd t_f_lic t_m2_inj t_empty 0
+ret 1
+end
+if lt gt_expect_fail t_n_m2 t_w_m2 0
+ret 1
+end
+
+note Mutant 3: drifted omc_sha256 in AGENTS.md
+if lt gt_make_shadow 0
+ret 1
+end
+if eq gt_cur_get t_k_omc 0
+ret 1
+end
+if lt gt_replace_shd t_f_agt gt_val get gt_val_n 0 t_m3_z64 0
+ret 1
+end
+if lt gt_expect_fail t_n_m3 t_w_m3 0
+ret 1
+end
+
+note Mutant 4: missing model preset
+if lt gt_make_shadow 0
+ret 1
+end
+gt_unlink_shd t_f_p1
+if lt gt_expect_fail t_n_m4 t_w_m4 0
+ret 1
+end
+
+note Mutant 5: injected LicenseRef-SRCL header in README.md
+if lt gt_make_shadow 0
+ret 1
+end
+if lt gt_append_shd t_f_rdm t_m5_a t_m5_b 0
+ret 1
+end
+if lt gt_expect_fail t_n_m5 t_w_m5 0
+ret 1
+end
+
+note Mutant 6: leaked home path in README.md
+if lt gt_make_shadow 0
+ret 1
+end
+if lt gt_append_shd t_f_rdm t_leak_a t_leak_b 0
+ret 1
+end
+if lt gt_expect_fail t_n_m6 t_w_m6 0
+ret 1
+end
+
+note Mutant 7: missing docs/LESSONS.tsv
+if lt gt_make_shadow 0
+ret 1
+end
+gt_unlink_shd t_f_les
+if lt gt_expect_fail t_n_m7 t_w_m7 0
+ret 1
+end
+
+note Mutant 8: malformed docs/LESSONS.tsv (missing negative_mutant column)
+if lt gt_make_shadow 0
+ret 1
+end
+if lt gt_append_shd t_f_les t_m8_inj t_empty 0
+ret 1
+end
+if lt gt_expect_fail t_n_m8 t_w_m8 0
+ret 1
+end
+
+note Mutant 9: missing docs/COMPATIBILITY.md
+if lt gt_make_shadow 0
+ret 1
+end
+gt_unlink_shd t_f_cmp
+if lt gt_expect_fail t_n_m9 t_w_m7 0
+ret 1
+end
+
+note Mutant 10: missing src/UNITS.tsv
+if lt gt_make_shadow 0
+ret 1
+end
+gt_unlink_shd t_f_unt
+if lt gt_expect_fail t_n_m10 t_w_m7 0
+ret 1
+end
+
+note Mutant 11: drifted release_version in README.md
+if lt gt_make_shadow 0
+ret 1
+end
+if eq gt_cur_get t_k_ver 0
+ret 1
+end
+if lt gt_replace_shd t_f_rdm gt_val get gt_val_n 0 t_m11_bad 0
+ret 1
+end
+if lt gt_expect_fail t_n_m11 t_w_m11 0
+ret 1
+end
+
+note Mutant 12: leaked home path in ADR
+if lt gt_make_shadow 0
+ret 1
+end
+if lt gt_append_shd t_f_ad1 t_leak_a t_leak_b 0
+ret 1
+end
+if lt gt_expect_fail t_n_m12 t_w_m6 0
+ret 1
+end
+
+note Mutant 13: missing docs/ENGINEERING-HANDBOOK.md
+if lt gt_make_shadow 0
+ret 1
+end
+gt_unlink_shd t_f_hnd
+if lt gt_expect_fail t_n_m13 t_w_m7 0
+ret 1
+end
+
+note Mutant 14: leaked home path in ENGINEERING-HANDBOOK.md
+if lt gt_make_shadow 0
+ret 1
+end
+if lt gt_append_shd t_f_hnd t_leak_a t_leak_b 0
+ret 1
+end
+if lt gt_expect_fail t_n_m14 t_w_m6 0
+ret 1
+end
+
+note Mutant 15: plaintext .env secret file present (zero-disk-secrets)
+if lt gt_make_shadow 0
+ret 1
+end
+if lt gt_append_shd t_f_env t_m15_inj t_empty 0
+ret 1
+end
+if lt gt_expect_fail t_n_m15 t_w_m15 0
+ret 1
+end
+
+note Mutant 16: drifted cli_version_line in src/01_rt.om
+if lt gt_make_shadow 0
+ret 1
+end
+if eq gt_cur_get t_k_cli 0
+ret 1
+end
+if lt gt_replace_shd t_f_rt gt_val get gt_val_n 0 t_m16_bad 0
+ret 1
+end
+if lt gt_expect_fail t_n_m16 t_w_m16 0
+ret 1
+end
+
+gt_clean_shadow
+gt_puts 1 t_ok
+ret 0
+end

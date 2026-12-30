@@ -115,7 +115,7 @@ Before running a qualification sweep:
 
 ### 3.1 Compiler Pinning & Zero-Orphan Module Ledger
 - Pin `omc-x86_64` by exact 64-hex SHA-256 in `release/CURRENT.tsv` (`8920a077fe444ae0212c4a32b6e7468daf83d53d6fd39c42ae873fd3cc63721b` for Omega `2.1.4`).
-- Register **every** `.om` source file under `src/` in `src/UNITS.tsv` (`unit | role | owning_gate`). `tests/test_release_gate.sh` audits `find src -name '*.om'` against `src/UNITS.tsv` and fails if any module is unregistered (*"merged but runs nowhere"*).
+- Register **every** `.om` source file under `src/` in `src/UNITS.tsv` (`unit | role | owning_gate`). `tests/release_gate_test.om` audits `src/**/*.om` 1:1 against `src/UNITS.tsv` and fails if any module is unregistered or missing (*"merged but runs nowhere"*).
 - Separate declarative model presets (`models/*.tsv`) from backend GPU worker codegen (`src/gpu/*.om`).
 - Install binaries atomically (`compile -> .new -> chmod 0755 -> mv -f`) so running UI sessions never fail with `Text file busy`.
 
@@ -155,13 +155,13 @@ Never disable safety checks. Keep all traps intact and decode them accurately wh
 ### 4.2 Mutation Testing of the Test Suite Itself (Negative Controls)
 - `omega-mv` hostile review (`est23`) demonstrated that **7 of 9 injected bugs still passed normal unit tests**.
 - **Rule:** Every gate or assertion must be paired with at least one **negative-control mutant** (a deliberately broken input, state, or shadow copy) that **must fail with the exact expected exit code and exact first-line failure string**. An assertion that cannot fail on a known broken mutant does not count as coverage.
-- **Shadow-Copy Mutant Isolation (`tests/test_release_gate.sh`):**
+- **Shadow-Copy Mutant Isolation (`tests/release_gate_test.om`):**
   1. Run the positive gate on the live repo (`release_gate <ROOT>`).
-  2. For each mutant, build a fast temporary shadow copy (`make_shadow`, copying mutable docs/manifests and symlinking heavy immutable files where applicable).
+  2. For each mutant, build a fast temporary shadow copy (`gt_make_shadow`, copying mutable docs/manifests in Pure Omega).
   3. Inject **exactly one defect** per mutant (and re-sign any outer checksum file if needed so the *specific* downstream check is isolated rather than masked by an earlier checksum failure).
   4. Assert **both** `rc != 0` AND exact match against the expected `FAIL <reason>` message.
 
-#### Current 15 Isolated Mutants in `tests/test_release_gate.sh`
+#### Current 16 Isolated Mutants in `tests/release_gate_test.om`
 
 | # | Mutant Name | Injected Defect | Required Failure String |
 |---:|---|---|---|
@@ -180,12 +180,13 @@ Never disable safety checks. Keep all traps intact and decode them accurately wh
 | 13 | `missing_handbook` | Delete `docs/ENGINEERING-HANDBOOK.md` | `missing governance doc` |
 | 14 | `leaked_home_handbook` | Append local home path to Handbook | `path leak detected` |
 | 15 | `plaintext_dotenv` | Create plaintext `.env` at repo root | `plaintext .env secret file detected` |
+| 16 | `drifted_cli_version` | Replace `cli_version_line` in `src/01_rt.om` | `src/01_rt.om cli_version_line drift` |
 
 ### 4.3 Lesson-Driven Invariant Coverage (`REVIEW-LESSONS.md` + `docs/LESSONS.tsv`)
 - Every defect caught in review or visual inspection is recorded in:
   1. `REVIEW-LESSONS.md`: 4-column human post-mortem (`Round | Finding kind | Why author or checks missed it | Corrective action`).
   2. `docs/LESSONS.tsv`: machine-checked 4-column table (`lesson_id | defect_class | positive_gate | negative_mutant`).
-- `tests/test_release_gate.sh` verifies both schema integrity (4 non-empty fields per row) and that every `positive_gate` named in `docs/LESSONS.tsv` actually exists in `build.om`, `tests/`, or `.github/workflows/`.
+- `tests/release_gate_test.om` verifies both schema integrity (4 non-empty fields per row) and that every `positive_gate` named in `docs/LESSONS.tsv` actually exists in `build.om`, `tests/`, `tools/`, or `.github/workflows/`.
 - **Post-run state invariant:** Prefer checking *what is actually on disk* (`out/*.png` dimensions/pixels, `recipes.tsv` row, `.wav` bytes, `--verify` exit) against *what stdout/README claimed*, rather than trusting internal helper return values alone.
 - **No pre-exemptions:** Never exempt a pending fixture or broken case ahead of time; add or fix it in its own commit.
 
@@ -296,7 +297,7 @@ Compiles with `omc` + `src/img/08_sha256.om` into a standalone static binary and
 8. `src/UNITS.tsv` completeness: every `src/**/*.om` file on disk is registered (zero orphaned modules).
 9. **Zero-disk-secrets:** refuses any plaintext `.env` file at repo root.
 10. Zero `LicenseRef-SRCL` strings and zero local home-directory path leaks across tracked docs/build files.
-11. All **15 isolated shadow-copy mutants** in `tests/test_release_gate.sh` must fail with their exact expected error strings (`mutants=15/15`).
+11. All **16 isolated shadow-copy mutants** in `tests/release_gate_test.om` must fail with their exact expected error strings (`mutants=16/16`).
 
 ### 7.3 Doc Hygiene & Single-Authoritative-Row Rule (For Release Tarballs & Digests)
 When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `docs/releases/v<ver>.md`):
@@ -331,7 +332,7 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
   - Always push to `origin` (`omega-pulsar-dev`) first. **Never** push to `public` (`omegapulsar`) or delete files/directories without explicit user confirmation.
 
 ### 8.2 Automated Enforcement
-- **Local hook (`sh tools/install-hooks.sh`):** `.git/hooks/pre-commit` enforces (1) `git diff --cached --check`, (2) append-only `evidence/`, (3) `tests/test_release_gate.sh` (`15/15` mutants + `UNITS.tsv` + `LESSONS.tsv` + `.env`), and (4) `./build test` (9 suites).
+- **Local hook (`sh tools/install-hooks.sh`):** `.git/hooks/pre-commit` enforces (1) `git diff --cached --check`, (2) append-only `evidence/`, (3) `./build release-gate` (`17` checks + `16/16` mutants + `UNITS.tsv` + `LESSONS.tsv` + `.env`), and (4) `./build test`.
 - **GitHub Actions CI:**
   - `.github/workflows/ci.yml`: 4-distro container matrix (`ubuntu:24.04`, `debian:12-slim`, `rockylinux:9`, `alpine:3.20`) running `git diff --check`, `./build all`, `./build cpu-worker`, `./build gpu-workers`, `./build release-gate`, and `./build test`.
   - `.github/workflows/evidence-immutable.yml`: fails any PR/push that modifies, renames, or deletes an existing file under `evidence/`.

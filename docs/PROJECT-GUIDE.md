@@ -117,9 +117,10 @@ omega-pulsar/
 │
 ├── tests/                  # All host, governance, and GPU tests
 │   ├── release_gate.om           # Pure-OM 17-check governance gate (version, MIT, no leaks)
-│   ├── test_release_gate.sh      # Runs release_gate + 16 negative-control mutants
-│   ├── test_cross_compile.sh     # Verifies x86linux, a64linux, a64macos cross-compile
-│   ├── gpu_receipt.sh            # Runs GPU qualification & writes immutable evidence/ receipts
+│   ├── release_gate_test.om      # Pure-OM self-test + UNITS/LESSONS audit + 16 shadow mutants
+│   ├── cross_compile_test.om     # Pure-OM x86linux, a64linux, a64macos cross-compile & magic gate
+│   ├── ub_audit_test.om          # Pure-OM 127-check fail-closed UB & boundary audit suite
+│   ├── gpu_receipt.sh            # Live GPU qualification harness & immutable evidence/ writer
 │   ├── *_test.om                 # Host unit/contract tests (CLI, pipe, IPC, pixel, MP4, UI)
 │   └── gpu/                      # Direct Vulkan/GEMM/GGUF/model GPU tests
 │
@@ -139,14 +140,15 @@ omega-pulsar/
 │   ├── ENGINEERING-HANDBOOK.md   # Verification doctrine & release rules
 │   ├── OM-CODING-GUIDE.md        # Idiomatic Pure-Omega (om2) programming guide
 │   ├── LESSONS.tsv               # Machine-checked lessons registry
-│   └── adr/                      # Architecture Decision Records (0001..0006)
+│   └── adr/                      # Architecture Decision Records (0001..0007)
 │
 ├── bench/                  # Performance tracking
 │   └── HISTORY.tsv               # Per-commit latency log on RTX 4090
 │
-├── tools/                  # Maintainer scripts
-│   ├── report.sh                 # Generates machine-verified status report (./build report)
-│   └── install-hooks.sh          # Installs git pre-commit hook (runs release-gate + test)
+├── tools/                  # Pure-Omega maintainer tools & opt-in git hook installer
+│   ├── report.om                 # Pure-OM machine-verified status report (./build report)
+│   ├── release_lock.om           # Pure-OM clean-tree & GPU-receipt lock (./build release)
+│   └── install-hooks.sh          # Opt-in git pre-commit hook installer (runs release-gate + test)
 │
 ├── dist/                   # Packaged release tarballs & .sha256 (./build release)
 ├── out/                    # Generated images (.png) & videos (.spv/.wav), gitignored

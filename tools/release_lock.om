@@ -1,0 +1,678 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note tools/release_lock.om: 100% Pure-Omega clean-commit & GPU qualification receipt lock for ./build release.
+
+const O_RDONLY int 0
+const O_WRONLY int 1
+
+global rl_root uchar 512
+global rl_root_n ulong 1
+global rl_path uchar 1024
+global rl_path_n ulong 1
+global rl_env uchar 256
+global rl_git uchar 64
+global rl_git_n ulong 1
+global rl_av uchar 2048
+global rl_av_n ulong 1
+global rl_av_c ulong 1
+global rl_pipe uchar 8
+global rl_st uchar 4
+global rl_out uchar 65536
+global rl_out_n ulong 1
+global rl_buf uchar 131072
+global rl_dent uchar 32768
+global rl_head uchar 64
+global rl_head_n ulong 1
+global rl_val uchar 128
+global rl_val_n ulong 1
+global rl_suite uchar 64
+global rl_suite_n ulong 1
+global rl_chosen uchar 256
+global rl_chosen_n ulong 1
+global rl_files uchar 32768
+global rl_foff ulong 256
+global rl_flen ulong 256
+global rl_fcnt ulong 1
+global rl_num uchar 32
+global rl_revrng uchar 64
+
+text t_devnull "/dev/null"
+text t_allow "ALLOW_HOST_ONLY_RELEASE=1"
+text t_allow_arg "--allow-host-only"
+text t_host_ok "RELEASE_LOCK HOST_VERIFIED (ALLOW_HOST_ONLY_RELEASE=1)\n"
+text t_git1 "/usr/bin/git"
+text t_git2 "/usr/local/bin/git"
+text t_git3 "/bin/git"
+text t_g_C "-C"
+text t_g_rev "rev-parse"
+text t_g_short "--short"
+text t_g_head "HEAD"
+text t_g_stat "status"
+text t_g_porc "--porcelain"
+text t_g_mbase "merge-base"
+text t_g_anc "--is-ancestor"
+text t_g_diff "diff"
+text t_g_namo "--name-only"
+text t_g_dots ".."
+text t_g_sep "--"
+text t_g_src "src/"
+text t_g_mod "models/"
+text t_ev_rel "evidence"
+text t_pfx_gate "gpu-gate-"
+text t_sfx_tsv ".tsv"
+text t_k_ghead "git_head"
+text t_k_suite "suite"
+text t_k_case "case"
+text t_v_pass "PASS"
+text t_v_vv "VISUALLY_VERIFIED"
+text t_v_fail "FAIL"
+text t_v_nr "NOT_RUN"
+text t_v_wan "wan22"
+
+text t_e_nogit "RELEASE_LOCK FAIL git unavailable or not a clean repository\n"
+text t_e_dty1 "RELEASE_LOCK FAIL dirty tree (dirty="
+text t_e_dty2 ")\n"
+text t_e_miss1 "RELEASE_LOCK FAIL missing clean-commit GPU receipt evidence/gpu-gate-"
+text t_e_miss2 ".*.tsv (run ./build test-gpu on clean tree or set ALLOW_HOST_ONLY_RELEASE=1)\n"
+text t_e_fail1 "RELEASE_LOCK FAIL receipt "
+text t_e_fail2 " has FAIL or NOT_RUN cases\n"
+text t_ok1 "RELEASE_LOCK PASS receipt=evidence/"
+text t_ok2 " suite="
+text t_ok3 " pass="
+text t_nl "\n"
+
+fn rl_puts fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn rl_putb fd int buf view uchar * off ulong n ulong to void
+if gt n 0
+ign = write fd buf off n
+end
+end
+
+fn rl_putu fd int v ulong to void
+if eq v 0
+put rl_num 0 48
+ign = write fd rl_num 0 1
+ret
+end
+p = ulong 31
+x = v
+while gt x 0 bound 24
+put rl_num p uchar add 48 rem x 10
+x = div x 10
+if eq p 0
+break
+end
+p = sub p 1
+end
+st = add p 1
+ign = write fd rl_num st sub 32 st
+end
+
+fn rl_check_allow_env to int
+ec = envcnt
+i = ulong 0
+tl = len t_allow
+while lt long i ec bound 1024
+k = envread i rl_env 0 250
+if eq k long tl
+ok = int 1
+j = ulong 0
+while lt j tl bound 32
+if ne get rl_env j get t_allow j
+ok = int 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret 1
+end
+end
+i = add i 1
+end
+ret 0
+end
+
+fn rl_find_git to int
+if eq faccess t_git1 0 len t_git1 1 0
+i = ulong 0
+while lt i len t_git1 bound 64
+put rl_git i get t_git1 i
+i = add i 1
+end
+put rl_git_n 0 len t_git1
+ret 1
+end
+if eq faccess t_git2 0 len t_git2 1 0
+i = ulong 0
+while lt i len t_git2 bound 64
+put rl_git i get t_git2 i
+i = add i 1
+end
+put rl_git_n 0 len t_git2
+ret 1
+end
+if eq faccess t_git3 0 len t_git3 1 0
+i = ulong 0
+while lt i len t_git3 bound 64
+put rl_git i get t_git3 i
+i = add i 1
+end
+put rl_git_n 0 len t_git3
+ret 1
+end
+ret 0
+end
+
+fn rl_av_reset to void
+put rl_av 0 0
+put rl_av 1 0
+put rl_av_n 0 2
+put rl_av_c 0 0
+end
+
+fn rl_av_push buf view uchar * off ulong n ulong to void
+p = get rl_av_n 0
+if gt add add p 2 n 2040
+ret
+end
+put rl_av p uchar and n 255
+put rl_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 512
+put rl_av add add p 2 i get buf add off i
+i = add i 1
+end
+put rl_av_n 0 add add p 2 n
+c = add get rl_av_c 0 1
+put rl_av_c 0 c
+put rl_av 0 uchar and c 255
+put rl_av 1 uchar and shr c 8 255
+end
+
+fn rl_fd_le off ulong to int
+b0 = int get rl_pipe off
+b1 = shl int get rl_pipe add off 1 8
+b2 = shl int get rl_pipe add off 2 16
+b3 = shl int get rl_pipe add off 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn rl_run_capture to int
+put rl_out_n 0 0
+if lt pipefds rl_pipe 0 8 0 0
+ret -1
+end
+rfd = rl_fd_le 0
+wfd = rl_fd_le 4
+pid = fork
+if lt pid 0
+ign0 = fclose rfd
+ign1 = fclose wfd
+ret -1
+end
+if eq pid 0
+if ne wfd 1
+if ne dupfd wfd 1 0 1
+exit 127
+end
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if ge dn 0
+ign_d = dupfd int dn 2 0
+if ne int dn 2
+ign_dc = fclose int dn
+end
+end
+ign_cr = fclose rfd
+if ne wfd 1
+ign_cw = fclose wfd
+end
+ex = execprog rl_av 0 get rl_av_n 0
+exit 127
+end
+ign_pw = fclose wfd
+tot = ulong 0
+while lt tot 65530 bound 256
+r = read rfd rl_out tot sub 65530 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+ign_pr = fclose rfd
+put rl_out_n 0 tot
+w = waitpid int pid rl_st 0 4 0
+if or ne w pid ne get rl_st 0 0
+ret -1
+end
+ret int get rl_st 1
+end
+
+fn rl_join rel view uchar * to void
+rn = get rl_root_n 0
+i = ulong 0
+while lt i rn bound 512
+put rl_path i get rl_root i
+i = add i 1
+end
+put rl_path rn 47
+p = add rn 1
+sn = len rel
+j = ulong 0
+while lt j sn bound 510
+put rl_path add p j get rel j
+j = add j 1
+end
+put rl_path_n 0 add p sn
+end
+
+fn rl_join_ev fo ulong fl ulong to void
+rl_join t_ev_rel
+p = get rl_path_n 0
+put rl_path p 47
+p = add p 1
+j = ulong 0
+while lt j fl bound 256
+put rl_path add p j get rl_files add fo j
+j = add j 1
+end
+put rl_path_n 0 add p fl
+end
+
+fn rl_read_ev fo ulong fl ulong to long
+rl_join_ev fo fl
+fdl = fopen rl_path 0 get rl_path_n 0 O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+tot = ulong 0
+while lt tot 131072 bound 256
+r = read fd rl_buf tot sub 131072 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+ign = fclose fd
+ret long tot
+end
+
+fn rl_slice_eq buf view uchar * off ulong n ulong s view uchar * to int
+if ne n len s
+ret 0
+end
+i = ulong 0
+while lt i n bound 64
+if ne get buf add off i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn rl_tsv_get slen ulong key view uchar * to int
+kl = len key
+p = ulong 0
+while lt p slen bound 1024
+ls = p
+while and lt p slen ne get rl_buf p 10 bound 2048
+p = add p 1
+end
+le0 = p
+if lt p slen
+p = add p 1
+end
+tb = ls
+while and lt tb le0 ne get rl_buf tb 9 bound 512
+tb = add tb 1
+end
+if and eq sub tb ls kl lt tb le0
+if eq rl_slice_eq rl_buf ls kl key 1
+vs = add tb 1
+ve = le0
+if and gt ve vs eq get rl_buf sub ve 1 13
+ve = sub ve 1
+end
+vl = sub ve vs
+if gt vl 120
+vl = ulong 120
+end
+k = ulong 0
+while lt k vl bound 128
+put rl_val k get rl_buf add vs k
+k = add k 1
+end
+put rl_val_n 0 vl
+ret 1
+end
+end
+end
+ret 0
+end
+
+fn rl_scan_ev to void
+put rl_fcnt 0 0
+rl_join t_ev_rel
+fdl = fopen rl_path 0 get rl_path_n 0 O_RDONLY 0
+if lt fdl 0
+ret
+end
+fd = int fdl
+pool = ulong 0
+pl = len t_pfx_gate
+sl = len t_sfx_tsv
+blk = ulong 0
+while lt blk 32 bound 32
+blk = add blk 1
+rd = getdnts fd rl_dent 0 32768
+if le rd 0
+break
+end
+pos = ulong 0
+tot = ulong rd
+while lt pos tot bound 512
+reclen = or ulong get rl_dent add pos 16 shl ulong get rl_dent add pos 17 8
+if lt reclen 20
+break
+end
+noff = add pos 19
+nl = ulong 0
+while and lt add noff nl add pos reclen ne get rl_dent add noff nl 0 bound 256
+nl = add nl 1
+end
+if gt nl add pl sl
+if and eq rl_slice_eq rl_dent noff pl t_pfx_gate 1 eq rl_slice_eq rl_dent add noff sub nl sl sl t_sfx_tsv 1
+cnt = get rl_fcnt 0
+if and lt cnt 256 le add pool nl 32768
+k = ulong 0
+while lt k nl bound 256
+put rl_files add pool k get rl_dent add noff k
+k = add k 1
+end
+put rl_foff cnt pool
+put rl_flen cnt nl
+pool = add pool nl
+put rl_fcnt 0 add cnt 1
+end
+end
+end
+pos = add pos reclen
+end
+end
+ign = fclose fd
+end
+
+fn main to int
+if eq rl_check_allow_env 1
+rl_puts 1 t_host_ok
+ret 0
+end
+
+put rl_root 0 46
+put rl_root_n 0 1
+if ge argcnt 2
+an = argread 1 rl_root 0 510
+if gt an 0
+if eq rl_slice_eq rl_root 0 ulong an t_allow_arg 1
+rl_puts 1 t_host_ok
+ret 0
+end
+put rl_root_n 0 ulong an
+end
+end
+
+if eq rl_find_git 0
+rl_puts 2 t_e_nogit
+ret 1
+end
+
+note 1. Require clean git working tree (dirty == 0)
+rl_av_reset
+rl_av_push rl_git 0 get rl_git_n 0
+rl_av_push t_g_C 0 len t_g_C
+rl_av_push rl_root 0 get rl_root_n 0
+rl_av_push t_g_stat 0 len t_g_stat
+rl_av_push t_g_porc 0 len t_g_porc
+if ne rl_run_capture 0
+rl_puts 2 t_e_nogit
+ret 1
+end
+dirty = ulong 0
+on = get rl_out_n 0
+i = ulong 0
+while lt i on bound 65536
+if eq get rl_out i 10
+dirty = add dirty 1
+end
+i = add i 1
+end
+if ne dirty 0
+rl_puts 2 t_e_dty1
+rl_putu 2 dirty
+rl_puts 2 t_e_dty2
+ret 1
+end
+
+note 2. Query exact short HEAD SHA
+rl_av_reset
+rl_av_push rl_git 0 get rl_git_n 0
+rl_av_push t_g_C 0 len t_g_C
+rl_av_push rl_root 0 get rl_root_n 0
+rl_av_push t_g_rev 0 len t_g_rev
+rl_av_push t_g_short 0 len t_g_short
+rl_av_push t_g_head 0 len t_g_head
+if ne rl_run_capture 0
+rl_puts 2 t_e_nogit
+ret 1
+end
+hn = get rl_out_n 0
+while and gt hn 0 or eq get rl_out sub hn 1 10 or eq get rl_out sub hn 1 13 eq get rl_out sub hn 1 32 bound 64
+hn = sub hn 1
+end
+if or eq hn 0 gt hn 60
+rl_puts 2 t_e_nogit
+ret 1
+end
+j = ulong 0
+while lt j hn bound 64
+put rl_head j get rl_out j
+j = add j 1
+end
+put rl_head_n 0 hn
+
+note 3. Locate matching receipt: exact gpu-gate-<HEAD>.*.tsv or ancestor with 0 diff in src/ models/
+rl_scan_ev
+fc = get rl_fcnt 0
+found = int 0
+chosen_idx = ulong 0
+pl = len t_pfx_gate
+idx = ulong 0
+while lt idx fc bound 256
+fo = get rl_foff idx
+fl = get rl_flen idx
+if gt fl add add pl hn 5
+ok_h = int 1
+m = ulong 0
+while lt m hn bound 64
+if ne get rl_files add add fo pl m get rl_head m
+ok_h = int 0
+break
+end
+m = add m 1
+end
+if and eq ok_h 1 eq get rl_files add add fo pl hn 46
+found = int 1
+chosen_idx = idx
+break
+end
+end
+idx = add idx 1
+end
+
+if eq found 0
+idx = ulong 0
+while lt idx fc bound 256
+rn = rl_read_ev get rl_foff idx get rl_flen idx
+if gt rn 0
+if eq rl_tsv_get ulong rn t_k_ghead 1
+vn = get rl_val_n 0
+if and gt vn 0 le vn 40
+rl_av_reset
+rl_av_push rl_git 0 get rl_git_n 0
+rl_av_push t_g_C 0 len t_g_C
+rl_av_push rl_root 0 get rl_root_n 0
+rl_av_push t_g_mbase 0 len t_g_mbase
+rl_av_push t_g_anc 0 len t_g_anc
+rl_av_push rl_val 0 vn
+rl_av_push t_g_head 0 len t_g_head
+if eq rl_run_capture 0
+note Check git diff --name-only <CH>..HEAD -- src/ models/
+k = ulong 0
+while lt k vn bound 40
+put rl_revrng k get rl_val k
+k = add k 1
+end
+put rl_revrng k 46
+put rl_revrng add k 1 46
+put rl_revrng add k 2 72
+put rl_revrng add k 3 69
+put rl_revrng add k 4 65
+put rl_revrng add k 5 68
+rl_av_reset
+rl_av_push rl_git 0 get rl_git_n 0
+rl_av_push t_g_C 0 len t_g_C
+rl_av_push rl_root 0 get rl_root_n 0
+rl_av_push t_g_diff 0 len t_g_diff
+rl_av_push t_g_namo 0 len t_g_namo
+rl_av_push rl_revrng 0 add vn 6
+rl_av_push t_g_sep 0 len t_g_sep
+rl_av_push t_g_src 0 len t_g_src
+rl_av_push t_g_mod 0 len t_g_mod
+if and eq rl_run_capture 0 eq get rl_out_n 0 0
+found = int 1
+chosen_idx = idx
+break
+end
+end
+end
+end
+end
+idx = add idx 1
+end
+end
+
+if eq found 0
+rl_puts 2 t_e_miss1
+rl_putb 2 rl_head 0 hn
+rl_puts 2 t_e_miss2
+ret 1
+end
+
+rn2 = rl_read_ev get rl_foff chosen_idx get rl_flen chosen_idx
+if le rn2 0
+rl_puts 2 t_e_miss1
+rl_putb 2 rl_head 0 hn
+rl_puts 2 t_e_miss2
+ret 1
+end
+un2 = ulong rn2
+put rl_suite_n 0 0
+if eq rl_tsv_get un2 t_k_suite 1
+sn = get rl_val_n 0
+if gt sn 60
+sn = ulong 60
+end
+s = ulong 0
+while lt s sn bound 64
+put rl_suite s get rl_val s
+s = add s 1
+end
+put rl_suite_n 0 sn
+end
+
+np = ulong 0
+nf = ulong 0
+nn = ulong 0
+p = ulong 0
+while lt p un2 bound 2048
+ls = p
+while and lt p un2 ne get rl_buf p 10 bound 2048
+p = add p 1
+end
+le0 = p
+if lt p un2
+p = add p 1
+end
+if and gt le0 ls eq get rl_buf sub le0 1 13
+le0 = sub le0 1
+end
+t1 = ls
+while and lt t1 le0 ne get rl_buf t1 9 bound 512
+t1 = add t1 1
+end
+if and eq rl_slice_eq rl_buf ls sub t1 ls t_k_case 1 lt add t1 1 le0
+t2 = add t1 1
+while and lt t2 le0 ne get rl_buf t2 9 bound 512
+t2 = add t2 1
+end
+if lt add t2 1 le0
+vs = add t2 1
+t3 = vs
+while and lt t3 le0 ne get rl_buf t3 9 bound 512
+t3 = add t3 1
+end
+vl = sub t3 vs
+if or eq rl_slice_eq rl_buf vs vl t_v_pass 1 eq rl_slice_eq rl_buf vs vl t_v_vv 1
+np = add np 1
+end
+if eq rl_slice_eq rl_buf vs vl t_v_fail 1
+nf = add nf 1
+end
+if eq rl_slice_eq rl_buf vs vl t_v_nr 1
+nn = add nn 1
+end
+end
+end
+end
+
+cfo = get rl_foff chosen_idx
+cfl = get rl_flen chosen_idx
+if gt nf 0
+rl_puts 2 t_e_fail1
+rl_putb 2 rl_files cfo cfl
+rl_puts 2 t_e_fail2
+ret 1
+end
+if eq rl_slice_eq rl_suite 0 get rl_suite_n 0 t_v_wan 1
+if lt np 10
+rl_puts 2 t_e_fail1
+rl_putb 2 rl_files cfo cfl
+rl_puts 2 t_e_fail2
+ret 1
+end
+else
+if or eq np 0 gt nn 0
+rl_puts 2 t_e_fail1
+rl_putb 2 rl_files cfo cfl
+rl_puts 2 t_e_fail2
+ret 1
+end
+end
+
+rl_puts 1 t_ok1
+rl_putb 1 rl_files cfo cfl
+rl_puts 1 t_ok2
+rl_putb 1 rl_suite 0 get rl_suite_n 0
+rl_puts 1 t_ok3
+rl_putu 1 np
+rl_puts 1 t_nl
+ret 0
+end

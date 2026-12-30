@@ -225,6 +225,9 @@ ret 1
 end
 
 fn readable buf ulong path ulong n ulong to int
+if eq n 0
+ret 0
+end
 pb = path_base buf
 patoff = add pb path
 r = os_faccess g_m patoff n 4
@@ -237,7 +240,66 @@ ret 0
 end
 k = read int f g_m add M_RND 0 1
 ign = fclose int f
-if lt k 0
+if le k 0
+ret 0
+end
+ret 1
+end
+
+fn png_hdr_ok buf ulong path ulong n ulong to int
+if eq n 0
+ret 0
+end
+pb = path_base buf
+patoff = add pb path
+r = os_faccess g_m patoff n 4
+if ne r 0
+ret 0
+end
+f = fopen g_m patoff n O_RDONLY 0
+if lt f 0
+ret 0
+end
+fd = int f
+sz = fseek fd long 0 int 2
+if lt sz 57
+ign0 = fclose fd
+ret 0
+end
+ign_sk = fseek fd long 0 int 0
+got = ulong 0
+while lt got 24 bound 32
+k = read fd g_pnghdr got sub 24 got
+if eq k -4
+continue
+end
+if le k 0
+break
+end
+got = add got ulong k
+end
+ign = fclose fd
+if lt got 24
+ret 0
+end
+if or or ne get g_pnghdr 0 137 ne get g_pnghdr 1 80 or ne get g_pnghdr 2 78 ne get g_pnghdr 3 71
+ret 0
+end
+if or or ne get g_pnghdr 4 13 ne get g_pnghdr 5 10 or ne get g_pnghdr 6 26 ne get g_pnghdr 7 10
+ret 0
+end
+if or or ne get g_pnghdr 12 73 ne get g_pnghdr 13 72 or ne get g_pnghdr 14 68 ne get g_pnghdr 15 82
+ret 0
+end
+w = ulong 0
+h = ulong 0
+i = ulong 0
+while lt i 4 bound 8
+w = add mul w 256 ulong get g_pnghdr add 16 i
+h = add mul h 256 ulong get g_pnghdr add 20 i
+i = add i 1
+end
+if or or lt w 1 gt w 16384 or lt h 1 gt h 16384
 ret 0
 end
 ret 1
@@ -657,7 +719,7 @@ if eq get g_npos 0 0
 ewrite t_erefin
 ret 1
 end
-rr = readable 3 0 get g_refn 0
+rr = png_hdr_ok 3 0 get g_refn 0
 if eq rr 0
 err_path t_eref 3 0 get g_refn 0
 ret 1

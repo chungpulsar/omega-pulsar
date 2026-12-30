@@ -54,13 +54,17 @@ global g_rec_exec_out uchar 16384
 global g_rec_exec_wst uchar 4
 
 text t_rec_ver_arg "--version"
+text t_rec_ver_sarg "-V"
 text t_rec_help_arg "--help"
+text t_rec_help_sarg "-h"
 text t_rec_scr_arg "--script"
 text t_rec_out_arg "--out"
 text t_rec_sz_arg "--size"
 text t_rec_fps_arg "--fps"
 text t_rec_font_arg "--font"
 text t_rec_dir_arg "--dir"
+
+global g_rec_u32_out uint 1
 
 text t_rec_ver_out "omegapulsar-rec 0.8.0 (pure-omega h264+aac scripted mp4 recorder)\n"
 text t_rec_help_out "Usage: ./omegapulsar-rec [--script <demo.tsv>] [--out <clip.mp4>] [--size WxH] [--fps N] [--dir <dir>] [--font <ttf>]\nCommands: BANNER <text>, EXEC [ms] <cmd>, TERM_CLEAR, MODEL <name>, PROMPT <text>, TYPE <text>, OPEN <path>, AUDIO <wav>, GEN, HOLD <ms>, PLAY <ms>, QUIT\n"
@@ -90,7 +94,9 @@ text t_rec_kw_static "statically linked"
 text t_rec_kw_pass "PASS"
 
 text t_rec_err_fb "omegapulsar-rec: framebuffer alloc failed\n"
+text t_rec_err_opt "omegapulsar-rec: unknown or invalid option\n"
 text t_rec_err_scr "omegapulsar-rec: failed to read script\n"
+text t_rec_err_cmd "omegapulsar-rec: invalid script command or argument\n"
 text t_rec_err_mp4 "omegapulsar-rec: failed to write mp4\n"
 text t_rec_msg_ok "omegapulsar-rec: wrote "
 text t_rec_msg_fr " ("
@@ -139,29 +145,64 @@ end
 ret v
 end
 
-fn rec_parse_size n ulong to void
+fn rec_parse_u32_strict a view uchar * off ulong n ulong to int
+if or eq n 0 gt n 9
+ret 0
+end
+v = ulong 0
+i = ulong 0
+while lt i n bound 16
+c = get a add off i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 ulong sub c 48
+if gt v 2147483647
+ret 0
+end
+i = add i 1
+end
+put g_rec_u32_out 0 uint v
+ret 1
+end
+
+fn rec_parse_size n ulong to int
 x_pos = ulong 0
 found = uint 0
 i = ulong 0
 while lt i n bound 32
 c = get g_rec_tmp i
 if or eq c 120 eq c 88
+if ne found 0
+ret 0
+end
 x_pos = i
 found = uint 1
-break
 end
 i = add i 1
 end
 if eq found 0
-ret
+ret 0
 end
-w = rec_parse_u32 g_rec_tmp 0 x_pos
-h = rec_parse_u32 g_rec_tmp add x_pos 1 sub n add x_pos 1
-if and ge w 320 le w 1920
-if and ge h 240 le h 1080
+if eq rec_parse_u32_strict g_rec_tmp 0 x_pos 0
+ret 0
+end
+w = get g_rec_u32_out 0
+if eq rec_parse_u32_strict g_rec_tmp add x_pos 1 sub n add x_pos 1 0
+ret 0
+end
+h = get g_rec_u32_out 0
+if or lt w 320 gt w 1920
+ret 0
+end
+if or lt h 240 gt h 1080
+ret 0
+end
+if or ne and w 1 0 ne and h 1 0
+ret 0
+end
 rec_update_geometry w h
-end
-end
+ret 1
 end
 
 fn rec_tok_eq a view uchar * off ulong n ulong s view uchar * to uint
@@ -549,10 +590,16 @@ ret tot
 end
 
 fn rec_hold_ms ms ulong to int
+if gt ms 300000
+ret -1
+end
 fps = ulong get g_rec_fps 0
 nf = div add mul ms fps 999 1000
 if eq nf 0
 nf = ulong 1
+end
+if gt nf 18000
+ret -1
 end
 i = ulong 0
 while lt i nf bound 18000
@@ -782,6 +829,14 @@ if lt hdr_n 44
 ignc0 = fclose fd
 ret 0
 end
+if or or ne get g_rec_wav_tmp 0 82 ne get g_rec_wav_tmp 1 73 or ne get g_rec_wav_tmp 2 70 ne get g_rec_wav_tmp 3 70
+ignc0a = fclose fd
+ret 0
+end
+if or or ne get g_rec_wav_tmp 8 87 ne get g_rec_wav_tmp 9 65 or ne get g_rec_wav_tmp 10 86 ne get g_rec_wav_tmp 11 69
+ignc0b = fclose fd
+ret 0
+end
 
 note Walk RIFF chunks if fmt/data offset > 44 (e.g. JUNK/LIST metadata chunks)
 ch = uint rec_rd16_le g_rec_wav_tmp 22
@@ -816,7 +871,7 @@ end
 ign_sk2 = fseek fd data_off 0
 end
 
-if or eq ch 0 or eq sr 0 ne bps 16
+if or eq ch 0 or gt ch 2 or lt sr 8000 or gt sr 192000 ne bps 16
 ignc1 = fclose fd
 ret 0
 end
@@ -888,7 +943,10 @@ end
 ret written
 end
 
-fn rec_cmd_model a view uchar * off ulong n ulong to void
+fn rec_cmd_model a view uchar * off ulong n ulong to int
+if eq n 0
+ret -1
+end
 put g_rec_term_on 0 0
 cnt = get g_sd_pr_cnt 0
 i = uint 0
@@ -907,11 +965,12 @@ k = add k 1
 end
 if eq ok 1
 sd_switch_model i
-ret
+ret 0
 end
 end
 i = add i 1
 end
+ret -1
 end
 
 fn rec_cmd_prompt a view uchar * off ulong n ulong animated uint to int
@@ -984,12 +1043,18 @@ ret 0
 end
 
 fn rec_cmd_play ms ulong to int
+if gt ms 300000
+ret -1
+end
 put g_rec_term_on 0 0
 start_fr = get g_rec_frames 0
 fps = ulong get g_rec_fps 0
 nf = div add mul ms fps 999 1000
 if eq nf 0
 nf = ulong 1
+end
+if gt nf 18000
+ret -1
 end
 want_samps = div mul nf REC_AUDIO_SR fps
 
@@ -1092,7 +1157,10 @@ rec_term_clear
 put g_rec_term_on 0 0
 else
 if eq rec_tok_eq g_rec_scr_buf ts tn t_rec_cmd_mod 1
-rec_cmd_model g_rec_scr_buf ao an
+if lt rec_cmd_model g_rec_scr_buf ao an 0
+ign_ecm = write 2 t_rec_err_cmd 0 len t_rec_err_cmd
+ret -1
+end
 else
 if eq rec_tok_eq g_rec_scr_buf ts tn t_rec_cmd_prm 1
 if lt rec_cmd_prompt g_rec_scr_buf ao an 0 0
@@ -1106,11 +1174,17 @@ end
 else
 if eq rec_tok_eq g_rec_scr_buf ts tn t_rec_cmd_opn 1
 put g_rec_term_on 0 0
-ign_op = cv_open_path g_rec_scr_buf ao an get g_rec_lw 0 get g_rec_lh 0
+if or eq an 0 lt cv_open_path g_rec_scr_buf ao an get g_rec_lw 0 get g_rec_lh 0 0
+ign_eco = write 2 t_rec_err_cmd 0 len t_rec_err_cmd
+ret -1
+end
 else
 if eq rec_tok_eq g_rec_scr_buf ts tn t_rec_cmd_aud 1
 aud_s0 = div mul get g_rec_frames 0 REC_AUDIO_SR ulong get g_rec_fps 0
-ign_au = rec_mix_wav_path g_rec_scr_buf ao an aud_s0 0
+if or eq an 0 eq rec_mix_wav_path g_rec_scr_buf ao an aud_s0 0 0
+ign_eca = write 2 t_rec_err_cmd 0 len t_rec_err_cmd
+ret -1
+end
 else
 if eq rec_tok_eq g_rec_scr_buf ts tn t_rec_cmd_gen 1
 if lt rec_cmd_gen 0
@@ -1118,19 +1192,32 @@ ret -1
 end
 else
 if eq rec_tok_eq g_rec_scr_buf ts tn t_rec_cmd_hld 1
-ms = ulong rec_parse_u32 g_rec_scr_buf ao an
+if eq rec_parse_u32_strict g_rec_scr_buf ao an 0
+ign_ech = write 2 t_rec_err_cmd 0 len t_rec_err_cmd
+ret -1
+end
+ms = ulong get g_rec_u32_out 0
 if lt rec_hold_ms ms 0
+ign_ech2 = write 2 t_rec_err_cmd 0 len t_rec_err_cmd
 ret -1
 end
 else
 if eq rec_tok_eq g_rec_scr_buf ts tn t_rec_cmd_ply 1
-ms2 = ulong rec_parse_u32 g_rec_scr_buf ao an
+if eq rec_parse_u32_strict g_rec_scr_buf ao an 0
+ign_ecp = write 2 t_rec_err_cmd 0 len t_rec_err_cmd
+ret -1
+end
+ms2 = ulong get g_rec_u32_out 0
 if lt rec_cmd_play ms2 0
+ign_ecp2 = write 2 t_rec_err_cmd 0 len t_rec_err_cmd
 ret -1
 end
 else
 if eq rec_tok_eq g_rec_scr_buf ts tn t_rec_cmd_qut 1
 break
+else
+ign_ecu = write 2 t_rec_err_cmd 0 len t_rec_err_cmd
+ret -1
 end
 end
 end
@@ -1171,62 +1258,114 @@ font_loaded = int 0
 ac = ulong argcnt
 ai = ulong 1
 while lt ai ac bound 32
-if eq rec_arg_eq ai t_rec_ver_arg 1
+if or eq rec_arg_eq ai t_rec_ver_arg 1 eq rec_arg_eq ai t_rec_ver_sarg 1
 ign_v = write 1 t_rec_ver_out 0 len t_rec_ver_out
 ret 0
 end
-if eq rec_arg_eq ai t_rec_help_arg 1
+if or eq rec_arg_eq ai t_rec_help_arg 1 eq rec_arg_eq ai t_rec_help_sarg 1
 ign_h = write 1 t_rec_help_out 0 len t_rec_help_out
 ret 0
 end
-if and eq rec_arg_eq ai t_rec_scr_arg 1 lt add ai 1 ac
+if eq rec_arg_eq ai t_rec_scr_arg 1
+if ge add ai 1 ac
+ign_eo1 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 sn = argread add ai 1 g_rec_scr_path 0 1023
-if gt sn 0
+if le sn 0
+ign_eo2 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 put g_rec_scr_n 0 ulong sn
-end
 ai = add ai 2
 else
-if and eq rec_arg_eq ai t_rec_out_arg 1 lt add ai 1 ac
+if eq rec_arg_eq ai t_rec_out_arg 1
+if ge add ai 1 ac
+ign_eo3 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 on = argread add ai 1 g_rec_out 0 1023
-if gt on 0
+if le on 0
+ign_eo4 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 put g_rec_out_n 0 ulong on
-end
 ai = add ai 2
 else
-if and eq rec_arg_eq ai t_rec_sz_arg 1 lt add ai 1 ac
+if eq rec_arg_eq ai t_rec_sz_arg 1
+if ge add ai 1 ac
+ign_eo5 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 szn = argread add ai 1 g_rec_tmp 0 1023
-if gt szn 0
-rec_parse_size ulong szn
+if le szn 0
+ign_eo6 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
+if eq rec_parse_size ulong szn 0
+ign_eo6b = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
 end
 ai = add ai 2
 else
-if and eq rec_arg_eq ai t_rec_fps_arg 1 lt add ai 1 ac
+if eq rec_arg_eq ai t_rec_fps_arg 1
+if ge add ai 1 ac
+ign_eo7 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 fn_n = argread add ai 1 g_rec_tmp 0 1023
-if gt fn_n 0
-fv = rec_parse_u32 g_rec_tmp 0 ulong fn_n
-if and ge fv 1 le fv 60
+if le fn_n 0
+ign_eo8 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
+if eq rec_parse_u32_strict g_rec_tmp 0 ulong fn_n 0
+ign_eo8b = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
+fv = get g_rec_u32_out 0
+if or lt fv 1 gt fv 60
+ign_eo9 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 put g_rec_fps 0 fv
-end
-end
 ai = add ai 2
 else
-if and eq rec_arg_eq ai t_rec_font_arg 1 lt add ai 1 ac
+if eq rec_arg_eq ai t_rec_font_arg 1
+if ge add ai 1 ac
+ign_eo10 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 fl = argread add ai 1 g_rec_farg 0 1023
-if gt fl 0
-if eq ttf_load_path g_rec_farg 0 ulong fl 0
+if le fl 0
+ign_eo11 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
+if ne ttf_load_path g_rec_farg 0 ulong fl 0
+ign_eo11b = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 font_loaded = int 1
-end
-end
 ai = add ai 2
 else
-if and eq rec_arg_eq ai t_rec_dir_arg 1 lt add ai 1 ac
+if eq rec_arg_eq ai t_rec_dir_arg 1
+if ge add ai 1 ac
+ign_eo12 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
 dn = argread add ai 1 g_rec_dir 0 1023
-if gt dn 0
-put g_rec_dir_n 0 ulong dn
+if le dn 0
+ign_eo13 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
 end
+if ne cv_is_dir g_rec_dir 0 ulong dn 1
+ign_eo13b = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
+put g_rec_dir_n 0 ulong dn
 ai = add ai 2
 else
-ai = add ai 1
+ign_eo14 = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
 end
 end
 end

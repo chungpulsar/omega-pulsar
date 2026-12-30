@@ -438,6 +438,14 @@ end
 if eq parse_num 1 a i 0
 ret 0
 end
+if gt get g_num 0 4096
+ret 0
+end
+if ge k 2
+if lt get g_num 0 1
+ret 0
+end
+end
 k = add k 1
 a = add i 1
 end
@@ -450,31 +458,15 @@ ret 1
 end
 
 fn png_size to int
-f = fopen g_m add M_INIT 0 get g_initn 0 O_RDONLY 0
-if lt f 0
-ret 0
-end
-got = ulong 0
-while lt got 24 bound 32
-k = read int f g_m add M_RND got sub 24 got
-if eq k -4
-continue
-end
-if le k 0
-break
-end
-got = add got ulong k
-end
-ign = fclose int f
-if lt got 24
+if eq png_hdr_ok 5 0 get g_initn 0 0
 ret 0
 end
 w = ulong 0
 h = ulong 0
 i = ulong 0
 while lt i 4 bound 8
-w = add mul w 256 ulong get g_m add M_RND add 16 i
-h = add mul h 256 ulong get g_m add M_RND add 20 i
+w = add mul w 256 ulong get g_pnghdr add 16 i
+h = add mul h 256 ulong get g_pnghdr add 20 i
 i = add i 1
 end
 if eq dim_ok w 0
@@ -499,19 +491,29 @@ ret 1
 end
 ret 0
 end
-if eq readable 5 0 get g_initn 0 0
+if eq png_hdr_ok 5 0 get g_initn 0 0
 err_path t_einit 5 0 get g_initn 0
 ret 1
 end
-rr = int 1
 if gt get g_maskn 0 0
-if eq text_prefix M_MASK get g_maskn 0 t_region 0
-rr = readable 6 0 get g_maskn 0
+if eq text_prefix M_MASK get g_maskn 0 t_region 1
+rlen = sub get g_maskn 0 len t_region
+if or eq rlen 0 gt rlen 128
+ewrite t_eregion
+ret 1
 end
+copy_bytes (add M_MASK len t_region) M_VAL rlen
+put g_valn 0 rlen
+if eq region_ok 0
+ewrite t_eregion
+ret 1
 end
-if eq rr 0
+else
+if eq png_hdr_ok 6 0 get g_maskn 0 0
 err_path t_emask 6 0 get g_maskn 0
 ret 1
+end
+end
 end
 if eq get g_sizeset 0 0
 if eq png_size 0
@@ -551,6 +553,7 @@ put g_vid 0 0
 put g_vframes 0 16
 put g_vfps 0 16
 put g_vaudio 0 0
+put g_endopts 0 0
 scan_agent
 scan_debug
 model_default
@@ -563,6 +566,12 @@ if lt n 0
 ret fail_usage t_eextra
 end
 put g_argn 0 ulong n
+if eq get g_endopts 0 0
+if eq arg_eq t_fendopt 1
+put g_endopts 0 1
+i = add i 1
+continue
+end
 if eq arg_eq t_fpipe 1
 put g_pipe 0 1
 i = add i 1
@@ -871,7 +880,6 @@ continue
 end
 if ge get g_argn 0 2
 if eq get g_m add M_ARG 0 45
-if eq get g_m add M_ARG 1 45
 ret fail_usage t_eopt
 end
 end

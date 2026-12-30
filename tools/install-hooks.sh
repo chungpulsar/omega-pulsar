@@ -29,8 +29,8 @@ if git diff --cached --unified=0 -- evidence/FAILURE_LEDGER.tsv | grep -qE '^-[^
   exit 1
 fi
 
-# 3. Run release governance gate (with negative-control mutants)
-sh tests/test_release_gate.sh
+# 3. Run Pure-Omega release governance gate (17 checks + 16 negative-control mutants)
+./build release-gate
 
 # 4. Run fast Pure-Omega host test suite
 ./build test
