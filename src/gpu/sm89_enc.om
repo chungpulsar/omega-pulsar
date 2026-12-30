@@ -1,0 +1,858 @@
+fn ada_qmd_set hi ulong lo ulong v ulong to void
+  wi = div lo 32
+  bi = rem lo 32
+  w = add sub hi lo 1
+  mask = sub shl ulong 1 w 1
+  if eq w 32
+    mask = ulong 4294967295
+  end
+  cur = ulong get adaQmd wi
+  cur = and cur not shl mask bi
+  cur = or cur shl and v mask bi
+  put adaQmd wi uint cur
+end
+
+note =========================================================================
+note Pure-Omega SPIR-V 1.3 -> Ada SM_89 128-bit SASS Compiler
+note =========================================================================
+
+fn sc_sched delay uint wr uint rd uint wt uint to uint
+  ret or or or shl delay 9 shl wr 14 shl rd 17 shl wt 20
+end
+
+fn sc_next_wr_bar to uint
+  b = get scWrRot 0
+  if ne get scHasHmma 0 0
+    put scWrRot 0 xor and b 1 1
+    ret and b 1
+  end
+  put scWrRot 0 and add b 1 3
+  ret b
+end
+
+fn sc_next_rd_bar to uint
+  b = get scRdRot 0
+  put scRdRot 0 xor b 1
+  ret add b 4
+end
+
+fn sc_set_wr_bar r uint b uint to void
+  if lt r 255
+    m = shl uint 1 b
+    put scBarWr ulong r uchar or uint get scBarWr ulong r m
+    put scBarMask 0 or get scBarMask 0 m
+  end
+end
+
+fn sc_set_rd_bar r uint b uint to void
+  if lt r 255
+    m = shl uint 1 b
+    put scBarRd ulong r uchar or uint get scBarRd ulong r m
+    put scBarMask 0 or get scBarMask 0 m
+  end
+end
+
+fn sc_clear_bars to uint
+  wt = get scBarMask 0
+  if ne wt 0
+    for r ulong 256 bound 256
+      put scBarWr r 0
+      put scBarRd r 0
+    end
+    put scBarMask 0 0
+  end
+  ret wt
+end
+
+fn sc_need_wt r0 uint r1 uint r2 uint dst uint to uint
+  if eq get scBarMask 0 0
+    ret 0
+  end
+  wt = uint 0
+  if lt r0 255
+    wt = or wt uint get scBarWr ulong r0
+  end
+  if lt r1 255
+    wt = or wt uint get scBarWr ulong r1
+  end
+  if lt r2 255
+    wt = or wt uint get scBarWr ulong r2
+  end
+  if lt dst 255
+    wt = or wt uint get scBarWr ulong dst
+    wt = or wt uint get scBarRd ulong dst
+  end
+  if ne wt 0
+    nwt = and not wt 63
+    for i ulong 256 bound 256
+      if ne get scBarWr i 0
+        put scBarWr i uchar and uint get scBarWr i nwt
+      end
+      if ne get scBarRd i 0
+        put scBarRd i uchar and uint get scBarRd i nwt
+      end
+    end
+    put scBarMask 0 and get scBarMask 0 nwt
+  end
+  ret wt
+end
+
+fn sc_emit w0 uint w1 uint w2 uint w3 uint to void
+  ip = get scIp 0
+  pos = mul ip 16
+  if gt add pos 16 131072
+    ret
+  end
+  for i ulong 4
+    put scCode add pos i uchar and shr w0 mul i 8 255
+    put scCode add add pos 4 i uchar and shr w1 mul i 8 255
+    put scCode add add pos 8 i uchar and shr w2 mul i 8 255
+    put scCode add add pos 12 i uchar and shr w3 mul i 8 255
+  end
+  put scIp 0 add ip 1
+end
+
+fn sc_patch_prev_delay need uint to void
+  if or eq need 0 eq get scHasPrev 0 0
+    ret
+  end
+  ip = get scIp 0
+  if eq ip 0
+    ret
+  end
+  pos = add mul sub ip 1 16 12
+  w3 = uint 0
+  for i ulong 4
+    w3 = or w3 shl uint get scCode add pos i mul i 8
+  end
+  cur_d = and shr w3 9 15
+  tot = add cur_d need
+  if le tot 15
+    w3 = or and w3 0xffffe1ff shl tot 9
+    for i ulong 4
+      put scCode add pos i uchar and shr w3 mul i 8 255
+    end
+  else
+    add1 = sub 15 cur_d
+    w3 = or and w3 0xffffe1ff shl uint 15 9
+    for i ulong 4
+      put scCode add pos i uchar and shr w3 mul i 8 255
+    end
+    rem_d = sub need add1
+    if gt rem_d 15
+      rem_d = uint 15
+    end
+    sc_emit 0x7918 0 0 sc_sched rem_d 7 7 0
+  end
+  put scCyc 0 add get scCyc 0 need
+end
+
+fn sc_wait_dep r0 uint r1 uint r2 uint dst uint rd_pred uint to void
+  if eq get scHasPrev 0 0
+    ret
+  end
+  cyc = get scCyc 0
+  need = uint 0
+  if lt r0 255
+    rr = get scRegRdy ulong r0
+    if gt rr cyc
+      d = sub rr cyc
+      if gt d need
+        need = d
+      end
+    end
+  end
+  if lt r1 255
+    rr = get scRegRdy ulong r1
+    if gt rr cyc
+      d = sub rr cyc
+      if gt d need
+        need = d
+      end
+    end
+  end
+  if lt r2 255
+    rr = get scRegRdy ulong r2
+    if gt rr cyc
+      d = sub rr cyc
+      if gt d need
+        need = d
+      end
+    end
+  end
+  if lt dst 255
+    rr = get scRegRdy ulong dst
+    if gt rr cyc
+      d = sub rr cyc
+      if gt d need
+        need = d
+      end
+    end
+  end
+  if ne rd_pred 0
+    pr = get scPredRdy 0
+    if gt pr cyc
+      d = sub pr cyc
+      if gt d need
+        need = d
+      end
+    end
+  end
+  if gt need 0
+    sc_patch_prev_delay need
+  end
+end
+
+fn sc_mark_write dst uint lat uint to void
+  if eq dst get scLastSAddrReg 0
+    put scLastSAddrId 0 0
+    put scLastSAddrReg 0 255
+  end
+  cyc = get scCyc 0
+  if lt dst 255
+    put scRegRdy ulong dst add cyc lat
+    put scHmmaOwn ulong dst 0
+  end
+  put scCyc 0 add cyc 1
+  put scHasPrev 0 1
+end
+
+fn sc_flush_deps wait_pred uint to void
+  put scLastSAddrId 0 0
+  put scLastSAddrReg 0 255
+  if ne get scHasPrev 0 0
+    cyc = get scCyc 0
+    need = uint 0
+    for r ulong 255 bound 255
+      rr = get scRegRdy r
+      if gt rr cyc
+        d = sub rr cyc
+        if gt d need
+          need = d
+        end
+      end
+    end
+    if ne wait_pred 0
+      pr = get scPredRdy 0
+      if gt pr cyc
+        d = sub pr cyc
+        if gt d need
+          need = d
+        end
+      end
+    end
+    if gt need 0
+      sc_patch_prev_delay need
+    end
+  end
+  for r ulong 256 bound 256
+    put scRegRdy r 0
+    put scHmmaOwn r 0
+  end
+  put scPredRdy 0 0
+  put scTcRdy 0 0
+  put scCyc 0 0
+  put scHasPrev 0 0
+end
+
+fn sc_next_saddr to uint
+  base_rot = get scAddrRot 0
+  for try_s uint 4
+    rot = and add base_rot try_s 3
+    cand = uint 1
+    if eq rot 0
+      cand = uint 4
+    end
+    if eq rot 1
+      cand = uint 5
+    end
+    if eq rot 2
+      cand = uint 0
+    end
+    if and ne cand get scLastSAddrReg 0 eq get scBarRd ulong cand 0
+      put scAddrRot 0 and add rot 1 3
+      ret cand
+    end
+  end
+  rot = base_rot
+  put scAddrRot 0 and add rot 1 3
+  if eq rot 0
+    ret 4
+  end
+  if eq rot 1
+    ret 5
+  end
+  if eq rot 2
+    ret 0
+  end
+  ret 1
+end
+
+fn sc_next_gaddr to uint
+  rot = get scGAddrRot 0
+  put scGAddrRot 0 xor rot 1
+  if eq rot 0
+    ret 0
+  end
+  ret 4
+end
+
+fn sc_get_saddr ix uint ridx uint to uint
+  can_cache = false
+  if and gt ix 0 lt ix 2048
+    if and eq get scVarCls ulong ix 0 and eq get scIsConst ulong ix 0 eq get scRematKind ulong ix 0
+      can_cache = true
+    end
+  end
+  if and can_cache eq get scLastSAddrId 0 ix
+    ret get scLastSAddrReg 0
+  end
+  ar = sc_next_saddr
+  if eq ar get scLastSAddrReg 0
+    ar = sc_next_saddr
+  end
+  sc_shf_l_imm ar ridx 2
+  if can_cache
+    put scLastSAddrId 0 ix
+    put scLastSAddrReg 0 ar
+  end
+  ret ar
+end
+
+fn sc_s2r dst uint sr uint to void
+  sc_wait_dep 255 255 255 dst 0
+  wt = sc_need_wt 255 255 255 dst
+  wb = sc_next_wr_bar
+  sc_emit or 0x7919 shl dst 16 0 shl sr 8 sc_sched 1 wb 7 wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+end
+
+fn sc_mov_imm dst uint imm uint to void
+  sc_wait_dep 255 255 255 dst 0
+  wt = sc_need_wt 255 255 255 dst
+  sc_emit or 0x7802 shl dst 16 imm 0x00000f00 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_mov_reg dst uint src uint to void
+  if eq dst src
+    ret
+  end
+  sc_wait_dep src 255 255 dst 0
+  wt = sc_need_wt src 255 255 dst
+  sc_emit or 0x7202 shl dst 16 src 0x00000f00 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_mov_cb dst uint off uint to void
+  sc_wait_dep 255 255 255 dst 0
+  wt = sc_need_wt 255 255 255 dst
+  sc_emit or 0x7a02 shl dst 16 shl off 6 0x00000f00 sc_sched 1 7 7 wt
+  sc_mark_write dst 6
+end
+
+fn sc_iadd3 dst uint s0 uint s1 uint neg1 uint to void
+  sc_wait_dep s0 s1 255 dst 0
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7210 shl dst 16 shl s0 24 or s1 shl neg1 31 0x07ffe0ff sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_iadd3_imm dst uint s0 uint imm uint to void
+  sc_wait_dep s0 255 255 dst 0
+  wt = sc_need_wt s0 255 255 dst
+  sc_emit or or 0x7810 shl dst 16 shl s0 24 imm 0x07ffe0ff sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_imad dst uint s0 uint s1 uint s2 uint to void
+  sc_wait_dep s0 s1 s2 dst 0
+  wt = sc_need_wt s0 s1 s2 dst
+  sc_emit or or 0x7224 shl dst 16 shl s0 24 s1 or and s2 255 shl uint 7 17 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_imad_imm dst uint s0 uint imm uint s2 uint to void
+  sc_wait_dep s0 s2 255 dst 0
+  wt = sc_need_wt s0 s2 255 dst
+  sc_emit or or 0x7824 shl dst 16 shl s0 24 imm or and s2 255 shl uint 7 17 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_imad_wide_imm dst uint s0 uint imm uint s2 uint to void
+  if or eq dst get scLastSAddrReg 0 eq add dst 1 get scLastSAddrReg 0
+    put scLastSAddrId 0 0
+    put scLastSAddrReg 0 255
+  end
+  sc_wait_dep s0 s2 add s2 1 dst 0
+  sc_wait_dep 255 255 255 add dst 1 0
+  wt = sc_need_wt s0 s2 add s2 1 dst
+  wt2 = sc_need_wt 255 255 255 add dst 1
+  sc_emit or or 0x7825 shl dst 16 shl s0 24 imm or and s2 255 shl uint 7 17 sc_sched 1 7 7 or wt wt2
+  cyc = get scCyc 0
+  if lt dst 255
+    put scRegRdy ulong dst add cyc 8
+    put scHmmaOwn ulong dst 0
+  end
+  if lt add dst 1 255
+    put scRegRdy ulong add dst 1 add cyc 8
+    put scHmmaOwn ulong add dst 1 0
+  end
+  put scCyc 0 add cyc 1
+  put scHasPrev 0 1
+end
+
+fn sc_lop3 dst uint s0 uint s1 uint lut uint to void
+  sc_wait_dep s0 s1 255 dst 0
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7212 shl dst 16 shl s0 24 s1 or 0x078e00ff shl lut 8 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_lop3_imm dst uint s0 uint imm uint lut uint to void
+  sc_wait_dep s0 255 255 dst 0
+  wt = sc_need_wt s0 255 255 dst
+  sc_emit or or 0x7812 shl dst 16 shl s0 24 imm or 0x078e00ff shl lut 8 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_shf_l dst uint s0 uint sh uint to void
+  sc_wait_dep s0 sh 255 dst 0
+  wt = sc_need_wt s0 sh 255 dst
+  sc_emit or or 0x7219 shl dst 16 shl s0 24 sh 0x000006ff sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_shf_l_imm dst uint s0 uint imm uint to void
+  sc_wait_dep s0 255 255 dst 0
+  wt = sc_need_wt s0 255 255 dst
+  sc_emit or or 0x7819 shl dst 16 shl s0 24 imm 0x000006ff sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_shf_r dst uint s0 uint sh uint is_s uint to void
+  sc_wait_dep s0 sh 255 dst 0
+  wt = sc_need_wt s0 sh 255 dst
+  dt = uint 3
+  if ne is_s 0
+    dt = uint 2
+  end
+  w2 = or or or and s0 255 shl dt 9 shl uint 1 12 shl uint 1 16
+  sc_emit or or 0x7219 shl dst 16 shl uint 255 24 sh w2 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_shf_r_imm dst uint s0 uint imm uint is_s uint to void
+  sc_wait_dep s0 255 255 dst 0
+  wt = sc_need_wt s0 255 255 dst
+  dt = uint 3
+  if ne is_s 0
+    dt = uint 2
+  end
+  w2 = or or or and s0 255 shl dt 9 shl uint 1 12 shl uint 1 16
+  sc_emit or or 0x7819 shl dst 16 shl uint 255 24 imm w2 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_isetp s0 uint s1 uint cmp_op uint is_s uint to void
+  sc_wait_dep s0 s1 255 255 0
+  wt = sc_need_wt s0 s1 255 255
+  w2 = or or 0x03f000f0 shl is_s 9 shl cmp_op 12
+  sc_emit or 0x720c shl s0 24 s1 w2 sc_sched 1 7 7 wt
+  cyc = get scCyc 0
+  put scPredRdy 0 add cyc 13
+  put scCyc 0 add cyc 1
+  put scHasPrev 0 1
+end
+
+fn sc_sel dst uint s0 uint s1 uint to void
+  sc_wait_dep s0 s1 255 dst 1
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7207 shl dst 16 shl s0 24 s1 0 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_fadd dst uint s0 uint s1 uint neg1 uint to void
+  sc_wait_dep s0 s1 255 dst 0
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7221 shl dst 16 shl s0 24 or s1 shl neg1 31 0 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_fmul dst uint s0 uint s1 uint to void
+  sc_wait_dep s0 s1 255 dst 0
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7220 shl dst 16 shl s0 24 s1 0x004000ff sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_ffma dst uint s0 uint s1 uint s2 uint neg0 uint to void
+  sc_wait_dep s0 s1 s2 dst 0
+  wt = sc_need_wt s0 s1 s2 dst
+  sc_emit or or 0x7223 shl dst 16 shl s0 24 s1 or and s2 255 shl neg0 8 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_fmax dst uint s0 uint s1 uint to void
+  sc_wait_dep s0 s1 255 dst 0
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7209 shl dst 16 shl s0 24 s1 0x078000ff sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_mufu dst uint s1 uint subop uint to void
+  sc_wait_dep s1 255 255 dst 0
+  wt = sc_need_wt s1 255 255 dst
+  wb = uint 0
+  if ne get scHasHmma 0 0
+    wb = add uint 2 get scLdsmRot 0
+    put scLdsmRot 0 xor get scLdsmRot 0 1
+  else
+    wb = sc_next_wr_bar
+  end
+  rb = sc_next_rd_bar
+  sc_emit or 0x7308 shl dst 16 s1 shl subop 10 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar s1 rb
+end
+
+fn sc_i2f dst uint s1 uint is_s uint to void
+  sc_wait_dep s1 255 255 dst 0
+  wt = sc_need_wt s1 255 255 dst
+  wb = sc_next_wr_bar
+  rb = sc_next_rd_bar
+  sc_emit or 0x7306 shl dst 16 s1 or 0x00201000 shl is_s 10 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar s1 rb
+end
+
+fn sc_f2i_u32_rz dst uint s1 uint to void
+  sc_wait_dep s1 255 255 dst 0
+  wt = sc_need_wt s1 255 255 dst
+  wb = sc_next_wr_bar
+  rb = sc_next_rd_bar
+  sc_emit or 0x7305 shl dst 16 s1 0x0020d000 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar s1 rb
+end
+
+fn sc_f2f_f16 dst uint s1 uint hi uint to void
+  sc_wait_dep s1 255 255 dst 0
+  wt = sc_need_wt s1 255 255 dst
+  wb = sc_next_wr_bar
+  rb = sc_next_rd_bar
+  sc_emit or 0x7304 shl dst 16 or s1 shl hi 28 0x00101000 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar s1 rb
+end
+
+fn sc_ldg dst uint addr uint to void
+  sc_wait_dep addr add addr 1 255 dst 0
+  wt = sc_need_wt addr add addr 1 255 dst
+  wb = sc_next_wr_bar
+  rb = sc_next_rd_bar
+  sc_emit or or 0x7381 shl dst 16 shl addr 24 0 0x001e0900 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar addr rb
+  sc_set_rd_bar add addr 1 rb
+end
+
+fn sc_ldg_off dst uint addr uint off uint to void
+  sc_wait_dep addr add addr 1 255 dst 0
+  wt = sc_need_wt addr add addr 1 255 dst
+  wb = sc_next_wr_bar
+  rb = sc_next_rd_bar
+  sc_emit or or 0x7381 shl dst 16 shl addr 24 shl and off 16777215 8 0x001e0900 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar addr rb
+  sc_set_rd_bar add addr 1 rb
+end
+
+fn sc_stg addr uint data uint to void
+  sc_wait_dep addr add addr 1 data 255 0
+  wt = sc_need_wt addr add addr 1 data 255
+  rb = sc_next_rd_bar
+  sc_emit or 0x7386 shl addr 24 data 0x00100900 sc_sched 1 7 rb wt
+  sc_mark_write 255 1
+  sc_set_rd_bar addr rb
+  sc_set_rd_bar add addr 1 rb
+  sc_set_rd_bar data rb
+end
+
+fn sc_lds dst uint addr uint off uint to void
+  sc_wait_dep addr 255 255 dst 0
+  wt = sc_need_wt addr 255 255 dst
+  wb = sc_next_wr_bar
+  rb = sc_next_rd_bar
+  sc_emit or or 0x7984 shl dst 16 shl addr 24 shl and off 16777215 8 0x00000800 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar addr rb
+end
+
+fn sc_lds_bar dst uint addr uint off uint wb uint rb uint to void
+  sc_wait_dep addr 255 255 dst 0
+  wt = sc_need_wt addr 255 255 dst
+  sc_emit or or 0x7984 shl dst 16 shl addr 24 shl and off 16777215 8 0x00000800 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar addr rb
+end
+
+fn sc_lds128_bar dst uint addr uint off uint wb uint rb uint to void
+  sc_wait_dep addr 255 255 dst 0
+  sc_wait_dep 255 255 255 add dst 1 0
+  sc_wait_dep 255 255 255 add dst 2 0
+  sc_wait_dep 255 255 255 add dst 3 0
+  wt = sc_need_wt addr 255 255 dst
+  wt = or wt sc_need_wt 255 255 255 add dst 1
+  wt = or wt sc_need_wt 255 255 255 add dst 2
+  wt = or wt sc_need_wt 255 255 255 add dst 3
+  sc_emit or or 0x7984 shl dst 16 shl addr 24 shl and off 16777215 8 0x00000c00 sc_sched 1 wb rb wt
+  cyc = get scCyc 0
+  for k uint 4
+    rk = add dst k
+    if eq rk get scLastSAddrReg 0
+      put scLastSAddrId 0 0
+      put scLastSAddrReg 0 255
+    end
+    if lt rk 255
+      put scRegRdy ulong rk add cyc 1
+      put scHmmaOwn ulong rk 0
+    end
+  end
+  put scCyc 0 add cyc 1
+  put scHasPrev 0 1
+  for k uint 4
+    sc_set_wr_bar add dst k wb
+  end
+  sc_set_rd_bar addr rb
+end
+
+fn sc_sts addr uint data uint off uint to void
+  sc_wait_dep addr data 255 255 0
+  wt = sc_need_wt addr data 255 255
+  rb = sc_next_rd_bar
+  sc_emit or 0x7388 shl addr 24 or data shl and off 16777215 8 0x00000800 sc_sched 1 7 rb wt
+  sc_mark_write 255 1
+  sc_set_rd_bar addr rb
+  sc_set_rd_bar data rb
+end
+
+fn sc_sts128 addr uint sq uint off uint to void
+  sc_wait_dep addr sq add sq 1 255 0
+  sc_wait_dep add sq 2 add sq 3 255 255 0
+  wt = sc_need_wt addr sq add sq 1 255
+  wt = or wt sc_need_wt add sq 2 add sq 3 255 255
+  rb = sc_next_rd_bar
+  sc_emit or 0x7388 shl addr 24 or sq shl and off 16777215 8 0x00000c00 sc_sched 1 7 rb wt
+  sc_mark_write 255 1
+  sc_set_rd_bar addr rb
+  for k uint 4
+    sc_set_rd_bar add sq k rb
+  end
+end
+
+fn sc_prmt_imm dst uint ra uint sel uint rc uint to void
+  sc_wait_dep ra rc 255 dst 0
+  wt = sc_need_wt ra rc 255 dst
+  sc_emit or or 0x7816 shl dst 16 shl ra 24 sel and rc 255 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_prmt_reg dst uint ra uint rb uint rc uint to void
+  sc_wait_dep ra rb rc dst 0
+  wt = sc_need_wt ra rb rc dst
+  sc_emit or or 0x7216 shl dst 16 shl ra 24 rb and rc 255 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+fn sc_ldsm dst uint addr uint off uint cnt uint trans uint to void
+  sc_wait_dep addr 255 255 dst 0
+  if ge cnt 2
+    sc_wait_dep 255 255 255 add dst 1 0
+  end
+  if eq cnt 4
+    sc_wait_dep 255 255 255 add dst 2 0
+    sc_wait_dep 255 255 255 add dst 3 0
+  end
+  wt = sc_need_wt addr 255 255 dst
+  if ge cnt 2
+    wt = or wt sc_need_wt 255 255 255 add dst 1
+  end
+  if eq cnt 4
+    wt = or wt sc_need_wt 255 255 255 add dst 2
+    wt = or wt sc_need_wt 255 255 255 add dst 3
+  end
+  wb = add uint 2 get scLdsmRot 0
+  put scLdsmRot 0 xor get scLdsmRot 0 1
+  rb = sc_next_rd_bar
+  lg2 = uint 0
+  if eq cnt 2
+    lg2 = uint 1
+  end
+  if eq cnt 4
+    lg2 = uint 2
+  end
+  w2 = or shl lg2 8 shl trans 14
+  sc_emit or or 0x783b shl dst 16 shl addr 24 shl and off 16777215 8 w2 sc_sched 1 wb rb wt
+  cyc = get scCyc 0
+  for k uint cnt bound 4
+    rk = add dst k
+    if eq rk get scLastSAddrReg 0
+      put scLastSAddrId 0 0
+      put scLastSAddrReg 0 255
+    end
+    if lt rk 255
+      put scRegRdy ulong rk add cyc 1
+      put scHmmaOwn ulong rk 0
+    end
+    sc_set_wr_bar rk wb
+  end
+  put scCyc 0 add cyc 1
+  put scHasPrev 0 1
+  sc_set_rd_bar addr rb
+end
+
+fn sc_hmma_16816 rd uint ra uint rb uint reuse_a uint to void
+  for k uint 4
+    rk = add rd k
+    if eq rk get scLastSAddrReg 0
+      put scLastSAddrId 0 0
+      put scLastSAddrReg 0 255
+    end
+    sc_wait_dep add ra k 255 255 255 0
+    if eq get scHmmaOwn ulong rk 0
+      sc_wait_dep rk 255 255 rk 0
+    end
+  end
+  sc_wait_dep rb add rb 1 255 255 0
+  wt = sc_need_wt rb add rb 1 255 255
+  for k uint 4
+    wt = or wt sc_need_wt add ra k 255 255 add rd k
+  end
+  w0 = or or 0x723c shl rd 16 shl ra 24
+  w1 = and rb 255
+  w2 = or 0x00041800 and rd 255
+  w3 = or sc_sched 1 7 7 wt shl reuse_a 26
+  sc_emit w0 w1 w2 w3
+  cyc = get scCyc 0
+  tc_st = get scTcRdy 0
+  if gt cyc tc_st
+    tc_st = cyc
+  end
+  put scTcRdy 0 add tc_st 2
+  for k uint 4
+    rk = add rd k
+    if lt rk 255
+      put scRegRdy ulong rk add tc_st 15
+      put scHmmaOwn ulong rk 1
+    end
+  end
+  put scCyc 0 add cyc 1
+  put scHasPrev 0 1
+end
+
+fn sc_shfl_bfly_imm dst uint src uint b_imm uint c_imm uint to void
+  sc_wait_dep src 255 255 dst 0
+  wt = sc_need_wt src 255 255 dst
+  wb = uint 0
+  if ne get scHasHmma 0 0
+    wb = add uint 2 get scLdsmRot 0
+    put scLdsmRot 0 xor get scLdsmRot 0 1
+  else
+    wb = sc_next_wr_bar
+  end
+  rb = sc_next_rd_bar
+  w0 = or or 0x7f89 shl dst 16 shl src 24
+  w1 = or or shl and c_imm 8191 8 shl and b_imm 31 21 shl uint 3 26
+  w2 = uint 0x000e0000
+  sc_emit w0 w1 w2 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar src rb
+end
+
+fn sc_shfl_bfly_reg dst uint src uint r_b uint r_c uint to void
+  sc_wait_dep src r_b r_c dst 0
+  wt = sc_need_wt src r_b r_c dst
+  wb = uint 0
+  if ne get scHasHmma 0 0
+    wb = add uint 2 get scLdsmRot 0
+    put scLdsmRot 0 xor get scLdsmRot 0 1
+  else
+    wb = sc_next_wr_bar
+  end
+  rb = sc_next_rd_bar
+  w0 = or or 0x7389 shl dst 16 shl src 24
+  w1 = or and r_b 255 shl uint 3 26
+  w2 = or and r_c 255 uint 0x000e0000
+  sc_emit w0 w1 w2 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar src rb
+  sc_set_rd_bar r_b rb
+  sc_set_rd_bar r_c rb
+end
+
+fn sc_drain_bars to void
+  sc_flush_deps 0
+  wt = sc_clear_bars
+  if ne wt 0
+    sc_emit 0x7918 0 0 sc_sched 1 7 7 wt
+  end
+end
+
+fn sc_bar to void
+  sc_flush_deps 0
+  wt = sc_clear_bars
+  sc_emit 0x7b1d 0 0 or sc_sched 6 7 7 wt 0x2000
+end
+
+fn sc_bra lbl uint pred_bits uint to void
+  if ne pred_bits 7
+    sc_flush_deps 1
+  else
+    sc_flush_deps 0
+  end
+  wt = sc_clear_bars
+  fc = get scFixCnt 0
+  if lt fc 2048
+    put scFixIp fc get scIp 0
+    put scFixLbl fc lbl
+    put scFixKind fc 0
+    put scFixCnt 0 add fc 1
+  end
+  sc_emit or 0x0947 shl pred_bits 12 0 0x03800000 sc_sched 1 7 7 wt
+end
+
+fn sc_bssy b uint lbl uint to void
+  fc = get scFixCnt 0
+  if lt fc 2048
+    put scFixIp fc get scIp 0
+    put scFixLbl fc lbl
+    put scFixKind fc 1
+    put scFixCnt 0 add fc 1
+  end
+  sc_emit or 0x7945 shl and b 15 16 0 0x03800000 or sc_sched 1 7 7 0 0x2000
+  sc_mark_write 255 1
+end
+
+fn sc_bsync b uint to void
+  sc_flush_deps 0
+  wt = sc_clear_bars
+  sc_emit or 0x7941 shl and b 15 16 0 0x03800000 or sc_sched 1 7 7 wt 0x2000
+end
+
+fn sc_exit to void
+  sc_flush_deps 0
+  wt = sc_clear_bars
+  sc_emit 0x794d 0 0x03800000 sc_sched 5 7 7 wt
+end

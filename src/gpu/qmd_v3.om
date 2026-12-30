@@ -1,0 +1,565 @@
+note =========================================================================
+note Public OmegaPulsar GPU Runtime API (100% Pure-Omega Direct Ada SM_89)
+note =========================================================================
+
+fn vk_call_rt slot ulong to ulong
+  if eq slot VK_MEMCPY
+    dst = get vkFrame 0
+    src = get vkFrame 1
+    n = get vkFrame 2
+    if eq n 0
+      ret 0
+    end
+    sptr = get vkState 11
+    ssz = get vkState 12
+    sm = get adaMMap get adaSlot 6
+    if and ge src ADA_IO_TAG lt src add ADA_IO_TAG 65536
+      if and ge dst sptr le add dst n add sptr ssz
+        ign = mapwrite sm sub dst sptr vkIo sub src ADA_IO_TAG n
+        ret 0
+      end
+    end
+    if and ge dst ADA_IO_TAG lt dst add ADA_IO_TAG 65536
+      if and ge src sptr le add src n add sptr ssz
+        ign = mapread sm sub src sptr vkIo sub dst ADA_IO_TAG n
+        ret 0
+      end
+    end
+    ret 0
+  end
+  if eq slot VK_CMD_COPY_BUF
+    if gt get adaDispCnt 0 0
+      ign_f = vk_cmd_submit_wait
+      ign_b = vk_cmd_begin
+    end
+    src_base = get vkFrame 1
+    dst_base = get vkFrame 2
+    reg_va = get vkFrame 4
+    ro = sub reg_va ADA_IO_TAG
+    soff = vk_r64 ro
+    doff = vk_r64 add ro 8
+    sz = vk_r64 add ro 16
+    ign_ok = ada_dma_copy add dst_base doff add src_base soff sz
+    ret 0
+  end
+  ret 0
+end
+
+fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
+  put adaNextVa 0 68719476736
+  put adaSeq 0 3472883713
+  put adaSemSeq 0 1
+  put adaPipeCnt 0 0
+  put adaCodeUsed 0 0
+  put adaCmdUsed 0 0
+  put adaDispCnt 0 0
+  put adaPut 0 0
+  put adaPut 1 0
+  for i ulong ADA_MAX_ALLOCS bound 32
+    put adaMFlag i 0
+  end
+
+  r = fopen adaNvCtl 0 len adaNvCtl 524290 0
+  if lt r 0
+    ret false
+  end
+  put adaFd 0 int r
+  ada_pzero
+  root = ada_rm_alc 0 65 0
+  if eq root 0
+    ret false
+  end
+  put adaObj 0 root
+  r = devctl get adaFd 0 uint 3523233480 adaCard 0 4608
+  if ne r 0
+    ret false
+  end
+  for i ulong 64 bound 64
+    off = mul i 72
+    if ne get adaCard off 0
+      put adaDevId 0 ada_cget add off 16
+    end
+  end
+  r = fopen adaNvDev 0 len adaNvDev 524290 0
+  if lt r 0
+    ret false
+  end
+  put adaFd 1 int r
+  ada_pzero
+  ada_pput 0 uint get adaFd 0
+  if ne devctl get adaFd 1 uint 3221505737 adaPar 0 4 0
+    ret false
+  end
+  ada_pzero
+  ada_pput 0 get adaDevId 0
+  if not ada_rm_ctrl root 517 32
+    ret false
+  end
+  put adaInst 0 ada_pget 8
+  ada_pzero
+  ada_pput 0 get adaInst 0
+  ada_pput 4 root
+  dev = ada_rm_alc root 128 56
+  if eq dev 0
+    ret false
+  end
+  put adaObj 1 dev
+  ada_pzero
+  subd = ada_rm_alc dev 8320 4
+  if eq subd 0
+    ret false
+  end
+  put adaObj 2 subd
+  for i ulong 2 bound 2
+    ru = fopen adaNvUvm 0 len adaNvUvm 524290 0
+    if lt ru 0
+      ret false
+    end
+    put adaFd add i 2 int ru
+  end
+  ada_pzero
+  ru0 = uvmctl get adaFd 2 uint 805306369 adaPar 0 16
+  if or ne ru0 0 ne ada_pget 8 0
+    ret false
+  end
+  ada_pzero
+  ada_pput 0 uint get adaFd 2
+  if ne uvmctl get adaFd 3 uint 75 adaPar 0 8 0
+    ret false
+  end
+  ada_pzero
+  ada_pp64 8 562949953421311
+  vm = ada_rm_alc dev 112 24
+  if eq vm 0
+    ret false
+  end
+  put adaObj 3 vm
+  ada_pzero
+  ada_pput 4 72
+  ada_pp64 8 562949869535232
+  ada_pp64 40 4096
+  vs = ada_rm_alc dev 37105 56
+  if eq vs 0
+    ret false
+  end
+  put adaObj 4 vs
+  ada_pzero
+  ada_pput 4 2
+  ada_pput 8 16
+  if not ada_rm_ctrl subd 545259850 268
+    ret false
+  end
+  for i ulong 16 bound 16
+    put adaUuid i get adaPar add i 12
+  end
+  ada_puuid
+  ada_pput 24 4294967295
+  ru1 = uvmctl get adaFd 2 uint 37 adaPar 0 40
+  if or ne ru1 0 ne ada_pget 36 0
+    ret false
+  end
+  ada_puuid
+  ada_pput 16 uint get adaFd 0
+  ada_pput 20 root
+  ada_pput 24 vs
+  ru2 = uvmctl get adaFd 2 uint 25 adaPar 0 32
+  if or ne ru2 0 ne ada_pget 28 0
+    ret false
+  end
+  ada_pzero
+  um = ada_rm_alc subd 50017 0
+  if eq um 0
+    ret false
+  end
+  put adaObj 5 um
+  mb = ada_cpumap um 65536 false
+  if le mb 0
+    ret false
+  end
+  put adaBar 0 mb
+  ada_pzero
+  ada_pput 12 1
+  cg = ada_rm_alc dev 41068 20
+  if eq cg 0
+    ret false
+  end
+  put adaObj 6 cg
+  ada_pzero
+  ada_pput 0 vs
+  ada_pput 4 1
+  cs = ada_rm_alc cg 36967 12
+  if eq cs 0
+    ret false
+  end
+  put adaObj 7 cs
+  if not ada_setup_chan 0 51648
+    ret false
+  end
+  if not ada_setup_chan 1 51125
+    ret false
+  end
+  ada_pzero
+  put adaPar 0 1
+  if not ada_rm_ctrl cg 2691432705 3
+    ret false
+  end
+
+  note Allocate internal runtime SYSMEM buffers (uncached for strict GPU visibility)
+  s0 = ada_alloc_mem ADA_CMD_CAP 0
+  s1 = ada_alloc_mem mul ADA_MAX_DISPS 512 0
+  s2 = ada_alloc_mem mul ADA_MAX_DISPS 256 0
+  s3 = ada_alloc_mem 4096 0
+  s4 = ada_alloc_mem ADA_CODE_CAP 0
+  s5 = ada_alloc_mem 4096 0
+  if or lt s0 0 or lt s1 0 or lt s2 0 or lt s3 0 or lt s4 0 lt s5 0
+    ret false
+  end
+  put adaSlot 0 ulong s0
+  put adaSlot 1 ulong s1
+  put adaSlot 2 ulong s2
+  put adaSlot 3 ulong s3
+  put adaSlot 4 ulong s4
+  put adaSlot 5 ulong s5
+
+  note Allocate WORK, WT, LORA (GDDR6X VRAM) and STAGE (CPU-cached coherent SYSMEM)
+  bw = ada_alloc_mem work_sz 1
+  bt = ada_alloc_mem wt_sz 1
+  bl = ada_alloc_mem lora_sz 1
+  bs = ada_alloc_mem stage_sz 2
+  if or lt bw 0 or lt bt 0 or lt bl 0 lt bs 0
+    ret false
+  end
+  put adaSlot 6 ulong bs
+  put vkBufH VK_BUF_WORK get adaMAddr ulong bw
+  put vkBufH VK_BUF_WT get adaMAddr ulong bt
+  put vkBufH VK_BUF_LORA get adaMAddr ulong bl
+  put vkBufH VK_BUF_STAGE get adaMAddr ulong bs
+  put vkBufSz VK_BUF_WORK work_sz
+  put vkBufSz VK_BUF_WT wt_sz
+  put vkBufSz VK_BUF_LORA lora_sz
+  put vkBufSz VK_BUF_STAGE stage_sz
+  put vkState 11 get adaMAddr ulong bs
+  put vkState 12 stage_sz
+  put vkState 14 ADA_IO_TAG
+  put vkState 15 25769803776
+  put vkState 16 add add work_sz wt_sz add lora_sz stage_sz
+
+  note Initialize Compute subchannel 1 (ADA_COMPUTE_A) & Copy subchannel 4 (AMPERE_DMA_COPY_B)
+  put adaCmdUsed 0 0
+  ada_cmd_mth 1 0x000 1
+  ada_cmd_w 51648
+  ada_cmd_mth 1 0x7b0 2
+  ada_cmd_w ada_hi32 ADA_LMEM_WIN
+  ada_cmd_w ada_lo32 ADA_LMEM_WIN
+  ada_cmd_mth 1 0x2a0 2
+  ada_cmd_w ada_hi32 ADA_SHMEM_WIN
+  ada_cmd_w ada_lo32 ADA_SHMEM_WIN
+  ada_cmd_mth 1 0x1698 1
+  ada_cmd_w 4113
+  seq0 = ada_next_seq
+  mva = get adaMAddr get adaSlot 3
+  ada_cmd_mth 0 0x5c 5
+  ada_cmd_w ada_lo32 mva
+  ada_cmd_w ada_hi32 mva
+  ada_cmd_w seq0
+  ada_cmd_w 0
+  ada_cmd_w 1048577
+  ignw0 = mapwrite get adaMMap get adaSlot 0 0 adaCmd 0 get adaCmdUsed 0
+  ada_submit_fifo 0 get adaSlot 0 uint div get adaCmdUsed 0 4
+  if not ada_wait_sem 0 seq0
+    ret false
+  end
+
+  put adaCopyUsed 0 0
+  ada_cp_mth 4 0x000 1
+  ada_cp_w 51125
+  seq1 = ada_next_seq
+  mva1 = add get adaMAddr get adaSlot 3 16
+  ada_cp_mth 4 0x240 3
+  ada_cp_w ada_hi32 mva1
+  ada_cp_w ada_lo32 mva1
+  ada_cp_w seq1
+  ada_cp_mth 4 0x300 1
+  ada_cp_w 12
+  ignw1 = mapwrite get adaMMap get adaSlot 5 0 adaCopyCmd 0 get adaCopyUsed 0
+  ada_submit_fifo 1 get adaSlot 5 uint div get adaCopyUsed 0 4
+  if not ada_wait_sem 16 seq1
+    ret false
+  end
+  put adaCmdUsed 0 0
+  put adaDispCnt 0 0
+  ret true
+end
+
+fn vk_create_pipeline spv_off ulong spv_sz ulong to ulong
+  pid = get adaPipeCnt 0
+  if ge pid ADA_MAX_PIPES
+    ret 0
+  end
+  if not ada_compile_spv spv_off spv_sz
+    ret 0
+  end
+  csz = mul get scIp 0 16
+  coff = mul div add get adaCodeUsed 0 255 256 256
+  if gt add coff csz ADA_CODE_CAP
+    ret 0
+  end
+  ignw = mapwrite get adaMMap get adaSlot 4 coff scCode 0 csz
+  put adaCodeUsed 0 add coff csz
+  put adaPipeOff pid coff
+  put adaPipeSz pid csz
+  put adaPipeLx pid get scLx 0
+  put adaPipeLy pid get scLy 0
+  put adaPipeLz pid get scLz 0
+  note Ada SM_89 reserves 2 GPRs for PC (Volta+ hw_reserved_gprs = 2)
+  regs = add get scMaxReg 0 3
+  if lt regs 16
+    regs = uint 16
+  end
+  regs = mul div add regs 7 8 8
+  if gt regs 255
+    regs = uint 255
+  end
+  put adaPipeRegs pid regs
+  sm = get scSmemBytes 0
+  if lt sm 1024
+    sm = uint 1024
+  end
+  sm = mul div add sm 127 128 128
+  put adaPipeSmem pid sm
+  put adaPipeCnt 0 add pid 1
+  ret add pid 1
+end
+
+fn vk_cmd_begin to bool
+  put adaCmdUsed 0 0
+  put adaDispCnt 0 0
+  ada_cmd_mth 1 0x021c 1
+  ada_cmd_w 0x1015
+  ret true
+end
+
+fn vk_cmd_submit_wait to bool
+  nd = get adaDispCnt 0
+  if eq nd 0
+    put adaCmdUsed 0 0
+    ret true
+  end
+  mq = get adaMMap get adaSlot 2
+  qbase = get adaMAddr get adaSlot 2
+  note Chain QMD[0] -> QMD[1] -> ... -> QMD[nd-1] in hardware via DEPENDENT_QMD0 (strict L1/L2 barrier!)
+  if gt nd 1
+    for i ulong sub nd 1 bound 4096
+      nqva = add qbase mul add i 1 256
+      qo = mul i 256
+      ignp = mapset mq add qo 60 4 ulong ada_lo32 shr nqva 8
+      w16 = uint mapget mq add qo 64 4
+      w16 = or and w16 0xffffffe0 0x13
+      ignf = mapset mq add qo 64 4 ulong w16
+    end
+  end
+  note Attach QMD RELEASE0 (FE_SYSMEMBAR + 1-word semaphore) to the LAST QMD in the chain!
+  seq = ada_next_seq
+  mva = get adaMAddr get adaSlot 3
+  lqo = mul sub nd 1 256
+  ignr0 = mapset mq add lqo 96 4 ulong ada_lo32 mva
+  w25 = or or or and ada_hi32 mva 255 shl uint 1 19 shl uint 1 23 shl uint 1 30
+  ignr1 = mapset mq add lqo 100 4 ulong w25
+  ignr2 = mapset mq add lqo 104 4 ulong seq
+
+  note Launch QMD[0] (hardware CWD chains the rest and fires RELEASE0 when QMD[nd-1] finishes!)
+  ada_cmd_mth 1 0x2b4 1
+  ada_cmd_w ada_lo32 shr qbase 8
+  ada_cmd_mth 1 0x2c0 1
+  ada_cmd_w 9
+  cslot = get adaSlot 0
+  nb = get adaCmdUsed 0
+  ignw = mapwrite get adaMMap cslot 0 adaCmd 0 nb
+  ada_submit_fifo 0 cslot uint div nb 4
+  ok = ada_wait_sem 0 seq
+  put adaCmdUsed 0 0
+  put adaDispCnt 0 0
+  ret ok
+end
+
+fn vk_cmd_barrier to void
+  note Hardware QMD DEPENDENT_QMD0 + CWD_MEMBAR_TYPE=L1_SYSMEMBAR + INVALIDATE_SHADER_DATA_CACHE serializes every dispatch!
+end
+
+fn vk_cmd_dispatch pipe ulong pc_off ulong pc_sz ulong gx ulong gy ulong gz ulong to void
+  if or eq pipe 0 gt pipe get adaPipeCnt 0
+    ret
+  end
+  if or ge get adaDispCnt 0 sub ADA_MAX_DISPS 2 gt get adaCmdUsed 0 sub ADA_CMD_CAP 128
+    ign_f = vk_cmd_submit_wait
+    ign_b = vk_cmd_begin
+  end
+  pid = sub pipe 1
+  di = get adaDispCnt 0
+  cb_off = mul di 512
+  qmd_off = mul di 256
+  cb_va = add get adaMAddr get adaSlot 1 cb_off
+  qmd_va = add get adaMAddr get adaSlot 2 qmd_off
+  cod_va = add get adaMAddr get adaSlot 4 get adaPipeOff pid
+
+  note Build 512-byte CB0: driver windows + WORK/WT/LORA base VAs + pc[0..15]
+  for z ulong 128 bound 128
+    put adaCb z 0
+  end
+  put adaCb 6  ada_lo32 ADA_SHMEM_WIN
+  put adaCb 7  ada_hi32 ADA_SHMEM_WIN
+  put adaCb 8  ada_lo32 ADA_LMEM_WIN
+  put adaCb 9  ada_hi32 ADA_LMEM_WIN
+  put adaCb 10 0xfffdc0
+  put adaCb 88 ada_lo32 get vkBufH VK_BUF_WORK
+  put adaCb 89 ada_hi32 get vkBufH VK_BUF_WORK
+  put adaCb 90 ada_lo32 get vkBufH VK_BUF_WT
+  put adaCb 91 ada_hi32 get vkBufH VK_BUF_WT
+  put adaCb 92 ada_lo32 get vkBufH VK_BUF_LORA
+  put adaCb 93 ada_hi32 get vkBufH VK_BUF_LORA
+  npw = div pc_sz 4
+  if gt npw 16
+    npw = ulong 16
+  end
+  for k ulong npw bound 16
+    put adaCb add 94 k vk_r32 add pc_off mul k 4
+  end
+  for z ulong 128 bound 128
+    v = get adaCb z
+    bo = mul z 4
+    put adaCbBuf bo uchar and v 255
+    put adaCbBuf add bo 1 uchar and shr v 8 255
+    put adaCbBuf add bo 2 uchar and shr v 16 255
+    put adaCbBuf add bo 3 uchar and shr v 24 255
+  end
+  mcb = get adaMMap get adaSlot 1
+  ignb = mapwrite mcb cb_off adaCbBuf 0 512
+
+  note Build 256-byte NVC9C0_QMDV03_00
+  for z ulong 64 bound 64
+    put adaQmd z 0
+  end
+  ada_qmd_set 133 128 0x3f
+  ada_qmd_set 134 134 1
+  ada_qmd_set 186 186 1
+  ada_qmd_set 187 187 1
+  ada_qmd_set 188 188 1
+  ada_qmd_set 189 189 1
+  ada_qmd_set 190 190 1
+  ada_qmd_set 191 191 1
+  ada_qmd_set 369 368 1
+  ada_qmd_set 378 378 1
+  ada_qmd_set 382 382 1
+  ada_qmd_set 415 384 gx
+  ada_qmd_set 431 416 gy
+  ada_qmd_set 463 448 gz
+  sm = ulong get adaPipeSmem pid
+  nthr = mul mul ulong get adaPipeLx pid ulong get adaPipeLy pid ulong get adaPipeLz pid
+  regs_p = ulong get adaPipeRegs pid
+  ctas_t = ulong 1
+  if gt nthr 0
+    ctas_t = div 1536 nthr
+    ctas_r = div 65536 mul nthr regs_p
+    if lt ctas_r ctas_t
+      ctas_t = ctas_r
+    end
+    if eq ctas_t 0
+      ctas_t = ulong 1
+    end
+  end
+  need_sm = mul sm ctas_t
+  note Ada SM_89 reserves 1 KiB system SMEM per SM (usable user SMEM: 31 KiB @ cfg=9, 63 KiB @ cfg=17, 99 KiB @ cfg=26)
+  sm_cfg = ulong 9
+  if gt need_sm 31744
+    sm_cfg = ulong 17
+  end
+  if gt need_sm 64512
+    sm_cfg = ulong 26
+  end
+  ada_qmd_set 561 544 sm
+  ada_qmd_set 567 562 sm_cfg
+  ada_qmd_set 574 569 26
+  ada_qmd_set 579 576 0
+  ada_qmd_set 583 580 3
+  ada_qmd_set 607 592 ulong get adaPipeLx pid
+  ada_qmd_set 623 608 ulong get adaPipeLy pid
+  ada_qmd_set 639 624 ulong get adaPipeLz pid
+  ada_qmd_set 640 640 1
+  ada_qmd_set 656 648 ulong get adaPipeRegs pid
+  ada_qmd_set 662 657 sm_cfg
+  ada_qmd_set 767 763 1
+  ada_qmd_set 1055 1024 ulong ada_lo32 cb_va
+  ada_qmd_set 1072 1056 ulong ada_hi32 cb_va
+  ada_qmd_set 1074 1074 1
+  ada_qmd_set 1087 1075 32
+  ada_qmd_set 1567 1536 ulong ada_lo32 cod_va
+  ada_qmd_set 1584 1568 ulong ada_hi32 cod_va
+  ada_qmd_set 287 256 ulong ada_lo32 shr cod_va 8
+  ada_qmd_set 1640 1632 ulong ada_hi32 shr cod_va 8
+  pf = div add get adaPipeSz pid 255 256
+  if gt pf 511
+    pf = ulong 511
+  end
+  if eq pf 0
+    pf = ulong 1
+  end
+  ada_qmd_set 1649 1641 pf
+  ada_qmd_set 1663 1656 0x89
+  for z ulong 64 bound 64
+    v = get adaQmd z
+    bo = mul z 4
+    put adaQmdBuf bo uchar and v 255
+    put adaQmdBuf add bo 1 uchar and shr v 8 255
+    put adaQmdBuf add bo 2 uchar and shr v 16 255
+    put adaQmdBuf add bo 3 uchar and shr v 24 255
+  end
+  mq = get adaMMap get adaSlot 2
+  ignq = mapwrite mq qmd_off adaQmdBuf 0 256
+  put adaDispCnt 0 add di 1
+end
+
+fn vk_upload buf_id ulong dst_off ulong src_va ulong n ulong to bool
+  if eq n 0
+    ret true
+  end
+  ssz = get vkState 12
+  sptr = get vkState 11
+  sm = get adaMMap get adaSlot 6
+  done = ulong 0
+  while lt done n bound 4096
+    ch = sub n done
+    if gt ch ssz
+      ch = ssz
+    end
+    io_off = add sub src_va ADA_IO_TAG done
+    ign = mapwrite sm 0 vkIo io_off ch
+    if not ada_dma_copy add get vkBufH buf_id add dst_off done sptr ch
+      ret false
+    end
+    done = add done ch
+  end
+  ret true
+end
+
+fn vk_download dst_va ulong buf_id ulong src_off ulong n ulong to bool
+  if eq n 0
+    ret true
+  end
+  ssz = get vkState 12
+  sptr = get vkState 11
+  sm = get adaMMap get adaSlot 6
+  done = ulong 0
+  while lt done n bound 4096
+    ch = sub n done
+    if gt ch ssz
+      ch = ssz
+    end
+    if not ada_dma_copy sptr add get vkBufH buf_id add src_off done ch
+      ret false
+    end
+    io_off = add sub dst_va ADA_IO_TAG done
+    ign = mapread sm 0 vkIo io_off ch
+    done = add done ch
+  end
+  ret true
+end

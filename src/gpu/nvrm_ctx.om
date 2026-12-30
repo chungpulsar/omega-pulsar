@@ -1,0 +1,724 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Ada Lovelace (SM_89, RTX 4090) Direct-to-Silicon GPU Runtime & SPIR-V 1.3 -> SM_89 SASS Compiler.
+note Zero shared libraries (static ELF): talks directly to /dev/nvidiactl, /dev/nvidia0, /dev/nvidia-uvm
+note via Linux NVRM/UVM ioctls (devctl/devcall/uvmctl), AMPERE_CHANNEL_GPFIFO_A (0xc56f),
+note ADA_COMPUTE_A (0xc9c0, QMD v3.00), and AMPERE_DMA_COPY_B (0xc7b5).
+
+const VK_CMD_COPY_BUF ulong 41
+const VK_MEMCPY ulong 64
+
+const VK_BUF_WORK ulong 0
+const VK_BUF_WT ulong 1
+const VK_BUF_LORA ulong 2
+const VK_BUF_STAGE ulong 3
+
+const ADA_IO_TAG ulong 0x10800000
+const ADA_SHMEM_WIN ulong 0x729400000000
+const ADA_LMEM_WIN  ulong 0x729300000000
+const ADA_MAX_ALLOCS ulong 32
+const ADA_MAX_PIPES ulong 64
+const ADA_MAX_DISPS ulong 4096
+const ADA_CMD_CAP ulong 524288
+const ADA_CODE_CAP ulong 4194304
+
+note Public runtime state compatible with all OmegaPulsar GPU modules:
+note  vkState[11]=stagePtr, [12]=stageSz, [14]=ioBase(ADA_IO_TAG), [15]=vramTotal, [16]=vramAlloc
+global vkState ulong 32
+global vkBufH ulong 8
+global vkMemH ulong 8
+global vkBufSz ulong 8
+global vkFrame ulong 9
+
+text adaNvCtl "/dev/nvidiactl"
+text adaNvDev "/dev/nvidia0"
+text adaNvUvm "/dev/nvidia-uvm"
+
+note ---- NVRM / UVM / Channel state ----
+global adaFd int 4
+global adaObj uint 16
+global adaHdr uchar 32
+global adaPar uchar 16384
+global adaCard uchar 4608
+global adaSeq uint 1
+global adaErr long 1
+global adaDevId uint 1
+global adaInst uint 1
+global adaUuid uchar 16
+global adaNextVa ulong 1
+global adaBar long 1
+global adaChVa long 2
+global adaFifo long 2
+global adaNoti long 2
+global adaTok uint 2
+global adaPut ulong 2
+global adaMObj uint 32
+global adaMMap long 32
+global adaMAddr ulong 32
+global adaMLen ulong 32
+global adaMFlag uchar 32
+
+note Internal buffer slots: 0=cmd, 1=cbPool, 2=qmdPool, 3=mark, 4=code, 5=copyCmd, 6=stageSlot
+global adaSlot ulong 8
+global adaSemSeq uint 1
+global adaCmd uchar 524288
+global adaCmdUsed ulong 1
+global adaDispCnt ulong 1
+global adaCopyCmd uchar 4096
+global adaCopyUsed ulong 1
+global adaQmd uint 64
+global adaQmdBuf uchar 256
+global adaCb uint 128
+global adaCbBuf uchar 512
+
+note ---- Compiled SM_89 Pipeline Table ----
+global adaPipeCnt ulong 1
+global adaCodeUsed ulong 1
+global adaPipeOff ulong 64
+global adaPipeSz ulong 64
+global adaPipeLx uint 64
+global adaPipeLy uint 64
+global adaPipeLz uint 64
+global adaPipeRegs uint 64
+global adaPipeSmem uint 64
+
+note ---- Pure-Omega SPIR-V 1.3 -> SM_89 SASS Compiler Scratch ----
+global scW uint 16384
+global scNW ulong 1
+global scInstOff ulong 4096
+global scInstCnt ulong 1
+global scConstVal uint 2048
+global scIsConst uchar 2048
+global scArrLen uint 2048
+global scPtrCls uint 2048
+global scPtrElem uint 2048
+global scVarCls uchar 2048
+global scVarReg uint 2048
+global scVarShOff uint 2048
+global scAcBase uint 2048
+global scAcIdx uint 2048
+global scUnpackSrc uint 2048
+global scDefIdx uint 2048
+global scLastUse uint 2048
+global scReg uint 2048
+global scLblIdx uint 2048
+global scLblIp uint 2048
+global scRegOwn uint 256
+global scBarWr uchar 256
+global scBarRd uchar 256
+global scBarMask uint 1
+global scWrRot uint 1
+global scRdRot uint 1
+global scLblJumpCnt uint 2048
+global scBatA uint 4
+global scBatB uint 4
+global scBatBase uint 4
+global scBatLd uint 4
+global scBbDef uint 192
+global scBbU0 uint 192
+global scBbU1 uint 192
+global scBbU2 uint 192
+global scBbMk uchar 192
+global scBbMo uint 192
+global scBbOp uint 192
+global scBbLat uint 192
+global scBbPrio uint 192
+global scBbDep0 ulong 192
+global scBbDep1 ulong 192
+global scBbDep2 ulong 192
+global scBbDone uchar 192
+global scBbOut ulong 192
+global scUrBaseReg uint 4
+global scUrBaseAlign4 uchar 4
+global scUrAr uint 4
+global scUrLdId uint 16
+global scUrLdSlot uint 16
+global scUrLdBoff uint 16
+global scUrProdA uint 16
+global scUrProdB uint 16
+global scUrFmaAcc uint 16
+global scUrFmaA uint 16
+global scUrFmaB uint 16
+global scUrTag uchar 2048
+global scUrSlot uint 2048
+global scUrOff uint 2048
+global scUrMask uint 2048
+global scUrTA uint 16
+global scUrTB uint 16
+global scFixIp ulong 2048
+global scFixLbl uint 2048
+global scFixKind uchar 2048
+global scFixCnt ulong 1
+global scSelBar uchar 2048
+global scBarDepth uint 1
+global scCode uchar 131072
+global scIp ulong 1
+global scLx uint 1
+global scLy uint 1
+global scLz uint 1
+global scSmemBytes uint 1
+global scMaxReg uint 1
+global scCyc uint 1
+global scPredRdy uint 1
+global scHasPrev uchar 1
+global scRegRdy uint 256
+global scSkipIdx uchar 4096
+global scAddrRot uint 1
+global scGAddrRot uint 1
+global scHasDiv uchar 1
+global scBufUsed uchar 4
+global scBufReg uint 4
+global scFirstReg uint 1
+global scAllocRot uint 1
+global scShBase uint 2048
+global scShOff uint 2048
+global scAcShBoff uint 2048
+global scTmpUsed uchar 2048
+global scBatShOff uint 4
+global scLoopDepth uchar 4096
+global scUseCnt uint 2048
+global scUseMaxDepth uchar 2048
+global scUseLoopCnt uint 2048
+global scRematKind uchar 2048
+global scRematA uint 2048
+global scRematB uint 2048
+global scRematOp uchar 2048
+global scVarHasTouch uchar 2048
+global scVarFirstOp uchar 2048
+global scIsAlign16 uchar 2048
+global scLastSAddrId uint 1
+global scLastSAddrReg uint 1
+global scGBatIdx ulong 8
+global scGBatSkipBc ulong 8
+global scGBatIx uint 8
+global scGBatOff uint 8
+global scGBatSlot uint 8
+global scGBatLdId uint 8
+global scGBatRid uint 8
+global scGBatRd uint 8
+global scGBatBaseIx uint 3
+global scGBatBaseRidx uint 3
+global scGBatBaseAr uint 3
+global scG128Idx ulong 8
+global scG128SkipBc ulong 8
+global scG128Ld uint 8
+global scG128Fin uint 8
+global scG128Quad uint 2
+global scG128Wb uint 2
+global scIsVec4Ty uchar 2048
+global scIsQuad uchar 2048
+global scHmmaOwn uchar 256
+global scHasHmma uchar 1
+global scLdsmRot uint 1
+global scTcRdy uint 1
+
+note =========================================================================
+note Basic vkIo accessors (matching existing OmegaPulsar contract)
+note =========================================================================
+
+fn vk_w32 o ulong v uint to void
+  put vkIo o uchar and v 255
+  put vkIo add o 1 uchar and shr v 8 255
+  put vkIo add o 2 uchar and shr v 16 255
+  put vkIo add o 3 uchar and shr v 24 255
+end
+
+fn vk_w64 o ulong v ulong to void
+  i = ulong 0
+  while lt i 8 bound 8
+    put vkIo add o i uchar and shr v mul i 8 255
+    i = add i 1
+  end
+end
+
+fn vk_r32 o ulong to uint
+  b0 = uint get vkIo o
+  b1 = shl uint get vkIo add o 1 8
+  b2 = shl uint get vkIo add o 2 16
+  b3 = shl uint get vkIo add o 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn vk_r64 o ulong to ulong
+  r = ulong 0
+  i = ulong 0
+  while lt i 8 bound 8
+    r = or r shl ulong get vkIo add o i mul i 8
+    i = add i 1
+  end
+  ret r
+end
+
+fn vk_zfill o ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 65536
+    put vkIo add o i 0
+    i = add i 1
+  end
+end
+
+note =========================================================================
+note Low-level NVRM / UVM ioctl & memory helpers (Ada Lovelace 0xc9c0 / 0xc56f / 0xc7b5)
+note =========================================================================
+
+fn ada_lo32 v ulong to uint
+  ret uint and v 4294967295
+end
+
+fn ada_hi32 v ulong to uint
+  ret uint shr v 32
+end
+
+fn ada_hzero to void
+  for i ulong 32
+    put adaHdr i 0
+  end
+end
+
+fn ada_pzero to void
+  for i ulong 16384
+    put adaPar i 0
+  end
+end
+
+fn ada_hput o ulong v uint to void
+  for i ulong 4
+    put adaHdr add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn ada_hget o ulong to uint
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get adaHdr add o i mul i 8
+  end
+  ret v
+end
+
+fn ada_pput o ulong v uint to void
+  for i ulong 4
+    put adaPar add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn ada_pget o ulong to uint
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get adaPar add o i mul i 8
+  end
+  ret v
+end
+
+fn ada_pp64 o ulong v ulong to void
+  for i ulong 8
+    put adaPar add o i uchar and shr v mul i 8 255
+  end
+end
+
+fn ada_cget o ulong to uint
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get adaCard add o i mul i 8
+  end
+  ret v
+end
+
+fn ada_puuid to void
+  ada_pzero
+  for i ulong 16
+    put adaPar i get adaUuid i
+  end
+end
+
+fn ada_rm_alc parent uint cls uint n ulong to uint
+  ada_hzero
+  ada_hput 0 get adaObj 0
+  ada_hput 4 parent
+  if ne cls 65
+    ada_hput 8 get adaSeq 0
+    put adaSeq 0 add get adaSeq 0 1
+  end
+  ada_hput 12 cls
+  r = devcall get adaFd 0 uint 3223340587 adaHdr 0 32 adaPar 0 n
+  if ne r 0
+    put adaErr 0 r
+    ret 0
+  end
+  st = ada_hget 28
+  if ne st 0
+    put adaErr 0 long st
+    ret 0
+  end
+  ret ada_hget 8
+end
+
+fn ada_rm_ctrl obj uint cmd uint n ulong to bool
+  ada_hzero
+  ada_hput 0 get adaObj 0
+  ada_hput 4 obj
+  ada_hput 8 cmd
+  r = devcall get adaFd 0 uint 3223340586 adaHdr 0 32 adaPar 0 n
+  if ne r 0
+    put adaErr 0 r
+    ret false
+  end
+  st = ada_hget 28
+  if ne st 0
+    put adaErr 0 long st
+    ret false
+  end
+  ret true
+end
+
+fn ada_cpumap obj uint size ulong is_sys bool to long
+  fd = neg long 1
+  if is_sys
+    fd = fopen adaNvCtl 0 len adaNvCtl 524290 0
+  else
+    fd = fopen adaNvDev 0 len adaNvDev 524290 0
+  end
+  if lt fd 0
+    put adaErr 0 fd
+    ret -1
+  end
+  if not is_sys
+    ada_pzero
+    ada_pput 0 uint get adaFd 0
+    r0 = devctl int fd uint 3221505737 adaPar 0 4
+    if ne r0 0
+      put adaErr 0 r0
+      ign = fclose int fd
+      ret -1
+    end
+  end
+  ada_pzero
+  ada_pput 0 get adaObj 0
+  ada_pput 4 get adaObj 1
+  ada_pput 8 obj
+  ada_pp64 24 size
+  ada_pput 44 0
+  ada_pput 48 uint fd
+  r1 = devctl get adaFd 0 uint 3224913486 adaPar 0 56
+  if or ne r1 0 ne ada_pget 40 0
+    put adaErr 0 r1
+    if eq r1 0
+      put adaErr 0 long ada_pget 40
+    end
+    ign = fclose int fd
+    ret -1
+  end
+  m = neg long 1
+  if is_sys
+    m = maphold get adaNextVa 0 size
+    if gt m 0
+      put adaNextVa 0 add get adaNextVa 0 size
+      rb = mapbind m int fd 0 3
+      if ne rb 0
+        m = rb
+      end
+    end
+  else
+    m = mapnew int fd 0 size 3 1
+  end
+  ignc = fclose int fd
+  if lt m 0
+    put adaErr 0 m
+    ret -1
+  end
+  ret m
+end
+
+note Allocate sysmem (mode=0 uncached, mode=2 CPU-cached coherent) or GDDR6X VRAM (mode=1).
+note Uses 2 MiB huge pages for >= 8 MiB VRAM allocations.
+fn ada_alloc_mem want ulong mode ulong to long
+  is_vid = eq mode 1
+  slot = long -1
+  for i ulong ADA_MAX_ALLOCS bound 32
+    if and lt slot 0 eq get adaMFlag i 0
+      slot = long i
+    end
+  end
+  if lt slot 0
+    ret -1
+  end
+  s = ulong slot
+  if lt want 4096
+    want = ulong 4096
+  end
+  pg = ulong 4096
+  use_huge = false
+  if and is_vid ge want 8388608
+    pg = ulong 2097152
+    use_huge = true
+  end
+  size = mul div add want sub pg 1 pg pg
+  ada_pzero
+  ada_pput 0 get adaObj 0
+  ada_pput 8 49409
+  if is_vid
+    if use_huge
+      ada_pput 24 427819008
+      ada_pput 28 1048581
+    else
+      ada_pput 24 402653184
+      ada_pput 28 5
+    end
+  else
+    if eq mode 2
+      ada_pput 24 973078528
+      ada_pput 28 9
+    else
+      ada_pput 24 436207616
+      ada_pput 28 9
+    end
+  end
+  ada_pput 32 6
+  ada_pp64 64 size
+  ada_pp64 72 pg
+  ada_pp64 88 sub size 1
+  cls = uint 62
+  if is_vid
+    cls = uint 64
+  end
+  h = ada_rm_alc get adaObj 1 cls 128
+  if eq h 0
+    ret -1
+  end
+  va = ulong 0
+  m = long 0
+  if is_vid
+    cur = get adaNextVa 0
+    va = mul div add cur sub pg 1 pg pg
+    put adaNextVa 0 add va size
+  else
+    m = ada_cpumap h size true
+    if le m 0
+      ret -1
+    end
+    va = mapaddr m
+  end
+  ada_pzero
+  ada_pp64 0 va
+  ada_pp64 8 size
+  r1 = uvmctl get adaFd 2 uint 73 adaPar 0 24
+  if or ne r1 0 ne ada_pget 16 0
+    put adaErr 0 r1
+    if eq r1 0
+      put adaErr 0 long ada_pget 16
+    end
+    ret -1
+  end
+  ada_pzero
+  ada_pput 0 get adaObj 0
+  ada_pput 4 get adaObj 1
+  ada_pput 8 get adaObj 3
+  ada_pput 12 h
+  ada_pp64 24 size
+  ada_pput 32 33040
+  ada_pp64 48 va
+  r2 = devctl get adaFd 0 uint 3225437783 adaPar 0 64
+  if or ne r2 0 ne ada_pget 56 0
+    put adaErr 0 r2
+    if eq r2 0
+      put adaErr 0 long ada_pget 56
+    end
+    ret -1
+  end
+  ada_pzero
+  ada_pp64 0 va
+  ada_pp64 8 size
+  for i ulong 16 bound 16
+    put adaPar add i 24 get adaUuid i
+  end
+  ada_pput 40 1
+  ada_pp64 9240 1
+  ada_pput 9248 uint get adaFd 0
+  ada_pput 9252 get adaObj 0
+  ada_pput 9256 h
+  r3 = uvmctl get adaFd 2 uint 33 adaPar 0 9264
+  if or ne r3 0 ne ada_pget 9260 0
+    put adaErr 0 r3
+    if eq r3 0
+      put adaErr 0 long ada_pget 9260
+    end
+    ret -1
+  end
+  put adaMObj s h
+  put adaMMap s m
+  put adaMAddr s va
+  put adaMLen s size
+  put adaMFlag s 1
+  ret slot
+end
+
+fn ada_setup_chan idx ulong eng_cls uint to bool
+  sf = ada_alloc_mem 65536 0
+  if lt sf 0
+    ret false
+  end
+  sn = ada_alloc_mem 1048576 0
+  if lt sn 0
+    ret false
+  end
+  put adaFifo idx get adaMMap ulong sf
+  put adaNoti idx get adaMMap ulong sn
+  ada_pzero
+  ada_pput 0 get adaMObj ulong sn
+  ada_pput 4 get adaMObj ulong sf
+  ada_pp64 8 get adaMAddr ulong sf
+  ada_pput 16 1024
+  ada_pput 24 get adaObj 7
+  ada_pput 36 get adaMObj ulong sf
+  ada_pp64 72 8192
+  note AMPERE_CHANNEL_GPFIFO_A (0xc56f = 50543), 376-byte NV_CHANNEL_ALLOC_PARAMS (ABI 620.85)
+  f = ada_rm_alc get adaObj 6 50543 376
+  if eq f 0
+    ret false
+  end
+  put adaObj add 8 mul idx 2 f
+  ada_pzero
+  e = ada_rm_alc f eng_cls 0
+  if eq e 0
+    ret false
+  end
+  put adaObj add 9 mul idx 2 e
+  ada_pzero
+  ada_pput 0 4294967295
+  if not ada_rm_ctrl f 3278831880 4
+    ret false
+  end
+  put adaTok idx ada_pget 0
+  v = maphold get adaNextVa 0 67108864
+  if le v 0
+    put adaErr 0 v
+    ret false
+  end
+  put adaChVa idx v
+  put adaNextVa 0 add get adaNextVa 0 67108864
+  ada_puuid
+  ada_pput 16 uint get adaFd 0
+  ada_pput 20 get adaObj 0
+  ada_pput 24 f
+  ada_pp64 32 mapaddr v
+  ada_pp64 40 67108864
+  ru = uvmctl get adaFd 2 uint 27 adaPar 0 56
+  if or ne ru 0 ne ada_pget 48 0
+    put adaErr 0 ru
+    if eq ru 0
+      put adaErr 0 long ada_pget 48
+    end
+    ret false
+  end
+  ret true
+end
+
+note ---- Pushbuffer & Doorbell Submission ----
+
+fn ada_cmd_w w uint to void
+  p = get adaCmdUsed 0
+  if gt add p 4 ADA_CMD_CAP
+    ret
+  end
+  for i ulong 4
+    put adaCmd add p i uchar and shr w mul i 8 255
+  end
+  put adaCmdUsed 0 add p 4
+end
+
+fn ada_cmd_mth subc uint mth uint cnt uint to void
+  ada_cmd_w or or or uint 536870912 shl cnt 16 shl subc 13 shr mth 2
+end
+
+fn ada_cp_w w uint to void
+  p = get adaCopyUsed 0
+  if gt add p 4 4096
+    ret
+  end
+  for i ulong 4
+    put adaCopyCmd add p i uchar and shr w mul i 8 255
+  end
+  put adaCopyUsed 0 add p 4
+end
+
+fn ada_cp_mth subc uint mth uint cnt uint to void
+  ada_cp_w or or or uint 536870912 shl cnt 16 shl subc 13 shr mth 2
+end
+
+fn ada_submit_fifo idx ulong cmd_slot ulong words uint to void
+  cpufence
+  va = get adaMAddr cmd_slot
+  p = get adaPut idx
+  entry = or or va shl ulong words 42 2199023255552
+  ff = get adaFifo idx
+  ign1 = mapset ff mul rem p 1024 8 8 entry
+  p = add p 1
+  put adaPut idx p
+  ign2 = mapset ff 8332 4 rem p 1024
+  ign3 = mapset get adaBar 0 144 4 ulong get adaTok idx
+end
+
+fn ada_wait_sem off ulong val uint to bool
+  m = get adaMMap get adaSlot 3
+  for sp ulong 2000 bound 2000
+    if eq mapget m off 4 ulong val
+      ret true
+    end
+    cpurelax
+  end
+  for it ulong 2400000 bound 2400000
+    if eq mapget m off 4 ulong val
+      ret true
+    end
+    ign = sleepns long 50000
+  end
+  ret false
+end
+
+fn ada_next_seq to uint
+  s = add get adaSemSeq 0 1
+  if eq s 0
+    s = uint 1
+  end
+  put adaSemSeq 0 s
+  ret s
+end
+
+note Synchronous DMA copy via AMPERE_DMA_COPY_B (0xc7b5) on Copy FIFO (idx=1)
+fn ada_dma_copy dst_va ulong src_va ulong n ulong to bool
+  if eq n 0
+    ret true
+  end
+  off = ulong 0
+  while lt off n bound 4096
+    ch = sub n off
+    if gt ch 1073741824
+      ch = ulong 1073741824
+    end
+    put adaCopyUsed 0 0
+    ada_cp_mth 4 0x400 4
+    ada_cp_w ada_hi32 add src_va off
+    ada_cp_w ada_lo32 add src_va off
+    ada_cp_w ada_hi32 add dst_va off
+    ada_cp_w ada_lo32 add dst_va off
+    ada_cp_mth 4 0x418 1
+    ada_cp_w uint ch
+    ada_cp_mth 4 0x300 1
+    ada_cp_w 386
+    seq = ada_next_seq
+    mrk_va = add get adaMAddr get adaSlot 3 16
+    ada_cp_mth 4 0x240 3
+    ada_cp_w ada_hi32 mrk_va
+    ada_cp_w ada_lo32 mrk_va
+    ada_cp_w seq
+    ada_cp_mth 4 0x300 1
+    ada_cp_w 12
+    cslot = get adaSlot 5
+    nb = get adaCopyUsed 0
+    ignw = mapwrite get adaMMap cslot 0 adaCopyCmd 0 nb
+    ada_submit_fifo 1 cslot uint div nb 4
+    if not ada_wait_sem 16 seq
+      ret false
+    end
+    off = add off ch
+  end
+  ret true
+end
