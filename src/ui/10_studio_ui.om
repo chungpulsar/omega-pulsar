@@ -219,6 +219,13 @@ text t_cmd_7 "Reset Zoom"
 text t_cmd_k7 "0"
 text t_cmd_8 "Switch Theme (Lunar / Darkroom)"
 text t_cmd_k8 "Theme"
+text t_cmd_9 "Toggle Completion Chime"
+text t_cmd_k9_on "On"
+text t_cmd_k9_off "Off"
+text t_drop_ref_hint "Drop on canvas to set as Ref"
+text t_toast_ref_drop "Reference set"
+text t_toast_chime_on "Completion chime on"
+text t_toast_chime_off "Completion chime off"
 text t_in_pro_h "PRO OPTIONS"
 
 note Dynamic hit-box cache for variable-width pills
@@ -3362,10 +3369,10 @@ pw = uint 436
 if lt lw 468
 pw = sub lw 32
 end
-ph = uint 342
+ph = uint 374
 cx_m = div sub lw pw 2
 cy_m = uint 76
-if lt lh 440
+if lt lh 470
 cy_m = uint 20
 end
 dl_rrect sub cx_m 1 sub cy_m 1 add pw 2 add ph 2 17 th_col TH_BG
@@ -3387,7 +3394,7 @@ dl_line cx_m add cy_m 42 add cx_m pw add cy_m 42 th_col TH_DIV
 
 iy = add cy_m 50
 ci = uint 0
-while lt ci 9 bound 9
+while lt ci 10 bound 10
 r_hov = ui_inrc mx my add cx_m 8 iy sub pw 16 30
 is_sel = uint 0
 if or ne r_hov 0 eq ci get g_cmd_sel 0
@@ -3477,6 +3484,22 @@ kx_c = sub add cx_m pw add kw_c 18
 dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
 dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
 dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k8
+end
+if eq ci 9
+dl_text_s tx_c add iy 7 13 fg_c t_cmd_9
+if ne get g_chime_on 0 0
+kw_c = add fb_measure_s t_cmd_k9_on 11 12
+kx_c = sub add cx_m pw add kw_c 18
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 th_col TH_BORDER_HI
+dl_text_s add kx_c 6 add iy 9 11 th_col TH_WHITEHI t_cmd_k9_on
+else
+kw_c = add fb_measure_s t_cmd_k9_off 11 12
+kx_c = sub add cx_m pw add kw_c 18
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 th_col TH_MUTED t_cmd_k9_off
+end
 end
 iy = add iy 32
 ci = add ci 1
@@ -4044,6 +4067,219 @@ end
 dl_reset
 sp_emit_brush lw lh
 ign = dl_replay_fb lw lh get g_fb_w 0 get g_fb_h 0 get g_scale 0
+end
+
+fn cv_brush_phys_rad to int
+sr = div mul get g_msk_rad 0 get g_cv_zoom 0 1024
+sc = get g_scale 0
+if eq sc 0
+sc = uint 120
+end
+sr = div mul sr 120 sc
+if lt sr 4
+sr = uint 4
+end
+if gt sr 254
+sr = uint 254
+end
+ret add int sc_px sr 6
+end
+
+fn cv_record_brush_bbox lw uint lh uint to void
+if eq brush_on lw lh 0
+put g_br_prev_on 0 0
+ret
+end
+r = cv_brush_phys_rad
+px = int sc_px get g_sp_mx 0
+py = int sc_px get g_sp_my 0
+put g_br_px0 0 sub px r
+put g_br_py0 0 sub py r
+put g_br_px1 0 add px r
+put g_br_py1 0 add py r
+put g_br_prev_on 0 1
+end
+
+fn cv_blit_mask_and_brush lw uint lh uint to uint
+if eq get g_img_ok 0 0
+put g_msk_dirty 0 0
+put g_br_prev_on 0 0
+ret 0
+end
+cx = int sc_px cv_x
+cy = int sc_px cv_y
+cw = int sc_px cv_w lw
+ch = int sc_px cv_h lh
+fbw = int get g_fb_w 0
+fbh = int get g_fb_h 0
+has = uint 0
+bx0 = int 0
+by0 = int 0
+bx1 = int 0
+by1 = int 0
+if ne get g_msk_dirty 0 0
+z = int get g_cv_zoom 0
+if gt z 0
+iw = int get g_img_w 0
+ih = int get g_img_h 0
+dw = int div mul long iw long z 1024
+dh = int div mul long ih long z 1024
+x0 = add add cx div sub cw dw 2 sc_px_i get g_cv_pan_x 0
+y0 = add add cy div sub ch dh 2 sc_px_i get g_cv_pan_y 0
+bx0 = sub add x0 int div mul long get g_msk_dx0 0 long z 1024 3
+by0 = sub add y0 int div mul long get g_msk_dy0 0 long z 1024 3
+bx1 = add add x0 int div mul long add get g_msk_dx1 0 1 long z 1024 3
+by1 = add add y0 int div mul long add get g_msk_dy1 0 1 long z 1024 3
+has = uint 1
+end
+put g_msk_dirty 0 0
+end
+if ne get g_br_prev_on 0 0
+px0 = get g_br_px0 0
+py0 = get g_br_py0 0
+px1 = get g_br_px1 0
+py1 = get g_br_py1 0
+if eq has 0
+bx0 = px0
+by0 = py0
+bx1 = px1
+by1 = py1
+has = uint 1
+else
+if lt px0 bx0
+bx0 = px0
+end
+if lt py0 by0
+by0 = py0
+end
+if gt px1 bx1
+bx1 = px1
+end
+if gt py1 by1
+by1 = py1
+end
+end
+end
+if ne has 0
+if lt bx0 cx
+bx0 = cx
+end
+if lt by0 cy
+by0 = cy
+end
+if gt bx1 add cx cw
+bx1 = add cx cw
+end
+if gt by1 add cy ch
+by1 = add cy ch
+end
+if lt bx0 0
+bx0 = int 0
+end
+if lt by0 0
+by0 = int 0
+end
+if gt bx1 fbw
+bx1 = fbw
+end
+if gt by1 fbh
+by1 = fbh
+end
+if and lt bx0 bx1 lt by0 by1
+lx0 = unsc_px uint bx0
+ly0 = unsc_px uint by0
+lx1 = add unsc_px uint bx1 2
+ly1 = add unsc_px uint by1 2
+if gt lx0 1
+lx0 = sub lx0 1
+end
+if gt ly0 1
+ly0 = sub ly0 1
+end
+if lt lx0 cv_x
+lx0 = cv_x
+end
+if lt ly0 cv_y
+ly0 = cv_y
+end
+if gt lx1 add cv_x cv_w lw
+lx1 = add cv_x cv_w lw
+end
+if gt ly1 add cv_y cv_h lh
+ly1 = add cv_y cv_h lh
+end
+if and lt lx0 lx1 lt ly0 ly1
+fb_set_clip lx0 ly0 sub lx1 lx0 sub ly1 ly0
+fb_draw_aurora get g_atmo_mode 0
+fb_set_clip 0 0 0 0
+end
+cv_blit_canvas_box lw lh bx0 by0 bx1 by1
+else
+has = uint 0
+end
+end
+if ne brush_on lw lh 0
+sp_draw_brush_overlay lw lh
+cv_record_brush_bbox lw lh
+nx0 = get g_br_px0 0
+ny0 = get g_br_py0 0
+nx1 = get g_br_px1 0
+ny1 = get g_br_py1 0
+if lt nx0 cx
+nx0 = cx
+end
+if lt ny0 cy
+ny0 = cy
+end
+if gt nx1 add cx cw
+nx1 = add cx cw
+end
+if gt ny1 add cy ch
+ny1 = add cy ch
+end
+if lt nx0 0
+nx0 = int 0
+end
+if lt ny0 0
+ny0 = int 0
+end
+if gt nx1 fbw
+nx1 = fbw
+end
+if gt ny1 fbh
+ny1 = fbh
+end
+if eq has 0
+bx0 = nx0
+by0 = ny0
+bx1 = nx1
+by1 = ny1
+has = uint 1
+else
+if lt nx0 bx0
+bx0 = nx0
+end
+if lt ny0 by0
+by0 = ny0
+end
+if gt nx1 bx1
+bx1 = nx1
+end
+if gt ny1 by1
+by1 = ny1
+end
+end
+else
+put g_br_prev_on 0 0
+end
+if or eq has 0 or ge bx0 bx1 ge by0 by1
+ret 0
+end
+put g_cv_fl_x0 0 uint bx0
+put g_cv_fl_y0 0 uint by0
+put g_cv_fl_x1 0 uint bx1
+put g_cv_fl_y1 0 uint by1
+ret 1
 end
 
 fn sp_emit_agent_left lw uint lh uint to void
@@ -4646,9 +4882,13 @@ if or eq get g_img_ok 0 0 lt sw 200
 ret
 end
 
-note 1. Luminous Before/After vertical split curtain hairline + badges when Compare is active
+note 1. Luminous Before/After draggable vertical split curtain hairline + badges when Compare is active
 if and ne cmp_act 0 eq get g_vid_active 0 0
-mid_x = add sx shr sw 1
+cq_s = get g_cmp_split_q 0
+if or lt cq_s 40 gt cq_s 960
+cq_s = uint 500
+end
+mid_x = add sx div mul sw cq_s 1000
 dl_line sub mid_x 1 add sy 2 sub mid_x 1 sub add sy sh 2 th_col TH_ACCENT_B
 dl_line mid_x add sy 2 mid_x sub add sy sh 2 th_col TH_WHITEHI
 dl_line add mid_x 1 add sy 2 add mid_x 1 sub add sy sh 2 th_col TH_ACCENT_B
@@ -4668,6 +4908,18 @@ af_x = sub sub add sx sw af_w 14
 dl_rrect af_x add sy 42 af_w 20 10 th_col TH_TOAST
 dl_rstr af_x add sy 42 af_w 20 10 1 th_col TH_BORDER_HI
 dl_text_s add af_x 9 add sy 45 11 th_col TH_ACCENT_B t_cmp_after
+end
+
+note Drag-from-FRAMES-rail drop zone overlay on stage
+if ne get g_drag_rail_on 0 0
+dl_rstr sx sy sw sh 14 2 th_col TH_ACCENT_A
+dw_r = add fb_measure_s t_drop_ref_hint 13 34
+dx_r = add sx div sub sw dw_r 2
+dy_r = add sy div sub sh 32 2
+dl_rrect dx_r dy_r dw_r 32 16 th_col TH_CARD
+dl_rstr dx_r dy_r dw_r 32 16 1 th_col TH_ACCENT_A
+sp_draw_gem add dx_r 12 add dy_r 12 8 th_col TH_ACCENT_A
+dl_text_s add dx_r 24 add dy_r 9 13 th_col TH_WHITEHI t_drop_ref_hint
 end
 
 note 2. Top-left stage pill cluster (Compare, Seed lock, Zoom %, Export MP4)
@@ -5271,16 +5523,16 @@ pw = uint 436
 if lt lw 468
 pw = sub lw 32
 end
-ph = uint 342
+ph = uint 374
 cx_m = div sub lw pw 2
 cy_m = uint 76
-if lt lh 440
+if lt lh 470
 cy_m = uint 20
 end
 if eq ui_inrc mx my cx_m cy_m pw ph 1
 iy = add cy_m 50
 ci = uint 0
-while lt ci 9 bound 9
+while lt ci 10 bound 10
 if eq ui_inrc mx my add cx_m 8 iy sub pw 16 30 1
 put g_sp_pop 0 POP_NONE
 sp_exec_cmd ci lw lh
@@ -5382,6 +5634,17 @@ if eq get g_ui_theme 0 THEME_LUNAR_BOKEH
 ui_set_theme THEME_DARKROOM
 else
 ui_set_theme THEME_LUNAR_BOKEH
+end
+ret
+end
+if eq ci 9
+if eq get g_chime_on 0 0
+put g_chime_on 0 1
+aud_play_chime
+sp_set_toast t_toast_chime_on 1800
+else
+put g_chime_on 0 0
+sp_set_toast t_toast_chime_off 1800
 end
 end
 end
@@ -5747,6 +6010,48 @@ put g_msk_hue 0 msk_hue_dx uint dx
 msk_update_rgb
 ret 1
 end
+if ne get g_cmp_drag 0 0
+sx_c = get g_stg_x 0
+sw_c = get g_stg_w 0
+if gt sw_c 20
+q = uint 500
+if le mx sx_c
+q = uint 40
+else
+if ge mx add sx_c sw_c
+q = uint 960
+else
+q = div mul sub mx sx_c 1000 sw_c
+if lt q 40
+q = uint 40
+end
+if gt q 960
+q = uint 960
+end
+end
+end
+put g_cmp_split_q 0 q
+end
+ret 1
+end
+if ge get g_drag_rail_idx 0 0
+if eq get g_drag_rail_on 0 0
+ddx = sub int mx int get g_drag_rail_x0 0
+if lt ddx 0
+ddx = sub 0 ddx
+end
+ddy = sub int my int get g_drag_rail_y0 0
+if lt ddy 0
+ddy = sub 0 ddy
+end
+if or gt ddx 8 gt ddy 8
+put g_drag_rail_on 0 1
+ret 1
+end
+else
+ret 1
+end
+end
 if ne get g_msk_boxing 0 0
 pt = cv_screen_to_img mx my lw lh
 if ne pt 18446744073709551615
@@ -5801,7 +6106,7 @@ end
 bh = brush_on lw lh
 if or ne bh 0 ne bh get g_brush_hov 0
 put g_brush_hov 0 bh
-ret 2
+ret 3
 end
 ret 0
 end
@@ -5863,6 +6168,31 @@ ret 1
 end
 if ne get g_sp_drag_hue 0 0
 put g_sp_drag_hue 0 0
+ret 1
+end
+if ne get g_cmp_drag 0 0
+put g_cmp_drag 0 0
+ret 1
+end
+if ge get g_drag_rail_idx 0 0
+didx = get g_drag_rail_idx 0
+don = get g_drag_rail_on 0
+put g_drag_rail_idx 0 -1
+put g_drag_rail_on 0 0
+if ne don 0
+if eq ui_inrc mx my cv_x cv_y cv_w lw cv_h lh 1
+pl_d = gal_build_item_path ulong uint didx
+k_d = ulong 0
+while and lt k_d pl_d lt k_d 1020 bound 1024
+put g_sd_ref_path k_d get g_tmp_path k_d
+k_d = add k_d 1
+end
+put g_sd_ref_len 0 k_d
+sp_set_toast t_toast_ref_drop 1800
+end
+else
+gal_select didx lw lh
+end
 ret 1
 end
 if ne get g_msk_boxing 0 0
@@ -6333,18 +6663,46 @@ ret 6
 end
 end
 
-note Filmstrip left-click
+note Filmstrip left-click (arm drag-to-Ref; selects on release if not dragged)
 si = cv_strip_hit mx my lw lh
 if ge si 0
-gal_select si lw lh
+put g_drag_rail_idx 0 si
+put g_drag_rail_x0 0 mx
+put g_drag_rail_y0 0 my
+put g_drag_rail_on 0 0
 ret 1
 end
 end
 
-note Center image canvas clicks (mask paint/box or pan)
+note Center image canvas clicks (Split-Curtain Compare drag, mask paint/box, or pan)
 if eq ui_inrc mx my cv_x cv_y cv_w lw cv_h lh 1
 if eq get g_img_ok 0 0
 ret 0
+end
+if and eq btn 272 and eq get g_msk_on 0 0 and ne get g_cmp_on 0 0 eq get g_vid_active 0 0
+sx_c = get g_stg_x 0
+sw_c = get g_stg_w 0
+if gt sw_c 20
+put g_cmp_drag 0 1
+q_c = uint 500
+if le mx sx_c
+q_c = uint 40
+else
+if ge mx add sx_c sw_c
+q_c = uint 960
+else
+q_c = div mul sub mx sx_c 1000 sw_c
+if lt q_c 40
+q_c = uint 40
+end
+if gt q_c 960
+q_c = uint 960
+end
+end
+end
+put g_cmp_split_q 0 q_c
+ret 1
+end
 end
 if and eq btn 272 ne sp_space_pan 0
 put g_cv_pan_drag 0 1
@@ -6859,11 +7217,11 @@ put g_sp_pop 0 POP_NONE
 ret 1
 end
 if eq code 103
-put g_cmd_sel 0 rem add get g_cmd_sel 0 8 9
+put g_cmd_sel 0 rem add get g_cmd_sel 0 9 10
 ret 1
 end
 if eq code 108
-put g_cmd_sel 0 rem add get g_cmd_sel 0 1 9
+put g_cmd_sel 0 rem add get g_cmd_sel 0 1 10
 ret 1
 end
 if eq code 28
@@ -7103,6 +7461,24 @@ end
 end
 if and ne get g_msk_on 0 0 eq ui_inrc mx my cv_x cv_y cv_w lw cv_h lh 1
 ret CUR_DEF
+end
+if and ne get g_cmp_on 0 0 and eq get g_vid_active 0 0 eq ui_inrc mx my cv_x cv_y cv_w lw cv_h lh 1
+sx_cu = get g_stg_x 0
+sw_cu = get g_stg_w 0
+if gt sw_cu 20
+cq_cu = get g_cmp_split_q 0
+if or lt cq_cu 40 gt cq_cu 960
+cq_cu = uint 500
+end
+hx_cu = add sx_cu div mul sw_cu cq_cu 1000
+dx_cu = sub int mx int hx_cu
+if lt dx_cu 0
+dx_cu = sub 0 dx_cu
+end
+if le dx_cu 16
+ret CUR_RES_E
+end
+end
 end
 ret CUR_DEF
 end
