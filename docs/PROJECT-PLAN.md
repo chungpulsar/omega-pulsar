@@ -106,6 +106,16 @@ To avoid minting throwaway receipts while code is still moving, all real perform
 - **Remote safety:** Push to `origin` (`omega-pulsar-dev`) first; **never** push to `public` (`omega-pulsar`) without explicit operator instruction.
 - **Session handoff (zero skills required):** Any new session/account resumes strictly from `git log -n 15`, `docs/PROJECT-PLAN.md`, `docs/ROADMAP-1.0.md`, `docs/LAWS-STATUS.tsv`, and `release/CURRENT.tsv`.
 
+### 4.4 Execution & Findings Log (Phase 1+)
+
+Append-only milestone log tracking landed commits, measured deltas, and engineering findings across sessions:
+
+| Date (UTC) | Phase / Step | Commit | Issues | Key Findings & Verified Metrics |
+|---|---|---|---|---|
+| `2026-12-30` | `P1 Step 2` | `63bb08a` | `ISS-03`, `ISS-07` | Left Agent panel aligned with Lunar Bokeh & docked at `y=52` + `FOC_AGENT` clipboard; removed `--pull`, `/usr/bin/curl`, and all `https://` URLs (`0` network strings in `src/`). |
+| `2026-12-30` | `P1 Step 1a` | `f4236b4` | `ISS-04` | Ported `2×16 MiB` (`32 MiB`) double-buffered async `STAGE` DMA + `256 KiB` `pread` + lazy Flux2 VAE encoder onto 4-file `sm_89` stack; RTX 4090 `flux3-klein` `512²` cold `4.56s → 3.015s`, warm `1.002s`, `ZERO_XID`. |
+| `2026-12-30` | `P1 Step 1b` | `e30f7f9` | `ISS-04` | Full-VRAM `ltx25-22b` residency (`WT=13664 MiB`: 48 `Q6_K` DiT blocks + Video/Audio VAEs; `LORA=2048 MiB` Gemma-4 streaming scratch; `>5.1 GiB` VRAM free): I2V cold `28.56s → 10.62s` (`2.69×`), 8 DiT steps `22.45s → 2.85s` (`7.88×`), warm new prompt `7.12s`, warm same prompt `3.32s`, warm `--audio` `3.82s`, bit-exact `0 ULP` `.spv` SHA-256, `ZERO_XID`. |
+
 ---
 
 ## 5. Qualification Test Cases Matrix & Issue / Risk Register

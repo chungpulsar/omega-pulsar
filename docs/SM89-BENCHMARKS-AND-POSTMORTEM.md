@@ -338,17 +338,43 @@ xychart-beta
 
 ---
 
+### 7.6 Step 8: Double-Buffered Async `STAGE` DMA & Full-VRAM `ltx25-22b` Residency (`f4236b4`, `e30f7f9`)
+
+Following the 7 pure compute/compiler steps, Step 8 eliminated the remaining PCIe weight-streaming and cold-load bottlenecks without altering any shader math (**bit-exact `0 ULP`** output parity):
+
+1. **Step 8a — Double-Buffered Async `STAGE` DMA + Lazy Flux2 VAE Encoder (`f4236b4`):**
+   - Ported `io-async-stage` onto the 4-file `sm_89` stack (`nvrm_ctx.om`, `qmd_v3.om`, `vk_diff_rt.om`, `flux2_vae.om`, `flux3_vk.om`, `qwen3_vk.om`, `flux3_worker.om` preserving 2-pass Auto-CFG).
+   - Replaced synchronous staging with `2 × 16 MiB` (`32 MiB`) ping-pong coherent sysmem `STAGE` DMA + `256 KiB` `pread` streaming + lazy Flux2 VAE encoder upload (skipped on pure `t2i`).
+   - **RTX 4090 `flux3-klein` `512²` (4 steps):** cold **`4.56s → 3.015s`** (`-1.55s`), warm **`1.002s`**, Auto-CFG & `--ref` `PIXEL_VERIFY --nonflat PASS`, **`ZERO_XID`**.
+2. **Step 8b — Full-VRAM `ltx25-22b` DiT + Video/Audio VAE Residency (`e30f7f9`, `ISS-04`):**
+   - Rebalanced the 24 GiB `ltx25` VRAM arena (`16,768 / 24,576 MiB` allocated, **`> 5.1 GiB` free headroom**):
+     - `WORK = 1,024 MiB` (activations/scratch)
+     - `WT = 13,664 MiB` (all 48 `Q6_K` DiT blocks `12,523 MiB` + 86-tensor Video VAE `776 MiB` + 28-tensor Audio VAE `60 MiB` permanently resident)
+     - `LORA = 2,048 MiB` (Gemma-4 12B + connector streaming scratch, `0 B` of DiT VRAM retained)
+     - `STAGE = 32 MiB` (`2 × 16 MiB` coherent sysmem ping-pong DMA)
+   - Eliminated the `8 × 17 GiB ≈ 136 GiB` per-step PCIe re-streaming loop while preserving **bit-exact `0 ULP`** `.spv` SHA-256 (`16cb02d379fb...5601a1`), **`ZERO_XID`**, `RELEASE_GATE 17/17 + 16/16 PASS`, and `PURE_OMEGA_VK_GEMM 0 ULP PASS`.
+
+| Workload (`ltx25-22b` I2V, `512×320`, 9f, 8 steps, RTX 4090) | Step 7 (`20b4dad`) | **Step 8b (`e30f7f9`)** | Speedup |
+|---|---:|---:|---:|
+| **Cold** (full load + Gemma-4 + 8 DiT + VAE) | `28,562 ms` | **`10,624 ms`** | **`2.69×`** |
+| ↳ 8 DiT denoising steps only | `22,453 ms` | **`2,850 ms`** (`356 ms/step`) | **`7.88×`** |
+| **Warm `--pipe` (new prompt, seed 43)** | `28,562 ms` | **`7,116 ms`** | **`4.01×`** |
+| **Warm `--pipe` (same prompt)** | `28,562 ms` | **`3,324 ms`** | **`8.59×`** |
+| **Dual-stream `--audio`** (`spv2mp4 --verify PASS`) | — | `11,344 ms` cold / **`3,823 ms`** warm | — |
+
+---
+
 ## 8. Master Optimization Status (`#1–#15`) & Remaining System Bottlenecks
 
-With all 7 pure GPU kernel/compiler steps landed on `main`, **compute is no longer the primary bottleneck**:
-- On **`flux3 512²` cold (`4.56s`)**, `3.63s` (`79.6%`) is fixed disk+PCIe weight upload (`2.08s` Qwen/DiT + `1.51s` VAE); on **warm (`1.02s`)**, `Q8_0` + `AttnHd128` + `Flux2 VAE` GPU compute takes only `~350 ms` total, leaving per-op GPFIFO sync + elementwise passes (`~170 ms/step`) and CPU PNG DEFLATE write (`~40 ms`).
-- On **`ltx25-22b` cold (`29.63s`, avg GPU draw only `108.9 W`!)**, **`> 20s` is pure PCIe streaming** of `17 GiB` `Q6_K` DiT weights (`8 × 17 GiB ≈ 136 GiB` over PCIe due to the `3.5 GiB` `WT` arena cap!) plus `15 GiB` Gemma-4 streaming (`4.15s`).
+With Steps 1–8 landed on `main`, both **`flux3-klein` (`3.02s` cold / `1.00s` warm)** and **`ltx25-22b` (`10.62s` cold / `3.32–7.12s` warm)** are compute- or host-orchestration-bound rather than PCIe-re-stream-bound:
+- On **`flux3 512²` warm (`1.00s`)**, `Q8_0` + `AttnHd128` + `Flux2 VAE` GPU compute takes `~350 ms` total, leaving per-op GPFIFO sync + elementwise passes (`~170 ms/step`) and CPU PNG DEFLATE write (`~40 ms`).
+- On **`ltx25-22b` cold (`10.62s`)** / warm new-prompt (`7.12s`), remaining time is dominated by `Gemma-4 12B` (`~3.8s`) single-pass streaming (`LORA` scratch) and per-op GPFIFO sync across 48 DiT blocks (`2.85s` for 8 steps).
 
 | Rank | Optimization | Layer | Status & Verified Impact (or Remaining Target) |
 |---:|---|---|---|
 | **1** | Coalesced `Q8_0`/`Q6_K` `shB` loader | Shader | **`DONE` (`f705ae0`, S1):** `Q8_3K 68→46 ms`, `Q6K_4K 156→105 ms` |
-| **2** | **Full-VRAM `ltx25-22b` `Q6_K` DiT residency** | Worker (`ltx25_worker.om`) | **`NEXT #1 VIDEO WIN`:** Eliminates `136 GiB` PCIe re-streaming (`109 W` avg → **`~10–15s` cold, `~5–8s` warm!**) |
-| **3** | **Async `2 × 16 MiB` (`32 MiB`) ping-pong `STAGE` + lazy VAE encoder** | Runtime (`vk_diff_rt.om`) | **`PARKED` (`io-async-stage`):** Cuts `flux3` cold load **`-1.5s`** *(note: `256 MiB` regressed `+688 ms` — see `#15`)* |
+| **2** | **Full-VRAM `ltx25-22b` `Q6_K` DiT + VAE residency** | Worker (`ltx25_vk.om`, `ltx25_worker.om`) | **`DONE` (`e30f7f9`, S8b):** Cold `28.56s → 10.62s` (`2.69×`), 8 DiT steps `22.45s → 2.85s` (`7.88×`), warm `7.12s` new / **`3.32s`** same prompt, bit-exact `0 ULP` |
+| **3** | **Async `2 × 16 MiB` (`32 MiB`) ping-pong `STAGE` + lazy VAE encoder** | Runtime (`nvrm_ctx.om`, `qmd_v3.om`, `vk_diff_rt.om`) | **`DONE` (`f4236b4`, S8a):** Cuts `flux3` cold load `4.56s → 3.015s` (`-1.55s`), warm `1.002s` *(note: `256 MiB` regressed `+688 ms`)* |
 | **4** | Direct `SHFL.BFLY` (`0x7f89`/`0x7389`) in `AttnHd128`/Norms | Compiler + Shader | **`DONE` (`7517cc8`, S2):** `ATTN 502→275 ms`, `1024² -13s`, `ltx25 →72.4s` |
 | **5** | Live-range regalloc + anti-WAR reuse (`64→40r`) | Compiler (`vk_rt.om` only) | **`DONE` (`e770053`, S3):** `+24` free GPRs enabling Steps 4–7 |
 | **6** | On-disk `SM_89` SASS cache + persistent CLI daemon | Runtime + CLI | `PROPOSED` *(note: SASS compile is already `~4 ms`, so persistent worker VRAM is the real `-3.6s` cold win)* |
