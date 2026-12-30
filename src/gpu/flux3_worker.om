@@ -35,6 +35,9 @@ global fwOutPath  uchar 512
 global fwOutLen   ulong 1
 global fwPrompt   uchar 4096
 global fwPromptLen ulong 1
+global fwNeg      uchar 4096
+global fwNegLen   ulong 1
+global fwCfg      f32 1
 global fwLoraPath uchar 512
 global fwLoraLen  ulong 1
 global fwLoraScale f32 1
@@ -49,6 +52,9 @@ global fwNoise    f32 2097152
 global fwLatMask  f32 16384
 global fwTileBuf  f32 262144
 global fwV1       f32 2097152
+global fwVPos     f32 2097152
+global fwPosTxt   f32 2621440
+global fwNegTxt   f32 2621440
 global fwHeun     ulong 1
 global fwRgbAcc   f32 12582912
 global fwWgtAcc   f32 4194304
@@ -60,6 +66,8 @@ global fwRng    ulong 1
 global fwGpuOk  ulong 1
 global fwLastPrH ulong 1
 global fwLastT   ulong 1
+global fwLastNegH ulong 1
+global fwLastNegT ulong 1
 global fwDitOk   ulong 1
 global fwVaeOk   ulong 1
 
@@ -327,6 +335,188 @@ end
 p = add p 1
 end
 ret v
+end
+
+fn fw_parse_f32 start ulong endp ulong defv f32 to f32
+if le endp start
+ret defv
+end
+v = f32 0.0
+sf = f32 0.1
+sd = ulong 0
+any = ulong 0
+p = start
+while lt p endp bound 32
+ch = get fwLine p
+if eq ch 46
+sd = ulong 1
+else
+if and ge ch 48 le ch 57
+dg = f32 sub ch 48
+any = ulong 1
+if eq sd 0
+v = add mul v 10.0f32 dg
+else
+v = add v mul dg sf
+sf = mul sf 0.1f32
+end
+end
+end
+p = add p 1
+end
+if eq any 0
+ret defv
+end
+ret v
+end
+
+fn fw_encode_qwen3_one buf view uchar * blen ulong embIdx ulong dstId ulong to ulong
+stg = add get vkState 14 16384
+T = qb_encode_flux3 buf blen
+if gt T 128
+T = ulong 128
+end
+if eq T 0
+ret 0
+end
+for ti ulong T bound 128
+if not qw_embed_token embIdx get qbOutToks ti
+ret 0
+end
+for j ulong QW_DIM bound 2560
+vk_w32 add 16384 mul j 4 bitcast uint get qwEmbRow j
+end
+if not vk_upload VK_BUF_WORK add QW_W_X mul mul ti QW_DIM 4 stg mul QW_DIM 4
+ret 0
+end
+end
+ln5m = fw_ln64 f64 5000000.0
+for ti ulong T bound 128
+for k ulong 64
+freq = fw_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
+ang = mul f64 ti freq
+vk_w32 add 16384 mul k 4 bitcast uint f32 fw_cos ang
+end
+if not vk_upload VK_BUF_WORK add QW_W_COS mul ti 256 stg 256
+ret 0
+end
+for k ulong 64
+freq = fw_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
+ang = mul f64 ti freq
+vk_w32 add 16384 mul k 4 bitcast uint f32 fw_sin ang
+end
+if not vk_upload VK_BUF_WORK add QW_W_SIN mul ti 256 stg 256
+ret 0
+end
+end
+if not qw_forward_flux3_8layers T
+ret 0
+end
+txtN = mul T 20480
+if eq dstId 0
+for i ulong txtN bound 2621440
+put fwPosTxt i get qwFlux3Out i
+end
+else
+for i ulong txtN bound 2621440
+put fwNegTxt i get qwFlux3Out i
+end
+end
+ret T
+end
+
+fn fw_upload_txt srcId ulong nTxt ulong to bool
+stg = add get vkState 14 16384
+txtN = mul nTxt 20480
+tDone = ulong 0
+while lt tDone txtN bound 512
+ch = sub txtN tDone
+if gt ch 8192
+ch = ulong 8192
+end
+if eq srcId 0
+for i ulong ch bound 8192
+vk_w32 add 16384 mul i 4 bitcast uint get fwPosTxt add tDone i
+end
+else
+for i ulong ch bound 8192
+vk_w32 add 16384 mul i 4 bitcast uint get fwNegTxt add tDone i
+end
+end
+if not vk_upload VK_BUF_WORK add F3_W_TXT mul tDone 4 stg mul ch 4
+ret false
+end
+tDone = add tDone ch
+end
+ret true
+end
+
+fn fw_eval_v nImg ulong nRef ulong T ulong negT ulong cfg f32 dstId ulong to bool
+stg = add get vkState 14 16384
+latN = mul nImg 128
+if gt cfg 1.01f32
+if not fw_upload_txt 0 T
+ret false
+end
+end
+if not f3_forward_step nImg nRef T
+ret false
+end
+lDone = ulong 0
+while lt lDone latN bound 512
+ch = sub latN lDone
+if gt ch 8192
+ch = ulong 8192
+end
+if not vk_download stg VK_BUF_WORK add F3_W_OUT mul lDone 4 mul ch 4
+ret false
+end
+if eq dstId 0
+for i ulong ch bound 8192
+put fwV1 add lDone i bitcast f32 vk_r32 add 16384 mul i 4
+end
+else
+for i ulong ch bound 8192
+put fwVPos add lDone i bitcast f32 vk_r32 add 16384 mul i 4
+end
+end
+lDone = add lDone ch
+end
+if gt cfg 1.01f32
+if not fw_upload_txt 1 negT
+ret false
+end
+if not f3_forward_step nImg nRef negT
+ret false
+end
+lDone = ulong 0
+while lt lDone latN bound 512
+ch = sub latN lDone
+if gt ch 8192
+ch = ulong 8192
+end
+if not vk_download stg VK_BUF_WORK add F3_W_OUT mul lDone 4 mul ch 4
+ret false
+end
+if eq dstId 0
+for i ulong ch bound 8192
+idx = add lDone i
+vu = bitcast f32 vk_r32 add 16384 mul i 4
+vc = get fwV1 idx
+put fwV1 idx add vu mul cfg sub vc vu
+end
+else
+for i ulong ch bound 8192
+idx = add lDone i
+vu = bitcast f32 vk_r32 add 16384 mul i 4
+vc = get fwVPos idx
+put fwVPos idx add vu mul cfg sub vc vu
+end
+end
+lDone = add lDone ch
+end
+end
+ret true
 end
 
 fn fw_readline to long
@@ -676,16 +866,20 @@ put meRefNative 0 1
 end
 end
 
-note 1. Tokenize prompt & run Qwen3-VL 4B (cached when prompt unchanged!)
+note 1. Tokenize prompt (& optional neg prompt when CFG > 1.01) & run Qwen3-VL 4B (cached!)
+cfg = get fwCfg 0
 prH = fw_fnv64 fwPrompt get fwPromptLen 0
 T = get fwLastT 0
-if or ne prH get fwLastPrH 0 eq T 0
+needPos = or ne prH get fwLastPrH 0 eq T 0
+negH = ulong 1
+if gt get fwNegLen 0 0
+negH = fw_fnv64 fwNeg get fwNegLen 0
+end
+negT = get fwLastNegT 0
+needNeg = and gt cfg 1.01f32 or ne negH get fwLastNegH 0 eq negT 0
+if or needPos needNeg
 put fwDitOk 0 0
 put fwVaeOk 0 0
-T = qb_encode_flux3 fwPrompt get fwPromptLen 0
-if gt T 128
-T = ulong 128
-end
 if not gguf_open fwLlmPath get fwLlmLen 0
 ret 4
 end
@@ -698,45 +892,25 @@ if lt embIdx 0
 gguf_close
 ret 6
 end
-for ti ulong T bound 128
-if not qw_embed_token ulong embIdx get qbOutToks ti
+if needPos
+T = fw_encode_qwen3_one fwPrompt get fwPromptLen 0 ulong embIdx 0
+if eq T 0
 gguf_close
-ret 7
-end
-for j ulong QW_DIM bound 2560
-vk_w32 add 16384 mul j 4 bitcast uint get qwEmbRow j
-end
-if not vk_upload VK_BUF_WORK add QW_W_X mul mul ti QW_DIM 4 stg mul QW_DIM 4
-gguf_close
-ret 8
-end
-end
-gguf_close
-
-ln5m = fw_ln64 f64 5000000.0
-for ti ulong T bound 128
-for k ulong 64
-freq = fw_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
-ang = mul f64 ti freq
-vk_w32 add 16384 mul k 4 bitcast uint f32 fw_cos ang
-end
-if not vk_upload VK_BUF_WORK add QW_W_COS mul ti 256 stg 256
-ret 9
-end
-for k ulong 64
-freq = fw_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
-ang = mul f64 ti freq
-vk_w32 add 16384 mul k 4 bitcast uint f32 fw_sin ang
-end
-if not vk_upload VK_BUF_WORK add QW_W_SIN mul ti 256 stg 256
-ret 10
-end
-end
-if not qw_forward_flux3_8layers T
 ret 11
 end
 put fwLastPrH 0 prH
 put fwLastT 0 T
+end
+if needNeg
+negT = fw_encode_qwen3_one fwNeg get fwNegLen 0 ulong embIdx 1
+if eq negT 0
+gguf_close
+ret 11
+end
+put fwLastNegH 0 negH
+put fwLastNegT 0 negT
+end
+gguf_close
 end
 
 note 2. Load FLUX.3 Klein DiT (stays warm in VRAM across prompts!) + optional LoRA
@@ -781,23 +955,17 @@ nImgAll = nImg
 if ne hasRef 0
 nImgAll = mul nImg 2
 end
-if not fw_upload_flux3_rope hP wP T hasRef
+maxT = T
+if and gt cfg 1.01f32 gt negT maxT
+maxT = negT
+end
+if not fw_upload_flux3_rope hP wP maxT hasRef
 ret 14
 end
-txtN = mul T 20480
-tDone = ulong 0
-while lt tDone txtN bound 512
-ch = sub txtN tDone
-if gt ch 8192
-ch = ulong 8192
-end
-for i ulong ch bound 8192
-vk_w32 add 16384 mul i 4 bitcast uint get qwFlux3Out add tDone i
-end
-if not vk_upload VK_BUF_WORK add F3_W_TXT mul tDone 4 stg mul ch 4
+if le cfg 1.01f32
+if not fw_upload_txt 0 T
 ret 15
 end
-tDone = add tDone ch
 end
 
 sInit = xor seed 0x9e3779b97f4a7c15
@@ -882,24 +1050,19 @@ nRef = ulong 0
 if ne hasRef 0
 nRef = nImg
 end
-if not f3_forward_step nImg nRef T
+if and ne get fwHeun 0 0 lt add st 1 steps
+if not fw_eval_v nImg nRef T negT cfg 0
 ret 20
 end
-if and ne get fwHeun 0 0 lt add st 1 steps
 lDone = ulong 0
 while lt lDone latN bound 512
 ch = sub latN lDone
 if gt ch 8192
 ch = ulong 8192
 end
-if not vk_download stg VK_BUF_WORK add F3_W_OUT mul lDone 4 mul ch 4
-ret 21
-end
 for i ulong ch bound 8192
 idx = add lDone i
-v1 = bitcast f32 vk_r32 add 16384 mul i 4
-put fwV1 idx v1
-vk_w32 add 16384 mul i 4 bitcast uint add get fwLat idx mul dt v1
+vk_w32 add 16384 mul i 4 bitcast uint add get fwLat idx mul dt get fwV1 idx
 end
 if not vk_upload VK_BUF_WORK add F3_W_IMG mul lDone 4 stg mul ch 4
 ret 19
@@ -909,42 +1072,19 @@ end
 if not fw_upload_temb F3_W_TVEC sNxt
 ret 17
 end
-if not f3_forward_step nImg nRef T
+if not fw_eval_v nImg nRef T negT cfg 1
 ret 20
 end
 dtHalf = mul dt 0.5f32
-lDone = ulong 0
-while lt lDone latN bound 512
-ch = sub latN lDone
-if gt ch 8192
-ch = ulong 8192
-end
-if not vk_download stg VK_BUF_WORK add F3_W_OUT mul lDone 4 mul ch 4
-ret 21
-end
-for i ulong ch bound 8192
-idx = add lDone i
-v2 = bitcast f32 vk_r32 add 16384 mul i 4
-put fwLat idx add get fwLat idx mul dtHalf add get fwV1 idx v2
-end
-lDone = add lDone ch
+for idx ulong latN bound 2097152
+put fwLat idx add get fwLat idx mul dtHalf add get fwV1 idx get fwVPos idx
 end
 else
-lDone = ulong 0
-while lt lDone latN bound 512
-ch = sub latN lDone
-if gt ch 8192
-ch = ulong 8192
+if not fw_eval_v nImg nRef T negT cfg 1
+ret 20
 end
-if not vk_download stg VK_BUF_WORK add F3_W_OUT mul lDone 4 mul ch 4
-ret 21
-end
-for i ulong ch bound 8192
-idx = add lDone i
-v = bitcast f32 vk_r32 add 16384 mul i 4
-put fwLat idx add get fwLat idx mul dt v
-end
-lDone = add lDone ch
+for idx ulong latN bound 2097152
+put fwLat idx add get fwLat idx mul dt get fwVPos idx
 end
 end
 if and ne get fwHasInitL 0 0 lt add st 1 steps
@@ -1253,6 +1393,7 @@ put fwOutLen 0 ol
 W = fw_parse_u64 get cs 1 get ce 1
 H = fw_parse_u64 get cs 2 get ce 2
 steps = fw_parse_u64 get cs 3 get ce 3
+cfgVal = fw_parse_f32 get cs 4 get ce 4 1.0f32
 seed = fw_parse_u64 get cs 5 get ce 5
 put fwHeun 0 0
 if ge nc 7
@@ -1265,9 +1406,20 @@ end
 end
 end
 pcol = ulong 9
+put fwNegLen 0 0
 if lt nc 10
 pcol = ulong 8
+else
+nl = sub get ce 8 get cs 8
+for j ulong nl bound 4094
+put fwNeg j get fwLine add get cs 8 j
 end
+put fwNegLen 0 nl
+end
+if and gt get fwNegLen 0 0 le cfgVal 1.01f32
+cfgVal = f32 2.5
+end
+put fwCfg 0 cfgVal
 pl = sub get ce pcol get cs pcol
 for j ulong pl bound 4094
 put fwPrompt j get fwLine add get cs pcol j
