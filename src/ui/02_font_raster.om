@@ -4,6 +4,12 @@ global g_fb uchar *
 global g_fb_cap ulong 1
 global g_fb_w uint 1
 global g_fb_h uint 1
+global g_bg_cache uchar *
+global g_bg_cap ulong 1
+global g_bg_w uint 1
+global g_bg_h uint 1
+global g_bg_mode uint 1
+global g_bg_valid uint 1
 global g_scale uint 1
 global g_clip uint 4
 global g_tbuf uchar 256
@@ -166,33 +172,32 @@ fb_cov_px add mx 1 add my 1 col 42
 end
 end
 
-fn fb_draw_aurora mode uint to void
+fn fb_bake_aurora mode uint to void
 fw = ulong get g_fb_w 0
 fh = ulong get g_fb_h 0
 if or eq fw 0 eq fh 0
 ret
 end
-cx0 = ulong get g_clip 0
-cy0 = ulong get g_clip 1
-cx1 = ulong get g_clip 2
-cy1 = ulong get g_clip 3
-if gt cx1 fw
+need = mul mul fw fh 4
+if gt need get g_bg_cap 0
+rc = enlarge g_bg_cache need
+if lt rc 0
+ret
+end
+put g_bg_cap 0 need
+end
+oc0 = get g_clip 0
+oc1 = get g_clip 1
+oc2 = get g_clip 2
+oc3 = get g_clip 3
+put g_clip 0 0
+put g_clip 1 0
+put g_clip 2 uint fw
+put g_clip 3 uint fh
+cx0 = ulong 0
+cy0 = ulong 0
 cx1 = fw
-end
-if gt cy1 fh
 cy1 = fh
-end
-if or ge cx0 cx1 ge cy0 cy1
-ret
-end
-if ge mode 3
-if and and eq cx0 0 eq cy0 0 and eq cx1 fw eq cy1 fh
-fb_clear COL_BG
-else
-fb_rect_phys uint cx0 uint cy0 uint sub cx1 cx0 uint sub cy1 cy0 COL_BG
-end
-ret
-end
 w0_a = new uint 3840 0
 w1_a = new uint 3840 0
 w2_a = new uint 3840 0
@@ -422,6 +427,85 @@ end
 end
 end
 i = add i 1
+end
+bi = ulong 0
+while lt bi need bound 8294400
+put g_bg_cache bi get g_fb bi
+put g_bg_cache add bi 1 get g_fb add bi 1
+put g_bg_cache add bi 2 get g_fb add bi 2
+put g_bg_cache add bi 3 get g_fb add bi 3
+bi = add bi 4
+end
+put g_bg_w 0 uint fw
+put g_bg_h 0 uint fh
+put g_bg_mode 0 mode
+put g_bg_valid 0 1
+put g_clip 0 oc0
+put g_clip 1 oc1
+put g_clip 2 oc2
+put g_clip 3 oc3
+end
+
+fn fb_draw_aurora mode uint to void
+fw = ulong get g_fb_w 0
+fh = ulong get g_fb_h 0
+if or eq fw 0 eq fh 0
+ret
+end
+cx0 = ulong get g_clip 0
+cy0 = ulong get g_clip 1
+cx1 = ulong get g_clip 2
+cy1 = ulong get g_clip 3
+if gt cx1 fw
+cx1 = fw
+end
+if gt cy1 fh
+cy1 = fh
+end
+if or ge cx0 cx1 ge cy0 cy1
+ret
+end
+if ge mode 3
+if and and eq cx0 0 eq cy0 0 and eq cx1 fw eq cy1 fh
+fb_clear COL_BG
+else
+fb_rect_phys uint cx0 uint cy0 uint sub cx1 cx0 uint sub cy1 cy0 COL_BG
+end
+ret
+end
+if or eq get g_bg_valid 0 0 or ne get g_bg_w 0 uint fw or ne get g_bg_h 0 uint fh ne get g_bg_mode 0 mode
+fb_bake_aurora mode
+if and and eq cx0 0 eq cy0 0 and eq cx1 fw eq cy1 fh
+ret
+end
+end
+if and eq cx0 0 eq cx1 fw
+b0 = mul mul cy0 fw 4
+b1 = mul mul cy1 fw 4
+bi = b0
+while lt bi b1 bound 8294400
+put g_fb bi get g_bg_cache bi
+put g_fb add bi 1 get g_bg_cache add bi 1
+put g_fb add bi 2 get g_bg_cache add bi 2
+put g_fb add bi 3 get g_bg_cache add bi 3
+bi = add bi 4
+end
+ret
+end
+y = cy0
+while lt y cy1 bound 2160
+row = mul mul y fw 4
+b0 = add row mul cx0 4
+b1 = add row mul cx1 4
+bi = b0
+while lt bi b1 bound 3840
+put g_fb bi get g_bg_cache bi
+put g_fb add bi 1 get g_bg_cache add bi 1
+put g_fb add bi 2 get g_bg_cache add bi 2
+put g_fb add bi 3 get g_bg_cache add bi 3
+bi = add bi 4
+end
+y = add y 1
 end
 end
 
