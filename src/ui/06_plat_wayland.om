@@ -541,6 +541,57 @@ fn shm_flush_fb to int
 ret shm_flush_rows 0 get g_shm_h 0
 end
 
+fn wl_resize_edge mx uint my uint lw uint lh uint to uint
+if or ne get g_win_max 0 0 ne get g_sp_full 0 0
+ret 0
+end
+if or le lw 24 le lh 24
+ret 0
+end
+e = uint 0
+if lt my 6
+e = or e 1
+end
+if ge my sub lh 6
+e = or e 2
+end
+if lt mx 6
+e = or e 4
+end
+if ge mx sub lw 6
+e = or e 8
+end
+ret e
+end
+
+fn wl_resize_cursor edge uint to uint
+if eq edge 5
+ret CUR_RES_NW
+end
+if eq edge 9
+ret CUR_RES_NE
+end
+if eq edge 6
+ret CUR_RES_SW
+end
+if eq edge 10
+ret CUR_RES_SE
+end
+if eq edge 1
+ret CUR_RES_N
+end
+if eq edge 2
+ret CUR_RES_S
+end
+if eq edge 4
+ret CUR_RES_W
+end
+if eq edge 8
+ret CUR_RES_E
+end
+ret CUR_DEF
+end
+
 fn cur_update to void
 if or eq get g_has_cshape 0 0 eq get g_ptr_in 0 0
 ret
@@ -559,7 +610,11 @@ if ne get g_cur_hidden 0 0
 put g_cur_hidden 0 0
 put g_cur_shape 0 0
 end
+re = wl_resize_edge get g_mx 0 get g_my 0 get g_win_w 0 get g_win_h 0
 sh = sp_cursor_at get g_mx 0 get g_my 0 get g_win_w 0 get g_win_h 0
+if ne re 0
+sh = wl_resize_cursor re
+end
 if eq sh get g_cur_shape 0
 ret
 end
@@ -1318,6 +1373,15 @@ ret
 end
 if or eq btn BTN_LEFT or eq btn BTN_RIGHT eq btn BTN_MIDDLE
 if and eq btn BTN_LEFT ne bst 0
+re_c = wl_resize_edge mx my lw lh
+if and ne re_c 0 ne get g_id_top 0 0
+wl_hdr get g_id_top 0 6 20
+tx_u32 get g_id_seat 0
+tx_u32 ser
+tx_u32 re_c
+ign_rz = tx_flush
+ret
+end
 if and eq get g_sp_full 0 0 eq get g_sp_pop 0 POP_NONE
 if eq ui_inrc mx my ui_ed_x lw ui_ed_y lh ui_ed_w lw ui_ed_h 1
 put g_sp_focus 0 FOC_PROMPT
@@ -1334,6 +1398,33 @@ if eq bst 0
 put g_ed_drag 0 0
 end
 cb = sp_handle_btn btn bst mx my lw lh get g_kbd_mods 0
+wa = get g_win_act 0
+if ne wa 0
+put g_win_act 0 0
+if ne get g_id_top 0 0
+if eq wa 1
+wl_hdr get g_id_top 0 13 8
+ign_wm = tx_flush
+end
+if eq wa 2
+if ne get g_win_max 0 0
+wl_hdr get g_id_top 0 10 8
+else
+wl_hdr get g_id_top 0 9 8
+end
+ign_wx = tx_flush
+end
+if eq wa 3
+put g_quit 0 1
+end
+if eq wa 4
+wl_hdr get g_id_top 0 5 16
+tx_u32 get g_id_seat 0
+tx_u32 ser
+ign_mv = tx_flush
+end
+end
+end
 if ne get g_sp_copy_req 0 0
 put g_sp_copy_req 0 0
 pn = get g_cur_prompt_n 0
@@ -1743,6 +1834,19 @@ if and gt nw 0 gt nh 0
 put g_pend_w 0 nw
 put g_pend_h 0 nh
 end
+if ge sz 20
+slen = ulong get_u32_le add off 16
+is_m = uint 0
+si = ulong 0
+while and lt add si 4 add slen 1 le add 20 add si 4 sz bound 16
+st_v = get_u32_le add off add 20 si
+if eq st_v 1
+is_m = uint 1
+end
+si = add si 4
+end
+put g_win_max 0 is_m
+end
 end
 if eq op 1
 put g_quit 0 1
@@ -2046,7 +2150,7 @@ wl_hdr get g_id_dmgr 0 1 16
 tx_u32 get g_id_deco 0
 tx_u32 get g_id_top 0
 wl_hdr get g_id_deco 0 1 12
-tx_u32 2
+tx_u32 1
 end
 if ne get g_has_fscale 0 0
 nid = get g_next_id 0
@@ -2209,6 +2313,11 @@ end
 if ne get g_sd_state 0 SD_ST_IDLE
 set_dirty DIRTY_CARD
 end
+if ne get g_sp_tuning 0 0
+if or eq get g_sd_ram_ts 0 0 ge sub monons get g_sd_ram_ts 0 2000000000
+set_dirty DIRTY_INSP
+end
+end
 if and gt get g_sp_toast_n 0 0 ge ulong monons get g_sp_toast_until 0
 put g_sp_toast_n 0 0
 set_dirty DIRTY_FULL
@@ -2276,6 +2385,7 @@ end
 end
 aud_stop
 sd_stop_worker
+sd_stop_gpu_mon
 shm_cleanup
 ign3 = fclose get g_wl_fd 0
 ret 0
