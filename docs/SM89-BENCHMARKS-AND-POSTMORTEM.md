@@ -41,7 +41,7 @@ Starting from a clean two-model studio (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K
 | **CPU / Host RAM** | 24-thread x86-64 desktop CPU (`PL1 125 W / PL2 156 W`) · `64 GiB` DDR5 RAM |
 | **GPU** | `NVIDIA GeForce RTX 4090` (`24 GiB` GDDR6X, `450.00 W` stock TGP, `128` SMs, `512` 4th-gen Tensor Cores, `82.6 TF` FP32 CUDA roof, **`165.15 TF` consumer `AD102` FP32-accum `HMMA` roof** at `2520 MHz` / `~179 TF` at `2730 MHz` boost) |
 | **Kernel Driver** | NVIDIA Open Kernel Module `620.85.02` (`/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm`) |
-| **Compiler Provenance** | Release pin in [release/CURRENT.tsv](../release/CURRENT.tsv): Pure Omega `omc` `2.1.0` (`sha256: 655f9131...`). Section 7.2–7.6 (`Step 0 → Step 7`) rebuilt cleanly with `omc` `2.1.2` (`db88a7b3...`); all 6 binaries build identically as zero-libc static ELFs. |
+| **Compiler Provenance** | Release pin in [release/CURRENT.tsv](../release/CURRENT.tsv): Pure Omega `omc` `2.1.4` (`sha256: 8920a077...`). Section 7.2–7.6 (`Step 0 → Step 7`) were measured with `omc` `2.1.2` (`db88a7b3...`); all 6 binaries build and pass every gate cleanly on `2.1.4` as zero-libc static ELFs. |
 | **FLUX.3 Klein Weights** | `flux3-image-klein-Q8_0.gguf` (`5.8 GiB`) · `Qwen3VL-4B-Instruct-Q8_0.gguf` (`4.0 GiB`) · `flux2-vae.safetensors` (`321 MiB`) |
 | **LTX-2.5 22B Weights** | `ltx-2.5-22b-distilled-Q6_K.gguf` (`17 GiB`) · `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf` (`15 GiB`) · `ltx-2.5-video-vae-conv-bf16.safetensors` (`1.4 GiB`) · `ltx-2.5-audio-vae-bf16.safetensors` (`348 MiB`) |
 
@@ -368,7 +368,7 @@ With all 7 pure GPU kernel/compiler steps landed on `main`, **compute is no long
 
 1. **Single-Architecture Hardware Scope:** All measurements and SASS encodings are qualified exclusively on one `NVIDIA GeForce RTX 4090` (`sm_89`, Ada Lovelace) running Linux x86-64 with NVIDIA Open Kernel Module `620.85.02`. Other architectures (`sm_80`, `sm_86`, `sm_90`, `sm_120`) require architecture-specific NVRM/QMD/SASS tables and remain `NOT_RUN`.
 2. **Numerical Precision Shift (`Steps 0–4` vs `Steps 5–7`):** `Steps 0–4` preserve `59.93–59.99 dB` `FP32` parity against NVIDIA's Vulkan ICD; `Steps 5–7` quantize MMA inputs to `BF16` with `FP32` accumulation (`45.93–46.33 dB` PSNR, `MAE 0.438/255`, `72.35%` exact RGB). `ltx25-22b` video outputs passed `spv2mp4 --verify` and visual inspection, but frame-by-frame numerical PSNR against Stage 1 video frames has not yet been computed.
-3. **Sample Size & Compiler Pin:** Final Step 7 (`20b4dad`) and Step 0 (`73d1d1e`) warm runs report `n=3` mean ± stddev (`CV = 1.25%` at `512²`, `1.76%` at `1024²`), whereas intermediate ablation steps (`Steps 1–6`) report single-run or `n=2–3` means without error bars. `Step 0–7` measurements used local `omc 2.1.2` (`db88a7b3`); [release/CURRENT.tsv](../release/CURRENT.tsv) pins `omc 2.1.0` for release-gate reproducibility until bumped for `0.9.0`.
+3. **Sample Size & Compiler Pin:** Final Step 7 (`20b4dad`) and Step 0 (`73d1d1e`) warm runs report `n=3` mean ± stddev (`CV = 1.25%` at `512²`, `1.76%` at `1024²`), whereas intermediate ablation steps (`Steps 1–6`) report single-run or `n=2–3` means without error bars. `Step 0–7` measurements used `omc 2.1.2` (`db88a7b3`), while [release/CURRENT.tsv](../release/CURRENT.tsv) pins `omc 2.1.4` (`8920a077...`) verified across all release/test gates.
 4. **Remaining Build Shell-Outs:** Building all 5 shipping binaries (`./build all && ./build gpu-workers`) uses **100% Pure-Omega syscalls** (`0` `make`, `0` `/bin/sh`), while `./build release`, `./build release-gate`, and `./build report` still invoke thin POSIX test/packaging scripts (`sh`, `tar`, `gzip`).
 
 ---
@@ -378,4 +378,4 @@ With all 7 pure GPU kernel/compiler steps landed on `main`, **compute is no long
 1. **cudapp — Direct Userspace-Free CUDA/NVRM GPU Execution Reference:** Zenodo Record `23677465` (`cudapp-paper.pdf`), https://zenodo.org/records/23677465
 2. **NVIDIA Open GPU Kernel Modules (NVRM / UVM / `NVC9C0_QMDV03_00` / `AMPERE_DMA_COPY_B` ABI):** https://github.com/NVIDIA/open-gpu-kernel-modules
 3. **FlashAttention-2:** Tri Dao, *"FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning"*, ICLR 2024 (arXiv:2307.08691).
-4. **Omega Language & Compiler (`omc`):** Drake Stapleton, `omega-compiler` (`v2.1.0`–`v2.1.2`), https://github.com/drakestapleton/omega-compiler · https://omegese.com/
+4. **Omega Language & Compiler (`omc`):** Drake Stapleton, `omega-compiler` (`v2.1.0`–`v2.1.4`), https://github.com/drakestapleton/omega-compiler · https://omegese.com/

@@ -87,15 +87,15 @@ Pipe commands (send with no argument to clear `ref`, `init`, `mask`, `strength`,
 3. Run a masked edit with `--init <image> --mask <mask>` (or via `--pipe`).
 4. Run `./omegapulsar --note-done <id>` when finished.
 
-## Toolchain & Omega 2.1.0 libraries
+## Toolchain & Omega 2.1.4 libraries
 
 - Always list the exact files/directories and ask for user confirmation before deleting anything.
 - **Verification discipline & verdict words:** Only use the 6 strict verdict words: `PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE`, `BLOCKED_OPERATOR`, `MISSING_IMPLEMENTATION` (plus `VISUALLY_VERIFIED` only after inspecting rendered PNG/MP4 outputs directly). Host passes (`./build test`) are never reported as GPU qualification (`./build test-gpu`). Every new gate must include a negative-control mutant that fails it.
 - **Immutable receipts (`evidence/`):** Receipts under `evidence/` are append-only, name the exact clean commit (`dirty=0`), and are never modified, renamed, or deleted. Never hand-type status metrics — generate them via `./build report`.
 - **Git commit discipline:** Use small, atomic, single-concern commits (`<type>(<scope>): <summary>`) with a body naming the gates verified and unchanged trust anchors (`LICENSE`, `omc` pin); `git diff --cached --check` must pass with zero whitespace errors.
 - Privacy & release hygiene: always commit and tag with `TZ=UTC` (no local timezone offset) using the repo's noreply GitHub identity; always push to `origin` (`omega-pulsar-dev`) first and never push to `public` without explicit user confirmation; run `./build release-gate` before packaging; pack release tarballs with Pure-Omega static binaries only (`--sort=name --owner=0 --group=0 --numeric-owner --mtime='UTC 2026-01-01' | gzip -n -9`) and verify zero `/home/` paths or local usernames in staged artifacts.
-- Always build with **Omega `2.1.0`** (`omc-x86_64`, `sha256 655f9131e8754cd8f59316f3570e3443588b79bec077e483abd91594012a47a2`) via `./build` (`build.om`, or `make` shim) and verify changes with `./build test`.
-- Keep OmegaPulsar **100% clean-room MIT Pure Omega** (only build dependency is `omc` `2.1.0+`):
+- Always build with **Omega `2.1.4`** (`omc-x86_64`, `sha256 8920a077fe444ae0212c4a32b6e7468daf83d53d6fd39c42ae873fd3cc63721b`) via `./build` (`build.om`) and verify changes with `./build test`.
+- Keep OmegaPulsar **100% clean-room MIT Pure Omega** (only build dependency is `omc` `2.1.4+`):
   - Clean-room MIT media modules `src/img/{08_sha256,09_wav,10_mp4_av}.om` power `bin/spv2mp4` (`./bin/spv2mp4 <clip.spv> [out.mp4]` and `--verify <file.mp4>`).
   - Clean-room MIT Vulkan 1.1 + SPIR-V 1.3 GPU workers (`./build gpu-workers`) build `bin/omega-{vk,flux3,wan22,ltx25}-worker`.
   - Optional CPU fallback: `make cpu-worker` builds `bin/omega-sd-worker` via `omc --build-app diffusion-cpu --target x86linux`.

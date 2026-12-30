@@ -86,7 +86,7 @@ sequenceDiagram
 
 ```text
 omega-pulsar/
-├── omc-x86_64              # Pinned Pure-Omega 2.1.0 compiler binary (only build tool)
+├── omc-x86_64              # Pinned Pure-Omega 2.1.4 compiler binary (only build tool)
 ├── build.om  →  ./build    # 100% Pure-Omega build, test, report, and release coordinator (0 make)
 ├── ./omegapulsar           # Built CLI binary (static ELF, 0 shared libs)
 ├── ./omegapulsar-ui        # Built Wayland desktop UI binary (static ELF, 0 shared libs)

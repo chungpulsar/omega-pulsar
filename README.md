@@ -2,7 +2,7 @@
 
 [chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar)
 
-**Local AI image & video generation studio written in 100% Pure Omega `2.1.0`.**
+**Local AI image & video generation studio written in 100% Pure Omega `2.1.4`.**
 
 **Ω** Powered by [Omega](https://omegese.com/) · [`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton)
 
@@ -28,12 +28,12 @@ Fast, private, offline generation on Linux. No node graphs, no config or UI maze
 
 ## Build from source (Linux x86-64)
 
-Everything builds with a single `omc-x86_64` (`v2.1.0`) binary into 5 statically linked ELFs with zero userspace shared libraries (talks directly to `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` on Ada Lovelace `sm_89`; `./omegapulsar-ui` requires a Wayland session):
+Everything builds with a single `omc-x86_64` (`v2.1.4`) binary into 6 statically linked ELFs with zero userspace shared libraries and zero `make` (talks directly to `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` on Ada Lovelace `sm_89`; `./omegapulsar-ui` requires a Wayland session):
 
 ```bash
 git clone https://github.com/chungpulsar/omega-pulsar.git && cd omega-pulsar
-curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.1.0/omc-x86_64
-echo "655f9131e8754cd8f59316f3570e3443588b79bec077e483abd91594012a47a2  omc-x86_64" | sha256sum -c
+curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.1.4/omc-x86_64
+echo "8920a077fe444ae0212c4a32b6e7468daf83d53d6fd39c42ae873fd3cc63721b  omc-x86_64" | sha256sum -c
 chmod +x omc-x86_64
 ./omc-x86_64 --out build < build.om
 OMC=./omc-x86_64 ./build all
