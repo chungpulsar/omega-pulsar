@@ -114,7 +114,7 @@ Before running a qualification sweep:
 ## 3. Implementation & Pure-Omega Static Hygiene
 
 ### 3.1 Compiler Pinning & Zero-Orphan Module Ledger
-- Pin `omc-x86_64` by exact 64-hex SHA-256 in `release/CURRENT.tsv` (`655f9131e8754cd8f59316f3570e3443588b79bec077e483abd91594012a47a2` for Omega `2.1.0`).
+- Pin `omc-x86_64` by exact 64-hex SHA-256 in `release/CURRENT.tsv` (`8920a077fe444ae0212c4a32b6e7468daf83d53d6fd39c42ae873fd3cc63721b` for Omega `2.1.4`).
 - Register **every** `.om` source file under `src/` in `src/UNITS.tsv` (`unit | role | owning_gate`). `tests/test_release_gate.sh` audits `find src -name '*.om'` against `src/UNITS.tsv` and fails if any module is unregistered (*"merged but runs nowhere"*).
 - Separate declarative model presets (`models/*.tsv`) from backend GPU worker codegen (`src/gpu/*.om`).
 - Install binaries atomically (`compile -> .new -> chmod 0755 -> mv -f`) so running UI sessions never fail with `Text file busy`.

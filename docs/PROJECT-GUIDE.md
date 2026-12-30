@@ -168,7 +168,7 @@ omega-pulsar/
 - `08_agent.om` — `--agent`, `--pipe`, `--pull`, and `main()` entry point
 
 ### `src/gpu/` — The 2 GPU Workers
-- **Direct-to-Silicon Ada `SM_89` GPU Runtime & SASS Compiler (shared):** `vk_slot.om` (`vkIo` buffer) + `vk_rt.om` (100% Pure-Omega SPIR-V 1.3 → `SM_89` 128-bit SASS compiler + direct `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` NVRM/UVM/GPFIFO/QMDv3.00/DMA runtime — zero `libvulkan.so.1`, zero `libGLX_nvidia.so.0`, zero `libc`, zero `ld-linux`), `vk_ops.om` & `vk_diff_rt.om` (dispatch helpers)
+- **Direct-to-Silicon Ada `SM_89` GPU Runtime & SASS Compiler (shared):** `vk_slot.om` (`vkIo` buffer) + 4-file `sm_89` stack (`nvrm_ctx.om`, `sm89_enc.om`, `spv_sm89_cc.om`, `qmd_v3.om` — 100% Pure-Omega SPIR-V 1.3 → `SM_89` 128-bit SASS compiler + direct `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` NVRM/UVM/GPFIFO/QMDv3.00/DMA runtime — zero `libvulkan.so.1`, zero `libGLX_nvidia.so.0`, zero `libc`, zero `ld-linux`), `vk_ops.om` & `vk_diff_rt.om` (dispatch helpers)
 - **SPIR-V 1.3 Compute Kernels (shared):** `spv_asm.om` (assembler), `spv_diff_a.om` / `spv_diff_b.om` (BF16 GEMM, GroupNorm, LayerNorm, Attention, Conv), `spv_gguf.om` (Q8_0 & Q4_K GEMM), `spv_dit.om` (RMSNorm, SwiGLU, RoPE, FlashAttn, Q6_K GEMM, AdaLN), `spv_conv3d.om` (3D video convolutions)
 - **File Loaders & Output (shared):** `gguf.om` (GGUF v2/v3 parser), `st_read.om` (safetensors parser), `png_out.om`, `spv_out.om`, `worker_io.om`, `dit_math.om`, `flux2_vae.om`
 - **Model-Specific:**
@@ -183,7 +183,7 @@ omega-pulsar/
 
 ### `src/ui/` — Desktop Studio (`./omegapulsar-ui`)
 - `01_ui_core.om`..`04_editor_picker.om` — 2D drawing primitives, anti-aliased TTF text, text input & file picker
-- `05_plat_web.om`, `06_plat_wayland.om` — Opt-in `--serve` HTTP framebuffer + native Wayland `wl_shm` window
+- `06_plat_wayland.om` — Native Wayland `wl_shm` window with frameless CSD (zero HTTP/TCP/AF_INET)
 - `08_canvas_gallery.om` — Zoom/pan canvas, filmstrip thumbnails, video & Pure-Omega PipeWire/Pulse UNIX-socket WAV playback
 - `09_sd_worker.om` — Persistent background worker pipe manager
 - `10_studio_ui.om` — Top-level UI layout, controls, and event loop

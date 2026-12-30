@@ -35,7 +35,7 @@ message <reason>
 ./omegapulsar --version
 
 # Opt-in download of model weights for a preset (zero automatic network calls)
-./omegapulsar --pull <sdxl-turbo|flux3-klein|wan22-ti2v-5b|ltx25-22b>
+./omegapulsar --pull <flux3-klein|ltx25-22b>
 
 # Inspect a past generation
 ./omegapulsar --recipe <id>
@@ -97,6 +97,6 @@ Pipe commands (send with no argument to clear `ref`, `init`, `mask`, `strength`,
 - Always build with **Omega `2.1.4`** (`omc-x86_64`, `sha256 8920a077fe444ae0212c4a32b6e7468daf83d53d6fd39c42ae873fd3cc63721b`) via `./build` (`build.om`) and verify changes with `./build test`.
 - Keep OmegaPulsar **100% clean-room MIT Pure Omega** (only build dependency is `omc` `2.1.4+`):
   - Clean-room MIT media modules `src/img/{08_sha256,09_wav,10_mp4_av}.om` power `bin/spv2mp4` (`./bin/spv2mp4 <clip.spv> [out.mp4]` and `--verify <file.mp4>`).
-  - Clean-room MIT Vulkan 1.1 + SPIR-V 1.3 GPU workers (`./build gpu-workers`) build `bin/omega-{vk,flux3,wan22,ltx25}-worker`.
+  - Clean-room MIT direct-to-silicon Ada Lovelace (`sm_89`) GPU workers (`./build gpu-workers`) build static ELFs `bin/omega-{flux3,ltx25}-worker` (zero `libvulkan.so.1`, zero `libc`).
   - Optional CPU fallback: `make cpu-worker` builds `bin/omega-sd-worker` via `omc --build-app diffusion-cpu --target x86linux`.
 
