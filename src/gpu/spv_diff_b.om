@@ -4,281 +4,272 @@ note Composes after: vk_slot.om, vk_rt.om, spv_asm.om.
 
 note =========================================================================
 note k3: GroupNorm (32 groups, NHWC) + affine (w, b) + optional SiLU
+note   1024-thread (32-warp) CTA per group, 2-level SHFL.BFLY warp-butterfly reduction
+note   (sh[64] = 256B SMEM, 2 BAR.SYNCs total down from 18!), prologue %16 arena bind,
+note   and 0-division incremental (p, j) stepping across all 3 passes!
 note Push constants:
 note   pc[0]=offX, pc[1]=offW, pc[2]=offB, pc[3]=offY
 note   pc[4]=HW, pc[5]=C, pc[6]=epsBits, pc[7]=flags (bit0=doSilu, bit8=wbIsWt(256))
-note LocalSize(256, 1, 1), dispatch gx=32 (1 workgroup per group g=0..31)
+note LocalSize(1024, 1, 1), dispatch gx=32 (1 workgroup per group g=0..31)
 note =========================================================================
+
+fn emit_k3_shfl_red32 id0 uint v_id uint sh_slot_id uint sh_rd_id uint to void
+spv_shfl_xor 8 id0 45 v_id 29
+spv_i4 129 8 add id0 1 v_id id0
+spv_shfl_xor 8 add id0 2 45 add id0 1 50
+spv_i4 129 8 add id0 3 add id0 1 add id0 2
+spv_shfl_xor 8 add id0 4 45 add id0 3 46
+spv_i4 129 8 add id0 5 add id0 3 add id0 4
+spv_shfl_xor 8 add id0 6 45 add id0 5 30
+spv_i4 129 8 add id0 7 add id0 5 add id0 6
+spv_shfl_xor 8 add id0 8 45 add id0 7 28
+spv_i4 129 8 add id0 9 add id0 7 add id0 8
+spv_i2 247 add id0 12 0
+spv_i3 250 65 add id0 10 add id0 12
+spv_i1 248 add id0 10
+spv_i4 65 43 add id0 11 44 sh_slot_id
+spv_i2 62 add id0 11 add id0 9
+spv_i1 249 add id0 12
+spv_i1 248 add id0 12
+spv_wg_barrier
+spv_i4 65 43 add id0 13 44 sh_rd_id
+spv_i3 61 8 add id0 14 add id0 13
+spv_shfl_xor 8 add id0 15 45 add id0 14 29
+spv_i4 129 8 add id0 16 add id0 14 add id0 15
+spv_shfl_xor 8 add id0 17 45 add id0 16 50
+spv_i4 129 8 add id0 18 add id0 16 add id0 17
+spv_shfl_xor 8 add id0 19 45 add id0 18 46
+spv_i4 129 8 add id0 20 add id0 18 add id0 19
+spv_shfl_xor 8 add id0 21 45 add id0 20 30
+spv_i4 129 8 add id0 22 add id0 20 add id0 21
+spv_shfl_xor 8 add id0 23 45 add id0 22 28
+spv_i4 129 8 add id0 24 add id0 22 add id0 23
+end
+
 fn emit_k3_groupnorm to ulong
-spv_preamble 230 256 1 1
-note Shared memory: %40 = OpTypeArray %8 %35 (float[256]), %41 = Ptr Workgroup %40, %42 = Ptr Workgroup %8, %43 = Var sh[256]
-spv_i3 28 40 8 35
-spv_i3 32 41 4 40
-spv_i3 32 42 4 8
-spv_i3 59 41 43 4
-note Constants: %44=3, %45=4, %46=5, %47=6, %48=7, %49=5 (shift for /32), %50=256, %51=128
-spv_i3 43 6 44 3
-spv_i3 43 6 45 4
-spv_i3 43 6 46 5
-spv_i3 43 6 47 6
-spv_i3 43 6 48 7
-spv_i3 43 6 49 5
-spv_i3 43 6 50 256
-spv_i3 43 6 51 128
+spv_preamble 320 1024 1 1
+spv_i3 43 6 40 64
+spv_i3 28 41 8 40
+spv_i3 32 42 4 41
+spv_i3 32 43 4 8
+spv_i3 59 42 44 4
+spv_i3 43 6 45 3
+spv_i3 43 6 46 4
+spv_i3 43 6 47 5
+spv_i3 43 6 48 6
+spv_i3 43 6 49 7
+spv_i3 43 6 50 8
+spv_i3 43 6 51 31
+spv_i3 43 6 52 32
+spv_i3 43 6 53 1024
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
-note Locals: %52=acc(f32), %53=idx(u32), %54=stride(u32), %55=wval(f32), %56=bval(f32), %57=yval(f32)
-spv_i3 59 37 52 7
-spv_i3 59 38 53 7
-spv_i3 59 38 54 7
-spv_i3 59 37 55 7
-spv_i3 59 37 56 7
-spv_i3 59 37 57 7
+note Locals: %54=acc(f32), %55=idx(u32), %56=p(u32), %57=j(u32), %58=y(f32)
+spv_i3 59 37 54 7
+spv_i3 59 38 55 7
+spv_i3 59 38 56 7
+spv_i3 59 38 57 7
+spv_i3 59 37 58 7
 
-note tid=%59 (LocalId.x), g=%61 (WorkgroupId.x)
-spv_i4 65 24 58 33 27
-spv_i3 61 6 59 58
-spv_i4 65 24 60 34 27
-spv_i3 61 6 61 60
+note tid=%60 (0..1023), g=%62 (0..31), w=%63 (0..31), lane=%64 (0..31), laneIs0=%65
+spv_i4 65 24 59 33 27
+spv_i3 61 6 60 59
+spv_i4 65 24 61 34 27
+spv_i3 61 6 62 61
+spv_i4 194 6 63 60 47
+spv_i4 199 6 64 60 51
+spv_i4 170 9 65 64 27
 
-note Load pc[0..7]: offX=%63, offW=%65, offB=%67, offY=%69, HW=%71, C=%73, epsU=%75, fl=%77
-spv_load_pc 62 63 27
-spv_load_pc 64 65 28
-spv_load_pc 66 67 30
-spv_load_pc 68 69 44
-spv_load_pc 70 71 45
-spv_load_pc 72 73 46
-spv_load_pc 74 75 47
-spv_load_pc 76 77 48
+note offX=%67, offW=%69, offB=%71, offY=%73, HW=%75, C=%77, epsU=%79, fl=%81
+spv_load_pc 66 67 27
+spv_load_pc 68 69 28
+spv_load_pc 70 71 30
+spv_load_pc 72 73 45
+spv_load_pc 74 75 46
+spv_load_pc 76 77 47
+spv_load_pc 78 79 48
+spv_load_pc 80 81 49
 
-note gsize = C >> 5 (%78), c0 = g * gsize (%79), total = HW * gsize (%80), totalF = f32(total) (%81), eps = bitcast(epsU) (%82)
-spv_i4 194 6 78 73 49
-spv_i4 132 6 79 61 78
-spv_i4 132 6 80 71 78
-spv_i3 112 8 81 80
-spv_i3 124 8 82 75
+note Rebind %16 -> WT0 if (fl & 256) else WORK once in prologue!
+spv_i4 196 6 82 81 28
+spv_bind_k0_bufs 83 82
 
-note Pass 1: sum over idx = tid, tid+256, ... < total
-spv_i2 62 52 31
-spv_i2 62 53 59
-spv_i1 249 83
+note gsize=C>>5 (%84), c0=g*gsize (%85), total=HW*gsize (%86), totalF=f32(total) (%87), eps=bitcast(epsU) (%88)
+spv_i4 194 6 84 77 47
+spv_i4 132 6 85 62 84
+spv_i4 132 6 86 75 84
+spv_i3 112 8 87 86
+spv_i3 124 8 88 79
 
-spv_i1 248 83
-spv_i3 246 98 96 0
-spv_i1 249 84
-spv_i1 248 84
-spv_i3 61 6 85 53
-spv_i4 176 9 86 85 80
-spv_i3 250 86 87 98
-spv_i1 248 87
-note p = idx / gsize (%88), j = idx % gsize (%89), ch = c0 + j (%90), xidx = offX + p*C + ch (%93)
-spv_i4 134 6 88 85 78
-spv_i4 137 6 89 85 78
-spv_i4 128 6 90 79 89
-spv_i4 132 6 91 88 73
-spv_i4 128 6 92 91 90
-spv_i4 128 6 93 63 92
-spv_load_f32 15 94 95 99 93
-spv_i3 61 8 100 52
-spv_i4 129 8 101 100 99
-spv_i2 62 52 101
+note Precompute p0=tid/gsize (%89), j0=tid%gsize (%90), dp=1024/gsize (%91), dj=1024%gsize (%92) ONCE!
+spv_i4 134 6 89 60 84
+spv_i4 137 6 90 60 84
+spv_i4 134 6 91 53 84
+spv_i4 137 6 92 53 84
+
+note Pass 1: division-free sum over idx = tid, tid+1024, ... < total
+spv_i2 62 54 31
+spv_i2 62 55 60
+spv_i2 62 56 89
+spv_i2 62 57 90
+spv_i1 249 95
+
+spv_i1 248 95
+spv_i3 246 122 119 0
 spv_i1 249 96
 spv_i1 248 96
-spv_i4 128 6 97 85 35
-spv_i2 62 53 97
-spv_i1 249 83
+spv_i3 61 6 97 55
+spv_i4 176 9 98 97 86
+spv_i3 250 98 99 122
+spv_i1 248 99
+spv_i3 61 6 100 56
+spv_i3 61 6 101 57
+spv_i4 128 6 102 85 101
+spv_i4 132 6 103 100 77
+spv_i4 128 6 104 103 102
+spv_i4 128 6 105 67 104
+spv_load_f32 15 106 107 108 105
+spv_i3 61 8 109 54
+spv_i4 129 8 110 109 108
+spv_i2 62 54 110
+spv_i4 128 6 111 100 91
+spv_i4 128 6 112 101 92
+spv_i4 174 9 113 112 84
+spv_i4 130 6 114 112 84
+spv_i4 128 6 115 111 28
+spv_i5 169 6 116 113 114 112
+spv_i5 169 6 117 113 115 111
+spv_i2 62 56 117
+spv_i2 62 57 116
+spv_i1 249 119
+spv_i1 248 119
+spv_i4 128 6 120 97 53
+spv_i2 62 55 120
+spv_i1 249 95
 
-note %98: store partial sum to sh[tid] & tree-reduce 256 -> 1
-spv_i1 248 98
-spv_i3 61 8 102 52
-spv_i4 65 42 103 43 59
-spv_i2 62 103 102
-spv_wg_barrier
-spv_i2 62 54 51
-spv_i1 249 104
+note %122: 2-level SHFL.BFLY reduction via sh[0..31] -> mean (%149)
+spv_i1 248 122
+spv_i3 61 8 123 54
+emit_k3_shfl_red32 124 123 63 64
+spv_i4 136 8 149 148 87
 
-spv_i1 248 104
-spv_i3 246 120 118 0
-spv_i1 249 105
-spv_i1 248 105
-spv_i3 61 6 106 54
-spv_i4 171 9 107 106 27
-spv_i3 250 107 108 120
-spv_i1 248 108
-spv_i4 176 9 109 59 106
-spv_i2 247 117 0
-spv_i3 250 109 110 117
-spv_i1 248 110
-spv_i4 128 6 111 59 106
-spv_i4 65 42 112 43 111
-spv_i3 61 8 113 112
-spv_i3 61 8 114 103
-spv_i4 129 8 115 114 113
-spv_i2 62 103 115
-spv_i1 249 117
-spv_i1 248 117
-spv_wg_barrier
-spv_i1 249 118
-spv_i1 248 118
-spv_i4 194 6 119 106 28
-spv_i2 62 54 119
-spv_i1 249 104
+note Pass 2: division-free sum((x - mean)^2)
+spv_i2 62 54 31
+spv_i2 62 55 60
+spv_i2 62 56 89
+spv_i2 62 57 90
+spv_i1 249 152
 
-note %120: mean = sh[0] / totalF (%123)
-spv_i1 248 120
-spv_i4 65 42 121 43 27
-spv_i3 61 8 122 121
-spv_i4 136 8 123 122 81
-spv_wg_barrier
-
-note Pass 2: sum((x - mean)^2)
-spv_i2 62 52 31
-spv_i2 62 53 59
-spv_i1 249 124
-
-spv_i1 248 124
-spv_i3 246 140 138 0
-spv_i1 249 125
-spv_i1 248 125
-spv_i3 61 6 126 53
-spv_i4 176 9 127 126 80
-spv_i3 250 127 128 140
-spv_i1 248 128
-spv_i4 134 6 129 126 78
-spv_i4 137 6 130 126 78
-spv_i4 128 6 131 79 130
-spv_i4 132 6 132 129 73
-spv_i4 128 6 133 132 131
-spv_i4 128 6 134 63 133
-spv_load_f32 15 135 136 137 134
-spv_i4 131 8 141 137 123
-spv_i4 133 8 142 141 141
-spv_i3 61 8 143 52
-spv_i4 129 8 144 143 142
-spv_i2 62 52 144
-spv_i1 249 138
-spv_i1 248 138
-spv_i4 128 6 139 126 35
-spv_i2 62 53 139
-spv_i1 249 124
-
-note %140: reduce var in sh[256]
-spv_i1 248 140
-spv_i3 61 8 145 52
-spv_i2 62 103 145
-spv_wg_barrier
-spv_i2 62 54 51
-spv_i1 249 146
-
-spv_i1 248 146
-spv_i3 246 162 160 0
-spv_i1 249 147
-spv_i1 248 147
-spv_i3 61 6 148 54
-spv_i4 171 9 149 148 27
-spv_i3 250 149 150 162
-spv_i1 248 150
-spv_i4 176 9 151 59 148
-spv_i2 247 159 0
-spv_i3 250 151 152 159
 spv_i1 248 152
-spv_i4 128 6 153 59 148
-spv_i4 65 42 154 43 153
-spv_i3 61 8 155 154
-spv_i3 61 8 156 103
-spv_i4 129 8 157 156 155
-spv_i2 62 103 157
-spv_i1 249 159
-spv_i1 248 159
-spv_wg_barrier
-spv_i1 249 160
-spv_i1 248 160
-spv_i4 194 6 161 148 28
-spv_i2 62 54 161
-spv_i1 249 146
+spv_i3 246 182 179 0
+spv_i1 249 153
+spv_i1 248 153
+spv_i3 61 6 154 55
+spv_i4 176 9 155 154 86
+spv_i3 250 155 156 182
+spv_i1 248 156
+spv_i3 61 6 157 56
+spv_i3 61 6 158 57
+spv_i4 128 6 159 85 158
+spv_i4 132 6 160 157 77
+spv_i4 128 6 161 160 159
+spv_i4 128 6 162 67 161
+spv_load_f32 15 163 164 165 162
+spv_i4 131 8 166 165 149
+spv_i4 133 8 167 166 166
+spv_i3 61 8 168 54
+spv_i4 129 8 169 168 167
+spv_i2 62 54 169
+spv_i4 128 6 170 157 91
+spv_i4 128 6 171 158 92
+spv_i4 174 9 172 171 84
+spv_i4 130 6 173 171 84
+spv_i4 128 6 174 170 28
+spv_i5 169 6 175 172 173 171
+spv_i5 169 6 176 172 174 170
+spv_i2 62 56 176
+spv_i2 62 57 175
+spv_i1 249 179
+spv_i1 248 179
+spv_i4 128 6 180 154 53
+spv_i2 62 55 180
+spv_i1 249 152
 
-note %162: inv = 1.0 / sqrt(sh[0]/totalF + eps) (%167)
-spv_i1 248 162
-spv_i3 61 8 163 121
-spv_i4 136 8 164 163 81
-spv_i4 129 8 165 164 82
-spv_glsl1 166 31 165
-spv_i4 136 8 167 32 166
-note wbIsWt = (fl & 256) != 0 (%169), doSilu = (fl & 1) != 0 (%171)
-spv_i4 199 6 168 77 50
-spv_i4 171 9 169 168 27
-spv_i4 199 6 170 77 28
-spv_i4 171 9 171 170 27
+note %182: 2-level SHFL.BFLY reduction via sh[32..63] -> inv (%215), doSilu (%217)
+spv_i1 248 182
+spv_i3 61 8 183 54
+spv_i4 128 6 184 63 52
+spv_i4 128 6 185 64 52
+emit_k3_shfl_red32 186 183 184 185
+spv_i4 136 8 212 210 87
+spv_i4 129 8 213 212 88
+spv_glsl1 214 31 213
+spv_i4 136 8 215 32 214
+spv_i4 199 6 216 81 28
+spv_i4 171 9 217 216 27
 
-note Pass 3: normalize + affine + optional SiLU
-spv_i2 62 53 59
-spv_i1 249 172
+note Pass 3: division-free normalize + affine (%16 pre-bound!) + optional SiLU
+spv_i2 62 55 60
+spv_i2 62 56 89
+spv_i2 62 57 90
+spv_i1 249 220
 
-spv_i1 248 172
-spv_i3 246 225 223 0
-spv_i1 249 173
-spv_i1 248 173
-spv_i3 61 6 174 53
-spv_i4 176 9 175 174 80
-spv_i3 250 175 176 225
-spv_i1 248 176
-spv_i4 134 6 177 174 78
-spv_i4 137 6 178 174 78
-spv_i4 128 6 179 79 178
-spv_i4 132 6 180 177 73
-spv_i4 128 6 181 180 179
-spv_i4 128 6 182 63 181
-spv_load_f32 15 183 184 185 182
-note Load w[ch], b[ch] from WT if wbIsWt else WORK
-spv_i4 128 6 186 65 179
-spv_i4 128 6 187 67 179
-spv_i2 247 204 0
-spv_i3 250 169 188 196
-spv_i1 248 188
-spv_load_f32 16 189 190 191 186
-spv_load_f32 16 192 193 194 187
-spv_i2 62 55 191
-spv_i2 62 56 194
-spv_i1 249 204
-spv_i1 248 196
-spv_load_f32 15 197 198 199 186
-spv_load_f32 15 200 201 202 187
-spv_i2 62 55 199
-spv_i2 62 56 202
-spv_i1 249 204
+spv_i1 248 220
+spv_i3 246 275 272 0
+spv_i1 249 221
+spv_i1 248 221
+spv_i3 61 6 222 55
+spv_i4 176 9 223 222 86
+spv_i3 250 223 224 275
+spv_i1 248 224
+spv_i3 61 6 225 56
+spv_i3 61 6 226 57
+spv_i4 128 6 227 85 226
+spv_i4 132 6 228 225 77
+spv_i4 128 6 229 228 227
+spv_i4 128 6 230 67 229
+spv_load_f32 15 231 232 233 230
+spv_i4 128 6 234 69 227
+spv_i4 128 6 235 71 227
+spv_load_f32 16 236 237 238 234
+spv_load_f32 16 239 240 241 235
+spv_i4 131 8 242 233 149
+spv_i4 133 8 243 242 215
+spv_i4 133 8 244 243 238
+spv_i4 129 8 245 244 241
+spv_i2 62 58 245
+spv_i2 247 255 0
+spv_i3 250 217 246 255
+spv_i1 248 246
+spv_i3 127 8 247 245
+spv_glsl1 248 27 247
+spv_i4 129 8 249 32 248
+spv_i4 136 8 250 245 249
+spv_i2 62 58 250
+spv_i1 249 255
 
-spv_i1 248 204
-spv_i3 61 8 205 55
-spv_i3 61 8 206 56
-spv_i4 131 8 207 185 123
-spv_i4 133 8 208 207 167
-spv_i4 133 8 209 208 205
-spv_i4 129 8 210 209 206
-spv_i2 62 57 210
-note Optional SiLU
-spv_i2 247 218 0
-spv_i3 250 171 211 218
-spv_i1 248 211
-spv_i3 127 8 212 210
-spv_glsl1 213 27 212
-spv_i4 129 8 214 32 213
-spv_i4 136 8 215 210 214
-spv_i2 62 57 215
-spv_i1 249 218
+spv_i1 248 255
+spv_i3 61 8 256 58
+spv_i4 128 6 257 73 229
+spv_store_f32 15 258 259 257 256
+spv_i4 128 6 260 225 91
+spv_i4 128 6 261 226 92
+spv_i4 174 9 262 261 84
+spv_i4 130 6 263 261 84
+spv_i4 128 6 264 260 28
+spv_i5 169 6 265 262 263 261
+spv_i5 169 6 266 262 264 260
+spv_i2 62 56 266
+spv_i2 62 57 265
+spv_i1 249 272
 
-spv_i1 248 218
-spv_i3 61 8 219 57
-spv_i4 128 6 220 69 181
-spv_store_f32 15 221 222 220 219
-spv_i1 249 223
+spv_i1 248 272
+spv_i4 128 6 273 222 53
+spv_i2 62 55 273
+spv_i1 249 220
 
-spv_i1 248 223
-spv_i4 128 6 224 174 35
-spv_i2 62 53 224
-spv_i1 249 172
-
-spv_i1 248 225
+spv_i1 248 275
 spv_op 1 253
 spv_op 1 56
 ret spv_bytes
@@ -691,168 +682,883 @@ ret spv_bytes
 end
 
 note =========================================================================
-note k7: AttnHd512 (Online FlashAttention, head_dim=512, 1 head, VAE self-attn)
+note k7: AttnHd512 -- Direct SM_89 Tensor-Core Tiled FlashAttention-2 (head_dim=512, 1 head, VAE self-attn)
+note   Br=16 x D=512 query tile per 128-thread (4-warp, 4x128 D-split) CTA, streaming Bc=32 KV blocks
+note   through 0-bank-conflict XOR-swizzled BF16 SMEM (shQ=16 KiB + shKV=32 KiB = 48 KiB, 2 CTAs/SM @ cfg=26).
+note   4 warps compute partial Q_w*K_{j,w}^T via LDSM.16.M88.4 + HMMA.16816.F32.BF16, reduce across 4 warps,
+note   run online MUFU.EX2 + SHFL.BFLY softmax + in-register P BF16x2 packing, and accumulate P*V_{j,w}
+note   via LDSM.16.MT88.4 + HMMA.16816.F32.BF16! Includes exact FP32 warp-shuffle fast path for tiny T <= 64.
 note Push constants: pc[0]=offQ, pc[1]=offK, pc[2]=offV, pc[3]=offO, pc[4]=T, pc[5]=scaleBits
-note LocalSize(256, 1, 1), dispatch gx=T (thread d handles elements d and d+256)
+note LocalSize(128, 1, 1), dispatch gx=(T+15)/16
 note =========================================================================
+
+note Loop-compact Bc=32 x D=512 (32x128/warp) cooperative loader into XOR-swizzled BF16 shKV (%69)
+note Self-contained (reloads tid & pc_off + T from CB0 so 0 extra loop-live regs! Uses [id0..id0+122])
+fn emit_k7_load_kv32 id0 uint k0_id uint pc_kv_const uint to void
+spv_i4 65 24 add id0 105 33 27
+spv_i3 61 6 add id0 106 add id0 105
+spv_load_pc add id0 107 add id0 108 pc_kv_const
+spv_load_pc add id0 109 add id0 110 51
+spv_i4 194 6 add id0 111 add id0 106 52
+spv_i4 199 6 add id0 112 add id0 106 57
+spv_i4 194 6 add id0 113 add id0 112 51
+spv_i4 199 6 add id0 114 add id0 112 56
+spv_i4 196 6 add id0 115 add id0 111 54
+spv_i4 196 6 add id0 116 add id0 114 50
+spv_i4 128 6 add id0 117 add id0 115 add id0 116
+spv_i4 128 6 add id0 118 add id0 108 add id0 117
+spv_i4 196 6 add id0 119 add id0 111 102
+
+spv_i2 62 95 27
+spv_i1 249 id0
+spv_i1 248 id0
+spv_i3 246 add id0 103 add id0 100 0
+spv_i1 249 add id0 1
+spv_i1 248 add id0 1
+spv_i3 61 6 add id0 2 95
+spv_i4 176 9 add id0 3 add id0 2 55
+spv_i3 250 add id0 3 add id0 4 add id0 103
+
+spv_i1 248 add id0 4
+spv_i4 196 6 add id0 5 add id0 2 28
+spv_i4 128 6 add id0 6 add id0 5 add id0 113
+spv_i4 199 6 add id0 7 add id0 6 54
+spv_i4 198 6 add id0 8 add id0 114 add id0 7
+spv_i4 196 6 add id0 9 add id0 6 53
+spv_i4 196 6 add id0 10 add id0 8 30
+spv_i4 128 6 add id0 11 add id0 9 add id0 10
+spv_i4 128 6 add id0 12 add id0 119 add id0 11
+spv_i4 128 6 add id0 13 add id0 12 62
+
+for half uint 2
+b = add add id0 14 mul half 37
+rk = add b 0
+if eq half 0
+spv_i4 128 6 rk k0_id add id0 6
+else
+spv_i4 128 6 rk add id0 14 29
+end
+spv_i4 176 9 add b 1 rk add id0 110
+spv_i5 169 6 add b 2 add b 1 rk 27
+spv_i4 196 6 add b 3 add b 2 96
+spv_i4 128 6 add b 4 add id0 118 add b 3
+spv_i4 128 6 add b 5 add b 4 28
+spv_i4 128 6 add b 6 add b 4 30
+spv_i4 128 6 add b 7 add b 4 50
+spv_i4 128 6 add b 8 add b 4 51
+spv_i4 128 6 add b 9 add b 4 52
+spv_i4 128 6 add b 10 add b 4 53
+spv_i4 128 6 add b 11 add b 4 54
+spv_load_f32_a16 15 add b 12 add b 13 add b 14 add b 4
+spv_load_f32     15 add b 15 add b 16 add b 17 add b 5
+spv_load_f32     15 add b 18 add b 19 add b 20 add b 6
+spv_load_f32     15 add b 21 add b 22 add b 23 add b 7
+spv_load_f32_a16 15 add b 24 add b 25 add b 26 add b 8
+spv_load_f32     15 add b 27 add b 28 add b 29 add b 9
+spv_load_f32     15 add b 30 add b 31 add b 32 add b 10
+spv_load_f32     15 add b 33 add b 34 add b 35 add b 11
+end
+
+for half uint 2
+b = add add id0 14 mul half 37
+s = add add id0 88 mul half 6
+sh_idx = add id0 add 12 half
+spv_pack_bf16x2 s add b 14 add b 17
+spv_pack_bf16x2 add s 1 add b 20 add b 23
+spv_pack_bf16x2 add s 2 add b 26 add b 29
+spv_pack_bf16x2 add s 3 add b 32 add b 35
+spv_i4 65 40 add s 4 69 sh_idx
+spv_sts128_wg add s 5 add s 4 s add s 1 add s 2 add s 3
+end
+spv_i1 249 add id0 100
+
+spv_i1 248 add id0 100
+spv_i4 128 6 add id0 101 add id0 2 28
+spv_i2 62 95 add id0 101
+spv_i1 249 id0
+spv_i1 248 add id0 103
+end
+
+note Compute S_part[16, 32] = Q_w[16, 128] * K_{j,w}[32, 128]^T into %86..%89 (uses [id0..id0+107])
+fn emit_k7_qk_hmma id0 uint shq0_id uint shk0_id uint to void
+for a uint 4
+spv_quad_zero add id0 a add uint 86 a
+end
+for s0 uint 4
+b = add add id0 4 mul s0 26
+qx = shq0_id
+kx = shk0_id
+if gt s0 0
+xc = uint 55
+if eq s0 2
+xc = uint 29
+end
+if eq s0 3
+xc = uint 98
+end
+spv_i4 198 6 b shq0_id xc
+spv_i4 198 6 add b 1 shk0_id xc
+qx = b
+kx = add b 1
+end
+spv_i4 128 6 add b 2 qx 58
+spv_i4 128 6 add b 3 kx 62
+spv_i4 128 6 add b 4 kx 58
+spv_i4 128 6 add b 5 kx 64
+spv_i4 65 40 add b 6 68 qx
+spv_i4 65 40 add b 7 69 kx
+spv_i4 65 40 add b 8 69 add b 3
+spv_i4 65 40 add b 9 68 add b 2
+spv_i4 65 40 add b 10 69 add b 4
+spv_i4 65 40 add b 11 69 add b 5
+spv_ldsm_m88_4 42 add b 12 add b 6
+spv_ldsm_m88_4 42 add b 13 add b 7
+spv_ldsm_m88_4 42 add b 14 add b 8
+spv_hmma_16816 add b 15 86 add b 12 add b 13 0 1
+spv_hmma_16816 add b 16 87 add b 12 add b 13 1 1
+spv_ldsm_m88_4 42 add b 17 add b 10
+spv_hmma_16816 add b 18 88 add b 12 add b 14 0 1
+spv_hmma_16816 add b 19 89 add b 12 add b 14 1 0
+spv_ldsm_m88_4 42 add b 20 add b 9
+spv_ldsm_m88_4 42 add b 21 add b 11
+spv_hmma_16816 add b 22 86 add b 20 add b 17 0 1
+spv_hmma_16816 add b 23 87 add b 20 add b 17 1 1
+spv_hmma_16816 add b 24 88 add b 20 add b 21 0 1
+spv_hmma_16816 add b 25 89 add b 20 add b 21 1 0
+end
+end
+
+note Compute O_w[16, 128] += P[16, 32] * V_{j,w}[32, 128] via LDSM.16.MT88.4 into %70..%85 (uses [id0..id0+79])
+fn emit_k7_pv_hmma id0 uint p0_id uint p1_id uint shv0_id uint to void
+for d0 uint 4
+b = add id0 mul d0 20
+vx = shv0_id
+if gt d0 0
+xc = uint 55
+if eq d0 2
+xc = uint 29
+end
+if eq d0 3
+xc = uint 98
+end
+spv_i4 198 6 b shv0_id xc
+vx = b
+end
+spv_i4 128 6 add b 1 vx 62
+spv_i4 128 6 add b 2 vx 58
+spv_i4 128 6 add b 3 vx 64
+spv_i4 65 40 add b 4 69 vx
+spv_i4 65 40 add b 5 69 add b 1
+spv_i4 65 40 add b 6 69 add b 2
+spv_i4 65 40 add b 7 69 add b 3
+ru_end = uint 1
+if eq d0 3
+ru_end = uint 0
+end
+acc_lo = add uint 70 mul d0 2
+acc_hi = add uint 78 mul d0 2
+spv_ldsm_mt88_4 42 add b 8 add b 4
+spv_ldsm_mt88_4 42 add b 9 add b 5
+spv_hmma_16816 add b 10 acc_lo p0_id add b 8 0 1
+spv_hmma_16816 add b 11 add acc_lo 1 p0_id add b 8 1 1
+spv_ldsm_mt88_4 42 add b 12 add b 6
+spv_hmma_16816 add b 13 acc_lo p1_id add b 9 0 1
+spv_hmma_16816 add b 14 add acc_lo 1 p1_id add b 9 1 1
+spv_ldsm_mt88_4 42 add b 15 add b 7
+spv_hmma_16816 add b 16 acc_hi p0_id add b 12 0 1
+spv_hmma_16816 add b 17 add acc_hi 1 p0_id add b 12 1 ru_end
+spv_hmma_16816 add b 18 acc_hi p1_id add b 15 0 1
+spv_hmma_16816 add b 19 add acc_hi 1 p1_id add b 15 1 ru_end
+end
+end
+
 fn emit_k7_attn_hd512 to ulong
-spv_preamble 195 256 1 1
-spv_i3 28 40 8 35
-spv_i3 32 41 4 40
-spv_i3 32 42 4 8
-spv_i3 59 41 43 4
-note Constants: %44=3, %45=4, %46=5, %47=512, %48=128, %49=-1e30f
-spv_i3 43 6 44 3
-spv_i3 43 6 45 4
-spv_i3 43 6 46 5
-spv_i3 43 6 47 512
-spv_i3 43 6 48 128
-spv_i3 43 8 49 0xf149f2ca
+spv_preamble 2047 128 1 1
+spv_i3 32 40 4 6
+spv_i3 23 41 8 4
+spv_i3 23 42 6 4
+spv_i3 32 43 7 41
+spv_i3 43 6 44 4096
+spv_i3 43 6 45 8192
+spv_i3 28 46 6 44
+spv_i3 28 47 6 45
+spv_i3 32 48 4 46
+spv_i3 32 49 4 47
+spv_i3 59 48 68 4
+spv_i3 59 49 69 4
+
+spv_i3 43 6 50 3
+spv_i3 43 6 51 4
+spv_i3 43 6 52 5
+spv_i3 43 6 53 6
+spv_i3 43 6 54 7
+spv_i3 43 6 55 8
+spv_i3 43 6 56 15
+spv_i3 43 6 57 31
+spv_i3 43 6 58 32
+spv_i3 43 6 59 64
+spv_i3 43 6 60 128
+spv_i3 43 6 61 512
+spv_i3 43 6 62 1024
+spv_i3 43 6 63 1536
+spv_i3 43 6 64 1056
+spv_i3 43 8 65 0x3fb8aa3b
+spv_i3 43 8 66 0xc9800000
+spv_i3 43 8 67 0xf149f2ca
+spv_i3 43 6 96 9
+spv_i3 43 6 97 17
+spv_i3 43 6 98 24
+spv_i3 43 6 99 25
+spv_i3 43 6 100 1023
+spv_i3 43 6 101 10
+spv_i3 43 6 102 11
+spv_i3 43 6 103 384
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
-note Locals: %50=acc0, %51=acc1, %52=mx, %53=sm, %54=kj, %55=st
-spv_i3 59 37 50 7
-spv_i3 59 37 51 7
-spv_i3 59 37 52 7
-spv_i3 59 37 53 7
-spv_i3 59 38 54 7
-spv_i3 59 38 55 7
+note Locals: %70..%85 = 16x v4f O_w, %86..%89 = 4x v4f S_w, %90..%93 = m0,m1,l0,l1, %94=k0, %95=p_idx
+note         %104..%119 = sv[0..15], %120..%127 = T<=64 FP32 fast-path locals
+for a uint 20
+spv_i3 59 43 add uint 70 a 7
+end
+spv_i3 59 37 90 7
+spv_i3 59 37 91 7
+spv_i3 59 37 92 7
+spv_i3 59 37 93 7
+spv_i3 59 38 94 7
+spv_i3 59 38 95 7
+for a uint 16
+spv_i3 59 37 add uint 104 a 7
+end
+for a uint 6
+spv_i3 59 37 add uint 120 a 7
+end
+spv_i3 59 38 126 7
+spv_i3 59 38 127 7
 
-note d0=%57 (LocalId.x), t=%59 (WgId.x), d1=d0+256 (%60)
-spv_i4 65 24 56 33 27
-spv_i3 61 6 57 56
-spv_i4 65 24 58 34 27
-spv_i3 61 6 59 58
-spv_i4 128 6 60 57 35
+note tid=%131 (0..127), wgX=%133
+spv_i4 65 24 130 33 27
+spv_i3 61 6 131 130
+spv_i4 65 24 132 34 27
+spv_i3 61 6 133 132
 
-note offQ=%62, offK=%64, offV=%66, offO=%68, T=%70, scU=%72, scale=%73
-spv_load_pc 61 62 27
-spv_load_pc 63 64 28
-spv_load_pc 65 66 30
-spv_load_pc 67 68 44
-spv_load_pc 69 70 45
-spv_load_pc 71 72 46
-spv_i3 124 8 73 72
+note offQ=%137, offK=%139, offV=%141, offO=%143, T=%145, scU=%147
+spv_load_pc 136 137 27
+spv_load_pc 138 139 28
+spv_load_pc 140 141 30
+spv_load_pc 142 143 50
+spv_load_pc 144 145 51
+spv_load_pc 146 147 52
 
-note q0 = WORK[offQ + t*512 + d0], q1 = WORK[offQ + t*512 + d1]
-spv_i4 132 6 74 59 47
-spv_i4 128 6 75 74 57
-spv_i4 128 6 76 74 60
-spv_i4 128 6 77 62 75
-spv_i4 128 6 78 62 76
-spv_load_f32 15 79 80 81 77
-spv_load_f32 15 82 83 84 78
+spv_i3 124 8 148 147
+spv_i4 196 6 149 133 51
+spv_i4 194 6 150 131 52
+spv_i4 199 6 151 131 57
 
-spv_i2 62 50 31
-spv_i2 62 51 31
-spv_i2 62 52 49
-spv_i2 62 53 31
-spv_i2 62 54 27
-spv_i4 65 42 85 43 57
-spv_i4 65 42 86 43 27
-spv_i1 249 87
+note Dispatch T > 64 -> SM_89 Tensor-Core FA-2 (%160), T <= 64 -> Exact IEEE FP32 (%1720)
+spv_i4 176 9 152 59 145
+spv_i2 247 1900 0
+spv_i3 250 152 160 1720
 
-spv_i1 248 87
-spv_i3 246 175 173 0
-spv_i1 249 88
-spv_i1 248 88
-spv_i3 61 6 89 54
-spv_i4 176 9 90 89 70
-spv_i3 250 90 91 175
+spv_i1 248 160
+spv_i4 133 8 155 148 65
+spv_i4 194 6 162 151 51
+spv_i4 199 6 163 151 56
+spv_i4 196 6 164 150 54
+spv_i4 196 6 165 163 50
+spv_i4 128 6 166 164 165
+spv_i4 128 6 174 137 166
+spv_i4 128 6 175 139 166
+spv_i4 128 6 176 141 166
+spv_i4 196 6 170 150 101
+spv_i4 196 6 171 150 102
 
-spv_i1 248 91
-spv_i4 132 6 92 89 47
-spv_i4 128 6 93 92 57
-spv_i4 128 6 94 92 60
-spv_i4 128 6 95 64 93
-spv_i4 128 6 96 64 94
-spv_load_f32 15 97 98 99 95
-spv_load_f32 15 100 101 102 96
-spv_i4 133 8 103 81 99
-spv_i4 133 8 104 84 102
-spv_i4 129 8 105 103 104
-spv_i2 62 85 105
+note Warp/lane LDSM reader offsets: shQ_0=%193, shK_0=%204, shV_0=%206
+spv_i4 196 6 182 150 51
+spv_i4 199 6 186 151 56
+spv_i4 194 6 187 151 51
+spv_i4 199 6 188 151 54
+spv_i4 128 6 189 182 186
+spv_i4 198 6 190 187 188
+spv_i4 196 6 191 189 53
+spv_i4 196 6 192 190 30
+spv_i4 128 6 193 191 192
+
+spv_i4 196 6 196 187 50
+spv_i4 128 6 197 188 196
+spv_i4 194 6 198 151 50
+spv_i4 199 6 199 198 28
+spv_i4 198 6 200 199 188
+spv_i4 196 6 201 197 53
+spv_i4 196 6 202 200 30
+spv_i4 128 6 203 201 202
+spv_i4 128 6 204 171 203
+
+for a uint 16
+spv_quad_zero add uint 240 a add uint 70 a
+end
+spv_i2 62 90 66
+spv_i2 62 91 66
+spv_i2 62 92 31
+spv_i2 62 93 31
+
+note Prologue: load Q[16, 512] (16x128 per warp) into shQ (%68) in 8 passes + BAR.SYNC
+spv_i2 62 95 27
+spv_i1 249 260
+spv_i1 248 260
+spv_i3 246 318 315 0
+spv_i1 249 261
+spv_i1 248 261
+spv_i3 61 6 262 95
+spv_i4 176 9 263 262 55
+spv_i3 250 263 264 318
+
+spv_i1 248 264
+spv_i4 196 6 265 262 28
+spv_i4 128 6 266 265 162
+spv_i4 128 6 267 149 266
+spv_i4 176 9 268 267 145
+spv_i5 169 6 269 268 267 27
+spv_i4 196 6 270 269 96
+spv_i4 128 6 271 174 270
+spv_i4 128 6 272 271 28
+spv_i4 128 6 273 271 30
+spv_i4 128 6 274 271 50
+spv_i4 128 6 275 271 51
+spv_i4 128 6 276 271 52
+spv_i4 128 6 277 271 53
+spv_i4 128 6 278 271 54
+spv_load_f32_a16 15 279 280 281 271
+spv_load_f32     15 282 283 284 272
+spv_load_f32     15 285 286 287 273
+spv_load_f32     15 288 289 290 274
+spv_load_f32_a16 15 291 292 293 275
+spv_load_f32     15 294 295 296 276
+spv_load_f32     15 297 298 299 277
+spv_load_f32     15 300 301 302 278
+spv_i4 199 6 311 266 54
+spv_i4 198 6 312 163 311
+spv_i4 196 6 313 266 53
+spv_i4 196 6 314 312 30
+spv_i4 128 6 303 313 314
+spv_i4 128 6 304 170 303
+spv_pack_bf16x2 305 281 284
+spv_pack_bf16x2 306 287 290
+spv_pack_bf16x2 307 293 296
+spv_pack_bf16x2 308 299 302
+spv_i4 65 40 309 68 304
+spv_sts128_wg 310 309 305 306 307 308
+spv_i1 249 315
+
+spv_i1 248 315
+spv_i4 128 6 316 262 28
+spv_i2 62 95 316
+spv_i1 249 260
+
+spv_i1 248 318
 spv_wg_barrier
 
-note Reduce sh[256] -> sh[0]
-spv_i2 62 55 48
-spv_i1 249 106
-spv_i1 248 106
-spv_i3 246 122 120 0
-spv_i1 249 107
-spv_i1 248 107
-spv_i3 61 6 108 55
-spv_i4 171 9 109 108 27
-spv_i3 250 109 110 122
-spv_i1 248 110
-spv_i4 176 9 111 57 108
-spv_i2 247 119 0
-spv_i3 250 111 112 119
-spv_i1 248 112
-spv_i4 128 6 113 57 108
-spv_i4 65 42 114 43 113
-spv_i3 61 8 115 114
-spv_i3 61 8 116 85
-spv_i4 129 8 117 116 115
-spv_i2 62 85 117
-spv_i1 249 119
-spv_i1 248 119
+note Main KV block loop: k0 = 0 .. T-1 step 32
+spv_i2 62 94 27
+spv_i1 249 320
+spv_i1 248 320
+spv_i3 246 1118 1115 0
+spv_i1 249 321
+spv_i1 248 321
+spv_i3 61 6 322 94
+spv_i4 176 9 323 322 145
+spv_i3 250 323 324 1118
+
+spv_i1 248 324
+note 1) Stage K_j [32, 512] into shKV + BAR.SYNC (uses [208..330]? Use [325..447] and qk_hmma at 1920? Keep <2048!)
+emit_k7_load_kv32 1920 322 28
 spv_wg_barrier
-spv_i1 249 120
-spv_i1 248 120
-spv_i4 194 6 121 108 28
-spv_i2 62 55 121
-spv_i1 249 106
 
-note %122: online softmax update + accumulate v0, v1
-spv_i1 248 122
-spv_i3 61 8 123 86
-spv_i4 133 8 124 123 73
-spv_i3 61 8 125 52
-spv_glsl2 126 40 125 124
-spv_i4 131 8 127 125 126
-spv_glsl1 128 27 127
-spv_i4 131 8 129 124 126
-spv_glsl1 130 27 129
-spv_i3 61 8 131 53
-spv_i4 133 8 132 131 128
-spv_i4 129 8 133 132 130
-spv_i2 62 52 126
-spv_i2 62 53 133
-spv_i4 128 6 134 66 93
-spv_i4 128 6 135 66 94
-spv_load_f32 15 136 137 138 134
-spv_load_f32 15 139 140 141 135
-spv_i3 61 8 142 50
-spv_i4 133 8 143 142 128
-spv_i4 133 8 144 130 138
-spv_i4 129 8 145 143 144
-spv_i2 62 50 145
-spv_i3 61 8 146 51
-spv_i4 133 8 147 146 128
-spv_i4 133 8 148 130 141
-spv_i4 129 8 149 147 148
-spv_i2 62 51 149
+note 2) S_part[w] = Q_w * K_{j,w}^T + BAR.SYNC
+emit_k7_qk_hmma 430 193 204
 spv_wg_barrier
-spv_i1 249 173
 
-spv_i1 248 173
-spv_i4 128 6 174 89 28
-spv_i2 62 54 174
-spv_i1 249 87
+note 3) Cross-warp 4->1 score reduction in shKV[0..2047] (0 bank conflicts!)
+spv_i4 65 24 540 33 27
+spv_i3 61 6 541 540
+spv_i4 194 6 542 541 52
+spv_i4 199 6 543 541 57
+spv_i4 196 6 544 542 96
+spv_i4 128 6 545 544 543
+for q uint 4
+qv = add uint 546 q
+e0 = add uint 550 mul q 4
+spv_i3 61 41 qv add uint 86 q
+spv_i4 81 8 e0 qv 0
+spv_i2 62 add uint 104 mul q 2 e0
+spv_i4 81 8 add e0 1 qv 1
+spv_i2 62 add uint 105 mul q 2 add e0 1
+spv_i4 81 8 add e0 2 qv 2
+spv_i2 62 add uint 112 mul q 2 add e0 2
+spv_i4 81 8 add e0 3 qv 3
+spv_i2 62 add uint 113 mul q 2 add e0 3
+end
+for c uint 15
+prev_w = uint 545
+if gt c 0
+prev_w = add uint 565 c
+end
+spv_i4 128 6 add uint 566 c prev_w 58
+end
+for c uint 16
+wi = uint 545
+if gt c 0
+wi = add uint 565 c
+end
+wb = add uint 581 mul c 3
+spv_i3 61 8 wb add uint 104 c
+spv_i3 124 6 add wb 1 wb
+spv_i4 65 40 add wb 2 69 wi
+spv_i2 62 add wb 2 add wb 1
+end
+spv_wg_barrier
 
-note %175: store O[offO + t*512 + d0/d1] = acc / sm
-spv_i1 248 175
-spv_i3 61 8 176 50
-spv_i3 61 8 177 51
-spv_i3 61 8 178 53
-spv_i4 136 8 179 176 178
-spv_i4 136 8 180 177 178
-spv_i4 128 6 181 68 75
-spv_i4 128 6 182 68 76
-spv_store_f32 15 183 184 181 179
-spv_store_f32 15 185 186 182 180
+for c uint 15
+prev_r = uint 543
+if gt c 0
+prev_r = add uint 1459 c
+end
+spv_i4 128 6 add uint 1460 c prev_r 58
+end
+for c uint 16
+ri = uint 543
+if gt c 0
+ri = add uint 1459 c
+end
+rb = add uint 1475 mul c 15
+spv_i4 128 6 rb ri 61
+spv_i4 128 6 add rb 1 ri 62
+spv_i4 128 6 add rb 2 ri 63
+spv_i4 65 40 add rb 3 69 ri
+spv_i3 61 6 add rb 4 add rb 3
+spv_i3 124 8 add rb 5 add rb 4
+spv_i4 65 40 add rb 6 69 rb
+spv_i3 61 6 add rb 7 add rb 6
+spv_i3 124 8 add rb 8 add rb 7
+spv_i4 65 40 add rb 9 69 add rb 1
+spv_i3 61 6 add rb 10 add rb 9
+spv_i3 124 8 add rb 11 add rb 10
+spv_i4 65 40 add rb 12 69 add rb 2
+spv_i3 61 6 add rb 13 add rb 12
+spv_i3 124 8 add rb 14 add rb 13
+spv_i4 129 8 add uint 975 mul c 3 add rb 5 add rb 8
+spv_i4 129 8 add uint 976 mul c 3 add rb 11 add rb 14
+spv_i4 129 8 add uint 977 mul c 3 add uint 975 mul c 3 add uint 976 mul c 3
+spv_i2 62 add uint 104 c add uint 977 mul c 3
+end
+
+note 4) Non-causal tail mask when (k0 + 32) > T
+spv_i4 128 6 630 322 58
+spv_i4 176 9 631 145 630
+spv_i2 247 700 0
+spv_i3 250 631 632 700
+
+spv_i1 248 632
+spv_i4 65 24 995 33 27
+spv_i3 61 6 996 995
+spv_load_pc 997 998 51
+spv_i4 199 6 999 996 50
+spv_i4 196 6 1000 999 28
+spv_i4 128 6 633 322 1000
+spv_i4 128 6 634 633 28
+spv_i4 128 6 635 633 55
+spv_i4 128 6 636 633 96
+spv_i4 128 6 637 633 29
+spv_i4 128 6 638 633 97
+spv_i4 128 6 639 633 98
+spv_i4 128 6 640 633 99
+for c uint 8
+col_id = add uint 633 c
+b0 = add uint 641 mul c 6
+sv0 = add uint 104 c
+sv1 = add uint 112 c
+spv_i3 61 8 b0 sv0
+spv_i4 176 9 add b0 1 col_id 998
+spv_i5 169 8 add b0 2 add b0 1 b0 67
+spv_i2 62 sv0 add b0 2
+spv_i3 61 8 add b0 3 sv1
+spv_i5 169 8 add b0 4 add b0 1 add b0 3 67
+spv_i2 62 sv1 add b0 4
+end
+spv_i1 249 700
+
+note 5) Strictly in-register online FlashAttention-2 softmax (2x SHFL.BFLY + MUFU.EX2 + C->Ra BF16x2 P pack!)
+spv_i1 248 700
+for c uint 16
+spv_i3 61 8 add uint 701 c add uint 104 c
+end
+
+spv_glsl2 717 40 701 702
+spv_glsl2 718 40 703 704
+spv_glsl2 719 40 705 706
+spv_glsl2 720 40 707 708
+spv_glsl2 721 40 717 718
+spv_glsl2 722 40 719 720
+spv_glsl2 723 40 721 722
+spv_shfl_xor 8 724 50 723 28
+spv_glsl2 725 40 723 724
+spv_shfl_xor 8 726 50 725 30
+spv_glsl2 727 40 725 726
+spv_i4 133 8 728 727 155
+spv_i3 61 8 729 90
+spv_glsl2 730 40 729 728
+
+spv_glsl2 731 40 709 710
+spv_glsl2 732 40 711 712
+spv_glsl2 733 40 713 714
+spv_glsl2 734 40 715 716
+spv_glsl2 735 40 731 732
+spv_glsl2 736 40 733 734
+spv_glsl2 737 40 735 736
+spv_shfl_xor 8 738 50 737 28
+spv_glsl2 739 40 737 738
+spv_shfl_xor 8 740 50 739 30
+spv_glsl2 741 40 739 740
+spv_i4 133 8 742 741 155
+spv_i3 61 8 743 91
+spv_glsl2 744 40 743 742
+
+spv_i4 131 8 745 729 730
+spv_exp2 746 745
+spv_i4 131 8 747 743 744
+spv_exp2 748 747
+
+for a uint 16
+spv_quad_scale2 add uint 749 a add uint 70 a 746 748
+end
+
+spv_i3 127 8 765 730
+spv_i3 127 8 766 744
+for c uint 8
+m_id = add uint 767 mul c 2
+spv_i4 133 8 m_id add uint 701 c 155
+spv_i4 129 8 add m_id 1 m_id 765
+end
+for c uint 8
+spv_exp2 add uint 783 c add uint 768 mul c 2
+end
+for c uint 8
+m_id = add uint 791 mul c 2
+spv_i4 133 8 m_id add uint 709 c 155
+spv_i4 129 8 add m_id 1 m_id 766
+end
+for c uint 8
+spv_exp2 add uint 807 c add uint 792 mul c 2
+end
+
+spv_i4 129 8 815 783 784
+spv_i4 129 8 816 785 786
+spv_i4 129 8 817 787 788
+spv_i4 129 8 818 789 790
+spv_i4 129 8 819 815 816
+spv_i4 129 8 820 817 818
+spv_i4 129 8 821 819 820
+spv_shfl_xor 8 822 50 821 28
+spv_i4 129 8 823 821 822
+spv_shfl_xor 8 824 50 823 30
+spv_i4 129 8 825 823 824
+spv_i3 61 8 826 92
+spv_i4 133 8 827 826 746
+spv_i4 129 8 828 827 825
+spv_i2 62 92 828
+spv_i2 62 90 730
+
+spv_i4 129 8 830 807 808
+spv_i4 129 8 831 809 810
+spv_i4 129 8 832 811 812
+spv_i4 129 8 833 813 814
+spv_i4 129 8 834 830 831
+spv_i4 129 8 835 832 833
+spv_i4 129 8 836 834 835
+spv_shfl_xor 8 837 50 836 28
+spv_i4 129 8 838 836 837
+spv_shfl_xor 8 839 50 838 30
+spv_i4 129 8 840 838 839
+spv_i3 61 8 841 93
+spv_i4 133 8 842 841 748
+spv_i4 129 8 843 842 840
+spv_i2 62 93 843
+spv_i2 62 91 744
+
+spv_pack_ra_lo 42 845 783 784 807 808
+spv_pack_ra_hi 785 786 809 810
+spv_pack_ra_lo 42 846 787 788 811 812
+spv_pack_ra_hi 789 790 813 814
+spv_wg_barrier
+
+note 6) Stage V_j [32, 512] into shKV + BAR.SYNC, then O_w += P * V_{j,w} via LDSM.16.MT88.4 + HMMA.16816
+emit_k7_load_kv32 850 322 30
+spv_wg_barrier
+spv_i4 65 24 1024 33 27
+spv_i3 61 6 1025 1024
+spv_i4 194 6 1026 1025 52
+spv_i4 196 6 1027 1026 102
+spv_i4 199 6 1028 193 100
+spv_i4 128 6 1029 1027 1028
+emit_k7_pv_hmma 1030 845 846 1029
+spv_wg_barrier
+spv_i1 249 1115
+
+spv_i1 248 1115
+spv_i4 128 6 1116 322 58
+spv_i2 62 94 1116
+spv_i1 249 320
+
+note Epilogue: O_w /= l and bounds-checked stores [t0..t0+15, 128*w .. 128*w+127]
+spv_i1 248 1118
+spv_i3 61 8 1120 92
+spv_i3 61 8 1121 93
+spv_i4 136 8 1122 32 1120
+spv_i4 136 8 1123 32 1121
+for a uint 16
+spv_quad_scale2 add uint 1124 a add uint 70 a 1122 1123
+end
+for a uint 16
+spv_i3 61 41 add uint 1140 a add uint 70 a
+end
+
+spv_i4 65 24 1440 33 27
+spv_i3 61 6 1441 1440
+spv_i4 65 24 1442 34 27
+spv_i3 61 6 1443 1442
+spv_load_pc 1444 1445 50
+spv_load_pc 1446 1447 51
+spv_i4 194 6 1448 1441 52
+spv_i4 199 6 1449 1441 57
+spv_i4 194 6 1450 1449 30
+spv_i4 199 6 1451 1449 50
+spv_i4 196 6 1452 1451 28
+spv_i4 196 6 1453 1448 54
+spv_i4 128 6 1454 1445 1453
+spv_i4 128 6 1156 1454 1452
+spv_i4 196 6 1455 1443 51
+spv_i4 128 6 1456 1455 1450
+spv_i4 128 6 1457 1456 55
+spv_i4 176 9 1458 1456 1447
+spv_i4 176 9 1459 1457 1447
+
+for rh uint 2
+row_id = add uint 1456 rh
+r_lt = add uint 1458 rh
+lbl_t = add uint 1160 mul rh 140
+lbl_m = add lbl_t 1
+spv_i2 247 lbl_m 0
+spv_i3 250 r_lt lbl_t lbl_m
+spv_i1 248 lbl_t
+spv_i4 196 6 add lbl_t 2 row_id 96
+spv_i4 128 6 add lbl_t 3 1156 add lbl_t 2
+for d16 uint 8
+sb = add add lbl_t 4 mul d16 17
+bd = add lbl_t 3
+if gt d16 0
+prev_bd = add lbl_t 3
+if gt d16 1
+prev_bd = sub sb 17
+end
+spv_i4 128 6 sb prev_bd 29
+bd = sb
+end
+q_lo = add uint 1140 mul d16 2
+q_hi = add q_lo 1
+c0 = mul rh 2
+c1 = add c0 1
+spv_i4 81 8 add sb 1 q_lo c0
+spv_store_f32 15 add sb 2 add sb 3 bd add sb 1
+spv_i4 81 8 add sb 4 q_lo c1
+spv_i4 128 6 add sb 5 bd 28
+spv_store_f32 15 add sb 6 add sb 7 add sb 5 add sb 4
+spv_i4 81 8 add sb 8 q_hi c0
+spv_i4 128 6 add sb 9 bd 55
+spv_store_f32 15 add sb 10 add sb 11 add sb 9 add sb 8
+spv_i4 81 8 add sb 12 q_hi c1
+spv_i4 128 6 add sb 13 bd 96
+spv_store_f32 15 add sb 14 add sb 15 add sb 13 add sb 12
+end
+spv_i1 249 lbl_m
+spv_i1 248 lbl_m
+end
+spv_i1 249 1900
+
+note %1720: Exact IEEE FP32 SHFL.BFLY Online FlashAttention path for tiny T <= 64 (128 threads x 4 channels)
+spv_i1 248 1720
+spv_i4 128 6 1721 131 60
+spv_i4 128 6 1722 131 35
+spv_i4 128 6 1723 131 103
+spv_i4 170 9 1724 151 27
+spv_i2 62 126 27
+spv_i1 249 1725
+
+spv_i1 248 1725
+spv_i3 246 1898 1895 0
+spv_i1 249 1726
+spv_i1 248 1726
+spv_i3 61 6 1727 126
+spv_i4 176 9 1728 1727 29
+spv_i3 250 1728 1729 1898
+
+spv_i1 248 1729
+spv_i4 128 6 1730 149 1727
+spv_i4 176 9 1731 1730 145
+spv_i2 247 1894 0
+spv_i3 250 1731 1732 1894
+
+spv_i1 248 1732
+spv_i4 196 6 1733 1730 96
+spv_i4 128 6 1734 137 1733
+spv_i4 128 6 1735 1734 131
+spv_i4 128 6 1736 1734 1721
+spv_i4 128 6 1737 1734 1722
+spv_i4 128 6 1738 1734 1723
+spv_load_f32 15 1739 1740 1741 1735
+spv_load_f32 15 1742 1743 1744 1736
+spv_load_f32 15 1745 1746 1747 1737
+spv_load_f32 15 1748 1749 1750 1738
+
+spv_i2 62 120 31
+spv_i2 62 121 31
+spv_i2 62 122 31
+spv_i2 62 123 31
+spv_i2 62 124 67
+spv_i2 62 125 31
+spv_i2 62 127 27
+spv_i1 249 1751
+
+spv_i1 248 1751
+spv_i3 246 1872 1869 0
+spv_i1 249 1752
+spv_i1 248 1752
+spv_i3 61 6 1753 127
+spv_i4 176 9 1754 1753 145
+spv_i3 250 1754 1755 1872
+
+spv_i1 248 1755
+spv_i4 196 6 1756 1753 96
+spv_i4 128 6 1757 139 1756
+spv_i4 128 6 1758 1757 131
+spv_i4 128 6 1759 1757 1721
+spv_i4 128 6 1760 1757 1722
+spv_i4 128 6 1761 1757 1723
+spv_load_f32 15 1762 1763 1764 1758
+spv_load_f32 15 1765 1766 1767 1759
+spv_load_f32 15 1768 1769 1770 1760
+spv_load_f32 15 1771 1772 1773 1761
+spv_i4 133 8 1774 1741 1764
+spv_i4 133 8 1775 1744 1767
+spv_i4 133 8 1776 1747 1770
+spv_i4 133 8 1777 1750 1773
+spv_i4 129 8 1778 1774 1775
+spv_i4 129 8 1779 1776 1777
+spv_i4 129 8 1780 1778 1779
+spv_shfl_xor 8 1781 50 1780 29
+spv_i4 129 8 1782 1780 1781
+spv_shfl_xor 8 1783 50 1782 55
+spv_i4 129 8 1784 1782 1783
+spv_shfl_xor 8 1785 50 1784 51
+spv_i4 129 8 1786 1784 1785
+spv_shfl_xor 8 1787 50 1786 30
+spv_i4 129 8 1788 1786 1787
+spv_shfl_xor 8 1789 50 1788 28
+spv_i4 129 8 1790 1788 1789
+spv_i2 247 1795 0
+spv_i3 250 1724 1791 1795
+spv_i1 248 1791
+spv_i3 124 6 1792 1790
+spv_i4 65 40 1793 68 150
+spv_i2 62 1793 1792
+spv_i1 249 1795
+spv_i1 248 1795
+spv_wg_barrier
+
+spv_i4 65 40 1796 68 27
+spv_i3 61 6 1797 1796
+spv_i3 124 8 1798 1797
+spv_i4 65 40 1799 68 28
+spv_i3 61 6 1800 1799
+spv_i3 124 8 1801 1800
+spv_i4 65 40 1802 68 30
+spv_i3 61 6 1803 1802
+spv_i3 124 8 1804 1803
+spv_i4 65 40 1805 68 50
+spv_i3 61 6 1806 1805
+spv_i3 124 8 1807 1806
+spv_i4 129 8 1808 1798 1801
+spv_i4 129 8 1809 1804 1807
+spv_i4 129 8 1810 1808 1809
+spv_i4 133 8 1811 1810 148
+spv_i3 61 8 1812 124
+spv_glsl2 1813 40 1812 1811
+spv_i4 131 8 1814 1812 1813
+spv_glsl1 1815 27 1814
+spv_i4 131 8 1816 1811 1813
+spv_glsl1 1817 27 1816
+spv_i3 61 8 1818 125
+spv_i4 133 8 1819 1818 1815
+spv_i4 129 8 1820 1819 1817
+spv_i2 62 124 1813
+spv_i2 62 125 1820
+
+spv_i4 128 6 1821 141 1756
+spv_i4 128 6 1822 1821 131
+spv_i4 128 6 1823 1821 1721
+spv_i4 128 6 1824 1821 1722
+spv_i4 128 6 1825 1821 1723
+spv_load_f32 15 1826 1827 1828 1822
+spv_load_f32 15 1829 1830 1831 1823
+spv_load_f32 15 1832 1833 1834 1824
+spv_load_f32 15 1835 1836 1837 1825
+
+for ch uint 4
+ov = add uint 120 ch
+vv = add uint 1828 mul ch 3
+ub = add uint 1838 mul ch 4
+spv_i3 61 8 ub ov
+spv_i4 133 8 add ub 1 ub 1815
+spv_i4 133 8 add ub 2 1817 vv
+spv_i4 129 8 add ub 3 add ub 1 add ub 2
+spv_i2 62 ov add ub 3
+end
+spv_wg_barrier
+spv_i1 249 1869
+
+spv_i1 248 1869
+spv_i4 128 6 1870 1753 28
+spv_i2 62 127 1870
+spv_i1 249 1751
+
+spv_i1 248 1872
+spv_i3 61 8 1873 125
+spv_i4 136 8 1874 32 1873
+spv_i4 128 6 1875 143 1733
+for ch uint 4
+ov = add uint 120 ch
+doff = uint 131
+if gt ch 0
+doff = add uint 1720 ch
+end
+ob = add uint 1876 mul ch 4
+spv_i3 61 8 ob ov
+spv_i4 133 8 add ob 1 ob 1874
+spv_i4 128 6 add ob 2 1875 doff
+spv_store_f32 15 add ob 3 add uint 1901 ch add ob 2 add ob 1
+end
+spv_i1 249 1894
+
+spv_i1 248 1894
+spv_i1 249 1895
+spv_i1 248 1895
+spv_i4 128 6 1896 1727 28
+spv_i2 62 126 1896
+spv_i1 249 1725
+
+spv_i1 248 1898
+spv_i1 249 1900
+
+spv_i1 248 1900
 spv_op 1 253
 spv_op 1 56
 ret spv_bytes

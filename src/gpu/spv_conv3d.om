@@ -7,9 +7,9 @@ note Push constants:
 note   pc[0]=offX (f32 idx in WORK), pc[1]=offA (u32 idx in WORK)
 note   pc[2]=T, pc[3]=H, pc[4]=W, pc[5]=Cin
 note   pc[6]=kpad_pairs (kpad/2), pc[7]=flags (bit0=causal_rep, bit1=noncausal_rep, bit2=single_frame, bits8..15=tStart)
-note LocalSize(16, 16, 1): gid.x = row (ot*H*W + oy*W + ox), gid.y = kp (0..kpad_pairs-1)
+note LocalSize(16, 16, 1): gid.x = kp (0..kpad_pairs-1, COALESCED!), gid.y = row (ot*H*W + oy*W + ox)
 fn emit_vid_im2col3d_bf16 to ulong
-spv_preamble 205 16 16 1
+spv_preamble 275 16 16 1
 note Constants: %40=3, %41=4, %42=5, %43=6, %44=7, %45=9, %46=27, %47=0x7FFF, %175=8
 spv_i3 43 6 40 3
 spv_i3 43 6 41 4
@@ -20,19 +20,31 @@ spv_i3 43 6 45 9
 spv_i3 43 6 46 27
 spv_i3 43 6 47 32767
 spv_i3 43 6 175 8
+spv_i3 43 6 200 29
+spv_i3 43 6 201 43
+spv_i3 43 6 202 32768
+spv_i3 43 6 203 65280
+spv_i3 43 6 204 61680
+spv_i3 43 6 205 52428
+spv_i3 43 6 206 43690
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
-note Locals: %48=out_u32, %49=it_u32, %50=t_valid(u32)
+note Locals: %48=out_u32, %49=it_u32, %50=t_valid(u32), %207=tap, %208=icp, %209=ot_v, %210=oy_v, %211=ox_v
 spv_i3 59 38 48 7
 spv_i3 59 38 49 7
 spv_i3 59 38 50 7
+spv_i3 59 38 207 7
+spv_i3 59 38 208 7
+spv_i3 59 38 209 7
+spv_i3 59 38 210 7
+spv_i3 59 38 211 7
 
-note row=%52 (gid.x), kp=%54 (gid.y)
-spv_i4 65 24 51 25 27
-spv_i3 61 6 52 51
-spv_i4 65 24 53 25 28
+note kp=%54 (gid.x, coalesced!), row=%52 (gid.y)
+spv_i4 65 24 53 25 27
 spv_i3 61 6 54 53
+spv_i4 65 24 51 25 28
+spv_i3 61 6 52 51
 
 note offX=%56, offA=%58, T=%60, H=%62, W=%64, Cin=%66, kpp=%68, fl=%70
 spv_load_pc 55 56 27
@@ -66,22 +78,97 @@ spv_i2 247 155 0
 spv_i3 250 79 80 155
 
 spv_i1 248 80
-note tap = kp / cinp (%81, 0..26), icp = kp % cinp (%82)
-note kt = tap / 9 (%83, 0..2), rem9 = tap % 9 (%84), ky = rem9 / 3 (%85), kx = rem9 % 3 (%86)
-spv_i4 134 6 81 54 77
-spv_i4 137 6 82 54 77
-spv_i4 134 6 83 81 45
-spv_i4 137 6 84 81 45
-spv_i4 134 6 85 84 40
-spv_i4 137 6 86 84 40
-note ot = single ? (fl >> 8) : (row / hw) (%87), rhw = single ? row : (row % hw) (%88), oy = rhw / W (%89), ox = rhw % W (%90)
+note Power-of-2 single-frame fast path (0 software UDiv/UMod on 100% of LTX-2.5 3D VAE convs!)
+spv_i4 130 6 212 77 28
+spv_i4 130 6 213 64 28
+spv_i4 199 6 214 77 212
+spv_i4 199 6 215 64 213
+spv_i4 197 6 216 214 215
+spv_i4 170 9 217 216 27
+spv_i4 176 9 218 212 202
+spv_i4 176 9 219 213 202
+spv_i4 167 9 220 217 218
+spv_i4 167 9 221 220 219
+spv_i4 167 9 222 221 178
+spv_i2 247 264 0
+spv_i3 250 222 223 256
+
+spv_i1 248 223
+spv_i4 199 6 224 77 203
+spv_i4 171 9 225 224 27
+spv_i5 169 6 226 225 175 27
+spv_i4 199 6 227 77 204
+spv_i4 171 9 228 227 27
+spv_i5 169 6 229 228 41 27
+spv_i4 199 6 230 77 205
+spv_i4 171 9 231 230 27
+spv_i5 169 6 232 231 30 27
+spv_i4 199 6 233 77 206
+spv_i4 171 9 234 233 27
+spv_i5 169 6 235 234 28 27
+spv_i4 197 6 236 226 229
+spv_i4 197 6 237 232 235
+spv_i4 197 6 238 236 237
+spv_i4 194 6 239 54 238
+spv_i4 199 6 240 54 212
+spv_i2 62 207 239
+spv_i2 62 208 240
+
+spv_i4 199 6 241 64 203
+spv_i4 171 9 242 241 27
+spv_i5 169 6 243 242 175 27
+spv_i4 199 6 244 64 204
+spv_i4 171 9 245 244 27
+spv_i5 169 6 246 245 41 27
+spv_i4 199 6 247 64 205
+spv_i4 171 9 248 247 27
+spv_i5 169 6 249 248 30 27
+spv_i4 199 6 250 64 206
+spv_i4 171 9 251 250 27
+spv_i5 169 6 252 251 28 27
+spv_i4 197 6 253 243 246
+spv_i4 197 6 254 249 252
+spv_i4 197 6 255 253 254
+spv_i4 194 6 181 70 175
+spv_i4 194 6 265 52 255
+spv_i4 199 6 266 52 213
+spv_i2 62 209 181
+spv_i2 62 210 265
+spv_i2 62 211 266
+spv_i1 249 264
+
+spv_i1 248 256
+spv_i4 134 6 257 54 77
+spv_i4 137 6 258 54 77
 spv_i4 134 6 179 52 71
 spv_i4 137 6 180 52 71
-spv_i4 194 6 181 70 175
-spv_i5 169 6 87 178 181 179
-spv_i5 169 6 88 178 52 180
-spv_i4 134 6 89 88 64
-spv_i4 137 6 90 88 64
+spv_i4 194 6 259 70 175
+spv_i5 169 6 260 178 259 179
+spv_i5 169 6 261 178 52 180
+spv_i4 134 6 262 261 64
+spv_i4 137 6 263 261 64
+spv_i2 62 207 257
+spv_i2 62 208 258
+spv_i2 62 209 260
+spv_i2 62 210 262
+spv_i2 62 211 263
+spv_i1 249 264
+
+spv_i1 248 264
+spv_i3 61 6 81 207
+spv_i3 61 6 82 208
+spv_i3 61 6 87 209
+spv_i3 61 6 89 210
+spv_i3 61 6 90 211
+note Exact division-free kt=(tap*29)>>8, rem9=tap-kt*9, ky=(rem9*43)>>7, kx=rem9-ky*3 for tap in 0..26!
+spv_i4 132 6 267 81 200
+spv_i4 194 6 83 267 175
+spv_i4 132 6 268 83 45
+spv_i4 130 6 84 81 268
+spv_i4 132 6 269 84 201
+spv_i4 194 6 85 269 44
+spv_i4 132 6 270 85 40
+spv_i4 130 6 86 84 270
 
 note Temporal index: if (fl & 2) non-causal clamp(ot + kt - 1, 0, T - 1), else causal ot + kt - 2
 spv_i4 128 6 91 87 83

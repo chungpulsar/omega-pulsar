@@ -389,7 +389,7 @@ vk_w32 3092 uint shr wOff 2
 vk_w32 3096 uint shr offOut 2
 vk_w32 3100 uint shr bOff 2
 vk_w32 3104 0
-ret vko_disp pGemm 9 div add N 15 16 div add M 15 16 1
+ret vko_disp pGemm 9 div add N 63 64 div add M 63 64 1
 end
 
 note Shared safetensors 2D/4D/5D weight loader: transposes PyTorch [Cout, Cin, K] -> [Cout, K, Cin] packed BF16 in WT0/WT1!
@@ -416,6 +416,7 @@ end
 stg = add get vkState 14 16384
 sptr = get vkState 11
 ssz = get vkState 12
+sm = get adaMMap get adaSlot 6
 dstId = VK_BUF_WT
 if ne get vkoDstBuf 0 0
 dstId = VK_BUF_LORA
@@ -428,6 +429,21 @@ chunk = sub nb done
 if gt chunk ssz
 chunk = ssz
 end
+if eq isF16 0
+sdone = ulong 0
+while lt sdone chunk bound 4096
+ch = sub chunk sdone
+if gt ch 1048576
+ch = ulong 1048576
+end
+rr = pread fd vkoIoBuf 0 ch long add add fileOff done sdone
+if ne rr long ch
+ret false
+end
+ign_m = mapwrite sm sdone vkoIoBuf 0 ch
+sdone = add sdone ch
+end
+else
 sdone = ulong 0
 while lt sdone chunk bound 4096
 ch = sub chunk sdone
@@ -438,7 +454,6 @@ rr = pread fd vkoIoBuf 0 ch long add add fileOff done sdone
 if ne rr long ch
 ret false
 end
-if ne isF16 0
 nel = shr ch 1
 for j ulong nel bound 24576
 j2 = shl j 1
@@ -447,16 +462,12 @@ b16 = get vkoF16Lut h16
 put vkIo add 16384 j2 uchar and b16 255
 put vkIo add 16384 add j2 1 uchar shr b16 8
 end
-else
-for j ulong ch bound 49152
-put vkIo add 16384 j get vkoIoBuf j
-end
-end
 put vkFrame 0 add sptr sdone
 put vkFrame 1 stg
 put vkFrame 2 ch
 ign = vk_call_rt VK_MEMCPY
 sdone = add sdone ch
+end
 end
 if not vko_flush_stage dstId add dstPos done chunk
 ret false
@@ -470,26 +481,49 @@ rowBytes = mul rowEl 2
 if gt rowBytes 131072
 ret false
 end
+batchCap = div 1048576 rowBytes
+if eq batchCap 0
+batchCap = ulong 1
+end
+K2 = mul K 2
+Cin2 = mul Cin 2
 spos = ulong 0
 dstCur = dstPos
 oc = ulong 0
 while lt oc Cout bound 8192
-rr = pread fd vkoRowBuf 0 rowBytes long add fileOff mul oc rowBytes
-if ne rr long rowBytes
+bRows = sub Cout oc
+if gt bRows batchCap
+bRows = batchCap
+end
+rdBytes = mul bRows rowBytes
+rr = pread fd vkoIoBuf 0 rdBytes long add fileOff mul oc rowBytes
+if ne rr long rdBytes
 ret false
 end
-for k ulong K bound 32
-for ic ulong Cin bound 8192
-srcI = mul add mul ic K k 2
-dstI = mul add mul k Cin ic 2
+for br ulong bRows bound 8192
+rBase = mul br rowBytes
 if ne isF16 0
-h16 = or ulong get vkoRowBuf srcI shl ulong get vkoRowBuf add srcI 1 8
+for k ulong K bound 32
+srcI = add rBase mul k 2
+dstI = mul k Cin2
+for ic ulong Cin bound 8192
+h16 = or ulong get vkoIoBuf srcI shl ulong get vkoIoBuf add srcI 1 8
 b16 = get vkoF16Lut h16
 put vkoTrBuf dstI uchar and b16 255
 put vkoTrBuf add dstI 1 uchar shr b16 8
+srcI = add srcI K2
+dstI = add dstI 2
+end
+end
 else
-put vkoTrBuf dstI get vkoRowBuf srcI
-put vkoTrBuf add dstI 1 get vkoRowBuf add srcI 1
+for k ulong K bound 32
+srcI = add rBase mul k 2
+dstI = mul k Cin2
+for ic ulong Cin bound 8192
+put vkoTrBuf dstI get vkoIoBuf srcI
+put vkoTrBuf add dstI 1 get vkoIoBuf add srcI 1
+srcI = add srcI K2
+dstI = add dstI 2
 end
 end
 end
@@ -500,23 +534,10 @@ end
 dstCur = add dstCur spos
 spos = ulong 0
 end
-done = ulong 0
-while lt done rowBytes bound 8
-ch = sub rowBytes done
-if gt ch 49152
-ch = ulong 49152
+ign_tr = mapwrite sm spos vkoTrBuf 0 rowBytes
+spos = add spos rowBytes
 end
-for j ulong ch bound 49152
-put vkIo add 16384 j get vkoTrBuf add done j
-end
-put vkFrame 0 add sptr spos
-put vkFrame 1 stg
-put vkFrame 2 ch
-ign = vk_call_rt VK_MEMCPY
-spos = add spos ch
-done = add done ch
-end
-oc = add oc 1
+oc = add oc bRows
 end
 ret vko_flush_stage dstId dstCur spos
 end

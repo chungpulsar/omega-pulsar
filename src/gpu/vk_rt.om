@@ -981,7 +981,25 @@ fn sc_flush_deps wait_pred uint to void
 end
 
 fn sc_next_saddr to uint
-  rot = get scAddrRot 0
+  base_rot = get scAddrRot 0
+  for try_s uint 4
+    rot = and add base_rot try_s 3
+    cand = uint 1
+    if eq rot 0
+      cand = uint 4
+    end
+    if eq rot 1
+      cand = uint 5
+    end
+    if eq rot 2
+      cand = uint 0
+    end
+    if and ne cand get scLastSAddrReg 0 eq get scBarRd ulong cand 0
+      put scAddrRot 0 and add rot 1 3
+      ret cand
+    end
+  end
+  rot = base_rot
   put scAddrRot 0 and add rot 1 3
   if eq rot 0
     ret 4
@@ -3123,6 +3141,11 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         if and eq op 12 and ge get scW add pos 4 203 le get scW add pos 4 212
           put scHasHmma 0 1
         end
+        if and eq op 12 eq get scW add pos 4 213
+          put scBufUsed 0 1
+          put scBufUsed 1 1
+          put scBufUsed 2 1
+        end
         icnt = add icnt 1
       end
     end
@@ -4024,7 +4047,33 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
                     put scReg ulong ld_v rd_v
                   end
                 end
-                ar_v = sc_next_gaddr
+                ar_v = uint 6
+                g_rot = get scGAddrRot 0
+                for try_g uint 3
+                   slot_g = rem add g_rot try_g 3
+                  cand_g = uint 0
+                  if eq slot_g 0
+                    cand_g = uint 2
+                  end
+                  if eq slot_g 1
+                    cand_g = uint 4
+                  end
+                  if and eq ar_v 6 and eq get scBarRd ulong cand_g 0 eq get scBarRd ulong add cand_g 1 0
+                    ar_v = cand_g
+                    put scGAddrRot 0 rem add slot_g 1 3
+                  end
+                end
+                if eq ar_v 6
+                  slot_g = rem g_rot 3
+                  ar_v = uint 0
+                  if eq slot_g 0
+                    ar_v = uint 2
+                  end
+                  if eq slot_g 1
+                    ar_v = uint 4
+                  end
+                  put scGAddrRot 0 rem add slot_g 1 3
+                end
                 sc_imad_wide_imm ar_v ridx_v 4 breg
                 rb_v = sc_next_rd_bar
                 for q ulong nquads bound 2
@@ -5091,26 +5140,55 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             base_s = get scAcBase ulong s0
             ix_s = get scAcIdx ulong s0
             boff_s = add get scVarShOff ulong base_s get scAcShBoff ulong s0
-            rq_s = sc_pick_free_quad
-            for qk uint 4
-              put scRegOwn ulong add rq_s qk 2047
+            u0_s = get scW add p 6
+            u1_s = get scW add p 7
+            u2_s = get scW add p 8
+            u3_s = get scW add p 9
+            rv0_s = uint 255
+            if and lt u0_s 2048 and eq get scIsConst ulong u0_s 0 eq get scRematKind ulong u0_s 0
+              rv0_s = get scReg ulong u0_s
             end
-            for qk uint 4
-              uk_s = get scW add add p 6 ulong qk
-              rv_s = sc_get_reg uk_s 2
-              if eq rv_s 255
-                sc_mov_imm add rq_s qk 0
-              else
-                sc_mov_reg add rq_s qk rv_s
+            direct_q = false
+            if and ge rv0_s get scFirstReg 0 and lt rv0_s 252 eq and rv0_s 3 0
+              if and lt u1_s 2048 and lt u2_s 2048 lt u3_s 2048
+                if and eq get scIsConst ulong u1_s 0 and eq get scIsConst ulong u2_s 0 eq get scIsConst ulong u3_s 0
+                  if and eq get scReg ulong u1_s add rv0_s 1 and eq get scReg ulong u2_s add rv0_s 2 eq get scReg ulong u3_s add rv0_s 3
+                    direct_q = true
+                  end
+                end
               end
-              sc_kill_op uk_s idx
             end
-            ridx_s = sc_get_reg ix_s 2
-            sc_kill_op ix_s idx
-            ar_s = sc_get_saddr ix_s ridx_s
-            sc_sts128 ar_s rq_s boff_s
-            for qk uint 4
-              put scRegOwn ulong add rq_s qk 0
+            if direct_q
+              ridx_s = sc_get_reg ix_s 2
+              sc_kill_op ix_s idx
+              ar_s = sc_get_saddr ix_s ridx_s
+              sc_sts128 ar_s rv0_s boff_s
+              sc_kill_op u0_s idx
+              sc_kill_op u1_s idx
+              sc_kill_op u2_s idx
+              sc_kill_op u3_s idx
+            else
+              rq_s = sc_pick_free_quad
+              for qk uint 4
+                put scRegOwn ulong add rq_s qk 2047
+              end
+              for qk uint 4
+                uk_s = get scW add add p 6 ulong qk
+                rv_s = sc_get_reg uk_s 2
+                if eq rv_s 255
+                  sc_mov_imm add rq_s qk 0
+                else
+                  sc_mov_reg add rq_s qk rv_s
+                end
+                sc_kill_op uk_s idx
+              end
+              ridx_s = sc_get_reg ix_s 2
+              sc_kill_op ix_s idx
+              ar_s = sc_get_saddr ix_s ridx_s
+              sc_sts128 ar_s rq_s boff_s
+              for qk uint 4
+                put scRegOwn ulong add rq_s qk 0
+              end
             end
           end
           if and ge ext 203 le ext 205
@@ -5201,6 +5279,25 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             for qk_p ulong 8
               sc_kill_op get scW add add p 5 qk_p idx
             end
+          end
+          if eq ext 213
+            rfl_b = sc_get_reg s0 4
+            br0_b = get scBufReg 0
+            br1_b = get scBufReg 1
+            br2_b = get scBufReg 2
+            sc_lop3_imm 2 rfl_b 1024 0xc0
+            sc_isetp 2 255 5 0
+            sc_sel br2_b br2_b br0_b
+            sc_sel add br2_b 1 add br2_b 1 add br0_b 1
+            sc_lop3_imm 2 rfl_b 256 0xc0
+            sc_isetp 2 255 5 0
+            sc_sel br2_b br1_b br2_b
+            sc_sel add br2_b 1 add br1_b 1 add br2_b 1
+            sc_lop3_imm 2 rfl_b 512 0xc0
+            sc_isetp 2 255 5 0
+            sc_sel br1_b br1_b br0_b
+            sc_sel add br1_b 1 add br1_b 1 add br0_b 1
+            sc_kill_op s0 idx
           end
         end
       end
