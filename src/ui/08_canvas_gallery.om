@@ -5,9 +5,9 @@ const GAL_NBUF ulong 65536
 const TH_W uint 64
 const TH_H uint 64
 const TH_BYTES ulong 16384
-const TH_DISP uint 58
+const TH_DISP uint 56
 const TH_GAP uint 10
-const TH_STEP uint 68
+const TH_STEP uint 66
 
 global g_img_rgba uchar *
 global g_img_w uint 1
@@ -281,7 +281,7 @@ put g_cv_mlen 0 n
 end
 
 fn cv_x to uint
-ret sp_ag_w get g_sp_lw 0
+ret sp_main_x get g_sp_lw 0
 end
 
 fn cv_y to uint
@@ -289,7 +289,7 @@ ret sp_cv_y0
 end
 
 fn cv_w lw uint to uint
-ret sp_cw lw
+ret sp_main_w lw
 end
 
 fn cv_h lh uint to uint
@@ -1744,19 +1744,22 @@ if or lt idx 0 ge idx cnt
 ret
 end
 put g_gal_sel 0 idx
-vis = sub int sp_cw lw 32
+vis = int sp_rail_vh lh
 if gt vis 0
-ix = mul idx int TH_STEP
-ir = add ix int TH_DISP
+iy = mul idx int TH_STEP
+ib = add iy int TH_DISP
 sc = get g_gal_scrl 0
-if lt ix sc
-sc = ix
+if lt iy sc
+sc = iy
 else
-if gt ir add sc vis
-sc = sub ir vis
+if gt ib add sc vis
+sc = sub ib vis
 end
 end
-tot = mul cnt int TH_STEP
+tot = sub mul cnt int TH_STEP int TH_GAP
+if lt tot 0
+tot = int 0
+end
 max_s = sub tot vis
 if lt max_s 0
 max_s = int 0
@@ -2556,43 +2559,50 @@ put g_cv_pan_y 0 ny
 end
 
 fn cv_strip_hit mx uint my uint lw uint lh uint to int
-if ne get g_sp_full 0 0
+rw = sp_rail_w lw
+if eq rw 0
 ret -1
 end
 cnt = get g_gal_cnt 0
 if eq cnt 0
 ret -1
 end
-sh = sp_strip_h
-sy = sub lh sh
-ax = sp_ag_w lw
-cw = sp_cw lw
-if eq ui_inrc mx my ax sy cw sh 1
-rel = add sub int sub mx ax 16 get g_gal_scrl 0
+rx = sp_rail_x lw
+y0 = sp_rail_y0
+vh = sp_rail_vh lh
+if eq ui_inrc mx my rx y0 rw vh 1
+tx = add rx div sub rw TH_DISP 2
+if or lt mx tx ge mx add tx TH_DISP
+ret -1
+end
+rel = add sub int my int y0 get g_gal_scrl 0
 if lt rel 0
 ret -1
 end
 idx = div rel int TH_STEP
-remx = rem rel int TH_STEP
-if and and ge idx 0 lt uint idx cnt lt remx int TH_DISP
+remy = rem rel int TH_STEP
+if and and ge idx 0 lt uint idx cnt lt remy int TH_DISP
 ret idx
 end
 end
 ret -1
 end
 
-fn cv_strip_scroll dx int lw uint to void
+fn cv_strip_scroll dy int lh uint to void
 cnt = get g_gal_cnt 0
 if eq cnt 0
 ret
 end
-tot = mul int cnt int TH_STEP
-vis = sub int sp_cw lw 32
+tot = sub mul int cnt int TH_STEP int TH_GAP
+if lt tot 0
+tot = int 0
+end
+vis = int sp_rail_vh lh
 max_s = sub tot vis
 if lt max_s 0
 max_s = int 0
 end
-ns = add get g_gal_scrl 0 dx
+ns = add get g_gal_scrl 0 dy
 if lt ns 0
 ns = int 0
 end
@@ -2815,8 +2825,8 @@ put g_stg_h 0 uint sub iy1 iy0
 ret
 end
 end
-pad_x = uint 28
-pad_y = uint 8
+pad_x = uint 32
+pad_y = uint 14
 aw = cw
 if gt aw mul pad_x 2
 aw = sub aw mul pad_x 2
@@ -3232,12 +3242,27 @@ if gt add mul adx hh16 mul ady hw16 mul hw16 hh16
 hit = uint 0
 end
 else
+if eq kind 4
+dx1 = sub sx hw16
+dy1 = sub sy hh16
+if gt add mul dx1 dx1 mul dy1 dy1 mul hw16 hw16
+hit = uint 0
+else
+dx2 = sub sx add hw16 div mul hw16 58 100
+dy2 = add sub sy hh16 div mul hh16 18 100
+r2 = div mul hw16 86 100
+if le add mul dx2 dx2 mul dy2 dy2 mul r2 r2
+hit = uint 0
+end
+end
+else
 tx = sx
 if eq kind 2
 tx = sub w16 sx
 end
 if or lt mul w16 sy mul hh16 tx lt add mul w16 sub hh16 sy mul hh16 sub w16 tx 0
 hit = uint 0
+end
 end
 end
 end
@@ -3328,17 +3353,17 @@ fb_set_clip 0 0 0 0
 ret 0
 end
 
-note Decode at most 1 uncached thumbnail visible in the filmstrip; 1 if one was decoded
-fn gal_thumb_tick lw uint to uint
+note Decode at most 1 uncached thumbnail visible in the left Frames rail; 1 if one was decoded
+fn gal_thumb_tick lw uint lh uint to uint
 cnt = get g_gal_cnt 0
-if or eq cnt 0 ne get g_sp_full 0 0
+if or eq cnt 0 eq sp_rail_w lw 0
 ret 0
 end
-cw = int sp_cw lw
+vh = int sp_rail_vh lh
 i = uint 0
 while lt i cnt bound 1024
-tx = sub add 16 mul int i int TH_STEP get g_gal_scrl 0
-if and and gt add tx int TH_DISP 0 lt tx cw eq get g_gal_th_ok ulong i 0
+ty = sub mul int i int TH_STEP get g_gal_scrl 0
+if and and gt add ty int TH_DISP 0 lt ty vh eq get g_gal_th_ok ulong i 0
 gal_decode_thumb ulong i
 ret 1
 end

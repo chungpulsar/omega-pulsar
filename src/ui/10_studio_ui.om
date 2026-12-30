@@ -35,6 +35,7 @@ text t_sp_atmo3 "Still"
 text t_sp_atmo4 "Bokeh"
 text t_sp_thm0 "Lunar"
 text t_sp_thm1 "Glacial"
+text t_rail_hdr "FRAMES"
 text t_sp_neg_chip "Avoid · CFG 2.5  ·  ×"
 text t_sp_lora_chip "LoRA  ·  ×"
 text t_sp_cancel "Cancel"
@@ -442,9 +443,8 @@ dl_diamond add x 2 add y 1 3 3 th_col TH_WHITEHI
 end
 end
 
-fn sp_icon_crescent cx uint cy uint col uint cut_bg uint to void
-dl_aarrect sub cx 5 sub cy 5 10 10 5 col
-dl_aarrect sub cx 2 sub cy 6 9 9 5 cut_bg
+fn sp_icon_crescent cx uint cy uint col uint to void
+dl_crescent sub cx 5 sub cy 5 10 col
 end
 
 fn sp_icon_spark_4pt cx uint cy uint r uint col uint to void
@@ -527,7 +527,7 @@ dl_rrect tx0 12 tw_p 28 14 tbg
 dl_rstr tx0 12 tw_p 28 14 1 tbdr
 dl_line add tx0 12 13 sub add tx0 tw_p 12 13 th_col TH_CATCHLIGHT
 if eq is_gl 0
-sp_icon_crescent add tx0 13 26 th_col TH_ACCENT_B tbg
+sp_icon_crescent add tx0 13 26 th_col TH_ACCENT_B
 dl_text_s add tx0 21 18 13 th_col TH_TEXT t_sp_thm0
 else
 sp_draw_gem add tx0 9 22 8 th_col TH_ACCENT_B
@@ -669,7 +669,7 @@ pbdr = th_col TH_BORDER
 pfg = th_col TH_SUBTEXT
 if ne get g_sp_tuning 0 0
 pbg = th_col TH_THUMB
-pbdr = th_col TH_ACCENT_HI
+pbdr = th_col TH_BORDER_HI
 pfg = th_col TH_WHITEHI
 else
 if ne phov 0
@@ -736,7 +736,7 @@ end
 dl_rrect th_x 14 hw 24 12 th_col TH_THUMB
 dl_rstr th_x 14 hw 24 12 1 th_col TH_BORDER_HI
 dl_line add th_x 14 15 sub add th_x hw 14 15 th_col TH_CATCHLIGHT
-dl_line add th_x 24 36 sub add th_x hw 24 36 th_col TH_ACCENT_HI
+dl_line add th_x 26 36 sub add th_x hw 26 36 th_col TH_BORDER_HI
 
 im_col = th_col TH_WHITEHI
 vd_col = th_col TH_MUTED
@@ -967,7 +967,7 @@ bg = th_col TH_CHIP
 bdr = th_col TH_BORDER
 if ne hov 0
 bg = th_col TH_CHIPHI
-bdr = gem_col
+bdr = or 0x78000000 and gem_col 0x00ffffff
 end
 dl_rrect x y pw 24 12 bg
 dl_rstr x y pw 24 12 1 bdr
@@ -987,7 +987,7 @@ bdr = th_col TH_BORDER
 fg = th_col TH_SUBTEXT
 if ne act 0
 bg = th_col TH_THUMB
-bdr = gem_col
+bdr = or 0x78000000 and gem_col 0x00ffffff
 fg = th_col TH_WHITEHI
 else
 if ne hov 0
@@ -1048,8 +1048,8 @@ put g_hb_dk3_w 0 0
 if ne get g_sp_full 0 0
 ret
 end
-ax = sp_ag_w lw
-cw = sp_cw lw
+ax = sp_main_x lw
+cw = sp_main_w lw
 if le cw 260
 ret
 end
@@ -1182,8 +1182,8 @@ if and eq get g_sp_focus 0 FOC_PROMPT ne get g_ed_foc 0 0
 is_foc = uint 1
 end
 if or ne is_foc 0 ne get g_sd_state 0 SD_ST_IDLE
-cbdr = th_col TH_ACCENT_HI
-catch_c = th_col TH_WHITEHI
+cbdr = or 0x68000000 and th_col TH_BORDER_HI 0x00ffffff
+catch_c = or 0x72000000 and th_col TH_WHITEHI 0x00ffffff
 end
 dl_rstr cx cy cw ch 18 1 cbdr
 if gt cw 36
@@ -1333,7 +1333,7 @@ end
 note Prompt Input prefixed with theme glyph (crescent moon in Lunar Bokeh, 4-pt spark in Glacial)
 edy = ui_ed_y lh
 if eq th_col TH_ORB_SHAPE 0
-sp_icon_crescent add cx 21 add edy 14 th_col TH_ACCENT_B th_col TH_CARD
+sp_icon_crescent add cx 21 add edy 14 th_col TH_ACCENT_B
 else
 sp_icon_spark_4pt add cx 21 add edy 14 5 th_col TH_ACCENT_B
 end
@@ -1490,7 +1490,7 @@ ebdr = th_col TH_BORDER
 efg = th_col TH_SUBTEXT
 if or ne edit_on 0 eq get g_sp_pop 0 POP_EDIT
 ebg = th_col TH_THUMB
-ebdr = th_col TH_ACCENT_HI
+ebdr = th_col TH_BORDER_HI
 efg = th_col TH_WHITEHI
 else
 if ne ui_inrc mx my x tby 54 tbh 0
@@ -1820,45 +1820,70 @@ dl_text tx add by 8 14 tcol g_sp_status 0 get g_sp_status_n 0
 end
 end
 
-fn sp_emit_filmstrip cw uint lh uint to void
-if ne get g_sp_full 0 0
+fn sp_emit_filmstrip lw uint lh uint to void
+rw = sp_rail_w lw
+if eq rw 0
 ret
 end
+rx = sp_rail_x lw
+ry = sp_top_h
+hw_r = fb_measure_s t_rail_hdr 10
+hx_r = rx
+if gt rw hw_r
+hx_r = add rx div sub rw hw_r 2
+end
+hdr_c = or 0xa8000000 and th_col TH_ACCENT_HI 0x00ffffff
+dl_text_s hx_r add ry 10 10 hdr_c t_rail_hdr
+
+y0 = sp_rail_y0
+vh = sp_rail_vh lh
+if le vh 24
+ret
+end
+tx = add rx div sub rw TH_DISP 2
 cnt = get g_gal_cnt 0
 if eq cnt 0
+dl_rrect tx y0 TH_DISP TH_DISP 12 or 0x38000000 and th_col TH_CARD 0x00ffffff
+dl_rstr tx y0 TH_DISP TH_DISP 12 1 th_col TH_DIV
 ret
 end
-sh = sp_strip_h
-sy = sub lh sh
-ty = add sy 8
-ax = sp_ag_w get g_sp_lw 0
-dl_clip ax sy cw sh
+dl_clip rx y0 rw vh
 scrl = get g_gal_scrl 0
 sel = get g_gal_sel 0
 hov = get g_gal_hov 0
+sel_c = or 0xc4000000 and th_col TH_ACCENT_HI 0x00ffffff
 i = uint 0
 while lt i cnt bound 1024
-tx = add int ax sub add 16 mul int i int TH_STEP scrl
-if and gt add tx int TH_DISP int ax lt tx int add ax cw
-dim = uint 184
-if or eq int i sel eq int i hov
-dim = uint 255
-end
-if ge tx 0
-dl_img uint tx ty TH_DISP TH_DISP 10 dim add i 1
-if ne get g_gal_init ulong i 0
-dl_rrect add uint tx 4 add ty 4 8 8 4 th_col TH_ACCENT_D
-end
-if ne gal_item_is_spv ulong i 0
-dl_rrect add uint tx 38 add ty 38 16 16 8 th_col TH_CARD
-sp_tri_right add uint tx 44 add ty 42 th_col TH_CTA_BG
+ty = add int y0 sub mul int i int TH_STEP scrl
+if and gt add ty int TH_DISP int y0 lt ty int add y0 vh
+dim = uint 168
+if eq int i hov
+dim = uint 235
 end
 if eq int i sel
-if ge tx 2
-dl_rstr sub uint tx 2 sub ty 2 62 62 12 2 th_col TH_ACCENT_HI
+dim = uint 255
 end
+if ge ty 0
+uty = uint ty
+dl_img tx uty TH_DISP TH_DISP 12 dim add i 1
+if ne get g_gal_init ulong i 0
+dl_rrect add tx 5 add uty 5 7 7 4 th_col TH_ACCENT_D
+end
+if ne gal_item_is_spv ulong i 0
+dl_rrect add tx 36 add uty 36 16 16 8 th_col TH_CARD
+sp_tri_right add tx 42 add uty 40 th_col TH_CTA_BG
+end
+if eq int i sel
+if and ge tx 1 ge uty 1
+dl_rstr sub tx 1 sub uty 1 add TH_DISP 2 add TH_DISP 2 13 1 th_col TH_BORDER_HI
+end
+dl_rstr tx uty TH_DISP TH_DISP 12 1 sel_c
 else
-dl_rstr uint tx ty TH_DISP TH_DISP 10 1 th_col TH_BORDER
+tb_c = th_col TH_BORDER
+if eq int i hov
+tb_c = th_col TH_BORDER_HI
+end
+dl_rstr tx uty TH_DISP TH_DISP 12 1 tb_c
 end
 end
 end
@@ -2987,10 +3012,10 @@ cy_m = uint 20
 end
 dl_rrect sub cx_m 1 sub cy_m 1 add pw 2 add ph 2 17 th_col TH_BG
 dl_rrect cx_m cy_m pw ph 16 th_col TH_CARD
-dl_rstr cx_m cy_m pw ph 16 1 th_col TH_ACCENT_HI
-dl_line add cx_m 16 cy_m sub add cx_m pw 16 cy_m th_col TH_WHITEHI
+dl_rstr cx_m cy_m pw ph 16 1 th_col TH_BORDER_HI
+dl_line add cx_m 16 cy_m sub add cx_m pw 16 cy_m th_col TH_CATCHLIGHT
 if eq th_col TH_ORB_SHAPE 0
-sp_icon_crescent add cx_m 20 add cy_m 21 th_col TH_ACCENT_B th_col TH_CARD
+sp_icon_crescent add cx_m 20 add cy_m 21 th_col TH_ACCENT_B
 else
 sp_icon_spark_4pt add cx_m 20 add cy_m 21 5 th_col TH_ACCENT_B
 end
@@ -3275,11 +3300,10 @@ tip_anchor 8 get g_hb_can_x 0 tby get g_hb_can_w 0
 ret 8
 end
 end
-note Filmstrip
+note Left Frames Rail
 si = cv_strip_hit mx my lw lh
 if ge si 0
-tip_anchor 19 mx sub lh sp_strip_h 1
-put g_tip_ax 0 mx
+tip_anchor 19 add add sp_rail_x lw sp_rail_w lw 6 my 1
 ret 19
 end
 note Options drawer
@@ -3805,8 +3829,9 @@ x0 = add sx 9
 y0 = add sy 9
 x1 = sub add sx sw 9
 y1 = sub add sy sh 9
-c_mid = th_col TH_ACCENT_B
-c_tip = th_col TH_META
+rgb_c = and th_col TH_ACCENT_B 0x00ffffff
+c_mid = or 0xa8000000 rgb_c
+c_tip = or 0x5c000000 rgb_c
 note Top-Left delicate curved crescent-arc + tiny starlight pearl
 dl_line x0 add y0 16 add x0 1 add y0 10 c_tip
 dl_line add x0 1 add y0 10 add x0 5 add y0 5 c_mid
@@ -3908,7 +3933,7 @@ dl_aarrect sub mcx er_rim sub ecy er_rim d_rim d_rim er_rim th_col TH_BORDER
 d_cr = add mul er 2 2
 dl_aarrect sub sub mcx er 1 sub sub ecy er 1 d_cr d_cr add er 1 th_col TH_ACCENT_B
 d_dk = mul er 2
-dl_aarrect add sub mcx er 1 add sub ecy er 1 d_dk d_dk er th_col TH_INSP
+dl_aarrect add sub mcx er 1 add sub ecy er 1 d_dk d_dk er or 0xff000000 and th_col TH_INSP 0x00ffffff
 gx_l = sub mcx div mul er 71 100
 gy_l = sub ecy div mul er 71 100
 sp_icon_spark_4pt gx_l gy_l 4 th_col TH_ACCENT_B
@@ -4301,7 +4326,7 @@ cbdr = th_col TH_BORDER
 cfg = th_col TH_SUBTEXT
 if ne cmp_act 0
 cbg = th_col TH_THUMB
-cbdr = th_col TH_ACCENT_HI
+cbdr = th_col TH_BORDER_HI
 cfg = th_col TH_WHITEHI
 else
 if ne ui_inrc mx my px py cw_p 22 0
@@ -4332,7 +4357,7 @@ sbg = th_col TH_TOAST
 sbdr = th_col TH_BORDER
 if ne sp_seed_is_locked 0
 sbg = th_col TH_THUMB
-sbdr = th_col TH_ACCENT_HI
+sbdr = th_col TH_BORDER_HI
 else
 if ne ui_inrc mx my px py sw_p 22 0
 sbg = th_col TH_CHIPHI
@@ -4474,12 +4499,12 @@ sp_emit_idle_stage sx sy sw sh
 end
 
 note Center image canvas + Frosted Cryo Stage Border + Cut-Quartz Corner Facets
-dl_img cv_x cv_y cw cv_h lh 14 255 0
+dl_img cv_x cv_y cv_w lw cv_h lh 14 255 0
 if eq get g_sp_full 0 0
 if and gt sw 32 gt sh 32
 sbdr = th_col TH_BORDER
 if ne get g_sd_state 0 SD_ST_IDLE
-sbdr = th_col TH_ACCENT_HI
+sbdr = th_col TH_BORDER_HI
 end
 if and gt sx 0 gt sy 0
 dl_rstr sub sx 1 sub sy 1 add sw 2 add sh 2 15 1 th_col TH_BG
@@ -4504,7 +4529,7 @@ sp_emit_vidbar lw lh
 sp_emit_cmd_deck lw lh
 sp_emit_composer lw lh
 sp_emit_toast lw lh
-sp_emit_filmstrip cw lh
+sp_emit_filmstrip lw lh
 sp_emit_inspector lw lh
 sp_emit_popups lw lh
 fp_render lw lh
@@ -6103,7 +6128,7 @@ end
 if eq sp_insp_w lw 0
 ret 0
 end
-vx = add add sp_cw lw 16 86
+vx = add add sp_insp_x lw 16 86
 vw = sub sp_insp_w lw 32
 vx = add vx 32
 vw = sub vw 64
@@ -6203,11 +6228,9 @@ ed_scroll mul step 4
 end
 ret 1
 end
-if eq get g_sp_full 0 0
-sh = sp_strip_h
-sy = sub lh sh
-if eq ui_inrc mx my sp_ag_w lw sy sp_cw lw sh 1
-cv_strip_scroll mul step 2 lw
+if gt sp_rail_w lw 0
+if eq ui_inrc mx my sp_rail_x lw sp_top_h sp_rail_w lw sub lh sp_top_h 1
+cv_strip_scroll mul step 24 lh
 ret 9
 end
 end
