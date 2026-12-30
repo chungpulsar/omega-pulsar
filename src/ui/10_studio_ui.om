@@ -1479,9 +1479,9 @@ put g_hb_gen_x 0 gx
 put g_hb_gen_w 0 gw
 
 ghov = ui_inrc mx my gx tby gw tbh
-gbg = uint 0xf24e46e5
-gbdr = uint 0xb8c4ccff
-gtag_bg = uint 0x88242080
+gbg = uint 0xf20e7490
+gbdr = uint 0xb867e8f9
+gtag_bg = uint 0x88083344
 gspark = th_col TH_WHITEHI
 if ne get g_ui_theme 0 THEME_LUNAR_BOKEH
 gbg = uint 0xf22e313a
@@ -1489,8 +1489,8 @@ gbdr = uint 0xa8ffffff
 gtag_bg = uint 0x8814161c
 end
 if ne ghov 0
-gbg = uint 0xf8635bff
-gbdr = uint 0xe8e0e7ff
+gbg = uint 0xf80891b2
+gbdr = uint 0xe8a5f3fc
 if ne get g_ui_theme 0 THEME_LUNAR_BOKEH
 gbg = uint 0xf83d414d
 gbdr = uint 0xd8ffffff
@@ -2562,6 +2562,62 @@ end
 
 global g_pr_ls ulong 4097
 global g_pr_ln uint 1
+global g_neg_ls ulong 257
+global g_neg_ln uint 1
+global g_neg_scrl int 1
+global g_neg_maxs int 1
+global g_neg_prev_n ulong 1
+global g_hb_in_neg_y uint 1
+
+fn sp_neg_wrap maxw uint lpx uint to void
+nn = get g_sd_neg_len 0
+px = sc_px lpx
+if lt px 8
+px = uint 8
+end
+k = uint 0
+put g_neg_ls 0 0
+s = ulong 0
+i = ulong 0
+x = uint 0
+sp = ulong 0
+while and lt i nn lt k 254 bound 1024
+if eq get g_sd_neg_buf i 10
+k = add k 1
+put g_neg_ls ulong k add i 1
+i = add i 1
+s = i
+x = uint 0
+sp = ulong 0
+continue
+end
+dc = utf8_decode g_sd_neg_buf i nn
+bl = and dc 255
+if eq bl 0
+break
+end
+a = unsc_px fb_measure_cp_phys uint shr dc 8 px
+if and gt i s gt add x a maxw
+b = i
+if and gt sp s le sp i
+b = sp
+end
+k = add k 1
+put g_neg_ls ulong k b
+s = b
+x = uint 0
+sp = ulong 0
+i = b
+continue
+end
+x = add x a
+i = add i bl
+if eq get g_sd_neg_buf sub i 1 32
+sp = i
+end
+end
+put g_neg_ln 0 add k 1
+end
 
 fn sp_pr_wrap maxw uint lpx uint to void
 pn = get g_cur_prompt_n 0
@@ -2889,6 +2945,7 @@ nl_col = th_col TH_SUBTEXT
 end
 dl_text_s x y 13 nl_col t_in_neg
 y = add y 22
+put g_hb_in_neg_y 0 y
 nbcol = uint 0x22ffffff
 if ne ui_inrc mx my x y w 56 0
 nbcol = uint 0x36ffffff
@@ -2901,20 +2958,79 @@ dl_rstr x y w 56 9 1 nbcol
 if eq get g_sp_focus 0 FOC_NEG
 dl_line add x 9 add y 1 sub add x w 9 add y 1 th_col TH_CATCHLIGHT
 end
-dl_clip add x 8 y sub w 16 56
-if gt get g_sd_neg_len 0 0
-if and eq get g_sp_focus 0 FOC_NEG ne get g_sp_fld_fresh 0 0
-tb_reset
-tb_app_slice g_sd_neg_buf 0 get g_sd_neg_len 0
-dl_rect add x 6 add y 7 add fb_measure_utf8 g_tbuf 0 tb_len 13 4 18 th_col TH_SEL
+dl_clip add x 6 add y 4 sub w 10 48
+nn_l = get g_sd_neg_len 0
+if gt nn_l 0
+ntw = sub w 22
+sp_neg_wrap ntw 13
+nl_cnt = get g_neg_ln 0
+ntot = mul int nl_cnt 17
+nvh = int 44
+nmx = sub ntot nvh
+if lt nmx 0
+nmx = int 0
 end
-dl_text add x 8 add y 8 13 th_col TH_TEXT g_sd_neg_buf 0 get g_sd_neg_len 0
+put g_neg_maxs 0 nmx
+if ne nn_l get g_neg_prev_n 0
+put g_neg_prev_n 0 nn_l
+put g_neg_scrl 0 nmx
+end
+if gt get g_neg_scrl 0 nmx
+put g_neg_scrl 0 nmx
+end
+if lt get g_neg_scrl 0 0
+put g_neg_scrl 0 0
+end
+ns0 = get g_neg_scrl 0
+nk = uint 0
+while lt nk nl_cnt bound 256
+nly = sub add int add y 6 mul int nk 17 ns0
+if and ge nly sub int y 17 lt nly add int y 56
+ls_n = get g_neg_ls ulong nk
+le_n = nn_l
+if lt add nk 1 nl_cnt
+le_n = get g_neg_ls ulong add nk 1
+end
+while and gt le_n ls_n eq get g_sd_neg_buf sub le_n 1 32 bound 1024
+le_n = sub le_n 1
+end
+if gt le_n ls_n
+if and eq get g_sp_focus 0 FOC_NEG ne get g_sp_fld_fresh 0 0
+slw_n = fb_measure_utf8 g_sd_neg_buf ls_n sub le_n ls_n 13
+if gt slw_n 0
+dl_rect add x 8 uint nly slw_n 17 th_col TH_SEL
+end
+end
+dl_text add x 8 uint nly 13 th_col TH_TEXT g_sd_neg_buf ls_n sub le_n ls_n
+end
+if and eq get g_sp_focus 0 FOC_NEG eq add nk 1 nl_cnt
+cw_n = fb_measure_utf8 g_sd_neg_buf ls_n sub le_n ls_n 13
+dl_rect add add x 8 add cw_n 1 uint add nly 1 1 15 th_col TH_ACCENT_HI
+end
+end
+nk = add nk 1
+end
+if gt nmx 0
+nth = div mul nvh nvh ntot
+if lt nth 14
+nth = int 14
+end
+nty = add int add y 6 div mul ns0 sub nvh nth nmx
+dl_rrect sub add x w 6 uint nty 2 uint nth 1 0x48ffffff
+end
 else
-dl_text_s add x 8 add y 8 13 th_col TH_DIM t_in_neg_ph
+put g_neg_maxs 0 0
+put g_neg_scrl 0 0
+put g_neg_prev_n 0 0
+if eq get g_sp_focus 0 FOC_NEG
+dl_rect add x 8 add y 7 1 15 th_col TH_ACCENT_HI
+end
+dl_text_s add x 10 add y 8 13 th_col TH_DIM t_in_neg_ph
 end
 dl_clip_reset
 y = add y 68
 else
+put g_hb_in_neg_y 0 0
 sp_tri_right add x 3 add y 4 th_col TH_MUTED
 dl_text_s add x 16 add y 1 13 adv_fg t_in_adv
 y = add y 30
@@ -6977,6 +7093,18 @@ end
 ret sp_insp_dirty c0
 end
 if and eq get g_sp_full 0 0 and ne get g_sp_tuning 0 0 ge mx sp_insp_x lw
+ny_w = get g_hb_in_neg_y 0
+if and ne get g_sp_adv 0 0 and gt ny_w 0 and ge my ny_w lt my add ny_w 56
+nns = add get g_neg_scrl 0 mul step 3
+if lt nns 0
+nns = int 0
+end
+if gt nns get g_neg_maxs 0
+nns = get g_neg_maxs 0
+end
+put g_neg_scrl 0 nns
+ret 7
+end
 ns = add get g_sp_pr_scrl 0 mul step 4
 if lt ns 0
 ns = int 0
@@ -6985,7 +7113,7 @@ if gt ns get g_sp_pr_maxs 0
 ns = get g_sp_pr_maxs 0
 end
 put g_sp_pr_scrl 0 ns
-ret 1
+ret 7
 end
 if and eq get g_sp_full 0 0 eq ui_inrc mx my sp_card_x lw sp_card_y lh sp_card_w lw sp_card_h 1
 if and gt get g_ed_maxs 0 0 eq ui_inrc mx my ui_ed_x lw ui_ed_y lh ui_ed_w lw ui_ed_h 1
