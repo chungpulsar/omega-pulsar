@@ -129,81 +129,236 @@ end
 ret sub 511 m
 end
 
-fn fb_draw_aurora mode uint to void
-if ge mode 3
-fb_clear COL_BG
-ret
+fn fb_bell_wave v ulong to ulong
+m = fb_tri_wave v
+ret shr mul m sub 510 m 8
 end
+
+fn fb_draw_star4 mx uint my uint col uint sz_big uint to void
+fb_cov_px mx my COL_WHITEHI 235
+if gt mx 0
+fb_cov_px sub mx 1 my col 148
+end
+fb_cov_px add mx 1 my col 148
+if gt my 0
+fb_cov_px mx sub my 1 col 148
+end
+fb_cov_px mx add my 1 col 148
+if ne sz_big 0
+if gt mx 1
+fb_cov_px sub mx 2 my col 68
+end
+fb_cov_px add mx 2 my col 68
+if gt my 1
+fb_cov_px mx sub my 2 col 68
+end
+fb_cov_px mx add my 2 col 68
+if and gt mx 0 gt my 0
+fb_cov_px sub mx 1 sub my 1 col 42
+end
+if gt my 0
+fb_cov_px add mx 1 sub my 1 col 42
+end
+if gt mx 0
+fb_cov_px sub mx 1 add my 1 col 42
+end
+fb_cov_px add mx 1 add my 1 col 42
+end
+end
+
+fn fb_draw_aurora mode uint to void
 fw = ulong get g_fb_w 0
 fh = ulong get g_fb_h 0
 if or eq fw 0 eq fh 0
 ret
 end
-y = ulong 0
-while lt y fh bound 2160
+cx0 = ulong get g_clip 0
+cy0 = ulong get g_clip 1
+cx1 = ulong get g_clip 2
+cy1 = ulong get g_clip 3
+if gt cx1 fw
+cx1 = fw
+end
+if gt cy1 fh
+cy1 = fh
+end
+if or ge cx0 cx1 ge cy0 cy1
+ret
+end
+if ge mode 3
+if and and eq cx0 0 eq cy0 0 and eq cx1 fw eq cy1 fh
+fb_clear COL_BG
+else
+fb_rect_phys uint cx0 uint cy0 uint sub cx1 cx0 uint sub cy1 cy0 COL_BG
+end
+ret
+end
+w0_a = new uint 3840 0
+w1_a = new uint 3840 0
+w2_a = new uint 3840 0
+sh_a = new uint 3840 0
+vx_a = new uint 3840 0
+xi = cx0
+while lt xi cx1 bound 3840
+xn = div mul xi 1024 fw
+u0 = add 34 add shr mul fb_bell_wave add mul xn 2 44 26 8 shr mul fb_tri_wave add mul xn 5 170 10 8
+u1 = add 60 add shr mul fb_bell_wave add mul xn 3 196 28 8 shr mul fb_tri_wave add mul xn 4 64 12 8
+u2 = add 88 add shr mul fb_bell_wave add mul xn 2 316 26 8 shr mul fb_tri_wave add mul xn 6 92 10 8
+shv = add 138 add shr mul fb_bell_wave add mul xn 9 52 76 8 shr mul fb_bell_wave add mul xn 17 124 41 8
+vxv = ulong 0
+if lt xn 180
+vxv = div mul sub 180 xn 68 180
+else
+if gt xn 844
+vxv = div mul sub xn 844 68 180
+end
+end
+put w0_a xi uint u0
+put w1_a xi uint u1
+put w2_a xi uint u2
+put sh_a xi uint shv
+put vx_a xi uint vxv
+xi = add xi 1
+end
+pcx = shr fw 1
+pcy = div mul fh 36 100
+y = cy0
+while lt y cy1 bound 2160
 row = mul mul y fw 4
 yn = div mul y 256 fh
-note Base polar midnight gradient (deepest at bottom & top, luminous navy mid)
-br0 = add 4 shr yn 6
-bg0 = add 10 shr yn 5
-bb0 = add 22 shr yn 4
-if gt yn 140
-d = sub yn 140
-if gt bb0 shr d 3
-bb0 = sub bb0 shr d 3
+note Base polar midnight gradient (#030712 .. #07142B .. #030712)
+br0 = ulong 3
+bg0 = ulong 7
+bb0 = ulong 18
+if eq mode 1
+br0 = ulong 5
+bg0 = ulong 12
+bb0 = ulong 26
+if gt yn 64
+d1 = sub yn 64
+if gt bb0 shr d1 4
+bb0 = sub bb0 shr d1 4
 end
-if gt bg0 shr d 4
-bg0 = sub bg0 shr d 4
+if gt bg0 shr d1 5
+bg0 = sub bg0 shr d1 5
 end
 end
-note Aurora ribbon intensity in upper half (mode 0 = Aurora)
-band = ulong 0
-if and eq mode 0 lt yn 150
-dist = ulong 0
-if lt yn 64
-dist = sub 64 yn
 else
-dist = sub yn 64
+if le yn 136
+br0 = add 4 div mul yn 3 136
+bg0 = add 11 div mul yn 9 136
+bb0 = add 29 div mul yn 14 136
+else
+dn = sub yn 136
+br0 = sub 7 div mul dn 4 120
+bg0 = sub 20 div mul dn 13 120
+bb0 = sub 43 div mul dn 25 120
 end
-if lt dist 64
-band = sub 64 dist
+end
+vy = ulong 0
+if lt yn 32
+vy = div mul sub 32 yn 42 32
+else
+if gt yn 208
+vy = div mul sub yn 208 58 48
 end
 end
-x = ulong 0
-while lt x fw bound 3840
+x = cx0
+while lt x cx1 bound 3840
 r = br0
 g = bg0
 b = bb0
-if gt band 0
-w1 = fb_tri_wave add shr x 2 mul y 1
-a1 = shr mul band w1 10
-g = add g a1
-b = add b add a1 shr a1 1
-r = add r shr a1 2
+if and eq mode 0 lt yn 176
+sh = ulong get sh_a x
+c0 = ulong get w0_a x
+d0 = ulong 0
+if lt yn c0
+d0 = sub c0 yn
+else
+d0 = sub yn c0
+end
+if lt d0 44
+s0 = sub 44 d0
+a0 = shr mul mul s0 s0 sh 14
+r = add r shr mul a0 103 7
+g = add g shr mul a0 232 7
+b = add b shr mul a0 249 7
+end
+c1 = ulong get w1_a x
+d1b = ulong 0
+if lt yn c1
+d1b = sub c1 yn
+else
+d1b = sub yn c1
+end
+if lt d1b 48
+s1 = sub 48 d1b
+a1 = shr mul mul s1 s1 sh 14
+r = add r shr mul a1 125 7
+g = add g shr mul a1 211 7
+b = add b shr mul a1 252 7
+end
+c2 = ulong get w2_a x
+d2 = ulong 0
+if lt yn c2
+d2 = sub c2 yn
+else
+d2 = sub yn c2
+end
+if lt d2 46
+s2 = sub 46 d2
+a2 = shr mul mul s2 s2 sh 14
+r = add r shr mul a2 196 7
+g = add g shr mul a2 181 7
+b = add b shr mul a2 253 7
+end
 end
 if eq mode 2
-note Pulsar subtle central radial halo
 dx = ulong 0
-cx = shr fw 1
-if lt x cx
-dx = sub cx x
+if lt x pcx
+dx = sub pcx x
 else
-dx = sub x cx
+dx = sub x pcx
 end
 dy = ulong 0
-cy = div mul fh 36 100
-if lt y cy
-dy = sub cy y
+if lt y pcy
+dy = sub pcy y
 else
-dy = sub y cy
+dy = sub y pcy
 end
-rad = add shr dx 2 shr dy 1
-if lt rad 128
-gl = shr sub 128 rad 3
-g = add g gl
-b = add b add gl shr gl 1
-r = add r shr gl 2
+rad = div mul add shr dx 1 dy 256 fh
+if lt rad 160
+gl = sub 160 rad
+gl2 = shr mul gl gl 9
+r = add r shr mul gl2 96 7
+g = add g shr mul gl2 195 7
+b = add b shr mul gl2 248 7
 end
+note Angled twin pulsar light-cone beam
+beam_d = ulong 0
+by_tgt = shr dx 2
+if lt dy by_tgt
+beam_d = sub by_tgt dy
+else
+beam_d = sub dy by_tgt
+end
+cone_w = add 6 shr dx 4
+if and lt beam_d cone_w lt dx shr fw 1
+cb = div mul sub cone_w beam_d 28 cone_w
+r = add r shr cb 1
+g = add g cb
+b = add b add cb shr cb 2
+end
+end
+vtot = add ulong get vx_a x vy
+if gt vtot 0
+if gt vtot 124
+vtot = ulong 124
+end
+vig = sub 256 vtot
+r = shr mul r vig 8
+g = shr mul g vig 8
+b = shr mul b vig 8
 end
 if gt r 255
 r = ulong 255
@@ -223,29 +378,50 @@ x = add x 1
 end
 y = add y 1
 end
-note Diamond-dust ice motes (Aurora & Snow)
-if or eq mode 0 eq mode 1
+note Crisp 4-point diamond-star glints & ice motes (Aurora, Snow, Pulsar)
 seed = ulong 2654435761
-i = ulong 0
-while lt i 56 bound 64
-seed = add mul seed 1103515245 12345
-mx = rem shr seed 16 fw
-seed = add mul seed 1103515245 12345
-my = rem shr seed 16 fh
-if and lt add mx 2 fw lt add my 2 fh
-mo = add mul mul my fw 4 mul mx 4
-put g_fb mo uchar 254
-put g_fb add mo 1 uchar 242
-put g_fb add mo 2 uchar 224
+cnt_m = ulong 84
 if eq mode 1
-mo2 = add mo 4
-put g_fb mo2 uchar 220
-put g_fb add mo2 1 uchar 210
-put g_fb add mo2 2 uchar 196
+cnt_m = ulong 108
+end
+i = ulong 0
+while lt i cnt_m bound 128
+seed = add mul seed 1103515245 12345
+mx = uint rem shr seed 16 fw
+seed = add mul seed 1103515245 12345
+my = uint rem shr seed 16 fh
+if and lt add ulong mx 3 fw lt add ulong my 3 fh
+if and gt mx 2 gt my 2
+mcol = uint 0xffe0f2fe
+if eq and i 3 0
+mcol = COL_GLACIAL_VIOLET
+else
+if eq and i 3 1
+mcol = COL_GLACIAL_ICE
+end
+end
+if eq mode 1
+fb_cov_px mx my COL_WHITEHI 175
+fb_cov_px add mx 1 my mcol 95
+fb_cov_px mx add my 1 mcol 95
+if eq and i 1 0
+fb_cov_px sub mx 1 my mcol 75
+fb_cov_px mx sub my 1 mcol 75
+end
+else
+if lt i 26
+fb_draw_star4 mx my mcol 1
+else
+if lt i 52
+fb_draw_star4 mx my mcol 0
+else
+fb_cov_px mx my mcol 135
+end
+end
+end
 end
 end
 i = add i 1
-end
 end
 end
 
@@ -320,7 +496,72 @@ h = add sub by ty 1
 fb_rect_phys x0 ty 1 h col
 ret
 end
-fb_rect_phys x0 y0 1 1 col
+note Xiaolin-Wu subpixel anti-aliased diagonal line
+ax0 = int x0
+ay0 = int y0
+ax1 = int x1
+ay1 = int y1
+adx = sub ax1 ax0
+if lt adx 0
+adx = sub 0 adx
+end
+ady = sub ay1 ay0
+if lt ady 0
+ady = sub 0 ady
+end
+if ge adx ady
+if gt ax0 ax1
+tx = ax0
+ty2 = ay0
+ax0 = ax1
+ay0 = ay1
+ax1 = tx
+ay1 = ty2
+end
+steps = sub ax1 ax0
+yfp = shl long ay0 16
+ystep = div shl long sub ay1 ay0 16 long steps
+xi = int 0
+while le xi steps bound 4096
+yi = int shr yfp 16
+fr = uint and shr yfp 8 255
+px = uint add ax0 xi
+if ge yi 0
+fb_cov_px px uint yi col sub 255 fr
+end
+if and gt fr 0 ge add yi 1 0
+fb_cov_px px uint add yi 1 col fr
+end
+yfp = add yfp ystep
+xi = add xi 1
+end
+ret
+end
+if gt ay0 ay1
+tx2 = ax0
+ty3 = ay0
+ax0 = ax1
+ay0 = ay1
+ax1 = tx2
+ay1 = ty3
+end
+steps2 = sub ay1 ay0
+xfp = shl long ax0 16
+xstep = div shl long sub ax1 ax0 16 long steps2
+yi2 = int 0
+while le yi2 steps2 bound 4096
+xi2 = int shr xfp 16
+fr2 = uint and shr xfp 8 255
+py = uint add ay0 yi2
+if ge xi2 0
+fb_cov_px uint xi2 py col sub 255 fr2
+end
+if and gt fr2 0 ge add xi2 1 0
+fb_cov_px uint add xi2 1 py col fr2
+end
+xfp = add xfp xstep
+yi2 = add yi2 1
+end
 end
 
 fn fb_line lx0 uint ly0 uint lx1 uint ly1 uint col uint to void

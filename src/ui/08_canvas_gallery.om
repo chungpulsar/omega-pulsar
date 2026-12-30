@@ -1360,27 +1360,19 @@ put g_cmp_loaded 0 1
 ret 1
 end
 
-note Hold-C or Compare button Before/After swap (swaps g_img_rgba with original init image)
+note Hold-C or Compare button Before/After split curtain (loads g_cmp_rgba from original init image when present)
 fn cv_cmp_set on uint to void
-if eq on get g_cmp_swapped 0
-ret
-end
 if eq on 0
-if ne get g_cmp_swapped 0 0
-cv_cmp_swap
 put g_cmp_swapped 0 0
-end
 ret
 end
-if or ne get g_vid_active 0 0 or eq get g_img_ok 0 0 eq get g_cur_init_n 0 0
+if or ne get g_vid_active 0 0 eq get g_img_ok 0 0
+put g_cmp_swapped 0 0
 ret
 end
-if eq get g_cmp_loaded 0 0
-if eq cv_cmp_load 0
-ret
+if and gt get g_cur_init_n 0 0 eq get g_cmp_loaded 0 0
+ign = cv_cmp_load
 end
-end
-cv_cmp_swap
 put g_cmp_swapped 0 1
 end
 
@@ -2677,7 +2669,7 @@ end
 if or ge dx0 dx1 ge dy0 dy1
 ret
 end
-rad_p = sc_px 8
+rad_p = sc_px 14
 if ne get g_sp_full 0 0
 rad_p = uint 0
 end
@@ -2694,6 +2686,9 @@ ih_m1 = sub ulong uint ih 1
 fbw_u = ulong uint fbw
 iw_u = ulong uint iw
 has_m = gt get g_msk_cnt 0 0
+cmp_split = add x0 shr dw 1
+cmp_act = get g_cmp_swapped 0
+cmp_has_buf = get g_cmp_loaded 0
 mr_h = shr get g_msk_r 0 1
 mg_h = shr get g_msk_g 0 1
 mb_h = shr get g_msk_b 0 1
@@ -2734,6 +2729,17 @@ so = mul mi 4
 r = get g_img_rgba so
 g = get g_img_rgba add so 1
 b = get g_img_rgba add so 2
+if and ne cmp_act 0 lt px cmp_split
+if ne cmp_has_buf 0
+r = get g_cmp_rgba so
+g = get g_cmp_rgba add so 1
+b = get g_cmp_rgba add so 2
+else
+r = uchar shr mul uint r 190 8
+g = uchar shr mul uint g 202 8
+b = uchar shr mul uint b 220 8
+end
+end
 if and has_m ne get g_mask mi 0
 r = add shr r 1 mr_h
 g = add shr g 1 mg_h
@@ -2753,13 +2759,98 @@ py = add py 1
 end
 end
 
-fn cv_blit_canvas lw uint lh uint to void
+global g_stg_x uint 1
+global g_stg_y uint 1
+global g_stg_w uint 1
+global g_stg_h uint 1
+
+fn cv_compute_stage lw uint lh uint to void
+cx = cv_x
+cy = cv_y
+cw = cv_w lw
+ch = cv_h lh
+if ne get g_sp_full 0 0
+put g_stg_x 0 cx
+put g_stg_y 0 cy
+put g_stg_w 0 cw
+put g_stg_h 0 ch
+ret
+end
+if and ne get g_img_ok 0 0 and gt get g_img_w 0 0 gt get g_img_h 0 0
+z = get g_cv_zoom 0
+if eq z 0
+z = uint 1024
+end
+dw_p = uint div mul ulong get g_img_w 0 ulong z 1024
+dh_p = uint div mul ulong get g_img_h 0 ulong z 1024
+dw_l = unsc_px dw_p
+dh_l = unsc_px dh_p
+if lt dw_l 64
+dw_l = uint 64
+end
+if lt dh_l 64
+dh_l = uint 64
+end
+ix0 = add add int cx div sub int cw int dw_l 2 get g_cv_pan_x 0
+iy0 = add add int cy div sub int ch int dh_l 2 get g_cv_pan_y 0
+ix1 = add ix0 int dw_l
+iy1 = add iy0 int dh_l
+if lt ix0 int cx
+ix0 = int cx
+end
+if lt iy0 int cy
+iy0 = int cy
+end
+if gt ix1 int add cx cw
+ix1 = int add cx cw
+end
+if gt iy1 int add cy ch
+iy1 = int add cy ch
+end
+if and gt ix1 add ix0 32 gt iy1 add iy0 32
+put g_stg_x 0 uint ix0
+put g_stg_y 0 uint iy0
+put g_stg_w 0 uint sub ix1 ix0
+put g_stg_h 0 uint sub iy1 iy0
+ret
+end
+end
+pad_x = uint 28
+pad_y = uint 8
+aw = cw
+if gt aw mul pad_x 2
+aw = sub aw mul pad_x 2
+end
+ah = ch
+if gt ah mul pad_y 2
+ah = sub ah mul pad_y 2
+end
+sw = div mul ah 16 9
+sh = ah
+if gt sw aw
+sw = aw
+sh = div mul aw 9 16
+end
+if lt sw 120
+sw = aw
+end
+if lt sh 80
+sh = ah
+end
+sx = add cx div sub cw sw 2
+sy = add cy div sub ch sh 2
+put g_stg_x 0 sx
+put g_stg_y 0 sy
+put g_stg_w 0 sw
+put g_stg_h 0 sh
+end
+
+fn cv_blit_canvas_over lw uint lh uint to void
 cx = cv_x
 cy = cv_y
 cw = cv_w lw
 ch = cv_h lh
 fb_set_clip cx cy cw ch
-fb_rect cx cy cw ch COL_BG
 cv_blit_canvas_box lw lh 0 0 int get g_fb_w 0 int get g_fb_h 0
 if and ne get g_msk_boxing 0 0 ne get g_img_ok 0 0
 note Draw live box mask preview outline
@@ -2792,11 +2883,22 @@ sy0 = add y0 int div mul long ay long z 1024
 sx1 = add x0 int div mul long bx long z 1024
 sy1 = add y0 int div mul long by long z 1024
 if and ge sx0 0 and ge sy0 0 and gt sx1 sx0 gt sy1 sy0
-fb_rrect_stroke_phys uint sx0 uint sy0 uint sub sx1 sx0 uint sub sy1 sy0 0 2 COL_WHITE
+fb_rrect_stroke_phys uint sx0 uint sy0 uint sub sx1 sx0 uint sub sy1 sy0 0 2 COL_GLACIAL_ICE
 end
 end
 end
 fb_set_clip 0 0 0 0
+end
+
+fn cv_blit_canvas lw uint lh uint to void
+cx = cv_x
+cy = cv_y
+cw = cv_w lw
+ch = cv_h lh
+fb_set_clip cx cy cw ch
+fb_draw_aurora get g_atmo_mode 0
+fb_set_clip 0 0 0 0
+cv_blit_canvas_over lw lh
 end
 
 fn cv_blit_mask_dirty lw uint lh uint to uint
@@ -3066,7 +3168,7 @@ py = add py 1
 end
 end
 
-note Anti-aliased filled shape via 4x4 supersampling: kind 0 rounded rect (radius rad), 1 right / 2 left triangle
+note Anti-aliased filled shape via 4x4 supersampling: kind 0 rounded rect (radius rad), 1 right / 2 left triangle, 3 rotated diamond
 fn fb_aa_shape lx uint ly uint lw uint lh uint rad uint kind uint col uint to void
 x0 = sc_px lx
 y0 = sc_px ly
@@ -3081,6 +3183,8 @@ r = shr h 1
 end
 w16 = mul w 16
 h16 = mul h 16
+hw16 = shr w16 1
+hh16 = shr h16 1
 py = int 0
 while lt py h bound 512
 yy = add int y0 py
@@ -3115,13 +3219,26 @@ if gt add mul dx dx mul dy dy mul mul r 16 mul r 16
 hit = uint 0
 end
 else
+if eq kind 3
+adx = sub sx hw16
+if lt adx 0
+adx = sub 0 adx
+end
+ady = sub sy hh16
+if lt ady 0
+ady = sub 0 ady
+end
+if gt add mul adx hh16 mul ady hw16 mul hw16 hh16
+hit = uint 0
+end
+else
 tx = sx
 if eq kind 2
 tx = sub w16 sx
 end
-hh = shr h16 1
-if or lt mul w16 sy mul hh tx lt add mul w16 sub hh sy mul hh sub w16 tx 0
+if or lt mul w16 sy mul hh16 tx lt add mul w16 sub hh16 sy mul hh16 sub w16 tx 0
 hit = uint 0
+end
 end
 end
 cov = add cov int hit
@@ -3149,7 +3266,7 @@ end
 put g_scale 0 scale120
 cnt = get g_dl_cnt 0
 i = uint 0
-while lt i cnt bound 2048
+while lt i cnt bound 4096
 u = ulong i
 op = uint get g_dl_op u
 p1 = uint get g_dl_p1 u
@@ -3200,7 +3317,7 @@ ign = fb_draw_utf8 or ulong x shl ulong y 32 g_dl_tbuf ulong w ulong h or shl ul
 end
 if eq op CMD_IMG
 if eq col 0
-cv_blit_canvas lw lh
+cv_blit_canvas_over lw lh
 else
 cv_blit_thumb_rect sub ulong col 1 x y w p1 p2
 end
