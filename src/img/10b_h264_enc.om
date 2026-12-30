@@ -1,0 +1,1725 @@
+note SPDX-License-Identifier: MIT
+note Clean-room Pure-Omega ITU-T H.264 Baseline Profile compressed video encoder.
+note Implements I_16x16 (DC/V/H prediction, 4x4 integer DCT, 4x4/2x2 Hadamard, quant/dequant/IDCT recon),
+note P_Skip for unchanged macroblocks in P-slices, and full ITU-T H.264 CAVLC entropy coding.
+note Composes immediately after src/img/10_mp4_av.om and reuses its bitstream + MP4 muxer buffers.
+
+const H264_KEYINT ulong 30
+const H264_DEF_QP int 24
+
+global h264_rec_y   uchar *
+global h264_rec_u   uchar *
+global h264_rec_v   uchar *
+global h264_ref_y   uchar *
+global h264_ref_u   uchar *
+global h264_ref_v   uchar *
+global h264_prev_y  uchar *
+global h264_prev_u  uchar *
+global h264_prev_v  uchar *
+global h264_nz_y    uchar *
+global h264_nz_u    uchar *
+global h264_nz_v    uchar *
+global h264_fnum    ulong 1
+global h264_idrid   ulong 1
+global h264_init_done uint 1
+
+note Per-MB scratch buffers
+global h264_pred_y  uchar 256
+global h264_pred_u  uchar 64
+global h264_pred_v  uchar 64
+global h264_blk     int 16
+global h264_tmp     int 16
+global h264_dc_y    int 16
+global h264_ac_y    int 256
+global h264_dc_c    int 8
+global h264_ac_c    int 128
+global h264_lev     int 16
+global h264_run     int 16
+
+note Quant/Dequant tables (ITU-T H.264 Table 8-14 / standard forward MF)
+global h264_mf      int 18
+global h264_dq      int 18
+global h264_zig4    uchar 16
+global h264_scan_bx uchar 16
+global h264_scan_by uchar 16
+
+note CAVLC tables packed as (code << 8) | nbits
+note coeff_token: 4 luma tables [4 * 68] indexed by tbl*68 + tc*4 + t1
+global h264_ct_tbl  uint 272
+note chroma DC 2x2 coeff_token: [20] indexed by tc*4 + t1
+global h264_ct_cdc  uint 20
+note total_zeros 4x4: [15 * 16] indexed by (tc-1)*16 + tz
+global h264_tz4     uint 240
+note total_zeros 2x2: [3 * 4] indexed by (tc-1)*4 + tz
+global h264_tz2     uint 12
+note run_before: [7 * 15] indexed by (min(zl,7)-1)*15 + run
+global h264_rb      uint 105
+
+fn h264_set_ct tbl ulong tc ulong t1 ulong code ulong bits ulong to void
+put h264_ct_tbl add mul tbl 68 add mul tc 4 t1 uint or shl code 8 bits
+end
+
+fn h264_set_cdc tc ulong t1 ulong code ulong bits ulong to void
+put h264_ct_cdc add mul tc 4 t1 uint or shl code 8 bits
+end
+
+fn h264_set_tz4 tc ulong tz ulong code ulong bits ulong to void
+put h264_tz4 add mul sub tc 1 16 tz uint or shl code 8 bits
+end
+
+fn h264_set_tz2 tc ulong tz ulong code ulong bits ulong to void
+put h264_tz2 add mul sub tc 1 4 tz uint or shl code 8 bits
+end
+
+fn h264_set_rb zl ulong r ulong code ulong bits ulong to void
+put h264_rb add mul sub zl 1 15 r uint or shl code 8 bits
+end
+
+fn h264_init_tables to void
+if ne get h264_init_done 0 0
+ret
+end
+put h264_init_done 0 1
+
+note MF[qp%6][type] (type 0: even,even; type 1: odd,odd; type 2: mixed)
+put h264_mf 0 13107
+put h264_mf 1 5243
+put h264_mf 2 8066
+put h264_mf 3 11916
+put h264_mf 4 4660
+put h264_mf 5 7490
+put h264_mf 6 10082
+put h264_mf 7 4194
+put h264_mf 8 6554
+put h264_mf 9 9362
+put h264_mf 10 3647
+put h264_mf 11 5825
+put h264_mf 12 8192
+put h264_mf 13 3355
+put h264_mf 14 5243
+put h264_mf 15 7282
+put h264_mf 16 2893
+put h264_mf 17 4559
+
+note Dequant V[qp%6][type]
+put h264_dq 0 10
+put h264_dq 1 16
+put h264_dq 2 13
+put h264_dq 3 11
+put h264_dq 4 18
+put h264_dq 5 14
+put h264_dq 6 13
+put h264_dq 7 20
+put h264_dq 8 16
+put h264_dq 9 14
+put h264_dq 10 23
+put h264_dq 11 18
+put h264_dq 12 16
+put h264_dq 13 25
+put h264_dq 14 20
+put h264_dq 15 18
+put h264_dq 16 29
+put h264_dq 17 23
+
+note 4x4 zigzag scan order (row*4 + col)
+put h264_zig4 0 0
+put h264_zig4 1 1
+put h264_zig4 2 4
+put h264_zig4 3 8
+put h264_zig4 4 5
+put h264_zig4 5 2
+put h264_zig4 6 3
+put h264_zig4 7 6
+put h264_zig4 8 9
+put h264_zig4 9 12
+put h264_zig4 10 13
+put h264_zig4 11 10
+put h264_zig4 12 7
+put h264_zig4 13 11
+put h264_zig4 14 14
+put h264_zig4 15 15
+
+note 4x4 subblock scan order within 16x16 MB (ITU-T H.264 Fig. 6-10)
+put h264_scan_bx 0 0
+put h264_scan_by 0 0
+put h264_scan_bx 1 1
+put h264_scan_by 1 0
+put h264_scan_bx 2 0
+put h264_scan_by 2 1
+put h264_scan_bx 3 1
+put h264_scan_by 3 1
+put h264_scan_bx 4 2
+put h264_scan_by 4 0
+put h264_scan_bx 5 3
+put h264_scan_by 5 0
+put h264_scan_bx 6 2
+put h264_scan_by 6 1
+put h264_scan_bx 7 3
+put h264_scan_by 7 1
+put h264_scan_bx 8 0
+put h264_scan_by 8 2
+put h264_scan_bx 9 1
+put h264_scan_by 9 2
+put h264_scan_bx 10 0
+put h264_scan_by 10 3
+put h264_scan_bx 11 1
+put h264_scan_by 11 3
+put h264_scan_bx 12 2
+put h264_scan_by 12 2
+put h264_scan_bx 13 3
+put h264_scan_by 13 2
+put h264_scan_bx 14 2
+put h264_scan_by 14 3
+put h264_scan_bx 15 3
+put h264_scan_by 15 3
+
+note CAVLC Table 9-5: coeff_token for 0 <= nC < 2 (tbl 0)
+h264_set_ct 0 0 0 1 1
+h264_set_ct 0 1 0 5 6
+h264_set_ct 0 1 1 1 2
+h264_set_ct 0 2 0 7 8
+h264_set_ct 0 2 1 4 6
+h264_set_ct 0 2 2 1 3
+h264_set_ct 0 3 0 7 9
+h264_set_ct 0 3 1 6 8
+h264_set_ct 0 3 2 5 7
+h264_set_ct 0 3 3 3 5
+h264_set_ct 0 4 0 7 10
+h264_set_ct 0 4 1 6 9
+h264_set_ct 0 4 2 5 8
+h264_set_ct 0 4 3 3 6
+h264_set_ct 0 5 0 7 11
+h264_set_ct 0 5 1 6 10
+h264_set_ct 0 5 2 5 9
+h264_set_ct 0 5 3 4 7
+h264_set_ct 0 6 0 15 13
+h264_set_ct 0 6 1 6 11
+h264_set_ct 0 6 2 5 10
+h264_set_ct 0 6 3 4 8
+h264_set_ct 0 7 0 11 13
+h264_set_ct 0 7 1 14 13
+h264_set_ct 0 7 2 5 11
+h264_set_ct 0 7 3 4 9
+h264_set_ct 0 8 0 8 13
+h264_set_ct 0 8 1 10 13
+h264_set_ct 0 8 2 13 13
+h264_set_ct 0 8 3 4 10
+h264_set_ct 0 9 0 15 14
+h264_set_ct 0 9 1 14 14
+h264_set_ct 0 9 2 9 13
+h264_set_ct 0 9 3 4 11
+h264_set_ct 0 10 0 11 14
+h264_set_ct 0 10 1 10 14
+h264_set_ct 0 10 2 13 14
+h264_set_ct 0 10 3 12 13
+h264_set_ct 0 11 0 15 15
+h264_set_ct 0 11 1 14 15
+h264_set_ct 0 11 2 9 14
+h264_set_ct 0 11 3 12 14
+h264_set_ct 0 12 0 11 15
+h264_set_ct 0 12 1 10 15
+h264_set_ct 0 12 2 13 15
+h264_set_ct 0 12 3 8 14
+h264_set_ct 0 13 0 15 16
+h264_set_ct 0 13 1 1 15
+h264_set_ct 0 13 2 9 15
+h264_set_ct 0 13 3 12 15
+h264_set_ct 0 14 0 11 16
+h264_set_ct 0 14 1 14 16
+h264_set_ct 0 14 2 13 16
+h264_set_ct 0 14 3 8 15
+h264_set_ct 0 15 0 7 16
+h264_set_ct 0 15 1 10 16
+h264_set_ct 0 15 2 9 16
+h264_set_ct 0 15 3 12 16
+h264_set_ct 0 16 0 4 16
+h264_set_ct 0 16 1 6 16
+h264_set_ct 0 16 2 5 16
+h264_set_ct 0 16 3 8 16
+
+note CAVLC Table 9-5: coeff_token for 2 <= nC < 4 (tbl 1)
+h264_set_ct 1 0 0 3 2
+h264_set_ct 1 1 0 11 6
+h264_set_ct 1 1 1 2 2
+h264_set_ct 1 2 0 7 6
+h264_set_ct 1 2 1 7 5
+h264_set_ct 1 2 2 3 3
+h264_set_ct 1 3 0 7 7
+h264_set_ct 1 3 1 10 6
+h264_set_ct 1 3 2 9 6
+h264_set_ct 1 3 3 5 4
+h264_set_ct 1 4 0 7 8
+h264_set_ct 1 4 1 6 6
+h264_set_ct 1 4 2 5 6
+h264_set_ct 1 4 3 4 4
+h264_set_ct 1 5 0 4 8
+h264_set_ct 1 5 1 6 7
+h264_set_ct 1 5 2 5 7
+h264_set_ct 1 5 3 6 5
+h264_set_ct 1 6 0 7 9
+h264_set_ct 1 6 1 6 8
+h264_set_ct 1 6 2 5 8
+h264_set_ct 1 6 3 8 6
+h264_set_ct 1 7 0 15 11
+h264_set_ct 1 7 1 6 9
+h264_set_ct 1 7 2 5 9
+h264_set_ct 1 7 3 4 6
+h264_set_ct 1 8 0 11 11
+h264_set_ct 1 8 1 14 11
+h264_set_ct 1 8 2 13 11
+h264_set_ct 1 8 3 4 7
+h264_set_ct 1 9 0 15 12
+h264_set_ct 1 9 1 10 11
+h264_set_ct 1 9 2 9 11
+h264_set_ct 1 9 3 4 9
+h264_set_ct 1 10 0 11 12
+h264_set_ct 1 10 1 14 12
+h264_set_ct 1 10 2 13 12
+h264_set_ct 1 10 3 12 11
+h264_set_ct 1 11 0 8 12
+h264_set_ct 1 11 1 10 12
+h264_set_ct 1 11 2 9 12
+h264_set_ct 1 11 3 8 11
+h264_set_ct 1 12 0 15 13
+h264_set_ct 1 12 1 14 13
+h264_set_ct 1 12 2 13 13
+h264_set_ct 1 12 3 12 12
+h264_set_ct 1 13 0 11 13
+h264_set_ct 1 13 1 10 13
+h264_set_ct 1 13 2 9 13
+h264_set_ct 1 13 3 12 13
+h264_set_ct 1 14 0 7 13
+h264_set_ct 1 14 1 11 14
+h264_set_ct 1 14 2 6 13
+h264_set_ct 1 14 3 8 13
+h264_set_ct 1 15 0 9 14
+h264_set_ct 1 15 1 8 14
+h264_set_ct 1 15 2 10 14
+h264_set_ct 1 15 3 1 13
+h264_set_ct 1 16 0 7 14
+h264_set_ct 1 16 1 6 14
+h264_set_ct 1 16 2 5 14
+h264_set_ct 1 16 3 4 14
+
+note CAVLC Table 9-5: coeff_token for 4 <= nC < 8 (tbl 2)
+h264_set_ct 2 0 0 15 4
+h264_set_ct 2 1 0 15 6
+h264_set_ct 2 1 1 14 4
+h264_set_ct 2 2 0 11 6
+h264_set_ct 2 2 1 15 5
+h264_set_ct 2 2 2 13 4
+h264_set_ct 2 3 0 8 6
+h264_set_ct 2 3 1 12 5
+h264_set_ct 2 3 2 14 5
+h264_set_ct 2 3 3 12 4
+h264_set_ct 2 4 0 15 7
+h264_set_ct 2 4 1 10 5
+h264_set_ct 2 4 2 11 5
+h264_set_ct 2 4 3 11 4
+h264_set_ct 2 5 0 11 7
+h264_set_ct 2 5 1 8 5
+h264_set_ct 2 5 2 9 5
+h264_set_ct 2 5 3 10 4
+h264_set_ct 2 6 0 9 7
+h264_set_ct 2 6 1 14 6
+h264_set_ct 2 6 2 13 6
+h264_set_ct 2 6 3 9 4
+h264_set_ct 2 7 0 8 7
+h264_set_ct 2 7 1 10 6
+h264_set_ct 2 7 2 9 6
+h264_set_ct 2 7 3 8 4
+h264_set_ct 2 8 0 15 8
+h264_set_ct 2 8 1 14 7
+h264_set_ct 2 8 2 13 7
+h264_set_ct 2 8 3 13 5
+h264_set_ct 2 9 0 11 8
+h264_set_ct 2 9 1 14 8
+h264_set_ct 2 9 2 10 7
+h264_set_ct 2 9 3 12 6
+h264_set_ct 2 10 0 15 9
+h264_set_ct 2 10 1 10 8
+h264_set_ct 2 10 2 13 8
+h264_set_ct 2 10 3 12 7
+h264_set_ct 2 11 0 11 9
+h264_set_ct 2 11 1 14 9
+h264_set_ct 2 11 2 9 8
+h264_set_ct 2 11 3 12 8
+h264_set_ct 2 12 0 8 9
+h264_set_ct 2 12 1 10 9
+h264_set_ct 2 12 2 13 9
+h264_set_ct 2 12 3 8 8
+h264_set_ct 2 13 0 13 10
+h264_set_ct 2 13 1 7 9
+h264_set_ct 2 13 2 9 9
+h264_set_ct 2 13 3 12 9
+h264_set_ct 2 14 0 9 10
+h264_set_ct 2 14 1 12 10
+h264_set_ct 2 14 2 11 10
+h264_set_ct 2 14 3 10 10
+h264_set_ct 2 15 0 5 10
+h264_set_ct 2 15 1 8 10
+h264_set_ct 2 15 2 7 10
+h264_set_ct 2 15 3 6 10
+h264_set_ct 2 16 0 1 10
+h264_set_ct 2 16 1 4 10
+h264_set_ct 2 16 2 3 10
+h264_set_ct 2 16 3 2 10
+
+note CAVLC Table 9-5: coeff_token for nC >= 8 (tbl 3, fixed 6-bit FLC)
+h264_set_ct 3 0 0 3 6
+tc_i = ulong 1
+while le tc_i 16 bound 16
+t1_i = ulong 0
+while le t1_i 3 bound 4
+if le t1_i tc_i
+h264_set_ct 3 tc_i t1_i or shl sub tc_i 1 2 t1_i 6
+end
+t1_i = add t1_i 1
+end
+tc_i = add tc_i 1
+end
+
+note CAVLC Table 9-5: Chroma DC 2x2 (nC == -1)
+h264_set_cdc 0 0 1 2
+h264_set_cdc 1 0 7 6
+h264_set_cdc 1 1 1 1
+h264_set_cdc 2 0 4 6
+h264_set_cdc 2 1 6 6
+h264_set_cdc 2 2 1 3
+h264_set_cdc 3 0 3 6
+h264_set_cdc 3 1 3 7
+h264_set_cdc 3 2 2 7
+h264_set_cdc 3 3 5 6
+h264_set_cdc 4 0 2 6
+h264_set_cdc 4 1 3 8
+h264_set_cdc 4 2 2 8
+h264_set_cdc 4 3 0 7
+
+note CAVLC Table 9-7 / 9-8: total_zeros for 4x4 (tc = 1..15)
+h264_set_tz4 1 0 1 1
+h264_set_tz4 1 1 3 3
+h264_set_tz4 1 2 2 3
+h264_set_tz4 1 3 3 4
+h264_set_tz4 1 4 2 4
+h264_set_tz4 1 5 3 5
+h264_set_tz4 1 6 2 5
+h264_set_tz4 1 7 3 6
+h264_set_tz4 1 8 2 6
+h264_set_tz4 1 9 3 7
+h264_set_tz4 1 10 2 7
+h264_set_tz4 1 11 3 8
+h264_set_tz4 1 12 2 8
+h264_set_tz4 1 13 3 9
+h264_set_tz4 1 14 2 9
+h264_set_tz4 1 15 1 9
+
+h264_set_tz4 2 0 7 3
+h264_set_tz4 2 1 6 3
+h264_set_tz4 2 2 5 3
+h264_set_tz4 2 3 4 3
+h264_set_tz4 2 4 3 3
+h264_set_tz4 2 5 5 4
+h264_set_tz4 2 6 4 4
+h264_set_tz4 2 7 3 4
+h264_set_tz4 2 8 2 4
+h264_set_tz4 2 9 3 5
+h264_set_tz4 2 10 2 5
+h264_set_tz4 2 11 3 6
+h264_set_tz4 2 12 2 6
+h264_set_tz4 2 13 1 6
+h264_set_tz4 2 14 0 6
+
+h264_set_tz4 3 0 5 4
+h264_set_tz4 3 1 7 3
+h264_set_tz4 3 2 6 3
+h264_set_tz4 3 3 5 3
+h264_set_tz4 3 4 4 4
+h264_set_tz4 3 5 3 4
+h264_set_tz4 3 6 4 3
+h264_set_tz4 3 7 3 3
+h264_set_tz4 3 8 2 4
+h264_set_tz4 3 9 3 5
+h264_set_tz4 3 10 2 5
+h264_set_tz4 3 11 1 6
+h264_set_tz4 3 12 1 5
+h264_set_tz4 3 13 0 6
+
+h264_set_tz4 4 0 3 5
+h264_set_tz4 4 1 7 3
+h264_set_tz4 4 2 5 4
+h264_set_tz4 4 3 4 4
+h264_set_tz4 4 4 6 3
+h264_set_tz4 4 5 5 3
+h264_set_tz4 4 6 4 3
+h264_set_tz4 4 7 3 4
+h264_set_tz4 4 8 3 3
+h264_set_tz4 4 9 2 4
+h264_set_tz4 4 10 2 5
+h264_set_tz4 4 11 1 5
+h264_set_tz4 4 12 0 5
+
+h264_set_tz4 5 0 5 4
+h264_set_tz4 5 1 4 4
+h264_set_tz4 5 2 3 4
+h264_set_tz4 5 3 7 3
+h264_set_tz4 5 4 6 3
+h264_set_tz4 5 5 5 3
+h264_set_tz4 5 6 4 3
+h264_set_tz4 5 7 3 3
+h264_set_tz4 5 8 2 4
+h264_set_tz4 5 9 1 5
+h264_set_tz4 5 10 1 4
+h264_set_tz4 5 11 0 5
+
+h264_set_tz4 6 0 1 6
+h264_set_tz4 6 1 1 5
+h264_set_tz4 6 2 7 3
+h264_set_tz4 6 3 6 3
+h264_set_tz4 6 4 5 3
+h264_set_tz4 6 5 4 3
+h264_set_tz4 6 6 3 3
+h264_set_tz4 6 7 2 3
+h264_set_tz4 6 8 1 4
+h264_set_tz4 6 9 1 3
+h264_set_tz4 6 10 0 6
+
+h264_set_tz4 7 0 1 6
+h264_set_tz4 7 1 1 5
+h264_set_tz4 7 2 5 3
+h264_set_tz4 7 3 4 3
+h264_set_tz4 7 4 3 3
+h264_set_tz4 7 5 3 2
+h264_set_tz4 7 6 2 3
+h264_set_tz4 7 7 1 4
+h264_set_tz4 7 8 1 3
+h264_set_tz4 7 9 0 6
+
+h264_set_tz4 8 0 1 6
+h264_set_tz4 8 1 1 4
+h264_set_tz4 8 2 1 5
+h264_set_tz4 8 3 3 3
+h264_set_tz4 8 4 3 2
+h264_set_tz4 8 5 2 2
+h264_set_tz4 8 6 2 3
+h264_set_tz4 8 7 1 3
+h264_set_tz4 8 8 0 6
+
+h264_set_tz4 9 0 1 6
+h264_set_tz4 9 1 0 6
+h264_set_tz4 9 2 1 4
+h264_set_tz4 9 3 3 2
+h264_set_tz4 9 4 2 2
+h264_set_tz4 9 5 1 3
+h264_set_tz4 9 6 1 2
+h264_set_tz4 9 7 1 5
+
+h264_set_tz4 10 0 1 5
+h264_set_tz4 10 1 0 5
+h264_set_tz4 10 2 1 3
+h264_set_tz4 10 3 3 2
+h264_set_tz4 10 4 2 2
+h264_set_tz4 10 5 1 2
+h264_set_tz4 10 6 1 4
+
+h264_set_tz4 11 0 0 4
+h264_set_tz4 11 1 1 4
+h264_set_tz4 11 2 1 3
+h264_set_tz4 11 3 2 3
+h264_set_tz4 11 4 1 1
+h264_set_tz4 11 5 3 3
+
+h264_set_tz4 12 0 0 4
+h264_set_tz4 12 1 1 4
+h264_set_tz4 12 2 1 2
+h264_set_tz4 12 3 1 1
+h264_set_tz4 12 4 1 3
+
+h264_set_tz4 13 0 0 3
+h264_set_tz4 13 1 1 3
+h264_set_tz4 13 2 1 1
+h264_set_tz4 13 3 1 2
+
+h264_set_tz4 14 0 0 2
+h264_set_tz4 14 1 1 2
+h264_set_tz4 14 2 1 1
+
+h264_set_tz4 15 0 0 1
+h264_set_tz4 15 1 1 1
+
+note CAVLC Table 9-9: total_zeros for Chroma DC 2x2 (tc = 1..3)
+h264_set_tz2 1 0 1 1
+h264_set_tz2 1 1 1 2
+h264_set_tz2 1 2 1 3
+h264_set_tz2 1 3 0 3
+h264_set_tz2 2 0 1 1
+h264_set_tz2 2 1 1 2
+h264_set_tz2 2 2 0 2
+h264_set_tz2 3 0 1 1
+h264_set_tz2 3 1 0 1
+
+note CAVLC Table 9-10: run_before (zerosLeft = 1..6 and >=7)
+h264_set_rb 1 0 1 1
+h264_set_rb 1 1 0 1
+h264_set_rb 2 0 1 1
+h264_set_rb 2 1 1 2
+h264_set_rb 2 2 0 2
+h264_set_rb 3 0 3 2
+h264_set_rb 3 1 2 2
+h264_set_rb 3 2 1 2
+h264_set_rb 3 3 0 2
+h264_set_rb 4 0 3 2
+h264_set_rb 4 1 2 2
+h264_set_rb 4 2 1 2
+h264_set_rb 4 3 1 3
+h264_set_rb 4 4 0 3
+h264_set_rb 5 0 3 2
+h264_set_rb 5 1 2 2
+h264_set_rb 5 2 3 3
+h264_set_rb 5 3 2 3
+h264_set_rb 5 4 1 3
+h264_set_rb 5 5 0 3
+h264_set_rb 6 0 3 2
+h264_set_rb 6 1 0 3
+h264_set_rb 6 2 1 3
+h264_set_rb 6 3 3 3
+h264_set_rb 6 4 2 3
+h264_set_rb 6 5 5 3
+h264_set_rb 6 6 4 3
+h264_set_rb 7 0 7 3
+h264_set_rb 7 1 6 3
+h264_set_rb 7 2 5 3
+h264_set_rb 7 3 4 3
+h264_set_rb 7 4 3 3
+h264_set_rb 7 5 2 3
+h264_set_rb 7 6 1 3
+h264_set_rb 7 7 1 4
+h264_set_rb 7 8 1 5
+h264_set_rb 7 9 1 6
+h264_set_rb 7 10 1 7
+h264_set_rb 7 11 1 8
+h264_set_rb 7 12 1 9
+h264_set_rb 7 13 1 10
+h264_set_rb 7 14 1 11
+end
+
+fn h264_pos_type idx ulong to ulong
+r = shr idx 2
+c = and idx 3
+ro = and r 1
+co = and c 1
+if and eq ro 0 eq co 0
+ret 0
+end
+if and eq ro 1 eq co 1
+ret 1
+end
+ret 2
+end
+
+fn h264_fdct4 to void
+note Rows
+r = ulong 0
+while lt r 4 bound 4
+o = mul r 4
+a = get h264_blk o
+b = get h264_blk add o 1
+c = get h264_blk add o 2
+d = get h264_blk add o 3
+s0 = add a d
+s1 = add b c
+d0 = sub a d
+d1 = sub b c
+put h264_tmp o add s0 s1
+put h264_tmp add o 1 add mul d0 2 d1
+put h264_tmp add o 2 sub s0 s1
+put h264_tmp add o 3 sub d0 mul d1 2
+r = add r 1
+end
+note Cols
+col = ulong 0
+while lt col 4 bound 4
+a = get h264_tmp col
+b = get h264_tmp add col 4
+c = get h264_tmp add col 8
+d = get h264_tmp add col 12
+s0 = add a d
+s1 = add b c
+d0 = sub a d
+d1 = sub b c
+put h264_blk col add s0 s1
+put h264_blk add col 4 add mul d0 2 d1
+put h264_blk add col 8 sub s0 s1
+put h264_blk add col 12 sub d0 mul d1 2
+col = add col 1
+end
+end
+
+fn h264_idct4 to void
+note Rows
+r = ulong 0
+while lt r 4 bound 4
+o = mul r 4
+a = get h264_blk o
+b = get h264_blk add o 1
+c = get h264_blk add o 2
+d = get h264_blk add o 3
+e0 = add a c
+e1 = sub a c
+e2 = sub shr b 1 d
+e3 = add b shr d 1
+put h264_tmp o add e0 e3
+put h264_tmp add o 1 add e1 e2
+put h264_tmp add o 2 sub e1 e2
+put h264_tmp add o 3 sub e0 e3
+r = add r 1
+end
+note Cols + >> 6 rounding
+col = ulong 0
+while lt col 4 bound 4
+a = get h264_tmp col
+b = get h264_tmp add col 4
+c = get h264_tmp add col 8
+d = get h264_tmp add col 12
+e0 = add a c
+e1 = sub a c
+e2 = sub shr b 1 d
+e3 = add b shr d 1
+put h264_blk col shr add add e0 e3 32 6
+put h264_blk add col 4 shr add add e1 e2 32 6
+put h264_blk add col 8 shr add sub e1 e2 32 6
+put h264_blk add col 12 shr add sub e0 e3 32 6
+col = add col 1
+end
+end
+
+fn h264_hadamard4 is_fwd uint to void
+r = ulong 0
+while lt r 4 bound 4
+o = mul r 4
+a = get h264_blk o
+b = get h264_blk add o 1
+c = get h264_blk add o 2
+d = get h264_blk add o 3
+s0 = add a d
+s1 = add b c
+d0 = sub a d
+d1 = sub b c
+put h264_tmp o add s0 s1
+put h264_tmp add o 1 add d0 d1
+put h264_tmp add o 2 sub s0 s1
+put h264_tmp add o 3 sub d0 d1
+r = add r 1
+end
+col = ulong 0
+while lt col 4 bound 4
+a = get h264_tmp col
+b = get h264_tmp add col 4
+c = get h264_tmp add col 8
+d = get h264_tmp add col 12
+s0 = add a d
+s1 = add b c
+d0 = sub a d
+d1 = sub b c
+v0 = add s0 s1
+v1 = add d0 d1
+v2 = sub s0 s1
+v3 = sub d0 d1
+if ne is_fwd 0
+v0 = shr v0 1
+v1 = shr v1 1
+v2 = shr v2 1
+v3 = shr v3 1
+end
+put h264_blk col v0
+put h264_blk add col 4 v1
+put h264_blk add col 8 v2
+put h264_blk add col 12 v3
+col = add col 1
+end
+end
+
+fn h264_quant v int mf int qbits int f int to int
+av = v
+is_neg = uint 0
+if lt av 0
+av = sub 0 av
+is_neg = uint 1
+end
+q = int shr add mul long av long mf long f long qbits
+if ne is_neg 0
+q = sub 0 q
+end
+ret q
+end
+
+fn h264_dequant q int v_scale int qp6 int to int
+ret shl mul q v_scale qp6
+end
+
+fn h264_cavlc_block coeffs view int * off ulong max_c ulong nC int to uint
+note Extract non-zero levels and runs in reverse zigzag order
+tc = ulong 0
+t1 = ulong 0
+tz = ulong 0
+cur_run = ulong 0
+seen_nz = uint 0
+k = max_c
+while gt k 0 bound 16
+k = sub k 1
+v = get coeffs add off k
+if ne v 0
+put h264_lev tc v
+if ne seen_nz 0
+put h264_run sub tc 1 int cur_run
+end
+cur_run = ulong 0
+seen_nz = uint 1
+if and eq tc t1 and lt t1 3 or eq v 1 eq v -1
+t1 = add t1 1
+end
+tc = add tc 1
+else
+if ne seen_nz 0
+tz = add tz 1
+cur_run = add cur_run 1
+end
+end
+end
+
+note 1) coeff_token
+if lt nC 0
+ent = get h264_ct_cdc add mul tc 4 t1
+mp4_bs_bits ulong shr ent 8 ulong and ent 255
+else
+tbl = ulong 0
+if ge nC 8
+tbl = ulong 3
+else
+if ge nC 4
+tbl = ulong 2
+else
+if ge nC 2
+tbl = ulong 1
+end
+end
+end
+ent = get h264_ct_tbl add mul tbl 68 add mul tc 4 t1
+mp4_bs_bits ulong shr ent 8 ulong and ent 255
+end
+
+if eq tc 0
+ret 0
+end
+
+note 2) trailing_ones_sign_flag
+i = ulong 0
+while lt i t1 bound 3
+if lt get h264_lev i 0
+mp4_bs_bits 1 1
+else
+mp4_bs_bits 0 1
+end
+i = add i 1
+end
+
+note 3) remaining levels
+slen = ulong 0
+if and gt tc 10 lt t1 3
+slen = ulong 1
+end
+i = t1
+while lt i tc bound 16
+lv = get h264_lev i
+lcode = ulong 0
+if gt lv 0
+lcode = sub mul ulong lv 2 2
+else
+lcode = sub mul ulong sub 0 lv 2 1
+end
+if and eq i t1 lt t1 3
+lcode = sub lcode 2
+end
+max_pfx = ulong 15
+if eq slen 0
+max_pfx = ulong 14
+end
+if lt shr lcode slen max_pfx
+pfx = shr lcode slen
+mp4_bs_bits 1 add pfx 1
+if gt slen 0
+mp4_bs_bits and lcode sub shl 1 slen 1 slen
+end
+else
+if and eq slen 0 lt lcode 30
+mp4_bs_bits 1 15
+mp4_bs_bits sub lcode 14 4
+else
+if eq slen 0
+lcode = sub lcode 30
+else
+lcode = sub lcode shl 15 slen
+end
+mp4_bs_bits 1 16
+mp4_bs_bits and lcode 4095 12
+end
+end
+if eq slen 0
+slen = ulong 1
+end
+alv = lv
+if lt alv 0
+alv = sub 0 alv
+end
+thr = shl 3 sub slen 1
+if and gt ulong alv thr lt slen 6
+slen = add slen 1
+end
+i = add i 1
+end
+
+note 4) total_zeros
+if lt tc max_c
+if eq max_c 4
+ez = get h264_tz2 add mul sub tc 1 4 tz
+mp4_bs_bits ulong shr ez 8 ulong and ez 255
+else
+ez = get h264_tz4 add mul sub tc 1 16 tz
+mp4_bs_bits ulong shr ez 8 ulong and ez 255
+end
+end
+
+note 5) run_before
+zl = tz
+i = ulong 0
+while and lt i sub tc 1 gt zl 0 bound 16
+rb = ulong get h264_run i
+zidx = zl
+if gt zidx 7
+zidx = ulong 7
+end
+er = get h264_rb add mul sub zidx 1 15 rb
+mp4_bs_bits ulong shr er 8 ulong and er 255
+zl = sub zl rb
+i = add i 1
+end
+
+ret uint tc
+end
+
+fn h264_pred_i16 mbx ulong mby ulong pw ulong to uint
+bx = mul mbx 16
+by = mul mby 16
+
+note Compute DC prediction (mode 2)
+sum = ulong 0
+cnt = ulong 0
+if gt mby 0
+x = ulong 0
+while lt x 16 bound 16
+sum = add sum ulong get h264_rec_y add mul sub by 1 pw add bx x
+x = add x 1
+end
+cnt = add cnt 16
+end
+if gt mbx 0
+y = ulong 0
+while lt y 16 bound 16
+sum = add sum ulong get h264_rec_y add mul add by y pw sub bx 1
+y = add y 1
+end
+cnt = add cnt 16
+end
+dc = uchar 128
+if eq cnt 32
+dc = uchar shr add sum 16 5
+else
+if eq cnt 16
+dc = uchar shr add sum 8 4
+end
+end
+
+note Evaluate SAD for DC (2), Vertical (0), Horizontal (1)
+best_m = uint 2
+sad_dc = ulong 0
+y = ulong 0
+while lt y 16 bound 16
+x = ulong 0
+while lt x 16 bound 16
+pv = int get mp4_y_buf add mul add by y pw add bx x
+df = sub pv int dc
+if lt df 0
+df = sub 0 df
+end
+sad_dc = add sad_dc ulong df
+x = add x 1
+end
+y = add y 1
+end
+best_sad = sad_dc
+
+if gt mby 0
+sad_v = ulong 0
+y = ulong 0
+while lt y 16 bound 16
+x = ulong 0
+while lt x 16 bound 16
+pv = int get mp4_y_buf add mul add by y pw add bx x
+pr = int get h264_rec_y add mul sub by 1 pw add bx x
+df = sub pv pr
+if lt df 0
+df = sub 0 df
+end
+sad_v = add sad_v ulong df
+x = add x 1
+end
+y = add y 1
+end
+if lt sad_v best_sad
+best_sad = sad_v
+best_m = uint 0
+end
+end
+
+if gt mbx 0
+sad_h = ulong 0
+y = ulong 0
+while lt y 16 bound 16
+pr = int get h264_rec_y add mul add by y pw sub bx 1
+x = ulong 0
+while lt x 16 bound 16
+pv = int get mp4_y_buf add mul add by y pw add bx x
+df = sub pv pr
+if lt df 0
+df = sub 0 df
+end
+sad_h = add sad_h ulong df
+x = add x 1
+end
+y = add y 1
+end
+if lt sad_h best_sad
+best_sad = sad_h
+best_m = uint 1
+end
+end
+
+note Fill h264_pred_y with chosen mode
+y = ulong 0
+while lt y 16 bound 16
+x = ulong 0
+while lt x 16 bound 16
+p = dc
+if eq best_m 0
+p = get h264_rec_y add mul sub by 1 pw add bx x
+else
+if eq best_m 1
+p = get h264_rec_y add mul add by y pw sub bx 1
+end
+end
+put h264_pred_y add mul y 16 x p
+x = add x 1
+end
+y = add y 1
+end
+ret best_m
+end
+
+fn h264_pred_chroma mbx ulong mby ulong cw ulong is_v uint to void
+cx = mul mbx 8
+cy = mul mby 8
+note ITU-T H.264 8.3.4.1 Chroma DC prediction (4x4 quadrants)
+by4 = ulong 0
+while lt by4 2 bound 2
+bx4 = ulong 0
+while lt bx4 2 bound 2
+s = ulong 0
+c = ulong 0
+use_t = uint 0
+use_l = uint 0
+if and eq by4 0 eq bx4 0
+if gt mby 0
+use_t = uint 1
+end
+if gt mbx 0
+use_l = uint 1
+end
+else
+if and eq by4 0 eq bx4 1
+if gt mby 0
+use_t = uint 1
+else
+if gt mbx 0
+use_l = uint 1
+end
+end
+else
+if and eq by4 1 eq bx4 0
+if gt mbx 0
+use_l = uint 1
+else
+if gt mby 0
+use_t = uint 1
+end
+end
+else
+if gt mby 0
+use_t = uint 1
+end
+if gt mbx 0
+use_l = uint 1
+end
+end
+end
+end
+if ne use_t 0
+k = ulong 0
+while lt k 4 bound 4
+if eq is_v 0
+s = add s ulong get h264_rec_u add mul sub cy 1 cw add add cx mul bx4 4 k
+else
+s = add s ulong get h264_rec_v add mul sub cy 1 cw add add cx mul bx4 4 k
+end
+k = add k 1
+end
+c = add c 4
+end
+if ne use_l 0
+k = ulong 0
+while lt k 4 bound 4
+if eq is_v 0
+s = add s ulong get h264_rec_u add mul add add cy mul by4 4 k cw sub cx 1
+else
+s = add s ulong get h264_rec_v add mul add add cy mul by4 4 k cw sub cx 1
+end
+k = add k 1
+end
+c = add c 4
+end
+dc = uchar 128
+if eq c 8
+dc = uchar shr add s 4 3
+else
+if eq c 4
+dc = uchar shr add s 2 2
+end
+end
+y = ulong 0
+while lt y 4 bound 4
+x = ulong 0
+while lt x 4 bound 4
+if eq is_v 0
+put h264_pred_u add mul add mul by4 4 y 8 add mul bx4 4 x dc
+else
+put h264_pred_v add mul add mul by4 4 y 8 add mul bx4 4 x dc
+end
+x = add x 1
+end
+y = add y 1
+end
+bx4 = add bx4 1
+end
+by4 = add by4 1
+end
+end
+
+fn h264_nz_at pl uint idx ulong to int
+if eq pl 0
+ret int get h264_nz_y idx
+end
+if eq pl 1
+ret int get h264_nz_u idx
+end
+ret int get h264_nz_v idx
+end
+
+fn h264_get_nc pl uint stride ulong bx ulong by ulong to int
+has_a = gt bx 0
+has_b = gt by 0
+if and has_a has_b
+na = h264_nz_at pl add mul by stride sub bx 1
+nb = h264_nz_at pl add mul sub by 1 stride bx
+ret shr add add na nb 1 1
+end
+if has_a
+ret h264_nz_at pl add mul by stride sub bx 1
+end
+if has_b
+ret h264_nz_at pl add mul sub by 1 stride bx
+end
+ret 0
+end
+
+fn h264_mb_can_skip mbx ulong mby ulong pw ulong cw ulong to uint
+bx = mul mbx 16
+by = mul mby 16
+y = ulong 0
+while lt y 16 bound 16
+x = ulong 0
+while lt x 16 bound 16
+o = add mul add by y pw add bx x
+d = sub int get mp4_y_buf o int get h264_prev_y o
+if or gt d 1 lt d -1
+ret 0
+end
+x = add x 1
+end
+y = add y 1
+end
+cx = mul mbx 8
+cy = mul mby 8
+y = ulong 0
+while lt y 8 bound 8
+x = ulong 0
+while lt x 8 bound 8
+o = add mul add cy y cw add cx x
+du = sub int get mp4_u_buf o int get h264_prev_u o
+if or gt du 1 lt du -1
+ret 0
+end
+dv = sub int get mp4_v_buf o int get h264_prev_v o
+if or gt dv 1 lt dv -1
+ret 0
+end
+x = add x 1
+end
+y = add y 1
+end
+ret 1
+end
+
+fn h264_copy_skip_mb mbx ulong mby ulong pw ulong cw ulong mbw ulong to void
+bx = mul mbx 16
+by = mul mby 16
+y = ulong 0
+while lt y 16 bound 16
+x = ulong 0
+while lt x 16 bound 16
+o = add mul add by y pw add bx x
+put h264_rec_y o get h264_ref_y o
+x = add x 1
+end
+y = add y 1
+end
+cx = mul mbx 8
+cy = mul mby 8
+y = ulong 0
+while lt y 8 bound 8
+x = ulong 0
+while lt x 8 bound 8
+o = add mul add cy y cw add cx x
+put h264_rec_u o get h264_ref_u o
+put h264_rec_v o get h264_ref_v o
+x = add x 1
+end
+y = add y 1
+end
+ny_s = mul mbw 4
+nc_s = mul mbw 2
+sy = ulong 0
+while lt sy 4 bound 4
+sx = ulong 0
+while lt sx 4 bound 4
+put h264_nz_y add mul add mul mby 4 sy ny_s add mul mbx 4 sx uchar 0
+sx = add sx 1
+end
+sy = add sy 1
+end
+sy = ulong 0
+while lt sy 2 bound 2
+sx = ulong 0
+while lt sx 2 bound 2
+put h264_nz_u add mul add mul mby 2 sy nc_s add mul mbx 2 sx uchar 0
+put h264_nz_v add mul add mul mby 2 sy nc_s add mul mbx 2 sx uchar 0
+sx = add sx 1
+end
+sy = add sy 1
+end
+end
+
+fn h264_encode_mb_i16 mbx ulong mby ulong pw ulong cw ulong mbw ulong qp int is_pslice uint to void
+bx = mul mbx 16
+by = mul mby 16
+cx = mul mbx 8
+cy = mul mby 8
+qp6 = div qp 6
+qpm = rem qp 6
+qbits = add 15 qp6
+f_intra = int div shl ulong 1 ulong qbits 3
+qbits_dc = add qbits 1
+f_dc = int div shl ulong 1 ulong qbits_dc 3
+
+pred_m = h264_pred_i16 mbx mby pw
+h264_pred_chroma mbx mby cw 0
+h264_pred_chroma mbx mby cw 1
+
+note 1) Luma 16 4x4 blocks -> DCT + quantize AC + collect DC
+cbp_luma = uint 0
+bi = ulong 0
+while lt bi 16 bound 16
+sbx = ulong get h264_scan_bx bi
+sby = ulong get h264_scan_by bi
+y = ulong 0
+while lt y 4 bound 4
+x = ulong 0
+while lt x 4 bound 4
+py = add mul sby 4 y
+px = add mul sbx 4 x
+src_v = int get mp4_y_buf add mul add by py pw add bx px
+prd_v = int get h264_pred_y add mul py 16 px
+put h264_blk add mul y 4 x sub src_v prd_v
+x = add x 1
+end
+y = add y 1
+end
+h264_fdct4
+put h264_dc_y add mul sby 4 sbx get h264_blk 0
+note Quantize 15 AC coeffs in zigzag order (k=1..15 -> store at bi*16 + (k-1))
+k = ulong 1
+while lt k 16 bound 15
+zi = ulong get h264_zig4 k
+pt = h264_pos_type zi
+mf = get h264_mf add mul ulong qpm 3 pt
+qv = h264_quant get h264_blk zi mf qbits f_intra
+put h264_ac_y add mul bi 16 sub k 1 qv
+if ne qv 0
+cbp_luma = uint 1
+end
+k = add k 1
+end
+bi = add bi 1
+end
+
+note Forward Hadamard + quantize Luma DC
+k = ulong 0
+while lt k 16 bound 16
+put h264_blk k get h264_dc_y k
+k = add k 1
+end
+h264_hadamard4 1
+mf0 = get h264_mf mul ulong qpm 3
+dq0 = get h264_dq mul ulong qpm 3
+k = ulong 0
+while lt k 16 bound 16
+zi = ulong get h264_zig4 k
+qv = h264_quant get h264_blk zi mf0 qbits_dc f_dc
+put h264_dc_y k qv
+k = add k 1
+end
+note Reconstruct Luma DC -> inverse Hadamard + dequant -> h264_blk[0..15]
+k = ulong 0
+while lt k 16 bound 16
+zi = ulong get h264_zig4 k
+put h264_blk zi get h264_dc_y k
+k = add k 1
+end
+h264_hadamard4 0
+k = ulong 0
+while lt k 16 bound 16
+dv = get h264_blk k
+if ge qp6 2
+dv = shl mul dv dq0 sub qp6 2
+else
+dv = shr add mul dv dq0 shl 1 sub 1 qp6 sub 2 qp6
+end
+put h264_blk k dv
+k = add k 1
+end
+note Save reconstructed Luma DC in h264_tmp[0..15] while we reconstruct each 4x4 block!
+note Wait: h264_idct4 overwrites h264_tmp, so store recon DC in h264_ac_y[bi*16+15]!
+bi = ulong 0
+while lt bi 16 bound 16
+sbx = ulong get h264_scan_bx bi
+sby = ulong get h264_scan_by bi
+put h264_ac_y add mul bi 16 15 get h264_blk add mul sby 4 sbx
+bi = add bi 1
+end
+
+note Reconstruct all 16 Luma 4x4 blocks into h264_rec_y
+bi = ulong 0
+while lt bi 16 bound 16
+sbx = ulong get h264_scan_bx bi
+sby = ulong get h264_scan_by bi
+put h264_blk 0 get h264_ac_y add mul bi 16 15
+k = ulong 1
+while lt k 16 bound 15
+zi = ulong get h264_zig4 k
+pt = h264_pos_type zi
+dqv = get h264_dq add mul ulong qpm 3 pt
+qv = get h264_ac_y add mul bi 16 sub k 1
+put h264_blk zi h264_dequant qv dqv qp6
+k = add k 1
+end
+h264_idct4
+y = ulong 0
+while lt y 4 bound 4
+x = ulong 0
+while lt x 4 bound 4
+py = add mul sby 4 y
+px = add mul sbx 4 x
+rv = add int get h264_pred_y add mul py 16 px get h264_blk add mul y 4 x
+put h264_rec_y add mul add by py pw add bx px mp4_clamp8 long rv
+x = add x 1
+end
+y = add y 1
+end
+bi = add bi 1
+end
+
+note 2) Chroma Cb (pl=0) and Cr (pl=1)
+cbp_c_dc = uint 0
+cbp_c_ac = uint 0
+pl = ulong 0
+while lt pl 2 bound 2
+cbi = ulong 0
+while lt cbi 4 bound 4
+sbx = and cbi 1
+sby = shr cbi 1
+y = ulong 0
+while lt y 4 bound 4
+x = ulong 0
+while lt x 4 bound 4
+py = add mul sby 4 y
+px = add mul sbx 4 x
+src_v = int 0
+prd_v = int 0
+if eq pl 0
+src_v = int get mp4_u_buf add mul add cy py cw add cx px
+prd_v = int get h264_pred_u add mul py 8 px
+else
+src_v = int get mp4_v_buf add mul add cy py cw add cx px
+prd_v = int get h264_pred_v add mul py 8 px
+end
+put h264_blk add mul y 4 x sub src_v prd_v
+x = add x 1
+end
+y = add y 1
+end
+h264_fdct4
+put h264_dc_c add mul pl 4 cbi get h264_blk 0
+k = ulong 1
+while lt k 16 bound 15
+zi = ulong get h264_zig4 k
+pt = h264_pos_type zi
+mf = get h264_mf add mul ulong qpm 3 pt
+qv = h264_quant get h264_blk zi mf qbits f_intra
+put h264_ac_c add mul add mul pl 4 cbi 16 sub k 1 qv
+if ne qv 0
+cbp_c_ac = uint 1
+end
+k = add k 1
+end
+cbi = add cbi 1
+end
+note 2x2 Hadamard on Chroma DC
+d0 = get h264_dc_c mul pl 4
+d1 = get h264_dc_c add mul pl 4 1
+d2 = get h264_dc_c add mul pl 4 2
+d3 = get h264_dc_c add mul pl 4 3
+h0 = add add d0 d1 add d2 d3
+h1 = add sub d0 d1 sub d2 d3
+h2 = sub add d0 d1 add d2 d3
+h3 = sub sub d0 d1 sub d2 d3
+q0 = h264_quant h0 mf0 qbits_dc f_dc
+q1 = h264_quant h1 mf0 qbits_dc f_dc
+q2 = h264_quant h2 mf0 qbits_dc f_dc
+q3 = h264_quant h3 mf0 qbits_dc f_dc
+put h264_dc_c mul pl 4 q0
+put h264_dc_c add mul pl 4 1 q1
+put h264_dc_c add mul pl 4 2 q2
+put h264_dc_c add mul pl 4 3 q3
+if or ne q0 0 or ne q1 0 or ne q2 0 ne q3 0
+cbp_c_dc = uint 1
+end
+note Reconstruct Chroma DC (inverse 2x2 Hadamard + dequant)
+ih0 = add add q0 q1 add q2 q3
+ih1 = add sub q0 q1 sub q2 q3
+ih2 = sub add q0 q1 add q2 q3
+ih3 = sub sub q0 q1 sub q2 q3
+rd0 = int 0
+rd1 = int 0
+rd2 = int 0
+rd3 = int 0
+if ge qp6 1
+rd0 = shl mul ih0 dq0 sub qp6 1
+rd1 = shl mul ih1 dq0 sub qp6 1
+rd2 = shl mul ih2 dq0 sub qp6 1
+rd3 = shl mul ih3 dq0 sub qp6 1
+else
+rd0 = shr mul ih0 dq0 1
+rd1 = shr mul ih1 dq0 1
+rd2 = shr mul ih2 dq0 1
+rd3 = shr mul ih3 dq0 1
+end
+put h264_ac_c add mul add mul pl 4 0 16 15 rd0
+put h264_ac_c add mul add mul pl 4 1 16 15 rd1
+put h264_ac_c add mul add mul pl 4 2 16 15 rd2
+put h264_ac_c add mul add mul pl 4 3 16 15 rd3
+
+note Reconstruct all 4 Chroma 4x4 blocks
+cbi = ulong 0
+while lt cbi 4 bound 4
+sbx = and cbi 1
+sby = shr cbi 1
+put h264_blk 0 get h264_ac_c add mul add mul pl 4 cbi 16 15
+k = ulong 1
+while lt k 16 bound 15
+zi = ulong get h264_zig4 k
+pt = h264_pos_type zi
+dqv = get h264_dq add mul ulong qpm 3 pt
+qv = get h264_ac_c add mul add mul pl 4 cbi 16 sub k 1
+put h264_blk zi h264_dequant qv dqv qp6
+k = add k 1
+end
+h264_idct4
+y = ulong 0
+while lt y 4 bound 4
+x = ulong 0
+while lt x 4 bound 4
+py = add mul sby 4 y
+px = add mul sbx 4 x
+if eq pl 0
+rv = add int get h264_pred_u add mul py 8 px get h264_blk add mul y 4 x
+put h264_rec_u add mul add cy py cw add cx px mp4_clamp8 long rv
+else
+rv = add int get h264_pred_v add mul py 8 px get h264_blk add mul y 4 x
+put h264_rec_v add mul add cy py cw add cx px mp4_clamp8 long rv
+end
+x = add x 1
+end
+y = add y 1
+end
+cbi = add cbi 1
+end
+pl = add pl 1
+end
+
+note 3) Emit MB header + CAVLC bitstream
+cbp_chroma = uint 0
+if ne cbp_c_ac 0
+cbp_chroma = uint 2
+else
+if ne cbp_c_dc 0
+cbp_chroma = uint 1
+end
+end
+mb_type = add add add 1 ulong pred_m mul ulong cbp_chroma 4 mul ulong cbp_luma 12
+if ne is_pslice 0
+mb_type = add mb_type 5
+end
+mp4_bs_ue mb_type
+mp4_bs_ue 0
+mp4_bs_se 0
+
+ny_s = mul mbw 4
+nc_s = mul mbw 2
+nc_dc = h264_get_nc 0 ny_s mul mbx 4 mul mby 4
+ign_dc = h264_cavlc_block h264_dc_y 0 16 nc_dc
+
+if ne cbp_luma 0
+bi = ulong 0
+while lt bi 16 bound 16
+sbx = ulong get h264_scan_bx bi
+sby = ulong get h264_scan_by bi
+gbx = add mul mbx 4 sbx
+gby = add mul mby 4 sby
+nc_ac = h264_get_nc 0 ny_s gbx gby
+tc = h264_cavlc_block h264_ac_y mul bi 16 15 nc_ac
+put h264_nz_y add mul gby ny_s gbx uchar tc
+bi = add bi 1
+end
+else
+sy = ulong 0
+while lt sy 4 bound 4
+sx = ulong 0
+while lt sx 4 bound 4
+put h264_nz_y add mul add mul mby 4 sy ny_s add mul mbx 4 sx uchar 0
+sx = add sx 1
+end
+sy = add sy 1
+end
+end
+
+if ge cbp_chroma 1
+ign_u = h264_cavlc_block h264_dc_c 0 4 -1
+ign_v = h264_cavlc_block h264_dc_c 4 4 -1
+end
+
+if eq cbp_chroma 2
+cbi = ulong 0
+while lt cbi 4 bound 4
+sbx = and cbi 1
+sby = shr cbi 1
+gbx = add mul mbx 2 sbx
+gby = add mul mby 2 sby
+nc_u = h264_get_nc 1 nc_s gbx gby
+tcu = h264_cavlc_block h264_ac_c mul cbi 16 15 nc_u
+put h264_nz_u add mul gby nc_s gbx uchar tcu
+cbi = add cbi 1
+end
+cbi = ulong 0
+while lt cbi 4 bound 4
+sbx = and cbi 1
+sby = shr cbi 1
+gbx = add mul mbx 2 sbx
+gby = add mul mby 2 sby
+nc_v = h264_get_nc 2 nc_s gbx gby
+tcv = h264_cavlc_block h264_ac_c mul add 4 cbi 16 15 nc_v
+put h264_nz_v add mul gby nc_s gbx uchar tcv
+cbi = add cbi 1
+end
+else
+sy = ulong 0
+while lt sy 2 bound 2
+sx = ulong 0
+while lt sx 2 bound 2
+put h264_nz_u add mul add mul mby 2 sy nc_s add mul mbx 2 sx uchar 0
+put h264_nz_v add mul add mul mby 2 sy nc_s add mul mbx 2 sx uchar 0
+sx = add sx 1
+end
+sy = add sy 1
+end
+end
+end
+
+fn h264_push_video_frame_in w ulong h ulong qp int to int
+h264_init_tables
+nf = get mp4_v_nf 0
+if ge nf MP4_MAX_SAMPLES
+ret -1
+end
+if eq nf 0
+mp4_emit_sps_pps w h
+put h264_fnum 0 0
+put h264_idrid 0 0
+end
+mbw = div add w 15 16
+mbh = div add h 15 16
+pw = mul mbw 16
+ph = mul mbh 16
+cw = shr pw 1
+ch = shr ph 1
+ny = mul pw ph
+nc = mul cw ch
+r1 = enlarge mp4_y_buf ny
+r2 = enlarge mp4_u_buf nc
+r3 = enlarge mp4_v_buf nc
+r4 = enlarge h264_rec_y ny
+r5 = enlarge h264_rec_u nc
+r6 = enlarge h264_rec_v nc
+r7 = enlarge h264_ref_y ny
+r8 = enlarge h264_ref_u nc
+r9 = enlarge h264_ref_v nc
+r13 = enlarge h264_prev_y ny
+r14 = enlarge h264_prev_u nc
+r15 = enlarge h264_prev_v nc
+r10 = enlarge h264_nz_y mul mul mbw 4 mul mbh 4
+r11 = enlarge h264_nz_u mul mul mbw 2 mul mbh 2
+r12 = enlarge h264_nz_v mul mul mbw 2 mul mbh 2
+if or lt r1 0 or lt r2 0 or lt r3 0 or lt r4 0 or lt r5 0 or lt r6 0 or lt r7 0 or lt r8 0 or lt r9 0 or lt r10 0 or lt r11 0 or lt r12 0 or lt r13 0 or lt r14 0 lt r15 0
+ret -1
+end
+
+note Convert RGB24 -> YUV420p (BT.601)
+for y ulong ph bound 8192
+sy = y
+if ge sy h
+sy = sub h 1
+end
+for x ulong pw bound 8192
+sx = x
+if ge sx w
+sx = sub w 1
+end
+po = mul add mul sy w sx 3
+r = long get mp4_rgb_in po
+g = long get mp4_rgb_in add po 1
+b = long get mp4_rgb_in add po 2
+yv = add 16 shr add add add mul 66 r mul 129 g mul 25 b 128 8
+put mp4_y_buf add mul y pw x mp4_clamp8 yv
+if and eq and y 1 0 eq and x 1 0
+uv = add 128 shr add add add mul -38 r mul -74 g mul 112 b 128 8
+vv = add 128 shr add add add mul 112 r mul -94 g mul -18 b 128 8
+co = add mul shr y 1 cw shr x 1
+put mp4_u_buf co mp4_clamp8 uv
+put mp4_v_buf co mp4_clamp8 vv
+end
+end
+end
+
+is_idr = eq rem nf H264_KEYINT 0
+mp4_bs_init
+
+if ne is_idr 0
+note IDR I-slice header (NAL 0x65)
+put h264_fnum 0 0
+mp4_bs_ue 0
+mp4_bs_ue 7
+mp4_bs_ue 0
+mp4_bs_bits 0 4
+mp4_bs_ue and get h264_idrid 0 1
+put h264_idrid 0 add get h264_idrid 0 1
+mp4_bs_bits 0 1
+mp4_bs_bits 0 1
+mp4_bs_se long sub qp 26
+mp4_bs_ue 1
+for mby ulong mbh bound 512
+for mbx ulong mbw bound 512
+h264_encode_mb_i16 mbx mby pw cw mbw qp 0
+end
+end
+mp4_bs_trail
+fo = get mp4_mdat_n 0
+sz = mp4_emit_nal_mdat 0x65
+put mp4_v_off nf fo
+put mp4_v_sz nf sz
+else
+note Non-IDR P-slice header (NAL 0x41)
+fnum = add get h264_fnum 0 1
+put h264_fnum 0 and fnum 15
+mp4_bs_ue 0
+mp4_bs_ue 5
+mp4_bs_ue 0
+mp4_bs_bits get h264_fnum 0 4
+mp4_bs_bits 0 1
+mp4_bs_bits 0 1
+mp4_bs_bits 0 1
+mp4_bs_se long sub qp 26
+mp4_bs_ue 1
+skip_run = ulong 0
+for mby ulong mbh bound 512
+for mbx ulong mbw bound 512
+if eq h264_mb_can_skip mbx mby pw cw 1
+h264_copy_skip_mb mbx mby pw cw mbw
+skip_run = add skip_run 1
+else
+mp4_bs_ue skip_run
+skip_run = ulong 0
+h264_encode_mb_i16 mbx mby pw cw mbw qp 1
+end
+end
+end
+if gt skip_run 0
+mp4_bs_ue skip_run
+end
+mp4_bs_trail
+fo = get mp4_mdat_n 0
+sz = mp4_emit_nal_mdat 0x41
+put mp4_v_off nf fo
+put mp4_v_sz nf sz
+end
+
+note Copy reconstructed frame -> reference frame and raw frame -> prev frame for next P-frame
+for k ulong ny bound 16777216
+put h264_ref_y k get h264_rec_y k
+put h264_prev_y k get mp4_y_buf k
+end
+for k ulong nc bound 4194304
+put h264_ref_u k get h264_rec_u k
+put h264_ref_v k get h264_rec_v k
+put h264_prev_u k get mp4_u_buf k
+put h264_prev_v k get mp4_v_buf k
+end
+
+put mp4_v_nf 0 add nf 1
+ret 0
+end

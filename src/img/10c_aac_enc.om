@@ -1,0 +1,1433 @@
+note SPDX-License-Identifier: MIT
+note Clean-room Pure-Omega ISO/IEC 14496-3 AAC-LC Stereo (48 kHz) Audio Encoder
+note + ISO/IEC 14496-12 / 14496-14 X-ready H.264 + AAC-LC (mp4a/esds) MP4 Finalizer.
+note Composes immediately after src/img/10b_h264_enc.om (zero C/libc/ffmpeg/external libs).
+
+const AAC_SR ulong 48000
+const AAC_FRAME_LEN ulong 1024
+const AAC_WIN_LEN ulong 2048
+const AAC_FFT_N ulong 512
+const AAC_NUM_SWB ulong 49
+const AAC_TARGET_CH_BITS ulong 1780
+
+global aac_init_done uint 1
+global aac_swb48     uint 50
+global aac_hcb_sf    uint 121
+global aac_hcb_7     uint 64
+global aac_hcb_11    uint 289
+
+global aac_win       f64 2048
+global aac_pre_c     f64 512
+global aac_pre_s     f64 512
+global aac_post_c    f64 512
+global aac_post_s    f64 512
+global aac_fft_wc    f64 10
+global aac_fft_ws    f64 10
+global aac_sf_scale  f64 256
+
+note Per-channel overlap & MDCT buffers
+global aac_prev_l    f64 1024
+global aac_prev_r    f64 1024
+global aac_in2048    f64 2048
+global aac_yw        f64 2048
+global aac_fold      f64 1024
+global aac_fft_r     f64 512
+global aac_fft_i     f64 512
+global aac_spec      f64 2048
+
+note Quantizer & rate-control scratch buffers (ch 0 at +0, ch 1 at +1024 / +49)
+global aac_xp75      f64 1024
+global aac_peaks     f64 49
+global aac_try_sfs   int 49
+global aac_try_cbs   uchar 49
+global aac_try_q     int 1024
+
+global aac_ch_gg     uint 2
+global aac_ch_sfs    int 128
+global aac_ch_cbs    uchar 128
+global aac_ch_q      int 2048
+
+note AAC raw_data_block bitstream writer
+global aac_fbuf      uchar 4096
+global aac_fbuf_n    ulong 1
+global aac_bs_acc    ulong 1
+global aac_bs_nb     ulong 1
+
+note ISO/IEC 14496-3 Table 4.A.1: hcb_sf[121] packed as 6 hex digits ((code << 5) | bits)
+text t_aac_sfa "7FFD127FFCD27FFCF27FFCB2FFFEB3FFFE33FFFDB3FFFED3FFFDD3FFFDF3FFFE13FFFF93FFFFB3FFFFF3FFFFD3FFFEF3FFFF13FFFF73FFFF337FFC92FFFF537FFC723FFDF13FFE111FFEB03FFDD11FFE501FFE701FFE901FFE300FFECF0FFEEF07FF2E07FEAE07FEEE07FE6E07FECE07FE4E03FEED03FEAD01FF2C01FEEC01FECC00FF2B01FE8C00FF0B007F2A007EEA007EAA003F09003EE9001F48001F08001EC8000F27000746000706000345000164000083"
+text t_aac_sfb "000001000144000184000365000726000766000F07000F47001EE8001F28003EC9003F29007E8A007ECA007F0A00FEAB00FE8B00FECB00FEEB01FEAC01FF0C03FE8D03FECD03FF0D07FF0E07FE8E1FFE100FFE8F1FFED00FFEAF7FFC52FFFB33FFFB53FFFB73FFFB93FFFBB3FFFBD3FFFB13FFFA53FFFA73FFFA93FFFAB3FFFAD3FFFE53FFFBF3FFFCF3FFFD13FFFD33FFFD53FFFD73FFFCD3FFFC13FFFC33FFFC53FFFC73FFFC93FFFCB3FFFAF3FFFD93FFFE93FFFE73"
+
+note ISO/IEC 14496-3 Table 4.A.8: hcb_7[64] packed as 4 hex digits ((code << 4) | bits)
+text t_aac_c7 "00010053037607470F281EB93EDA7F7B004300C4035607170EC80EE81EE91F590366034607270EA80F181E991F393F5A073707070EB80F081F191F093ECA3FAA0F380ED81E891EF93EFA3F1A3F9A7FBB1ED90EF81EA91F293F3A3F8A7F9B7FCB3EEA1EC91F493F4A3F7A7F8BFFDCFFEC7F6B3F0A3F2A3F6A7FAB7FDBFFCCFFFC"
+
+note ISO/IEC 14496-3 Table 4.A.12: hcb_11[289] packed as 4 hex digits ((code << 4) | bits)
+text t_aac_c11a "00040065019603D709C80C681A79390A3C2A3DFA7E6B7F3BFFBC7ECBFFACFFEC38EA00550014008501460377042709280AF819191A591B5939EA3C0A3A2A3CDA7D6B0AE801760075009501860397040708E80A380B8819991AC91C193B1A396A3BEA3CAA09D803C70156016601A603B7044709180A580BE819691AE91B993A1A391A3A5A3D5A094809A80367038703A7041708C809B80B080C3819E91AB91BC939FA38FA3A9A3CFA09380BF803E703F70437045709E80A780B9819491A291BA91C393A6A3A7A3BBA3D4A09F81A0908F808D8090809880A680B680C4819F91AF91BF9399A3BFA3B4A3C9A3E7A0A881B690AB80A480AA80B280C280C5819891A491B8938CA3A4A3C4A3C6A3DDA3E8A0AD83AFA19290BD80BC818E9197919A91A391B1938DA398A"
+text t_aac_c11b "3B7A3D3A3D1A3DBA7DDB0B483DEA1A9919B919C91A191AA91AD91B3938BA3B2A3B8A3CEA3E1A3E0A7D2B7E5B0B787E3B1BB91A891A691B091B291B7939BA39AA3BAA3B5A3D6A7D7B3E4A7D8B7EAB0BA87E8B3A0A1BD91B4938AA1C49392A3AAA3B0A3BCA3D7A7D4B7DCB7DBB7D5B7F0B0C187FBB3C8A3A3A395A39DA3ACA3AEA3C5A3D8A3E2A3E6A7E4B7E7B7E0B7E9B7F7B19097F2B393A1BE91C09394A397A3ADA3C3A3C1A3D2A7DAB7D9B7DFB7EBB7F4B7FAB19597F8B3BDA39CA3ABA3A8A3B3A3B9A3D0A3E3A3E5A7E2B7DEB7EDB7F1B7F9B7FCB1939FFDC3DCA3B6A3C7A3CCA3CBA3D9A3DAA7D3B7E1B7EEB7EFB7F5B7F6BFFCCFFFC19D91C290B580A1809680978095809980A080A280AC80A980B180B380BB80C0818F90045"
+
+fn aac_hex_nib c uchar to uint
+if and ge c 48 le c 57
+ret uint sub c 48
+end
+if and ge c 65 le c 70
+ret uint add sub c 65 10
+end
+if and ge c 97 le c 102
+ret uint add sub c 97 10
+end
+ret 0
+end
+
+fn aac_cos x f64 to f64
+twopi = f64 6.2831853071795865
+pi = f64 3.1415926535897932
+k = long div x twopi
+r = sub x mul f64 k twopi
+if gt r pi
+r = sub r twopi
+end
+if lt r neg pi
+r = add r twopi
+end
+sign = f64 1.0
+if gt r f64 1.5707963267948966
+r = sub pi r
+sign = f64 -1.0
+end
+if lt r f64 -1.5707963267948966
+r = sub neg pi r
+sign = f64 -1.0
+end
+r2 = mul r r
+t = f64 0.00000000208767569878681
+t = add f64 -0.0000002755731922398589 mul r2 t
+t = add f64 0.00002480158730158730 mul r2 t
+t = add f64 -0.0013888888888888889 mul r2 t
+t = add f64 0.041666666666666664 mul r2 t
+t = add f64 -0.5 mul r2 t
+t = add f64 1.0 mul r2 t
+ret mul sign t
+end
+
+fn aac_sin x f64 to f64
+ret aac_cos sub x f64 1.5707963267948966
+end
+
+fn aac_sqrt64 x f64 to f64
+if le x f64 0.0
+ret f64 0.0
+end
+u = bitcast ulong x
+g = bitcast f64 add shr u 1 0x1ff8000000000000
+for i ulong 5
+g = mul f64 0.5 add g div x g
+end
+ret g
+end
+
+fn aac_log2_64 x f64 to f64
+if le x f64 0.000000000001
+ret f64 -40.0
+end
+u = bitcast ulong x
+e = sub long and shr u 52 2047 1023
+m = bitcast f64 or and u 0x000fffffffffffff 0x3ff0000000000000
+y = div sub m f64 1.0 add m f64 1.0
+y2 = mul y y
+s = mul f64 2.0 mul y add f64 1.0 mul y2 add f64 0.3333333333333333 mul y2 add f64 0.2 mul y2 add f64 0.14285714285714285 mul y2 f64 0.1111111111111111
+ret add f64 e mul s f64 1.4426950408889634
+end
+
+fn aac_round_i32 x f64 to int
+if ge x f64 0.0
+ret int add x f64 0.5
+end
+ret neg int sub f64 0.5 x
+end
+
+fn aac_unpack_sf dst_off ulong src view uchar * cnt ulong to void
+i = ulong 0
+while lt i cnt bound 128
+o = mul i 6
+v = uint 0
+k = ulong 0
+while lt k 6 bound 6
+v = or shl v 4 aac_hex_nib get src add o k
+k = add k 1
+end
+code = shr v 5
+bits = and v 31
+put aac_hcb_sf add dst_off i or shl code 8 bits
+i = add i 1
+end
+end
+
+fn aac_unpack_c11 dst_off ulong src view uchar * cnt ulong to void
+i = ulong 0
+while lt i cnt bound 256
+o = mul i 4
+v = or or shl aac_hex_nib get src o 12 shl aac_hex_nib get src add o 1 8 or shl aac_hex_nib get src add o 2 4 aac_hex_nib get src add o 3
+put aac_hcb_11 add dst_off i or shl shr v 4 8 and v 15
+i = add i 1
+end
+end
+
+fn aac_init_tables to void
+if ne get aac_init_done 0 0
+ret
+end
+put aac_init_done 0 1
+
+note ISO/IEC 14496-3 Table 4.113: swb_offset_1024_48 (49 bands, 50 offsets)
+put aac_swb48 0 0
+put aac_swb48 1 4
+put aac_swb48 2 8
+put aac_swb48 3 12
+put aac_swb48 4 16
+put aac_swb48 5 20
+put aac_swb48 6 24
+put aac_swb48 7 28
+put aac_swb48 8 32
+put aac_swb48 9 36
+put aac_swb48 10 40
+put aac_swb48 11 48
+put aac_swb48 12 56
+put aac_swb48 13 64
+put aac_swb48 14 72
+put aac_swb48 15 80
+put aac_swb48 16 88
+put aac_swb48 17 96
+put aac_swb48 18 108
+put aac_swb48 19 120
+put aac_swb48 20 132
+put aac_swb48 21 144
+put aac_swb48 22 160
+put aac_swb48 23 176
+put aac_swb48 24 196
+put aac_swb48 25 216
+put aac_swb48 26 240
+put aac_swb48 27 264
+put aac_swb48 28 292
+put aac_swb48 29 320
+put aac_swb48 30 352
+put aac_swb48 31 384
+put aac_swb48 32 416
+put aac_swb48 33 448
+put aac_swb48 34 480
+put aac_swb48 35 512
+put aac_swb48 36 544
+put aac_swb48 37 576
+put aac_swb48 38 608
+put aac_swb48 39 640
+put aac_swb48 40 672
+put aac_swb48 41 704
+put aac_swb48 42 736
+put aac_swb48 43 768
+put aac_swb48 44 800
+put aac_swb48 45 832
+put aac_swb48 46 864
+put aac_swb48 47 896
+put aac_swb48 48 928
+put aac_swb48 49 1024
+
+aac_unpack_sf 0 t_aac_sfa 60
+aac_unpack_sf 60 t_aac_sfb 61
+
+i = ulong 0
+while lt i 64 bound 64
+o = mul i 4
+v = or or shl aac_hex_nib get t_aac_c7 o 12 shl aac_hex_nib get t_aac_c7 add o 1 8 or shl aac_hex_nib get t_aac_c7 add o 2 4 aac_hex_nib get t_aac_c7 add o 3
+put aac_hcb_7 i or shl shr v 4 8 and v 15
+i = add i 1
+end
+
+aac_unpack_c11 0 t_aac_c11a 147
+aac_unpack_c11 147 t_aac_c11b 142
+
+pi = f64 3.1415926535897932
+n = ulong 0
+while lt n 2048 bound 2048
+put aac_win n aac_sin div mul pi add f64 n f64 0.5 f64 2048.0
+n = add n 1
+end
+
+m = ulong 0
+while lt m 512 bound 512
+ang1 = div mul pi f64 m f64 1024.0
+put aac_pre_c m aac_cos ang1
+put aac_pre_s m aac_sin ang1
+ang2 = div mul pi add mul f64 2.0 f64 m f64 0.5 f64 2048.0
+put aac_post_c m aac_cos ang2
+put aac_post_s m aac_sin ang2
+m = add m 1
+end
+
+st = ulong 1
+while le st 9 bound 10
+flen = shl ulong 1 st
+angf = div mul f64 -6.2831853071795865 f64 1.0 f64 flen
+put aac_fft_wc st aac_cos angf
+put aac_fft_ws st aac_sin angf
+st = add st 1
+end
+
+note Quantization scale table: 2^(-3/16 * (sf - 100)) for sf = 0..255
+put aac_sf_scale 100 f64 1.0
+step_dn = f64 0.87812608018664974
+step_up = f64 1.1387886347566916
+cur = f64 1.0
+sf_u = ulong 101
+while lt sf_u 256 bound 160
+cur = mul cur step_dn
+put aac_sf_scale sf_u cur
+sf_u = add sf_u 1
+end
+cur2 = f64 1.0
+sf_d = ulong 100
+while gt sf_d 0 bound 104
+sf_d = sub sf_d 1
+cur2 = mul cur2 step_up
+put aac_sf_scale sf_d cur2
+end
+end
+
+fn aac_fft512 to void
+j = ulong 0
+i = ulong 1
+while lt i 512 bound 512
+bit = ulong 256
+while ne and j bit 0 bound 10
+j = xor j bit
+bit = shr bit 1
+end
+j = xor j bit
+if lt i j
+tr = get aac_fft_r i
+ti = get aac_fft_i i
+put aac_fft_r i get aac_fft_r j
+put aac_fft_i i get aac_fft_i j
+put aac_fft_r j tr
+put aac_fft_i j ti
+end
+i = add i 1
+end
+
+st = ulong 1
+while le st 9 bound 10
+flen = shl ulong 1 st
+half = shr flen 1
+wlr = get aac_fft_wc st
+wli = get aac_fft_ws st
+base = ulong 0
+while lt base 512 bound 512
+wr = f64 1.0
+wi = f64 0.0
+k = ulong 0
+while lt k half bound 256
+i0 = add base k
+i1 = add i0 half
+ur = get aac_fft_r i0
+ui = get aac_fft_i i0
+xr = get aac_fft_r i1
+xi = get aac_fft_i i1
+vr = sub mul xr wr mul xi wi
+vi = add mul xr wi mul xi wr
+put aac_fft_r i0 add ur vr
+put aac_fft_i i0 add ui vi
+put aac_fft_r i1 sub ur vr
+put aac_fft_i i1 sub ui vi
+nwr = sub mul wr wlr mul wi wli
+nwi = add mul wr wli mul wi wlr
+wr = nwr
+wi = nwi
+k = add k 1
+end
+base = add base flen
+end
+st = add st 1
+end
+end
+
+note Forward 2048 -> 1024 MDCT from aac_in2048 into aac_spec[ch*1024 .. +1023] via 512-pt FFT
+fn aac_mdct2048 ch ulong to void
+n = ulong 0
+while lt n 2048 bound 2048
+put aac_yw n mul get aac_in2048 n get aac_win n
+n = add n 1
+end
+
+t = ulong 0
+while lt t 512 bound 512
+put aac_fold t sub neg get aac_yw add 1536 t get aac_yw sub 1535 t
+put aac_fold add 512 t sub get aac_yw t get aac_yw sub 1023 t
+t = add t 1
+end
+
+m = ulong 0
+while lt m 512 bound 512
+a = get aac_fold mul m 2
+b = get aac_fold sub 1023 mul m 2
+cs = get aac_pre_c m
+sn = get aac_pre_s m
+put aac_fft_r m add mul a cs mul b sn
+put aac_fft_i m sub mul b cs mul a sn
+m = add m 1
+end
+
+aac_fft512
+
+dst = mul ch 1024
+r = ulong 0
+while lt r 512 bound 512
+fr = get aac_fft_r r
+fi = get aac_fft_i r
+pcs = get aac_post_c r
+psn = get aac_post_s r
+pr = add mul fr pcs mul fi psn
+pi_v = sub mul fi pcs mul fr psn
+put aac_spec add dst mul r 2 mul f64 2.0 pr
+put aac_spec add dst sub 1023 mul r 2 mul f64 -2.0 pi_v
+r = add r 1
+end
+end
+
+fn aac_esc_bits a uint to ulong
+n = ulong 0
+while ge a shl uint 1 add uint n 5 bound 16
+n = add n 1
+end
+ret add add n 1 add n 4
+end
+
+fn aac_quant_try ch ulong frame_pk f64 sf_bias int to ulong
+sp_base = mul ch 1024
+base_est = aac_round_i32 add sub add f64 100.0 mul f64 4.0 aac_log2_64 frame_pk f64 38.0 f64 sf_bias
+sf_floor = sub base_est 28
+if lt sf_floor 96
+sf_floor = int 96
+end
+if gt sf_floor 245
+sf_floor = int 245
+end
+
+g = ulong 0
+while lt g 49 bound 49
+pk = get aac_peaks g
+if lt pk f64 8.0
+put aac_try_sfs g sf_floor
+put aac_try_cbs g uchar 0
+else
+hf = int 0
+if gt g 40
+hf = int sub g 40
+end
+sf = aac_round_i32 add sub add f64 100.0 mul f64 4.0 aac_log2_64 pk f64 38.0 f64 add sf_bias hf
+if lt sf sf_floor
+sf = sf_floor
+end
+if lt sf 60
+sf = int 60
+end
+if gt sf 245
+sf = int 245
+end
+put aac_try_sfs g sf
+end
+g = add g 1
+end
+
+first_sf = int 100
+got_first = uint 0
+last_sf = int 100
+sf_bits = ulong 0
+sp_bits = ulong 0
+
+g = ulong 0
+while lt g 49 bound 49
+s0 = ulong get aac_swb48 g
+s1 = ulong get aac_swb48 add g 1
+pk = get aac_peaks g
+if lt pk f64 8.0
+put aac_try_cbs g uchar 0
+i0 = s0
+while lt i0 s1 bound 128
+put aac_try_q i0 0
+i0 = add i0 1
+end
+else
+sf = get aac_try_sfs g
+if ne got_first 0
+if gt sf add last_sf 60
+sf = add last_sf 60
+end
+if lt sf sub last_sf 60
+sf = sub last_sf 60
+end
+end
+
+max_q = int 0
+iter = uint 0
+while lt iter 64 bound 64
+iter = add iter 1
+sc = get aac_sf_scale ulong uint sf
+max_q = int 0
+i = s0
+while lt i s1 bound 128
+v = get aac_spec add sp_base i
+qi = int add mul get aac_xp75 i sc f64 0.4054
+if gt qi max_q
+max_q = qi
+end
+if lt v f64 0.0
+put aac_try_q i neg qi
+else
+put aac_try_q i qi
+end
+i = add i 1
+end
+if or le max_q 8191 ge sf 255
+break
+end
+sf = add sf 1
+if and ne got_first 0 gt sf add last_sf 60
+sf = add last_sf 60
+i2 = s0
+while lt i2 s1 bound 128
+qv = get aac_try_q i2
+if gt qv 8191
+put aac_try_q i2 8191
+end
+if lt qv -8191
+put aac_try_q i2 -8191
+end
+i2 = add i2 1
+end
+max_q = int 8191
+break
+end
+end
+
+if lt sf 0
+sf = int 0
+end
+if gt sf 255
+sf = int 255
+end
+put aac_try_sfs g sf
+if eq max_q 0
+put aac_try_cbs g uchar 0
+else
+if eq got_first 0
+first_sf = sf
+last_sf = sf
+got_first = uint 1
+sf_bits = add sf_bits ulong and get aac_hcb_sf 60 255
+else
+dpcm = sub sf last_sf
+if lt dpcm -60
+dpcm = int -60
+end
+if gt dpcm 60
+dpcm = int 60
+end
+sf_bits = add sf_bits ulong and get aac_hcb_sf ulong uint add dpcm 60 255
+last_sf = sf
+end
+if le max_q 7
+put aac_try_cbs g uchar 7
+ip = s0
+while lt ip s1 bound 64
+q0 = get aac_try_q ip
+q1 = get aac_try_q add ip 1
+u0 = q0
+if lt u0 0
+u0 = neg u0
+end
+u1 = q1
+if lt u1 0
+u1 = neg u1
+end
+idx7 = ulong uint add mul u0 8 u1
+sp_bits = add sp_bits ulong and get aac_hcb_7 idx7 255
+if gt u0 0
+sp_bits = add sp_bits 1
+end
+if gt u1 0
+sp_bits = add sp_bits 1
+end
+ip = add ip 2
+end
+else
+put aac_try_cbs g uchar 11
+ip = s0
+while lt ip s1 bound 64
+q0 = get aac_try_q ip
+q1 = get aac_try_q add ip 1
+a0 = q0
+if lt a0 0
+a0 = neg a0
+end
+a1 = q1
+if lt a1 0
+a1 = neg a1
+end
+u0 = a0
+if ge u0 16
+u0 = int 16
+end
+u1 = a1
+if ge u1 16
+u1 = int 16
+end
+idx11 = ulong uint add mul u0 17 u1
+sp_bits = add sp_bits ulong and get aac_hcb_11 idx11 255
+if gt u0 0
+sp_bits = add sp_bits 1
+end
+if gt u1 0
+sp_bits = add sp_bits 1
+end
+if eq u0 16
+sp_bits = add sp_bits aac_esc_bits uint a0
+end
+if eq u1 16
+sp_bits = add sp_bits aac_esc_bits uint a1
+end
+ip = add ip 2
+end
+end
+end
+end
+g = add g 1
+end
+
+put aac_ch_gg ch uint first_sf
+ret add add 64 sf_bits sp_bits
+end
+
+fn aac_copy_try_to_ch ch ulong to void
+b_off = mul ch 49
+q_off = mul ch 1024
+g = ulong 0
+while lt g 49 bound 49
+put aac_ch_sfs add b_off g get aac_try_sfs g
+put aac_ch_cbs add b_off g get aac_try_cbs g
+g = add g 1
+end
+i = ulong 0
+while lt i 1024 bound 1024
+put aac_ch_q add q_off i get aac_try_q i
+i = add i 1
+end
+end
+
+fn aac_encode_channel ch ulong to void
+sp_base = mul ch 1024
+frame_pk = f64 0.0
+g = ulong 0
+while lt g 49 bound 49
+s0 = ulong get aac_swb48 g
+s1 = ulong get aac_swb48 add g 1
+pk = f64 0.0
+i = s0
+while lt i s1 bound 128
+v = get aac_spec add sp_base i
+av = v
+if lt av f64 0.0
+av = neg av
+end
+if gt av pk
+pk = av
+end
+r1 = aac_sqrt64 av
+put aac_xp75 i mul r1 aac_sqrt64 r1
+i = add i 1
+end
+put aac_peaks g pk
+if gt pk frame_pk
+frame_pk = pk
+end
+g = add g 1
+end
+
+if lt frame_pk f64 8.0
+put aac_ch_gg ch 100
+b_off = mul ch 49
+q_off = mul ch 1024
+g2 = ulong 0
+while lt g2 49 bound 49
+put aac_ch_sfs add b_off g2 100
+put aac_ch_cbs add b_off g2 uchar 0
+g2 = add g2 1
+end
+i2 = ulong 0
+while lt i2 1024 bound 1024
+put aac_ch_q add q_off i2 0
+i2 = add i2 1
+end
+ret
+end
+
+lo_u = uint 0
+hi_u = uint 76
+has_best = uint 0
+best_gg = uint 100
+step = uint 0
+while lt step 7 bound 7
+step = add step 1
+if gt lo_u hi_u
+break
+end
+mid_u = shr add lo_u hi_u 1
+bias = sub int mid_u 12
+nb = aac_quant_try ch frame_pk bias
+if le nb AAC_TARGET_CH_BITS
+best_gg = get aac_ch_gg ch
+aac_copy_try_to_ch ch
+has_best = uint 1
+if eq mid_u 0
+break
+end
+hi_u = sub mid_u 1
+else
+lo_u = add mid_u 1
+end
+end
+
+if eq has_best 0
+ign_nb = aac_quant_try ch frame_pk 64
+best_gg = get aac_ch_gg ch
+aac_copy_try_to_ch ch
+end
+put aac_ch_gg ch best_gg
+end
+
+fn aac_bs_init to void
+put aac_fbuf_n 0 0
+put aac_bs_acc 0 0
+put aac_bs_nb 0 0
+end
+
+fn aac_bs_bits val ulong nbits ulong to void
+i = nbits
+while gt i 0 bound 64
+i = sub i 1
+bit = and shr val i 1
+acc = or shl get aac_bs_acc 0 1 bit
+nb = add get aac_bs_nb 0 1
+if eq nb 8
+p = get aac_fbuf_n 0
+if lt p 4096
+put aac_fbuf p uchar and acc 255
+put aac_fbuf_n 0 add p 1
+end
+acc = ulong 0
+nb = ulong 0
+end
+put aac_bs_acc 0 acc
+put aac_bs_nb 0 nb
+end
+end
+
+fn aac_bs_align to void
+nb = get aac_bs_nb 0
+if gt nb 0
+aac_bs_bits 0 sub 8 nb
+end
+end
+
+fn aac_write_esc a uint to void
+n = ulong 0
+while ge a shl uint 1 add uint n 5 bound 16
+n = add n 1
+end
+k = ulong 0
+while lt k n bound 16
+aac_bs_bits 1 1
+k = add k 1
+end
+aac_bs_bits 0 1
+wbits = add n 4
+mask = sub shl ulong 1 wbits 1
+aac_bs_bits and ulong a mask wbits
+end
+
+fn aac_write_ics ch ulong max_sfb ulong to void
+b_off = mul ch 49
+q_off = mul ch 1024
+gg = ulong get aac_ch_gg ch
+aac_bs_bits gg 8
+
+note section_data()
+g = ulong 0
+while lt g max_sfb bound 49
+cb = ulong get aac_ch_cbs add b_off g
+run = ulong 1
+while lt add g run max_sfb bound 49
+if ne ulong get aac_ch_cbs add add b_off g run cb
+break
+end
+run = add run 1
+end
+aac_bs_bits cb 4
+rem_r = run
+while ge rem_r 31 bound 4
+aac_bs_bits 31 5
+rem_r = sub rem_r 31
+end
+aac_bs_bits rem_r 5
+g = add g run
+end
+
+note scale_factor_data()
+last_sf = int gg
+g = ulong 0
+while lt g max_sfb bound 49
+cb = uint get aac_ch_cbs add b_off g
+if ne cb 0
+sf = get aac_ch_sfs add b_off g
+dpcm = sub sf last_sf
+if lt dpcm -60
+dpcm = int -60
+end
+if gt dpcm 60
+dpcm = int 60
+end
+ent_sf = get aac_hcb_sf ulong uint add dpcm 60
+aac_bs_bits ulong shr ent_sf 8 ulong and ent_sf 255
+last_sf = sf
+end
+g = add g 1
+end
+
+note pulse_data_present=0, tns_data_present=0, gain_control_data_present=0
+aac_bs_bits 0 3
+
+note spectral_data()
+g = ulong 0
+while lt g max_sfb bound 49
+cb = uint get aac_ch_cbs add b_off g
+if ne cb 0
+s0 = ulong get aac_swb48 g
+s1 = ulong get aac_swb48 add g 1
+if eq cb 7
+ip = s0
+while lt ip s1 bound 64
+q0 = get aac_ch_q add q_off ip
+q1 = get aac_ch_q add add q_off ip 1
+u0 = q0
+if lt u0 0
+u0 = neg u0
+end
+u1 = q1
+if lt u1 0
+u1 = neg u1
+end
+ent7 = get aac_hcb_7 ulong uint add mul u0 8 u1
+aac_bs_bits ulong shr ent7 8 ulong and ent7 255
+if gt u0 0
+if lt q0 0
+aac_bs_bits 1 1
+else
+aac_bs_bits 0 1
+end
+end
+if gt u1 0
+if lt q1 0
+aac_bs_bits 1 1
+else
+aac_bs_bits 0 1
+end
+end
+ip = add ip 2
+end
+else
+ip = s0
+while lt ip s1 bound 64
+q0 = get aac_ch_q add q_off ip
+q1 = get aac_ch_q add add q_off ip 1
+a0 = q0
+if lt a0 0
+a0 = neg a0
+end
+a1 = q1
+if lt a1 0
+a1 = neg a1
+end
+u0 = a0
+if ge u0 16
+u0 = int 16
+end
+u1 = a1
+if ge u1 16
+u1 = int 16
+end
+ent11 = get aac_hcb_11 ulong uint add mul u0 17 u1
+aac_bs_bits ulong shr ent11 8 ulong and ent11 255
+if gt u0 0
+if lt q0 0
+aac_bs_bits 1 1
+else
+aac_bs_bits 0 1
+end
+end
+if gt u1 0
+if lt q1 0
+aac_bs_bits 1 1
+else
+aac_bs_bits 0 1
+end
+end
+if eq u0 16
+aac_write_esc uint a0
+end
+if eq u1 16
+aac_write_esc uint a1
+end
+ip = add ip 2
+end
+end
+end
+g = add g 1
+end
+end
+
+fn aac_rd_s16_pcm sample_idx ulong ch ulong nsamp ulong to f64
+if ge sample_idx nsamp
+ret f64 0.0
+end
+off = add mul sample_idx 4 mul ch 2
+u = or uint get wav_pcm off shl uint get wav_pcm add off 1 8
+if ge u 32768
+ret f64 sub int u 65536
+end
+ret f64 int u
+end
+
+note Encode nsamp stereo 48 kHz 16-bit LE PCM samples from wav_pcm into AAC-LC frames in mp4_mdat
+fn aac_push_audio_from_wav_pcm nsamp ulong to int
+if eq nsamp 0
+ret 0
+end
+aac_init_tables
+i = ulong 0
+while lt i 1024 bound 1024
+put aac_prev_l i f64 0.0
+put aac_prev_r i f64 0.0
+i = add i 1
+end
+
+nframes = add div add nsamp 1023 1024 1
+if gt nframes MP4_MAX_SAMPLES
+nframes = MP4_MAX_SAMPLES
+end
+put mp4_a_nsamp 0 mul nframes 1024
+put mp4_a_sr 0 AAC_SR
+
+fi = ulong 0
+while lt fi nframes bound 65536
+base_s = mul fi 1024
+
+note Left channel 2048-sample overlap + MDCT
+k = ulong 0
+while lt k 1024 bound 1024
+put aac_in2048 k get aac_prev_l k
+cur_l = aac_rd_s16_pcm add base_s k 0 nsamp
+put aac_in2048 add 1024 k cur_l
+put aac_prev_l k cur_l
+k = add k 1
+end
+aac_mdct2048 0
+aac_encode_channel 0
+
+note Right channel 2048-sample overlap + MDCT
+k = ulong 0
+while lt k 1024 bound 1024
+put aac_in2048 k get aac_prev_r k
+cur_r = aac_rd_s16_pcm add base_s k 1 nsamp
+put aac_in2048 add 1024 k cur_r
+put aac_prev_r k cur_r
+k = add k 1
+end
+aac_mdct2048 1
+aac_encode_channel 1
+
+max_sfb = ulong 0
+g = ulong 0
+while lt g 49 bound 49
+if or ne get aac_ch_cbs g 0 ne get aac_ch_cbs add 49 g 0
+max_sfb = add g 1
+end
+g = add g 1
+end
+
+aac_bs_init
+note ID_CPE (1), tag=0, common_window=1, ics_info(res=0, seq=0, shape=0, max_sfb, pred=0), ms_mask=0
+aac_bs_bits 1 3
+aac_bs_bits 0 4
+aac_bs_bits 1 1
+aac_bs_bits 0 1
+aac_bs_bits 0 2
+aac_bs_bits 0 1
+aac_bs_bits max_sfb 6
+aac_bs_bits 0 1
+aac_bs_bits 0 2
+
+aac_write_ics 0 max_sfb
+aac_write_ics 1 max_sfb
+aac_bs_bits 7 3
+aac_bs_align
+
+fo = get mp4_mdat_n 0
+tot = get aac_fbuf_n 0
+bi = ulong 0
+while lt bi tot bound 4096
+mp4_mdat_u8 get aac_fbuf bi
+bi = add bi 1
+end
+put mp4_a_off fi fo
+put mp4_a_sz fi tot
+fi = add fi 1
+end
+put mp4_a_nf 0 nframes
+ret 0
+end
+
+fn aac_mp4_build_vtrak w ulong h ulong fps ulong mdat_base ulong use_co64 uint to void
+nf = get mp4_v_nf 0
+tr = mp4_box_open 116 114 97 107
+th = mp4_fbox_open 116 107 104 100 0 3
+mp4_mv_zeros 8
+mp4_mv_be32 1
+mp4_mv_be32 0
+mp4_mv_be32 mul nf 1000
+mp4_mv_zeros 8
+mp4_mv_be16 0
+mp4_mv_be16 0
+mp4_mv_be16 0
+mp4_mv_be16 0
+mp4_mv_matrix
+mp4_mv_be32 shl w 16
+mp4_mv_be32 shl h 16
+mp4_box_close th
+
+md = mp4_box_open 109 100 105 97
+mh = mp4_fbox_open 109 100 104 100 0 0
+mp4_mv_zeros 8
+mp4_mv_be32 mul fps 1000
+mp4_mv_be32 mul nf 1000
+mp4_mv_be16 0x55c4
+mp4_mv_be16 0
+mp4_box_close mh
+
+hd = mp4_fbox_open 104 100 108 114 0 0
+mp4_mv_be32 0
+mp4_mv_4cc 118 105 100 101
+mp4_mv_zeros 12
+mp4_mv_u8 0
+mp4_box_close hd
+
+mi = mp4_box_open 109 105 110 102
+vm = mp4_fbox_open 118 109 104 100 0 1
+mp4_mv_zeros 8
+mp4_box_close vm
+di = mp4_box_open 100 105 110 102
+dr = mp4_fbox_open 100 114 101 102 0 0
+mp4_mv_be32 1
+ur = mp4_fbox_open 117 114 108 32 0 1
+mp4_box_close ur
+mp4_box_close dr
+mp4_box_close di
+
+sb = mp4_box_open 115 116 98 108
+sd = mp4_fbox_open 115 116 115 100 0 0
+mp4_mv_be32 1
+a1 = mp4_box_open 97 118 99 49
+mp4_mv_zeros 6
+mp4_mv_be16 1
+mp4_mv_zeros 16
+mp4_mv_be16 w
+mp4_mv_be16 h
+mp4_mv_be32 0x00480000
+mp4_mv_be32 0x00480000
+mp4_mv_be32 0
+mp4_mv_be16 1
+mp4_mv_zeros 32
+mp4_mv_be16 24
+mp4_mv_be16 0xffff
+ac = mp4_box_open 97 118 99 67
+mp4_mv_u8 1
+mp4_mv_u8 66
+mp4_mv_u8 0xc0
+mp4_mv_u8 40
+mp4_mv_u8 0xff
+mp4_mv_u8 0xe1
+mp4_mv_be16 get mp4_sps_n 0
+for k ulong get mp4_sps_n 0 bound 128
+mp4_mv_u8 ulong get mp4_sps k
+end
+mp4_mv_u8 1
+mp4_mv_be16 get mp4_pps_n 0
+for k ulong get mp4_pps_n 0 bound 64
+mp4_mv_u8 ulong get mp4_pps k
+end
+mp4_box_close ac
+mp4_box_close a1
+mp4_box_close sd
+
+ts = mp4_fbox_open 115 116 116 115 0 0
+mp4_mv_be32 1
+mp4_mv_be32 nf
+mp4_mv_be32 1000
+mp4_box_close ts
+
+note Sync Sample Box (stss): 1-indexed IDR keyframes every H264_KEYINT frames
+if gt nf 0
+nkey = add div sub nf 1 H264_KEYINT 1
+ss = mp4_fbox_open 115 116 115 115 0 0
+mp4_mv_be32 nkey
+ki = ulong 0
+while lt ki nkey bound 8192
+mp4_mv_be32 add mul ki H264_KEYINT 1
+ki = add ki 1
+end
+mp4_box_close ss
+end
+
+sc = mp4_fbox_open 115 116 115 99 0 0
+mp4_mv_be32 1
+mp4_mv_be32 1
+mp4_mv_be32 1
+mp4_mv_be32 1
+mp4_box_close sc
+
+sz = mp4_fbox_open 115 116 115 122 0 0
+mp4_mv_be32 0
+mp4_mv_be32 nf
+for i ulong nf bound 65536
+mp4_mv_be32 get mp4_v_sz i
+end
+mp4_box_close sz
+
+if eq use_co64 0
+co = mp4_fbox_open 115 116 99 111 0 0
+mp4_mv_be32 nf
+for i ulong nf bound 65536
+mp4_mv_be32 add mdat_base get mp4_v_off i
+end
+mp4_box_close co
+else
+co6 = mp4_fbox_open 99 111 54 52 0 0
+mp4_mv_be32 nf
+for i ulong nf bound 65536
+mp4_mv_be64 add mdat_base get mp4_v_off i
+end
+mp4_box_close co6
+end
+
+mp4_box_close sb
+mp4_box_close mi
+mp4_box_close md
+mp4_box_close tr
+end
+
+fn aac_mp4_build_atrak fps ulong sr ulong mdat_base ulong use_co64 uint to void
+nf = get mp4_a_nf 0
+nsamp = mul nf 1024
+tk_dur = div mul nsamp mul fps 1000 sr
+
+tr = mp4_box_open 116 114 97 107
+th = mp4_fbox_open 116 107 104 100 0 3
+mp4_mv_zeros 8
+mp4_mv_be32 2
+mp4_mv_be32 0
+mp4_mv_be32 tk_dur
+mp4_mv_zeros 8
+mp4_mv_be16 0
+mp4_mv_be16 1
+mp4_mv_be16 0x0100
+mp4_mv_be16 0
+mp4_mv_matrix
+mp4_mv_zeros 8
+mp4_box_close th
+
+md = mp4_box_open 109 100 105 97
+mh = mp4_fbox_open 109 100 104 100 0 0
+mp4_mv_zeros 8
+mp4_mv_be32 sr
+mp4_mv_be32 nsamp
+mp4_mv_be16 0x55c4
+mp4_mv_be16 0
+mp4_box_close mh
+
+hd = mp4_fbox_open 104 100 108 114 0 0
+mp4_mv_be32 0
+mp4_mv_4cc 115 111 117 110
+mp4_mv_zeros 12
+mp4_mv_u8 0
+mp4_box_close hd
+
+mi = mp4_box_open 109 105 110 102
+sm = mp4_fbox_open 115 109 104 100 0 0
+mp4_mv_zeros 4
+mp4_box_close sm
+di = mp4_box_open 100 105 110 102
+dr = mp4_fbox_open 100 114 101 102 0 0
+mp4_mv_be32 1
+ur = mp4_fbox_open 117 114 108 32 0 1
+mp4_box_close ur
+mp4_box_close dr
+mp4_box_close di
+
+sb = mp4_box_open 115 116 98 108
+sd = mp4_fbox_open 115 116 115 100 0 0
+mp4_mv_be32 1
+
+note mp4a sample entry + ISO/IEC 14496-14 esds box (AAC-LC 48kHz Stereo -> 0x11 0x90)
+ma = mp4_box_open 109 112 52 97
+mp4_mv_zeros 6
+mp4_mv_be16 1
+mp4_mv_zeros 8
+mp4_mv_be16 2
+mp4_mv_be16 16
+mp4_mv_zeros 4
+mp4_mv_be32 shl sr 16
+es = mp4_fbox_open 101 115 100 115 0 0
+note ES_Descriptor (tag=0x03, len=25, ES_ID=2, flags=0)
+mp4_mv_u8 0x03
+mp4_mv_u8 25
+mp4_mv_be16 2
+mp4_mv_u8 0x00
+note DecoderConfigDescriptor (tag=0x04, len=17, objType=0x40, streamType=0x15, bufDB=6144, maxBR=192000, avgBR=168000)
+mp4_mv_u8 0x04
+mp4_mv_u8 17
+mp4_mv_u8 0x40
+mp4_mv_u8 0x15
+mp4_mv_u8 0x00
+mp4_mv_u8 0x18
+mp4_mv_u8 0x00
+mp4_mv_be32 192000
+mp4_mv_be32 168000
+note DecoderSpecificInfo (tag=0x05, len=2, AudioSpecificConfig = 0x11 0x90)
+mp4_mv_u8 0x05
+mp4_mv_u8 2
+mp4_mv_u8 0x11
+mp4_mv_u8 0x90
+note SLConfigDescriptor (tag=0x06, len=1, predefined=2)
+mp4_mv_u8 0x06
+mp4_mv_u8 1
+mp4_mv_u8 0x02
+mp4_box_close es
+mp4_box_close ma
+mp4_box_close sd
+
+ts = mp4_fbox_open 115 116 116 115 0 0
+mp4_mv_be32 1
+mp4_mv_be32 nf
+mp4_mv_be32 1024
+mp4_box_close ts
+
+sc = mp4_fbox_open 115 116 115 99 0 0
+mp4_mv_be32 1
+mp4_mv_be32 1
+mp4_mv_be32 1
+mp4_mv_be32 1
+mp4_box_close sc
+
+sz = mp4_fbox_open 115 116 115 122 0 0
+mp4_mv_be32 0
+mp4_mv_be32 nf
+for i ulong nf bound 65536
+mp4_mv_be32 get mp4_a_sz i
+end
+mp4_box_close sz
+
+if eq use_co64 0
+co = mp4_fbox_open 115 116 99 111 0 0
+mp4_mv_be32 nf
+for i ulong nf bound 65536
+mp4_mv_be32 add mdat_base get mp4_a_off i
+end
+mp4_box_close co
+else
+co6 = mp4_fbox_open 99 111 54 52 0 0
+mp4_mv_be32 nf
+for i ulong nf bound 65536
+mp4_mv_be64 add mdat_base get mp4_a_off i
+end
+mp4_box_close co6
+end
+
+mp4_box_close sb
+mp4_box_close mi
+mp4_box_close md
+mp4_box_close tr
+end
+
+fn aac_mp4_build_moov w ulong h ulong fps ulong sr ulong mdat_base ulong use_co64 uint to void
+put mp4_moov_n 0 0
+mv = mp4_box_open 109 111 111 118
+mh = mp4_fbox_open 109 118 104 100 0 0
+mp4_mv_zeros 8
+mp4_mv_be32 mul fps 1000
+mp4_mv_be32 mul get mp4_v_nf 0 1000
+mp4_mv_be32 0x00010000
+mp4_mv_be16 0x0100
+mp4_mv_zeros 10
+mp4_mv_matrix
+mp4_mv_zeros 24
+nxt = ulong 2
+if gt get mp4_a_nf 0 0
+nxt = ulong 3
+end
+mp4_mv_be32 nxt
+mp4_box_close mh
+
+aac_mp4_build_vtrak w h fps mdat_base use_co64
+if gt get mp4_a_nf 0 0
+aac_mp4_build_atrak fps sr mdat_base use_co64
+end
+
+note Append oMGa SHA-256 verification box inside moov
+om = mp4_box_open 111 77 71 97
+for k ulong 64
+mp4_mv_u8 ulong get sh_hex k
+end
+mp4_box_close om
+mp4_box_close mv
+end
+
+fn aac_mp4_finalize_write path view uchar * plen ulong w ulong h ulong fps ulong sr ulong to int
+mdat_n = get mp4_mdat_n 0
+if eq mdat_n 0
+ret -1
+end
+
+note Compute SHA-256 over mdat payload in 64 MiB chunks
+sh_begin
+mi = ulong 0
+while lt mi mdat_n bound 128
+ch_h = sub mdat_n mi
+if gt ch_h 67108864
+ch_h = ulong 67108864
+end
+mj = ulong 0
+while lt mj ch_h bound 67108864
+sh_push_byte get mp4_mdat add mi mj
+mj = add mj 1
+end
+mi = add mi ch_h
+end
+sh_finish
+
+use_co64 = uint 0
+mdat_hdr_sz = ulong 8
+if ge mdat_n 4227858432
+use_co64 = uint 1
+mdat_hdr_sz = ulong 16
+end
+
+note ftyp = 32 bytes ("isom", ver=0x200, compat="isom","iso2","avc1","mp41")
+aac_mp4_build_moov w h fps sr 0 use_co64
+moov_n = get mp4_moov_n 0
+mdat_base = add add 32 moov_n mdat_hdr_sz
+aac_mp4_build_moov w h fps sr mdat_base use_co64
+
+fdl = fopen path 0 plen 577 420
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+
+ft = new uchar 32 0
+put ft 3 32
+put ft 4 102
+put ft 5 116
+put ft 6 121
+put ft 7 112
+put ft 8 105
+put ft 9 115
+put ft 10 111
+put ft 11 109
+put ft 14 2
+put ft 16 105
+put ft 17 115
+put ft 18 111
+put ft 19 109
+put ft 20 105
+put ft 21 115
+put ft 22 111
+put ft 23 50
+put ft 24 97
+put ft 25 118
+put ft 26 99
+put ft 27 49
+put ft 28 109
+put ft 29 112
+put ft 30 52
+put ft 31 49
+if ne write fd ft 0 32 32
+ign0 = fclose fd
+ret -1
+end
+
+done = ulong 0
+while lt done moov_n bound 10000
+ch = sub moov_n done
+if gt ch 1048576
+ch = ulong 1048576
+end
+wr = write fd mp4_moov done ch
+if le wr 0
+ign1 = fclose fd
+ret -1
+end
+done = add done ulong wr
+end
+
+mh16 = new uchar 16 0
+if eq use_co64 0
+bsz32 = add 8 mdat_n
+put mh16 0 uchar and shr bsz32 24 255
+put mh16 1 uchar and shr bsz32 16 255
+put mh16 2 uchar and shr bsz32 8 255
+put mh16 3 uchar and bsz32 255
+put mh16 4 109
+put mh16 5 100
+put mh16 6 97
+put mh16 7 116
+if ne write fd mh16 0 8 8
+ign2 = fclose fd
+ret -1
+end
+else
+put mh16 3 1
+put mh16 4 109
+put mh16 5 100
+put mh16 6 97
+put mh16 7 116
+lsz = add 16 mdat_n
+for k ulong 8
+put mh16 add 8 k uchar and shr lsz mul sub 7 k 8 255
+end
+if ne write fd mh16 0 16 16
+ign2b = fclose fd
+ret -1
+end
+end
+
+done2 = ulong 0
+while lt done2 mdat_n bound 10000
+ch2 = sub mdat_n done2
+if gt ch2 1048576
+ch2 = ulong 1048576
+end
+wr2 = write fd mp4_mdat done2 ch2
+if le wr2 0
+ign3 = fclose fd
+ret -1
+end
+done2 = add done2 ulong wr2
+end
+ign4 = fclose fd
+ret 0
+end
