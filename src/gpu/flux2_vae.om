@@ -127,16 +127,13 @@ pos = dfVaBytes va
 done = ulong 0
 while lt done nbytes bound 1024
 ch = sub nbytes done
-if gt ch 65536
-ch = ulong 65536
+if gt ch 2097152
+ch = ulong 2097152
 end
 if not dfPreadLoadBuf fd add off0 done ch
 ret false
 end
-for i ulong ch bound 65536
-put dfIoScratch i get dfLoadBuf i
-end
-if not dfUploadScratch buf_id add pos done ch
+if not vk_stage_batch_append_buf dfLoadBuf 0 buf_id add pos done ch
 ret false
 end
 done = add done ch
@@ -169,14 +166,18 @@ if not dfPreadLoadBuf fd add off0 mul done 4 mul ch 4
 ret false
 end
 for i ulong ch bound 524288
-p4 = mul i 4
-u = or or uint get dfLoadBuf p4 shl uint get dfLoadBuf add p4 1 8 or shl uint get dfLoadBuf add p4 2 16 shl uint get dfLoadBuf add p4 3 24
-bf = dfF32ToBf16Bits bitcast f32 u
-p2 = mul i 2
+p4 = shl i 2
+b0 = uint get dfLoadBuf p4
+b1 = uint get dfLoadBuf add p4 1
+b2 = uint get dfLoadBuf add p4 2
+b3 = uint get dfLoadBuf add p4 3
+u = or or b0 shl b1 8 or shl b2 16 shl b3 24
+bf = shr add u add 32767 and b2 1 16
+p2 = shl i 1
 put dfConvTmp p2 uchar and bf 255
 put dfConvTmp add p2 1 uchar and shr bf 8 255
 end
-if not dfUploadConvTmp buf_id add pos mul done 2 mul ch 2
+if not vk_stage_batch_append_buf dfConvTmp 0 buf_id add pos mul done 2 mul ch 2
 ret false
 end
 done = add done ch
@@ -224,24 +225,33 @@ if not dfPreadLoadBuf fd add off0 mul oc0 inRowBytes mul rcnt inRowBytes
 ret false
 end
 totOut = mul rcnt outRowBytes
+if or ne kPad kEff ne cin cinEff
 for z ulong totOut bound 2097152
 put dfConvTmp z 0
 end
+end
+dstStep = shl cinEff 1
 for r ulong rcnt bound 4096
 inBase = mul r inRowBytes
 outBase = mul r outRowBytes
 for ic ulong cin bound 4096
+srcB = add inBase mul ic 36
+dstB = add outBase shl ic 1
 for tap ulong 9
-srcB = add inBase mul add mul ic 9 tap 4
-u = or or uint get dfLoadBuf srcB shl uint get dfLoadBuf add srcB 1 8 or shl uint get dfLoadBuf add srcB 2 16 shl uint get dfLoadBuf add srcB 3 24
-bf = dfF32ToBf16Bits bitcast f32 u
-dstB = add outBase mul add mul tap cinEff ic 2
+b0 = uint get dfLoadBuf srcB
+b1 = uint get dfLoadBuf add srcB 1
+b2 = uint get dfLoadBuf add srcB 2
+b3 = uint get dfLoadBuf add srcB 3
+u = or or b0 shl b1 8 or shl b2 16 shl b3 24
+bf = shr add u add 32767 and b2 1 16
 put dfConvTmp dstB uchar and bf 255
 put dfConvTmp add dstB 1 uchar and shr bf 8 255
+srcB = add srcB 4
+dstB = add dstB dstStep
 end
 end
 end
-if not dfUploadConvTmp buf_id add pos mul oc0 outRowBytes totOut
+if not vk_stage_batch_append_buf dfConvTmp 0 buf_id add pos mul oc0 outRowBytes totOut
 ret false
 end
 oc0 = add oc0 rcnt
@@ -249,26 +259,36 @@ end
 ret true
 end
 
-fn f2v_load_weights fd int to bool
+fn f2v_load_part fd int wantDec bool wantEnc bool to bool
 nt = get st_count 0
 loaded = ulong 0
+vk_stage_batch_reset
 for i ulong nt bound 4096
-put dfTensorVa i 0
-if or dfNameStartsWith i f2vPfxDec dfNameStartsWith i f2vPfxEnc
+doLoad = false
+if and wantDec dfNameStartsWith i f2vPfxDec
+doLoad = true
+end
+if and wantEnc dfNameStartsWith i f2vPfxEnc
+doLoad = true
+end
+if and doLoad eq get dfTensorVa i 0
 nd = get st_ndim i
 if eq nd 1
 if not f2v_load_f32_1d fd i
+vk_stage_batch_reset
 ret false
 end
 loaded = add loaded 1
 else
 if and eq nd 4 and eq get st_s2 i 3 eq get st_s3 i 3
 if not f2v_load_f32_conv3x3 fd i get st_s0 i get st_s1 i
+vk_stage_batch_reset
 ret false
 end
 loaded = add loaded 1
 else
 if not f2v_load_f32_to_bf16_flat fd i
+vk_stage_batch_reset
 ret false
 end
 loaded = add loaded 1
@@ -276,10 +296,21 @@ end
 end
 end
 end
+if not vk_stage_batch_flush
+ret false
+end
 dfPrint f2vLoaded
 dfPrintU loaded
 dfPrint dfTxtNl
 ret true
+end
+
+fn f2v_load_weights fd int to bool
+nt = get st_count 0
+for i ulong nt bound 4096
+put dfTensorVa i 0
+end
+ret f2v_load_part fd true true
 end
 
 fn f2v_resblock pfx view uchar * upIdx long blkIdx long h ulong w ulong cin ulong cout ulong to bool

@@ -69,6 +69,12 @@ global adaQmd uint 64
 global adaQmdBuf uchar 256
 global adaCb uint 128
 global adaCbBuf uchar 512
+global adaFileBuf uchar 1048576
+global adaBatBuf ulong 1
+global adaBatDst ulong 1
+global adaBatLen ulong 1
+global adaBatHalf ulong 1
+global adaDmaPend uint 2
 
 note ---- Compiled SM_89 Pipeline Table ----
 global adaPipeCnt ulong 1
@@ -643,9 +649,9 @@ fn ada_cp_mth subc uint mth uint cnt uint to void
   ada_cp_w or or or uint 536870912 shl cnt 16 shl subc 13 shr mth 2
 end
 
-fn ada_submit_fifo idx ulong cmd_slot ulong words uint to void
+fn ada_submit_fifo_off idx ulong cmd_slot ulong coff ulong words uint to void
   cpufence
-  va = get adaMAddr cmd_slot
+  va = add get adaMAddr cmd_slot coff
   p = get adaPut idx
   entry = or or va shl ulong words 42 2199023255552
   ff = get adaFifo idx
@@ -654,6 +660,10 @@ fn ada_submit_fifo idx ulong cmd_slot ulong words uint to void
   put adaPut idx p
   ign2 = mapset ff 8332 4 rem p 1024
   ign3 = mapset get adaBar 0 144 4 ulong get adaTok idx
+end
+
+fn ada_submit_fifo idx ulong cmd_slot ulong words uint to void
+  ada_submit_fifo_off idx cmd_slot 0 words
 end
 
 fn ada_wait_sem off ulong val uint to bool
@@ -682,10 +692,60 @@ fn ada_next_seq to uint
   ret s
 end
 
+fn ada_dma_wait_slot slot ulong to bool
+  seq = get adaDmaPend slot
+  if eq seq 0
+    ret true
+  end
+  put adaDmaPend slot 0
+  ret ada_wait_sem mul add slot 1 16 seq
+end
+
+fn ada_dma_kick_slot slot ulong dst_va ulong src_va ulong n ulong to bool
+  if eq n 0
+    ret true
+  end
+  if not ada_dma_wait_slot slot
+    ret false
+  end
+  put adaCopyUsed 0 0
+  ada_cp_mth 4 0x400 4
+  ada_cp_w ada_hi32 src_va
+  ada_cp_w ada_lo32 src_va
+  ada_cp_w ada_hi32 dst_va
+  ada_cp_w ada_lo32 dst_va
+  ada_cp_mth 4 0x418 1
+  ada_cp_w uint n
+  ada_cp_mth 4 0x300 1
+  ada_cp_w 386
+  seq = ada_next_seq
+  moff = mul add slot 1 16
+  mrk_va = add get adaMAddr get adaSlot 3 moff
+  ada_cp_mth 4 0x240 3
+  ada_cp_w ada_hi32 mrk_va
+  ada_cp_w ada_lo32 mrk_va
+  ada_cp_w seq
+  ada_cp_mth 4 0x300 1
+  ada_cp_w 12
+  cslot = get adaSlot 5
+  nb = get adaCopyUsed 0
+  coff = mul slot 256
+  ignw = mapwrite get adaMMap cslot coff adaCopyCmd 0 nb
+  ada_submit_fifo_off 1 cslot coff uint div nb 4
+  put adaDmaPend slot seq
+  ret true
+end
+
 note Synchronous DMA copy via AMPERE_DMA_COPY_B (0xc7b5) on Copy FIFO (idx=1)
 fn ada_dma_copy dst_va ulong src_va ulong n ulong to bool
   if eq n 0
     ret true
+  end
+  if not ada_dma_wait_slot 0
+    ret false
+  end
+  if not ada_dma_wait_slot 1
+    ret false
   end
   off = ulong 0
   while lt off n bound 4096
@@ -693,29 +753,10 @@ fn ada_dma_copy dst_va ulong src_va ulong n ulong to bool
     if gt ch 1073741824
       ch = ulong 1073741824
     end
-    put adaCopyUsed 0 0
-    ada_cp_mth 4 0x400 4
-    ada_cp_w ada_hi32 add src_va off
-    ada_cp_w ada_lo32 add src_va off
-    ada_cp_w ada_hi32 add dst_va off
-    ada_cp_w ada_lo32 add dst_va off
-    ada_cp_mth 4 0x418 1
-    ada_cp_w uint ch
-    ada_cp_mth 4 0x300 1
-    ada_cp_w 386
-    seq = ada_next_seq
-    mrk_va = add get adaMAddr get adaSlot 3 16
-    ada_cp_mth 4 0x240 3
-    ada_cp_w ada_hi32 mrk_va
-    ada_cp_w ada_lo32 mrk_va
-    ada_cp_w seq
-    ada_cp_mth 4 0x300 1
-    ada_cp_w 12
-    cslot = get adaSlot 5
-    nb = get adaCopyUsed 0
-    ignw = mapwrite get adaMMap cslot 0 adaCopyCmd 0 nb
-    ada_submit_fifo 1 cslot uint div nb 4
-    if not ada_wait_sem 16 seq
+    if not ada_dma_kick_slot 0 add dst_va off add src_va off ch
+      ret false
+    end
+    if not ada_dma_wait_slot 0
       ret false
     end
     off = add off ch

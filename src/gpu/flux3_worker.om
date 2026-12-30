@@ -566,30 +566,48 @@ end
 ret add 4.20f32 mul 2.73f32 t
 end
 
-fn fw_ensure_vae to bool
-if ne get fwVaeOk 0 0
+fn fw_ensure_vae needEnc bool to bool
+cur = get fwVaeOk 0
+wantDec = eq and cur 1 0
+wantEnc = and needEnc eq and cur 2 0
+if and not wantDec not wantEnc
 ret true
 end
+if not st_open fwVaePath get fwVaeLen 0
+ret false
+end
+if eq cur 0
 put dfWtPosF32 0 0
 put dfWtPos0 0 DF_WT0_SZ
 put dfWtPos1 0 2684354560
-if not st_open fwVaePath get fwVaeLen 0
-ret false
+nt = get st_count 0
+for i ulong nt bound 4096
+put dfTensorVa i 0
+end
 end
 fdv = fopen fwVaePath 0 get fwVaeLen 0 0 0
 if lt fdv 0
 ret false
 end
-if not f2v_load_weights int fdv
+if not f2v_load_part int fdv wantDec wantEnc
 ign_vc0 = fclose int fdv
 ret false
 end
+if eq cur 0
 if not fw_load_bn int fdv
 ign_vc1 = fclose int fdv
 ret false
 end
+end
 ign_vc2 = fclose int fdv
-put fwVaeOk 0 1
+nxt = cur
+if wantDec
+nxt = or nxt 1
+end
+if wantEnc
+nxt = or nxt 2
+end
+put fwVaeOk 0 nxt
 ret true
 end
 
@@ -822,7 +840,7 @@ note 0. If img2img (meActive==1), masked edit (meActive==2), or Image Ref (meHas
 put fwHasInitL 0 0
 put fwHasRefL 0 0
 if or or eq get meActive 0 1 eq get meActive 0 2 ne get meHasRef 0 0
-if not fw_ensure_vae
+if not fw_ensure_vae true
 ret 7
 end
 if eq get meActive 0 1
@@ -1107,7 +1125,7 @@ fw_emit_prog st steps
 end
 
 note 3. Flux2 VAE BatchNorm + 2x2 Unpatchify + GPU Decode -> PNG (stays warm in VRAM!)
-if not fw_ensure_vae
+if not fw_ensure_vae false
 ret 24
 end
 

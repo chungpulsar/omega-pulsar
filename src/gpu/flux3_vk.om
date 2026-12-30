@@ -223,52 +223,7 @@ ret true
 end
 
 fn f3_upload_slice fd int fileOff ulong buf_id ulong dstOff ulong nb ulong to bool
-stg = add get vkState 14 16384
-sptr = get vkState 11
-ssz = get vkState 12
-done = ulong 0
-while lt done nb bound 4096
-chunk = sub nb done
-if gt chunk ssz
-chunk = ssz
-end
-sdone = ulong 0
-while lt sdone chunk bound 512
-rlen = sub chunk sdone
-if gt rlen 49152
-rlen = ulong 49152
-end
-rr = pread fd vkIo 16384 rlen long add add fileOff done sdone
-if le rr 0
-ret false
-end
-rn = ulong rr
-put vkFrame 0 add sptr sdone
-put vkFrame 1 stg
-put vkFrame 2 rn
-ign = vk_call_rt VK_MEMCPY
-sdone = add sdone rn
-end
-if not vk_cmd_begin
-ret false
-end
-base = get vkState 14
-cbuf = get vkState 10
-vk_w64 2656 0
-vk_w64 2664 add dstOff done
-vk_w64 2672 chunk
-put vkFrame 0 cbuf
-put vkFrame 1 get vkBufH VK_BUF_STAGE
-put vkFrame 2 get vkBufH buf_id
-put vkFrame 3 1
-put vkFrame 4 add base 2656
-ign_cb = vk_call_rt VK_CMD_COPY_BUF
-if not vk_cmd_submit_wait
-ret false
-end
-done = add done chunk
-end
-ret true
+ret vk_upload_file_direct fd fileOff buf_id dstOff nb
 end
 
 note Load all 359 FLUX.3 Klein tensors into WT0 (3.5 GiB) + WT1 (3.5 GiB).
@@ -279,7 +234,7 @@ nt = get ggTensorCount 0
 db = get ggDataBase 0
 put f3WtPos0 0 33554432
 put f3WtPos1 0 0
-stg = add get vkState 14 16384
+vk_stage_batch_reset
 ti = ulong 0
 while lt ti nt bound 1024
 gty = get ggType ti
@@ -289,6 +244,7 @@ note Unpack 1D BF16 scale (e.g. 128 elems = 256B) -> F32 (512B) into WT0
 nel = get ggD0 ti
 rr = pread fd f3IoBuf 0 mul nel 2 long add db get ggOff ti
 if le rr 0
+vk_stage_batch_reset
 ret false
 end
 for k ulong nel bound 4096
@@ -298,7 +254,8 @@ uv = shl or lo shl hi 8 16
 vk_w32 add 16384 mul k 4 uv
 end
 pos = and add get f3WtPos0 0 255 not ulong 255
-if not vk_upload VK_BUF_WT pos stg mul nel 4
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT pos mul nel 4
+vk_stage_batch_reset
 ret false
 end
 put f3TensorOff ti pos
@@ -308,7 +265,8 @@ else
 nb = f3_tensor_bytes ti
 p0 = and add get f3WtPos0 0 255 not ulong 255
 if le add p0 nb 3758096384
-if not f3_upload_slice fd add db get ggOff ti VK_BUF_WT p0 nb
+if not vk_stage_batch_append_file fd add db get ggOff ti VK_BUF_WT p0 nb
+vk_stage_batch_reset
 ret false
 end
 put f3TensorOff ti p0
@@ -317,9 +275,11 @@ put f3WtPos0 0 add p0 nb
 else
 p1 = and add get f3WtPos1 0 255 not ulong 255
 if gt add p1 nb 3758096384
+vk_stage_batch_reset
 ret false
 end
-if not f3_upload_slice fd add db get ggOff ti VK_BUF_LORA p1 nb
+if not vk_stage_batch_append_file fd add db get ggOff ti VK_BUF_LORA p1 nb
+vk_stage_batch_reset
 ret false
 end
 put f3TensorOff ti p1
@@ -329,7 +289,7 @@ end
 end
 ti = add ti 1
 end
-ret true
+ret vk_stage_batch_flush
 end
 
 fn f3_clear_lora to void

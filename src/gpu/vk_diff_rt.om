@@ -6,7 +6,7 @@ note                 safetensors.om, vae_math.om.
 const DF_WORK_SZ      ulong 3758096384
 const DF_WT0_SZ       ulong 4026531840
 const DF_WT1_SZ       ulong 4026531840
-const DF_STAGE_SZ     ulong 16777216
+const DF_STAGE_SZ     ulong 33554432
 const DF_IM2COL_CAP   ulong 268435456
 
 note Tagged virtual base addresses for the 3 Vulkan DEVICE_LOCAL storage buffers (< 4 GiB each)
@@ -840,49 +840,31 @@ ret vk_cmd_submit_wait
 end
 
 fn dfUploadScratch buf_id ulong dst_off ulong nb ulong to bool
-stg = add get vkState 14 16384
-sptr = get vkState 11
-done = ulong 0
-while lt done nb bound 16
-ch = sub nb done
-if gt ch 49152
-ch = ulong 49152
+if eq nb 0
+ret true
 end
-i = ulong 0
-while lt i ch bound 49152
-put vkIo add 16384 i get dfIoScratch add done i
-i = add i 1
+if not dfFlush
+ret false
 end
-put vkFrame 0 add sptr done
-put vkFrame 1 stg
-put vkFrame 2 ch
-ign = vk_call_rt VK_MEMCPY
-done = add done ch
+if not vk_stage_batch_flush
+ret false
 end
-ret dfStageCopyToBuf buf_id dst_off nb
+vk_stage_write 0 dfIoScratch 0 nb
+ret vk_stage_copy_to_buf buf_id dst_off 0 nb
 end
 
 fn dfUploadConvTmp buf_id ulong dst_off ulong nb ulong to bool
-stg = add get vkState 14 16384
-sptr = get vkState 11
-done = ulong 0
-while lt done nb bound 128
-ch = sub nb done
-if gt ch 49152
-ch = ulong 49152
+if eq nb 0
+ret true
 end
-i = ulong 0
-while lt i ch bound 49152
-put vkIo add 16384 i get dfConvTmp add done i
-i = add i 1
+if not dfFlush
+ret false
 end
-put vkFrame 0 add sptr done
-put vkFrame 1 stg
-put vkFrame 2 ch
-ign = vk_call_rt VK_MEMCPY
-done = add done ch
+if not vk_stage_batch_flush
+ret false
 end
-ret dfStageCopyToBuf buf_id dst_off nb
+vk_stage_write 0 dfConvTmp 0 nb
+ret vk_stage_copy_to_buf buf_id dst_off 0 nb
 end
 
 fn dfMapWriteScratch m long off ulong nb ulong to long
@@ -903,6 +885,9 @@ fn dfMapReadScratch m long off ulong nb ulong to long
 if not dfFlush
 ret -1
 end
+if not vk_stage_batch_flush
+ret -1
+end
 buf_id = VK_BUF_WORK
 if eq m 2
 buf_id = VK_BUF_WT
@@ -910,42 +895,10 @@ end
 if eq m 3
 buf_id = VK_BUF_LORA
 end
-if not vk_cmd_begin
+if not vk_stage_copy_from_buf 0 buf_id off nb
 ret -1
 end
-base = get vkState 14
-cbuf = get vkState 10
-vk_w64 2656 off
-vk_w64 2664 0
-vk_w64 2672 nb
-put vkFrame 0 cbuf
-put vkFrame 1 get vkBufH buf_id
-put vkFrame 2 get vkBufH VK_BUF_STAGE
-put vkFrame 3 1
-put vkFrame 4 add base 2656
-ign_cb = vk_call_rt VK_CMD_COPY_BUF
-if not vk_cmd_submit_wait
-ret -1
-end
-stg = add base 16384
-sptr = get vkState 11
-done = ulong 0
-while lt done nb bound 16
-ch = sub nb done
-if gt ch 49152
-ch = ulong 49152
-end
-put vkFrame 0 stg
-put vkFrame 1 add sptr done
-put vkFrame 2 ch
-ign = vk_call_rt VK_MEMCPY
-i = ulong 0
-while lt i ch bound 49152
-put dfIoScratch add done i get vkIo add 16384 i
-i = add i 1
-end
-done = add done ch
-end
+ign_mr = mapread vk_stage_map 0 dfIoScratch 0 nb
 ret long nb
 end
 

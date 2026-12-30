@@ -53,6 +53,10 @@ fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
   put adaCodeUsed 0 0
   put adaCmdUsed 0 0
   put adaDispCnt 0 0
+  put adaBatLen 0 0
+  put adaBatHalf 0 0
+  put adaDmaPend 0 0
+  put adaDmaPend 1 0
   put adaPut 0 0
   put adaPut 1 0
   for i ulong ADA_MAX_ALLOCS bound 32
@@ -518,9 +522,182 @@ fn vk_cmd_dispatch pipe ulong pc_off ulong pc_sz ulong gx ulong gy ulong gz ulon
   put adaDispCnt 0 add di 1
 end
 
+fn vk_stage_map to long
+  ret get adaMMap get adaSlot 6
+end
+
+fn vk_stage_write dst_off ulong buf view uchar * src_off ulong n ulong to void
+  if gt n 0
+    ign = mapwrite get adaMMap get adaSlot 6 dst_off buf src_off n
+  end
+end
+
+fn vk_stage_copy_to_buf buf_id ulong dst_off ulong stage_off ulong n ulong to bool
+  if eq n 0
+    ret true
+  end
+  if gt get adaDispCnt 0 0
+    if not vk_cmd_submit_wait
+      ret false
+    end
+  end
+  ret ada_dma_copy add get vkBufH buf_id dst_off add get vkState 11 stage_off n
+end
+
+fn vk_stage_copy_from_buf stage_off ulong buf_id ulong src_off ulong n ulong to bool
+  if eq n 0
+    ret true
+  end
+  if gt get adaDispCnt 0 0
+    if not vk_cmd_submit_wait
+      ret false
+    end
+  end
+  ret ada_dma_copy add get vkState 11 stage_off add get vkBufH buf_id src_off n
+end
+
+fn vk_stage_batch_reset to void
+  ign0 = ada_dma_wait_slot 0
+  ign1 = ada_dma_wait_slot 1
+  put adaBatLen 0 0
+  put adaBatHalf 0 0
+end
+
+fn vk_stage_batch_kick_cur to bool
+  blen = get adaBatLen 0
+  if eq blen 0
+    ret true
+  end
+  if gt get adaDispCnt 0 0
+    if not vk_cmd_submit_wait
+      ret false
+    end
+  end
+  h = get adaBatHalf 0
+  hsz = shr get vkState 12 1
+  soff = mul h hsz
+  dst_va = add get vkBufH get adaBatBuf 0 get adaBatDst 0
+  src_va = add get vkState 11 soff
+  if not ada_dma_kick_slot h dst_va src_va blen
+    ret false
+  end
+  put adaBatLen 0 0
+  put adaBatHalf 0 xor h 1
+  ret true
+end
+
+fn vk_stage_batch_flush to bool
+  if not vk_stage_batch_kick_cur
+    ret false
+  end
+  if not ada_dma_wait_slot 0
+    ret false
+  end
+  ret ada_dma_wait_slot 1
+end
+
+fn vk_stage_batch_prep buf_id ulong dst_off ulong nb ulong to bool
+  cur = get adaBatLen 0
+  hsz = shr get vkState 12 1
+  if gt cur 0
+    cur_end = add get adaBatDst 0 cur
+    if and eq buf_id get adaBatBuf 0 ge dst_off cur_end
+      gap = sub dst_off cur_end
+      if and le gap 4096 le add add cur gap nb hsz
+        put adaBatLen 0 add cur gap
+        ret true
+      end
+    end
+    if not vk_stage_batch_kick_cur
+      ret false
+    end
+  end
+  if not ada_dma_wait_slot get adaBatHalf 0
+    ret false
+  end
+  put adaBatBuf 0 buf_id
+  put adaBatDst 0 dst_off
+  put adaBatLen 0 0
+  ret true
+end
+
+fn vk_stage_batch_append_file fd int file_off ulong buf_id ulong dst_off ulong nb ulong to bool
+  if eq nb 0
+    ret true
+  end
+  hsz = shr get vkState 12 1
+  sm = get adaMMap get adaSlot 6
+  done = ulong 0
+  while lt done nb bound 4096
+    ch = sub nb done
+    if gt ch hsz
+      ch = hsz
+    end
+    if not vk_stage_batch_prep buf_id add dst_off done ch
+      ret false
+    end
+    h = get adaBatHalf 0
+    sbase = add mul h hsz get adaBatLen 0
+    sdone = ulong 0
+    while lt sdone ch bound 1024
+      rlen = sub ch sdone
+      if gt rlen 262144
+        rlen = ulong 262144
+      end
+      rr = pread fd adaFileBuf 0 rlen long add add file_off done sdone
+      if le rr 0
+        vk_stage_batch_reset
+        ret false
+      end
+      rn = ulong rr
+      ign = mapwrite sm add sbase sdone adaFileBuf 0 rn
+      sdone = add sdone rn
+    end
+    put adaBatLen 0 add get adaBatLen 0 ch
+    done = add done ch
+  end
+  ret true
+end
+
+fn vk_stage_batch_append_buf buf view uchar * src_off ulong buf_id ulong dst_off ulong nb ulong to bool
+  if eq nb 0
+    ret true
+  end
+  hsz = shr get vkState 12 1
+  sm = get adaMMap get adaSlot 6
+  done = ulong 0
+  while lt done nb bound 4096
+    ch = sub nb done
+    if gt ch hsz
+      ch = hsz
+    end
+    if not vk_stage_batch_prep buf_id add dst_off done ch
+      ret false
+    end
+    h = get adaBatHalf 0
+    sbase = add mul h hsz get adaBatLen 0
+    ign = mapwrite sm sbase buf add src_off done ch
+    put adaBatLen 0 add get adaBatLen 0 ch
+    done = add done ch
+  end
+  ret true
+end
+
+fn vk_upload_file_direct fd int file_off ulong buf_id ulong dst_off ulong nb ulong to bool
+  if not vk_stage_batch_append_file fd file_off buf_id dst_off nb
+    ret false
+  end
+  ret vk_stage_batch_flush
+end
+
 fn vk_upload buf_id ulong dst_off ulong src_va ulong n ulong to bool
   if eq n 0
     ret true
+  end
+  if gt get adaBatLen 0 0
+    if not vk_stage_batch_flush
+      ret false
+    end
   end
   ssz = get vkState 12
   sptr = get vkState 11
@@ -544,6 +721,11 @@ end
 fn vk_download dst_va ulong buf_id ulong src_off ulong n ulong to bool
   if eq n 0
     ret true
+  end
+  if gt get adaBatLen 0 0
+    if not vk_stage_batch_flush
+      ret false
+    end
   end
   ssz = get vkState 12
   sptr = get vkState 11

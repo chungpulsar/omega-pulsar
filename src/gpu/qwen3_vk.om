@@ -214,56 +214,9 @@ put qwPipes 7 p7
 ret true
 end
 
-note Upload raw file slice [fileOff .. fileOff+nb) directly into WT0 at dstOff via 16 MiB staging
+note Upload raw file slice [fileOff .. fileOff+nb) directly into WT0 at dstOff via wide staging
 fn qw_upload_file_slice fd int fileOff ulong dstOff ulong nb ulong to bool
-stg = add get vkState 14 16384
-sptr = get vkState 11
-ssz = get vkState 12
-done = ulong 0
-while lt done nb bound 4096
-chunk = sub nb done
-if gt chunk ssz
-chunk = ssz
-end
-note Fill staging buffer in 48 KiB reads from fd -> vkIo[16384..] -> vkStagePtr
-sdone = ulong 0
-while lt sdone chunk bound 512
-rlen = sub chunk sdone
-if gt rlen 49152
-rlen = ulong 49152
-end
-rr = pread fd vkIo 16384 rlen long add add fileOff done sdone
-if le rr 0
-ret false
-end
-rn = ulong rr
-put vkFrame 0 add sptr sdone
-put vkFrame 1 stg
-put vkFrame 2 rn
-ign = vk_call_rt VK_MEMCPY
-sdone = add sdone rn
-end
-note Single vkCmdCopyBuffer for the whole staging chunk!
-if not vk_cmd_begin
-ret false
-end
-base = get vkState 14
-cbuf = get vkState 10
-vk_w64 2656 0
-vk_w64 2664 add dstOff done
-vk_w64 2672 chunk
-put vkFrame 0 cbuf
-put vkFrame 1 get vkBufH VK_BUF_STAGE
-put vkFrame 2 get vkBufH VK_BUF_WT
-put vkFrame 3 1
-put vkFrame 4 add base 2656
-ign_cb = vk_call_rt VK_CMD_COPY_BUF
-if not vk_cmd_submit_wait
-ret false
-end
-done = add done chunk
-end
-ret true
+ret vk_upload_file_direct fd fileOff VK_BUF_WT dstOff nb
 end
 
 note Load all Qwen3-VL transformer tensors (skipping token_embd which is looked up on CPU!) into WT0
@@ -272,6 +225,7 @@ fd = get ggFd 0
 nt = get ggTensorCount 0
 db = get ggDataBase 0
 put qwWtPos 0 0
+vk_stage_batch_reset
 ti = ulong 0
 while lt ti nt bound 8192
 put qwTensorOff ti 0
@@ -304,9 +258,11 @@ if not skip_t
 nb = qw_tensor_bytes ti
 pos = and add get qwWtPos 0 255 not ulong 255
 if gt add pos nb 3758096384
+vk_stage_batch_reset
 ret false
 end
-if not qw_upload_file_slice fd add db get ggOff ti pos nb
+if not vk_stage_batch_append_file fd add db get ggOff ti VK_BUF_WT pos nb
+vk_stage_batch_reset
 ret false
 end
 put qwTensorOff ti pos
@@ -314,7 +270,7 @@ put qwWtPos 0 add pos nb
 end
 ti = add ti 1
 end
-ret true
+ret vk_stage_batch_flush
 end
 
 note Dequantize 1 token row (2560 floats, Q8_0 or Q6_K) from token_embd.weight
