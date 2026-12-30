@@ -5,6 +5,7 @@ note Composes after: vk_slot.om, vk_rt.om. (GGUF helpers require gguf.om when us
 global vkoBatchOpen  ulong 1
 global vkoBatchCount ulong 1
 global vkoIoBuf      uchar 1048576
+global vkoOutBuf     uchar 1048576
 global vkoNb         uchar 128
 global vkoNbLen      ulong 1
 
@@ -102,6 +103,14 @@ end
 ret true
 end
 
+fn vko_disp_wt wt_va ulong pipe_h ulong pc_words ulong gx ulong gy ulong gz ulong to bool
+saved = get vkBufH VK_BUF_WT
+put vkBufH VK_BUF_WT wt_va
+ok = vko_disp pipe_h pc_words gx gy gz
+put vkBufH VK_BUF_WT saved
+ret ok
+end
+
 note Shared GroupNorm (32 groups, NHWC, eps=1e-6) + optional SiLU wrapper (matches emit_k3_groupnorm: 8 PCs, gx=32)
 fn vko_groupnorm pipe_h ulong offIn ulong offOut ulong wOff ulong bOff ulong HW ulong C ulong silu ulong to bool
 vk_w32 3072 uint shr offIn 2
@@ -155,52 +164,10 @@ ret vk_cmd_submit_wait
 end
 
 fn vko_upload_slice fd int fileOff ulong buf_id ulong dstOff ulong nb ulong to bool
-stg = add get vkState 14 16384
-sptr = get vkState 11
-ssz = get vkState 12
-done = ulong 0
-while lt done nb bound 4096
-chunk = sub nb done
-if gt chunk ssz
-chunk = ssz
-end
-sdone = ulong 0
-while lt sdone chunk bound 4096
-rlen = sub chunk sdone
-if gt rlen 49152
-rlen = ulong 49152
-end
-rr = pread fd vkIo 16384 rlen long add add fileOff done sdone
-if le rr 0
+if not vko_flush
 ret false
 end
-rn = ulong rr
-put vkFrame 0 add sptr sdone
-put vkFrame 1 stg
-put vkFrame 2 rn
-ign = vk_call_rt VK_MEMCPY
-sdone = add sdone rn
-end
-if not vk_cmd_begin
-ret false
-end
-base = get vkState 14
-cbuf = get vkState 10
-vk_w64 2656 0
-vk_w64 2664 add dstOff done
-vk_w64 2672 chunk
-put vkFrame 0 cbuf
-put vkFrame 1 get vkBufH VK_BUF_STAGE
-put vkFrame 2 get vkBufH buf_id
-put vkFrame 3 1
-put vkFrame 4 add base 2656
-ign_cb = vk_call_rt VK_CMD_COPY_BUF
-if not vk_cmd_submit_wait
-ret false
-end
-done = add done chunk
-end
-ret true
+ret vk_upload_file_direct fd fileOff buf_id dstOff nb
 end
 
 note High-level op dispatchers (save 6-8 vk_w32 lines per call)
@@ -212,6 +179,16 @@ vk_w32 3084 uint D
 vk_w32 3088 eps
 vk_w32 3092 256
 ret vko_disp pipe_h 6 T 1 1
+end
+
+fn vko_rmsnorm_wt wt_va ulong pipe_h ulong offIn ulong offOut ulong D ulong eps uint T ulong to bool
+vk_w32 3072 uint shr offIn 2
+vk_w32 3076 0
+vk_w32 3080 uint shr offOut 2
+vk_w32 3084 uint D
+vk_w32 3088 eps
+vk_w32 3092 256
+ret vko_disp_wt wt_va pipe_h 6 T 1 1
 end
 
 fn vko_adaln pipe_h ulong offX ulong offShift ulong offScale ulong offOut ulong D ulong eps uint T ulong to bool
@@ -366,7 +343,7 @@ end
 global vkoLinDims ulong 4
 global vkoDstBuf  ulong 1
 
-fn vko_bf16_proj pCast ulong pGemm ulong scratchOff ulong offIn ulong offOut ulong wOff ulong bOff ulong to bool
+fn vko_bf16_proj_wt wt_va ulong pCast ulong pGemm ulong scratchOff ulong offIn ulong offOut ulong wOff ulong bOff ulong to bool
 M = get vkoLinDims 0
 K = get vkoLinDims 1
 N = get vkoLinDims 2
@@ -389,7 +366,11 @@ vk_w32 3092 uint shr wOff 2
 vk_w32 3096 uint shr offOut 2
 vk_w32 3100 uint shr bOff 2
 vk_w32 3104 0
-ret vko_disp pGemm 9 div add N 63 64 div add M 63 64 1
+ret vko_disp_wt wt_va pGemm 9 div add N 63 64 div add M 63 64 1
+end
+
+fn vko_bf16_proj pCast ulong pGemm ulong scratchOff ulong offIn ulong offOut ulong wOff ulong bOff ulong to bool
+ret vko_bf16_proj_wt get vkBufH VK_BUF_WT pCast pGemm scratchOff offIn offOut wOff bOff
 end
 
 note Shared safetensors 2D/4D/5D weight loader: transposes PyTorch [Cout, Cin, K] -> [Cout, K, Cin] packed BF16 in WT0/WT1!
@@ -413,72 +394,43 @@ fn vko_st_load_conv_bf16 fd int fileOff ulong dstPos ulong Cout ulong Cin ulong 
 if ne isF16 0
 vko_init_f16_lut
 end
-stg = add get vkState 14 16384
-sptr = get vkState 11
-ssz = get vkState 12
-sm = get adaMMap get adaSlot 6
 dstId = VK_BUF_WT
 if ne get vkoDstBuf 0 0
 dstId = VK_BUF_LORA
 end
 if eq K 1
 nb = mul mul Cout Cin 2
-done = ulong 0
-while lt done nb bound 1024
-chunk = sub nb done
-if gt chunk ssz
-chunk = ssz
-end
 if eq isF16 0
-sdone = ulong 0
-while lt sdone chunk bound 4096
-ch = sub chunk sdone
+ret vk_stage_batch_append_file fd fileOff dstId dstPos nb
+end
+done = ulong 0
+while lt done nb bound 4096
+ch = sub nb done
 if gt ch 1048576
 ch = ulong 1048576
 end
-rr = pread fd vkoIoBuf 0 ch long add add fileOff done sdone
-if ne rr long ch
-ret false
-end
-ign_m = mapwrite sm sdone vkoIoBuf 0 ch
-sdone = add sdone ch
-end
-else
-sdone = ulong 0
-while lt sdone chunk bound 4096
-ch = sub chunk sdone
-if gt ch 49152
-ch = ulong 49152
-end
-rr = pread fd vkoIoBuf 0 ch long add add fileOff done sdone
+rr = pread fd vkoIoBuf 0 ch long add fileOff done
 if ne rr long ch
 ret false
 end
 nel = shr ch 1
-for j ulong nel bound 24576
+for j ulong nel bound 524288
 j2 = shl j 1
 h16 = or ulong get vkoIoBuf j2 shl ulong get vkoIoBuf add j2 1 8
 b16 = get vkoF16Lut h16
-put vkIo add 16384 j2 uchar and b16 255
-put vkIo add 16384 add j2 1 uchar shr b16 8
+put vkoOutBuf j2 uchar and b16 255
+put vkoOutBuf add j2 1 uchar shr b16 8
 end
-put vkFrame 0 add sptr sdone
-put vkFrame 1 stg
-put vkFrame 2 ch
-ign = vk_call_rt VK_MEMCPY
-sdone = add sdone ch
-end
-end
-if not vko_flush_stage dstId add dstPos done chunk
+if not vk_stage_batch_append_buf vkoOutBuf 0 dstId add dstPos done ch
 ret false
 end
-done = add done chunk
+done = add done ch
 end
 ret true
 end
 rowEl = mul Cin K
 rowBytes = mul rowEl 2
-if gt rowBytes 131072
+if gt rowBytes 1048576
 ret false
 end
 batchCap = div 1048576 rowBytes
@@ -487,8 +439,6 @@ batchCap = ulong 1
 end
 K2 = mul K 2
 Cin2 = mul Cin 2
-spos = ulong 0
-dstCur = dstPos
 oc = ulong 0
 while lt oc Cout bound 8192
 bRows = sub Cout oc
@@ -505,12 +455,12 @@ rBase = mul br rowBytes
 if ne isF16 0
 for k ulong K bound 32
 srcI = add rBase mul k 2
-dstI = mul k Cin2
+dstI = add rBase mul k Cin2
 for ic ulong Cin bound 8192
 h16 = or ulong get vkoIoBuf srcI shl ulong get vkoIoBuf add srcI 1 8
 b16 = get vkoF16Lut h16
-put vkoTrBuf dstI uchar and b16 255
-put vkoTrBuf add dstI 1 uchar shr b16 8
+put vkoOutBuf dstI uchar and b16 255
+put vkoOutBuf add dstI 1 uchar shr b16 8
 srcI = add srcI K2
 dstI = add dstI 2
 end
@@ -518,26 +468,20 @@ end
 else
 for k ulong K bound 32
 srcI = add rBase mul k 2
-dstI = mul k Cin2
+dstI = add rBase mul k Cin2
 for ic ulong Cin bound 8192
-put vkoTrBuf dstI get vkoIoBuf srcI
-put vkoTrBuf add dstI 1 get vkoIoBuf add srcI 1
+put vkoOutBuf dstI get vkoIoBuf srcI
+put vkoOutBuf add dstI 1 get vkoIoBuf add srcI 1
 srcI = add srcI K2
 dstI = add dstI 2
 end
 end
 end
-if gt add spos rowBytes ssz
-if not vko_flush_stage dstId dstCur spos
+end
+if not vk_stage_batch_append_buf vkoOutBuf 0 dstId add dstPos mul oc rowBytes rdBytes
 ret false
-end
-dstCur = add dstCur spos
-spos = ulong 0
-end
-ign_tr = mapwrite sm spos vkoTrBuf 0 rowBytes
-spos = add spos rowBytes
 end
 oc = add oc bRows
 end
-ret vko_flush_stage dstId dstCur spos
+ret true
 end

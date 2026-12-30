@@ -146,7 +146,7 @@ Log every open defect or architectural debt here (and mirror permanent root caus
 | `ISS-01` | `MAJOR` | Law 4 / GPU | No clean-commit GPU qualification receipt (`G-01..G-07`) at current `0.8.1` `HEAD` | `M1 (0.8.1)` | `OPEN` |
 | `ISS-02` | `MAJOR` | Law 1 | Refresh `docs/LAWS-STATUS.tsv` (stale `0.8.0` rows still list old `libvulkan` link & pre-split SHA) | `M1 (0.8.1)` | `CLOSED` |
 | `ISS-03` | `MINOR` | UI / Agent | Left Agent panel (`Ctrl+I`, `sp_emit_agent_left`) aligned with Lunar Bokeh, docked at `y=52`, + `FOC_AGENT` copy/paste | `Phase 1 (Step 2)` | `CLOSED` |
-| `ISS-04` | `MAJOR` | Perf (`ltx25`) | `ltx25-22b` DiT residency & `io-async-stage` async DMA overlap not yet merged/benchmarked | `M2 (0.9.0)` | `OPEN` |
+| `ISS-04` | `MAJOR` | Perf (`ltx25`) | `io-async-stage` + full-VRAM `ltx25-22b` DiT/VAE residency landed: cold `28.56s -> 10.62s` (`2.69x`), warm new-prompt `7.12s` (`4.01x`), warm same-prompt `3.32s` (`8.59x`), bit-exact SHA-256, `ZERO_XID` | `Phase 1 (Step 1)` | `CLOSED` |
 | `ISS-05` | `MINOR` | Law 2 | `tests/*.sh` and `tools/report.sh` remain POSIX shell wrappers instead of Pure `.om` | `M2 (0.9.0)` | `OPEN` |
 | `ISS-06` | `MINOR` | Law 3 | Formal UB & fail-closed negative-control audit across all CLI/UI/IPC/GPU entrypoints (`NOT_RUN`) | `M2 (0.9.0)` | `OPEN` |
 | `ISS-07` | `INFO` | Air-Gap | Removed CLI `--pull`, `/usr/bin/curl`, and all `https://` URLs from compiled binaries (100% air-gapped) | `Phase 1 (Step 2)` | `CLOSED` |

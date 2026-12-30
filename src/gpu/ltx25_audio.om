@@ -4,7 +4,9 @@ note using models/ltx2.5/ltx-2.5-audio-vae-bf16.safetensors, then synthesizes 24
 note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
 note                 spv_dit.om, st_read.om, vk_ops.om, dit_math.om.
 
-const L2A_EPS   uint 0x358637bd
+const L2A_EPS     uint 0x358637bd
+const L2A_WT_BASE ulong 14193524736
+const L2A_WT_CAP  ulong 134217728
 const L2A_W_A   ulong 0x00000000
 const L2A_W_B   ulong 0x04000000
 const L2A_W_R   ulong 0x08000000
@@ -18,6 +20,11 @@ global l2aOnesOff   ulong 1
 global l2aDims      ulong 4
 global l2aMel       f32 65536
 global l2aPcm       f32 262144
+global l2aLoaded    ulong 1
+global l2aFixedOff  ulong 4
+global l2aMidOff    ulong 12
+global l2aBlkOff    ulong 54
+global l2aUpOff     ulong 6
 
 text l2aPfx   "audio_vae.decoder."
 text l2aInW   "audio_vae.decoder.conv_in.conv.weight"
@@ -54,15 +61,60 @@ end
 ret true
 end
 
+fn l2a_find_pfx pfx view uchar * plen ulong suf view uchar * to long
+vko_nb_reset
+for i ulong plen bound 64
+put vkoNb i get pfx i
+end
+put vkoNbLen 0 plen
+vko_nb_app suf
+ret st_find vkoNb get vkoNbLen 0
+end
+
+fn l2a_cache_blk slotBase ulong pfx view uchar * plen ulong to void
+i0 = l2a_find_pfx pfx plen l2aC1W
+i1 = l2a_find_pfx pfx plen l2aC1B
+i2 = l2a_find_pfx pfx plen l2aC2W
+i3 = l2a_find_pfx pfx plen l2aC2B
+i4 = l2a_find_pfx pfx plen l2aScW
+i5 = l2a_find_pfx pfx plen l2aScB
+if ge i0 0
+put l2aBlkOff slotBase get l2aTensorOff ulong i0
+end
+if ge i1 0
+put l2aBlkOff add slotBase 1 get l2aTensorOff ulong i1
+end
+if ge i2 0
+put l2aBlkOff add slotBase 2 get l2aTensorOff ulong i2
+end
+if ge i3 0
+put l2aBlkOff add slotBase 3 get l2aTensorOff ulong i3
+end
+if ge i4 0
+put l2aBlkOff add slotBase 4 get l2aTensorOff ulong i4
+end
+if ge i5 0
+put l2aBlkOff add slotBase 5 get l2aTensorOff ulong i5
+end
+end
+
 fn l2a_load_weights to bool
+if ne get l2aLoaded 0 0
+ret true
+end
+if not vko_flush
+ret false
+end
 fd = get stFd 0
 nt = get stCount 0
 db = get stDataBase 0
-stg = add get vkState 14 16384
+put vkoDstBuf 0 0
+vk_stage_batch_reset
 for k ulong 512
 vk_w32 add 16384 mul k 4 0x3f800000
 end
-if not vk_upload VK_BUF_WT 0 stg 2048
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT L2A_WT_BASE 2048
+vk_stage_batch_reset
 ret false
 end
 put l2aOnesOff 0 0
@@ -77,24 +129,35 @@ nb = get stSize ti
 nel = div nb 2
 pos = and add get l2aWtPos 0 255 not ulong 255
 if eq get stNdims ti 1
+if gt add pos mul nel 4 L2A_WT_CAP
+vk_stage_batch_reset
+ret false
+end
 rr = pread fd vkoIoBuf 0 nb long add db get stOff ti
 if ne rr long nb
+vk_stage_batch_reset
 ret false
 end
 for k ulong nel bound 4096
 b16 = or uint get vkoIoBuf mul k 2 shl uint get vkoIoBuf add mul k 2 1 8
 vk_w32 add 16384 mul k 4 shl b16 16
 end
-if not vk_upload VK_BUF_WT pos stg mul nel 4
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT add L2A_WT_BASE pos mul nel 4
+vk_stage_batch_reset
 ret false
 end
 put l2aTensorOff ti pos
 put l2aWtPos 0 add pos mul nel 4
 else
+if gt add pos nb L2A_WT_CAP
+vk_stage_batch_reset
+ret false
+end
 Cout = get stD0 ti
 Cin = get stD1 ti
 K = mul get stD2 ti mul get stD3 ti get stD4 ti
-if not vko_st_load_conv_bf16 fd add db get stOff ti pos Cout Cin K 0
+if not vko_st_load_conv_bf16 fd add db get stOff ti add L2A_WT_BASE pos Cout Cin K 0
+vk_stage_batch_reset
 ret false
 end
 put l2aTensorOff ti pos
@@ -103,20 +166,55 @@ end
 end
 ti = add ti 1
 end
+if not vk_stage_batch_flush
+ret false
+end
+put l2aFixedOff 0 get l2aTensorOff ulong st_find l2aInW len l2aInW
+put l2aFixedOff 1 get l2aTensorOff ulong st_find l2aInB len l2aInB
+put l2aFixedOff 2 get l2aTensorOff ulong st_find l2aOutW len l2aOutW
+put l2aFixedOff 3 get l2aTensorOff ulong st_find l2aOutB len l2aOutB
+put l2aMidOff 0 get l2aTensorOff ulong l2a_find_pfx l2aMid1 len l2aMid1 l2aC1W
+put l2aMidOff 1 get l2aTensorOff ulong l2a_find_pfx l2aMid1 len l2aMid1 l2aC1B
+put l2aMidOff 2 get l2aTensorOff ulong l2a_find_pfx l2aMid1 len l2aMid1 l2aC2W
+put l2aMidOff 3 get l2aTensorOff ulong l2a_find_pfx l2aMid1 len l2aMid1 l2aC2B
+put l2aMidOff 6 get l2aTensorOff ulong l2a_find_pfx l2aMid2 len l2aMid2 l2aC1W
+put l2aMidOff 7 get l2aTensorOff ulong l2a_find_pfx l2aMid2 len l2aMid2 l2aC1B
+put l2aMidOff 8 get l2aTensorOff ulong l2a_find_pfx l2aMid2 len l2aMid2 l2aC2W
+put l2aMidOff 9 get l2aTensorOff ulong l2a_find_pfx l2aMid2 len l2aMid2 l2aC2B
+pfx = new uchar 64 0
+for st ulong 3
+for bi ulong 3
+vko_nb_reset
+vko_nb_app l2aUpP
+vko_nb_app_d st
+vko_nb_app l2aBlkM
+vko_nb_app_d bi
+vko_nb_app l2aDot
+plen = get vkoNbLen 0
+for k ulong plen bound 64
+put pfx k get vkoNb k
+end
+l2a_cache_blk mul add mul st 3 bi 6 pfx plen
+end
+if gt st 0
+vko_nb_reset
+vko_nb_app l2aUpP
+vko_nb_app_d st
+vko_nb_app l2aUpCW
+put l2aUpOff mul st 2 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app l2aUpP
+vko_nb_app_d st
+vko_nb_app l2aUpCB
+put l2aUpOff add mul st 2 1 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+end
+end
+put l2aLoaded 0 1
 ret true
 end
 
-fn l2a_find_pfx pfx view uchar * plen ulong suf view uchar * to ulong
-vko_nb_reset
-for i ulong plen bound 64
-put vkoNb i get pfx i
-end
-put vkoNbLen 0 plen
-vko_nb_app suf
-ret ulong st_find vkoNb get vkoNbLen 0
-end
-
-fn l2a_conv2d offIn ulong offOut ulong wTi ulong bTi ulong Cin ulong Cout ulong to bool
+fn l2a_conv2d offIn ulong offOut ulong wOff ulong bOff ulong Cin ulong Cout ulong to bool
+wtBase = add get vkBufH VK_BUF_WT L2A_WT_BASE
 H = get l2aDims 0
 W = get l2aDims 1
 HW = mul H W
@@ -129,33 +227,43 @@ vk_w32 3076 uint Cout
 vk_w32 3080 uint Kp
 vk_w32 3084 769
 vk_w32 3088 uint shr L2A_W_IM 2
-vk_w32 3092 uint shr get l2aTensorOff wTi 2
+vk_w32 3092 uint shr wOff 2
 vk_w32 3096 uint shr offOut 2
-vk_w32 3100 uint shr get l2aTensorOff bTi 2
+vk_w32 3100 uint shr bOff 2
 vk_w32 3104 0
-ret vko_disp get l2aPipes 0 9 div add Cout 63 64 div add HW 63 64 1
+ret vko_disp_wt wtBase get l2aPipes 0 9 div add Cout 63 64 div add HW 63 64 1
 end
 
-fn l2a_resblock pfx view uchar * plen ulong offIn ulong offOut ulong Cin ulong Cout ulong to bool
+fn l2a_resblock_slot isMid ulong sb ulong offIn ulong offOut ulong Cin ulong Cout ulong to bool
+wtBase = add get vkBufH VK_BUF_WT L2A_WT_BASE
+onesVa = add wtBase get l2aOnesOff 0
 HW = mul get l2aDims 0 get l2aDims 1
-w1 = l2a_find_pfx pfx plen l2aC1W
-b1 = l2a_find_pfx pfx plen l2aC1B
-w2 = l2a_find_pfx pfx plen l2aC2W
-b2 = l2a_find_pfx pfx plen l2aC2B
-if or not vko_rmsnorm get l2aPipes 3 offIn get l2aOnesOff 0 L2A_W_R Cin L2A_EPS HW or not vko_silu get l2aPipes 4 L2A_W_R mul HW Cin not l2a_conv2d L2A_W_R L2A_W_TMP w1 b1 Cin Cout
+w1 = get l2aBlkOff sb
+b1 = get l2aBlkOff add sb 1
+w2 = get l2aBlkOff add sb 2
+b2 = get l2aBlkOff add sb 3
+sw = get l2aBlkOff add sb 4
+sb2 = get l2aBlkOff add sb 5
+if ne isMid 0
+w1 = get l2aMidOff sb
+b1 = get l2aMidOff add sb 1
+w2 = get l2aMidOff add sb 2
+b2 = get l2aMidOff add sb 3
+sw = ulong 0
+sb2 = ulong 0
+end
+if or not vko_rmsnorm_wt onesVa get l2aPipes 3 offIn L2A_W_R Cin L2A_EPS HW or not vko_silu get l2aPipes 4 L2A_W_R mul HW Cin not l2a_conv2d L2A_W_R L2A_W_TMP w1 b1 Cin Cout
 ret false
 end
-if or not vko_rmsnorm get l2aPipes 3 L2A_W_TMP get l2aOnesOff 0 L2A_W_R Cout L2A_EPS HW or not vko_silu get l2aPipes 4 L2A_W_R mul HW Cout not l2a_conv2d L2A_W_R L2A_W_TMP w2 b2 Cout Cout
+if or not vko_rmsnorm_wt onesVa get l2aPipes 3 L2A_W_TMP L2A_W_R Cout L2A_EPS HW or not vko_silu get l2aPipes 4 L2A_W_R mul HW Cout not l2a_conv2d L2A_W_R L2A_W_TMP w2 b2 Cout Cout
 ret false
 end
 skipOff = offIn
 if ne Cin Cout
-sw = l2a_find_pfx pfx plen l2aScW
-sb = l2a_find_pfx pfx plen l2aScB
 put vkoLinDims 0 HW
 put vkoLinDims 1 Cin
 put vkoLinDims 2 Cout
-if not vko_bf16_proj get l2aPipes 1 get l2aPipes 0 L2A_W_IM offIn L2A_W_R get l2aTensorOff sw get l2aTensorOff sb
+if not vko_bf16_proj_wt wtBase get l2aPipes 1 get l2aPipes 0 L2A_W_IM offIn L2A_W_R sw sb2
 ret false
 end
 skipOff = L2A_W_R
@@ -165,19 +273,20 @@ end
 
 note Decode [Tlat, 16, 8] in WORK[L2A_W_A] -> [4*Tlat, 64, 2] stereo mel in WORK[L2A_W_B]
 fn l2a_decode Tlat ulong to bool
+wtBase = add get vkBufH VK_BUF_WT L2A_WT_BASE
+onesVa = add wtBase get l2aOnesOff 0
 put l2aDims 0 Tlat
 put l2aDims 1 16
-if not l2a_conv2d L2A_W_A L2A_W_B ulong st_find l2aInW len l2aInW ulong st_find l2aInB len l2aInB 8 512
+if not l2a_conv2d L2A_W_A L2A_W_B get l2aFixedOff 0 get l2aFixedOff 1 8 512
 ret false
 end
-if or not l2a_resblock l2aMid1 len l2aMid1 L2A_W_B L2A_W_A 512 512 not l2a_resblock l2aMid2 len l2aMid2 L2A_W_A L2A_W_B 512 512
+if or not l2a_resblock_slot 1 0 L2A_W_B L2A_W_A 512 512 not l2a_resblock_slot 1 6 L2A_W_A L2A_W_B 512 512
 ret false
 end
 
 curBuf = L2A_W_B
 altBuf = L2A_W_A
 curC = ulong 512
-pfx = new uchar 64 0
 note Stages 2 -> 1 -> 0 (channels 512 -> 256 -> 128, 2x upsample after stages 2 and 1)
 for si ulong 3
 st = sub 2 si
@@ -189,21 +298,12 @@ if eq st 0
 nextC = ulong 128
 end
 for bi ulong 3
-vko_nb_reset
-vko_nb_app l2aUpP
-vko_nb_app_d st
-vko_nb_app l2aBlkM
-vko_nb_app_d bi
-vko_nb_app l2aDot
-plen = get vkoNbLen 0
-for k ulong plen bound 64
-put pfx k get vkoNb k
-end
+sb = mul add mul st 3 bi 6
 cIn = curC
 if gt bi 0
 cIn = nextC
 end
-if not l2a_resblock pfx plen curBuf altBuf cIn nextC
+if not l2a_resblock_slot 0 sb curBuf altBuf cIn nextC
 ret false
 end
 tb = curBuf
@@ -226,16 +326,8 @@ ret false
 end
 put l2aDims 0 H2
 put l2aDims 1 W2
-vko_nb_reset
-vko_nb_app l2aUpP
-vko_nb_app_d st
-vko_nb_app l2aUpCW
-uw = ulong st_find vkoNb get vkoNbLen 0
-vko_nb_reset
-vko_nb_app l2aUpP
-vko_nb_app_d st
-vko_nb_app l2aUpCB
-ub = ulong st_find vkoNb get vkoNbLen 0
+uw = get l2aUpOff mul st 2
+ub = get l2aUpOff add mul st 2 1
 if not l2a_conv2d L2A_W_TMP altBuf uw ub curC curC
 ret false
 end
@@ -246,7 +338,7 @@ end
 end
 
 HWf = mul get l2aDims 0 get l2aDims 1
-if or not vko_rmsnorm get l2aPipes 3 curBuf get l2aOnesOff 0 L2A_W_R 128 L2A_EPS HWf or not vko_silu get l2aPipes 4 L2A_W_R mul HWf 128 not l2a_conv2d L2A_W_R L2A_W_B ulong st_find l2aOutW len l2aOutW ulong st_find l2aOutB len l2aOutB 128 2
+if or not vko_rmsnorm_wt onesVa get l2aPipes 3 curBuf L2A_W_R 128 L2A_EPS HWf or not vko_silu get l2aPipes 4 L2A_W_R mul HWf 128 not l2a_conv2d L2A_W_R L2A_W_B get l2aFixedOff 2 get l2aFixedOff 3 128 2
 ret false
 end
 ret vko_flush
@@ -258,20 +350,11 @@ melNel = mul mul Tm 64 2
 if gt melNel 65536
 ret false
 end
-stg = add get vkState 14 16384
-done = ulong 0
-while lt done melNel bound 16
-ch = sub melNel done
-if gt ch 8192
-ch = ulong 8192
-end
-if not vk_download stg VK_BUF_WORK add L2A_W_B mul done 4 mul ch 4
+if not dm_download_chunk VK_BUF_WORK L2A_W_B melNel
 ret false
 end
-for k ulong ch bound 8192
-put l2aMel add done k bitcast f32 vk_r32 add 16384 mul k 4
-end
-done = add done ch
+for k ulong melNel bound 65536
+put l2aMel k get dmF32Buf k
 end
 for i ulong audFrames bound 131072
 tIdx = div mul i Tm audFrames
