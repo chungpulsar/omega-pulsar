@@ -42,7 +42,7 @@ text t_sp_cancel "Cancel"
 text t_sp_load_m "Loading model..."
 text t_sp_load_p "Loading · "
 text t_sp_decode "Decoding..."
-text t_sp_loading "Loading..."
+text t_sp_loading "Loading VRAM..."
 text t_sp_def_m "default"
 text t_sp_caret "v"
 text t_sp_x "×"
@@ -1109,13 +1109,25 @@ dl_text_s add x 20 add y 8 13 fg s
 ret pw
 end
 
+fn sp_model_is_warm to uint
+if and eq get g_sd_unloaded 0 0 and ne get g_sd_warm 0 0 eq get g_sd_warm_pr 0 int get g_sd_pr_sel 0
+ret 1
+end
+ret 0
+end
+
 fn sp_est_eta_ds to uint
+warm = sp_model_is_warm
 if ne get g_sd_mode 0 0
 fr = get g_sd_frames 0
 if lt fr 1
 fr = uint 9
 end
-ret div mul fr 32 1
+vds = div mul fr 32 1
+if eq warm 0
+vds = add vds 60
+end
+ret vds
 end
 px = mul ulong get g_sd_w 0 ulong get g_sd_h 0
 if lt px 65536
@@ -1135,6 +1147,9 @@ end
 bt = ulong get g_sd_batch 0
 if gt bt 1
 ds = mul ds bt
+end
+if eq warm 0
+ds = add ds 36
 end
 if gt ds 9990
 ds = ulong 9990
@@ -1516,6 +1531,35 @@ put g_hb_gen_x 0 gx
 put g_hb_gen_w 0 gw
 
 ghov = ui_inrc mx my gx tby gw tbh
+if ne busy 0
+gbg = th_col TH_GEN_DIM
+gbdr = uint 0x42ffffff
+cta_fg = th_col TH_GEN_DIMT
+dl_aarrect gx tby gw tbh 15 gbdr
+dl_aarrect add gx 1 add tby 1 sub gw 2 sub tbh 2 14 gbg
+gtx = add gx div sub gw glbl_w 2
+dl_text gtx add tby 8 13 cta_fg g_tbuf 0 gn
+note Subtle top-edge composer progress hairline during VRAM load / denoising
+if gt cw 40
+pw_b = sub cw 32
+pcur_b = get g_sd_prog_cur 0
+ptot_b = get g_sd_prog_tot 0
+if and gt ptot_b 0 gt pcur_b 0
+fw_b = div mul pw_b pcur_b ptot_b
+if gt fw_b pw_b
+fw_b = pw_b
+end
+dl_rrect add cx 16 add cy 1 fw_b 2 1 th_col TH_ACCENT_A
+else
+ph_b = uint rem div ulong monons 14000000 ulong pw_b
+sw_b = div pw_b 4
+if gt add ph_b sw_b pw_b
+sw_b = sub pw_b ph_b
+end
+dl_rrect add add cx 16 ph_b add cy 1 sw_b 2 1 0xaa6e8eb8
+end
+end
+else
 gbg = uint 0xf423304a
 gbdr = uint 0xff6e8eb8
 gtag_bg = uint 0xd8151d2e
@@ -1562,6 +1606,7 @@ tb_app t_sp_sec_u
 etw = fb_measure_utf8 g_tbuf 0 tb_len 11
 dl_text add ex0 div sub eta_w etw 2 add tby 9 11 th_col TH_SUBTEXT g_tbuf 0 tb_len
 end
+end
 
 left_lim = sub gx 8
 put g_hb_can_w 0 0
@@ -1595,9 +1640,19 @@ dl_rrect x tby mod_w tbh 15 0x16ffffff
 mfg = th_col TH_WHITEHI
 end
 end
-dot = th_col TH_DIM
-if and eq get g_sd_unloaded 0 0 and ne get g_sd_warm 0 0 eq get g_sd_warm_pr 0 int get g_sd_pr_sel 0
-dot = th_col TH_ACCENT_B
+dot = uint 0xfff59e0b
+if ne get g_ui_theme 0 THEME_LUNAR_BOKEH
+dot = th_col TH_MUTED
+end
+if ne busy 0
+dot = th_col TH_ACCENT_A
+else
+if ne sp_model_is_warm 0
+dot = uint 0xff34d399
+if ne get g_ui_theme 0 THEME_LUNAR_BOKEH
+dot = th_col TH_WHITEHI
+end
+end
 end
 dl_rrect add x 10 add tby 12 6 6 3 dot
 if gt get g_sd_pr_cnt 0 0
