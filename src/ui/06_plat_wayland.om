@@ -780,6 +780,114 @@ ign4 = fclose rfd
 ret got
 end
 
+fn wl_field_append foc uint buf view uchar * n ulong to void
+if eq n 0
+ret
+end
+if ne get g_sp_fld_fresh 0 0
+put g_sp_fld_fresh 0 0
+if eq foc FOC_NEG
+put g_sd_neg_len 0 0
+end
+if eq foc FOC_SEED
+put g_sd_seed_len 0 0
+end
+if eq foc FOC_LORA
+put g_sd_lora_len 0 0
+end
+end
+i = ulong 0
+while lt i n bound 1024
+c = get buf i
+if or eq c 10 eq c 13
+c = uchar 32
+end
+if and ge c 32 lt c 127
+if eq foc FOC_NEG
+nl = get g_sd_neg_len 0
+if lt nl 1020
+put g_sd_neg_buf nl c
+put g_sd_neg_len 0 add nl 1
+end
+end
+if eq foc FOC_SEED
+if and ge c 48 le c 57
+sl = get g_sd_seed_len 0
+if lt sl 30
+put g_sd_seed_buf sl c
+put g_sd_seed_len 0 add sl 1
+end
+end
+end
+if eq foc FOC_LORA
+ll = get g_sd_lora_len 0
+if lt ll 124
+put g_sd_lora_buf ll c
+put g_sd_lora_len 0 add ll 1
+end
+end
+end
+i = add i 1
+end
+end
+
+fn wl_paste_field foc uint to void
+if ne get g_our_src_id 0 0
+if gt get g_clip_len 0 0
+wl_field_append foc g_clip_buf get g_clip_len 0
+end
+ret
+end
+oid = get g_sel_offer 0
+if eq oid 0
+if gt get g_clip_len 0 0
+wl_field_append foc g_clip_buf get g_clip_len 0
+end
+ret
+end
+fl = offer_flags oid
+n = ulong 0
+if ne and fl MIME_UTF8 0
+n = offer_receive_pipe oid t_mime_utf8
+else
+if ne and fl MIME_PLAIN 0
+n = offer_receive_pipe oid t_mime_plain
+end
+end
+if gt n 0
+wl_field_append foc g_paste_buf n
+end
+end
+
+fn wl_copy_field foc uint to void
+ci = ulong 0
+if eq foc FOC_NEG
+n = get g_sd_neg_len 0
+while and lt ci n lt ci 1020 bound 1024
+put g_clip_buf ci get g_sd_neg_buf ci
+ci = add ci 1
+end
+end
+if eq foc FOC_SEED
+n = get g_sd_seed_len 0
+while and lt ci n lt ci 30 bound 32
+put g_clip_buf ci get g_sd_seed_buf ci
+ci = add ci 1
+end
+end
+if eq foc FOC_LORA
+n = get g_sd_lora_len 0
+while and lt ci n lt ci 124 bound 128
+put g_clip_buf ci get g_sd_lora_buf ci
+ci = add ci 1
+end
+end
+put g_clip_len 0 ci
+if gt ci 0
+wl_set_selection
+end
+end
+
 fn wl_paste to void
 if ne get g_our_src_id 0 0
 if gt get g_clip_len 0 0
@@ -977,21 +1085,24 @@ end
 if eq mode DIRTY_INSP
 put g_scale 0 sc
 dl_reset
-ixp = sp_cw lw
-dl_clip ixp 0 sub lw ixp lh
+ixp = sp_insp_x lw
+iy0 = sp_top_h
+dl_clip ixp iy0 sub lw ixp sub lh iy0
+dl_aurora get g_atmo_mode 0
 sp_emit_inspector lw lh
 sp_emit_tip lw lh
 if lt dl_replay_fb lw lh pw ph sc 0
 ret -1
 end
 dx0 = sc_px ixp
-dy0 = uint 0
+dy0 = sc_px iy0
 dx1 = pw
 dy1 = ph
 put g_tip_spill 0 0
 if eq mode DIRTY_BOTH
 dl_reset
 dl_clip sp_card_x lw sp_card_y lh sp_card_w lw sp_card_h
+dl_aurora get g_atmo_mode 0
 sp_emit_composer lw lh
 if lt dl_replay_fb lw lh pw ph sc 0
 ret -1
@@ -1005,6 +1116,7 @@ dl_reset
 ccx = sp_card_x lw
 ccy = sp_card_y lh
 dl_clip ccx ccy sp_card_w lw sp_card_h
+dl_aurora get g_atmo_mode 0
 sp_emit_composer lw lh
 if lt dl_replay_fb lw lh pw ph sc 0
 ret -1
@@ -1234,6 +1346,39 @@ end
 fn handle_key_action code uint to void
 lw = get g_win_w 0
 lh = get g_win_h 0
+foc = get g_sp_focus 0
+ctrl = and get g_kbd_mods 0 4
+if and ne ctrl 0 or eq foc FOC_NEG or eq foc FOC_SEED eq foc FOC_LORA
+if eq code 30
+put g_sp_fld_fresh 0 1
+set_dirty DIRTY_INSP
+ret
+end
+if eq code 46
+wl_copy_field foc
+ret
+end
+if eq code 45
+wl_copy_field foc
+if eq foc FOC_NEG
+put g_sd_neg_len 0 0
+end
+if eq foc FOC_SEED
+put g_sd_seed_len 0 0
+end
+if eq foc FOC_LORA
+put g_sd_lora_len 0 0
+end
+put g_sp_fld_fresh 0 0
+set_dirty DIRTY_INSP
+ret
+end
+if eq code 47
+wl_paste_field foc
+set_dirty DIRTY_INSP
+ret
+end
+end
 kr = sp_handle_key code get g_kbd_mods 0 lw lh
 if eq kr 8
 set_dirty DIRTY_BOTH
@@ -1241,6 +1386,10 @@ ret
 end
 if eq kr 7
 set_dirty DIRTY_INSP
+ret
+end
+if eq kr 6
+set_dirty DIRTY_CARD
 ret
 end
 if ne kr 0
@@ -1610,8 +1759,14 @@ delay = get_i32_le add off 12
 if lt rate 0
 rate = int 0
 end
+if and gt rate 0 lt rate 45
+rate = int 45
+end
 if lt delay 50
 delay = int 50
+end
+if gt delay 260
+delay = int 260
 end
 put g_rep_rate 0 uint rate
 put g_rep_delay 0 uint delay
@@ -2237,9 +2392,9 @@ put g_win_w 0 1280
 put g_win_h 0 800
 put g_scale_120 0 120
 put g_scale 0 120
-put g_rep_rate 0 25
-put g_rep_delay 0 400
-put g_rep_iv 0 40000000
+put g_rep_rate 0 45
+put g_rep_delay 0 250
+put g_rep_iv 0 22000000
 put g_next_id 0 4
 ed_init
 cv_init
