@@ -32,6 +32,9 @@ text t_sp_atmo0 "Aurora"
 text t_sp_atmo1 "Snow"
 text t_sp_atmo2 "Pulsar"
 text t_sp_atmo3 "Still"
+text t_sp_atmo4 "Bokeh"
+text t_sp_thm0 "Lunar"
+text t_sp_thm1 "Glacial"
 text t_sp_neg_chip "Avoid · CFG 2.5  ·  ×"
 text t_sp_lora_chip "LoRA  ·  ×"
 text t_sp_cancel "Cancel"
@@ -172,6 +175,7 @@ text t_ch_lora_p "LoRA · "
 text t_ch_4up_p "Batch "
 
 text t_ast_cryst "CRYSTALLIZING"
+text t_ast_manif "MANIFESTING"
 text t_ast_load "LOADING MODEL"
 text t_ast_step "Step "
 text t_stg_idle "OMEGA PULSAR  ·  Describe anything below to manifest"
@@ -202,6 +206,8 @@ text t_cmd_6 "Toggle Pro Drawer"
 text t_cmd_k6 "Ctrl B"
 text t_cmd_7 "Reset Zoom"
 text t_cmd_k7 "0"
+text t_cmd_8 "Switch Theme (Lunar Bokeh / Glacial)"
+text t_cmd_k8 "Theme"
 text t_in_pro_h "PRO OPTIONS"
 
 note Dynamic hit-box cache for variable-width pills
@@ -316,6 +322,8 @@ global g_hb_g4up_x uint 1
 global g_hb_g4up_w uint 1
 global g_hb_ch_bat_x uint 1
 global g_hb_ch_bat_w uint 1
+global g_hb_thm_x uint 1
+global g_hb_thm_w uint 1
 
 fn sp_sync_flags to void
 if and gt get g_sd_pr_cnt 0 0 eq get g_sd_state 0 SD_ST_IDLE
@@ -418,19 +426,32 @@ end
 ret 1
 end
 
-note Crisp Pure-Omega Glacial vector glyph primitives (100% Layer A dl_*)
+note Crisp Pure-Omega vector glyph primitives (100% Layer A dl_*, theme-driven via th_col)
 fn sp_draw_gem x uint y uint sz uint col uint to void
+if eq th_col TH_ORB_SHAPE 0
+rad = shr add sz 1 1
+dl_aarrect x y sz sz rad col
+if ge sz 7
+dl_aarrect add x 2 add y 2 2 2 1 th_col TH_WHITEHI
+end
+ret
+end
 dl_diamond x y sz sz col
 if ge sz 7
-dl_diamond add x 2 add y 1 3 3 COL_WHITEHI
+dl_diamond add x 2 add y 1 3 3 th_col TH_WHITEHI
 end
+end
+
+fn sp_icon_crescent cx uint cy uint col uint cut_bg uint to void
+dl_aarrect sub cx 5 sub cy 5 10 10 5 col
+dl_aarrect sub cx 2 sub cy 6 9 9 5 cut_bg
 end
 
 fn sp_icon_spark_4pt cx uint cy uint r uint col uint to void
 d = add mul r 2 1
 dl_diamond sub cx 2 sub cy r 5 d col
 dl_diamond sub cx r sub cy 2 d 5 col
-dl_rect cx cy 1 1 COL_WHITEHI
+dl_rect cx cy 1 1 th_col TH_WHITEHI
 end
 
 fn sp_icon_again x uint y uint col uint to void
@@ -474,12 +495,47 @@ dl_line add x 7 add y 7 add x 10 add y 10 col
 end
 
 fn sp_icon_sliders x uint y uint col uint to void
+wht = th_col TH_WHITEHI
 dl_line add x 2 add y 1 add x 2 add y 10 col
-dl_rect add x 1 add y 6 3 2 COL_WHITEHI
+dl_rect add x 1 add y 6 3 2 wht
 dl_line add x 6 add y 1 add x 6 add y 10 col
-dl_rect add x 5 add y 3 3 2 COL_WHITEHI
+dl_rect add x 5 add y 3 3 2 wht
 dl_line add x 10 add y 1 add x 10 add y 10 col
-dl_rect add x 9 add y 7 3 2 COL_WHITEHI
+dl_rect add x 9 add y 7 3 2 wht
+end
+
+fn sp_emit_theme_pill right uint mx uint my uint to uint
+is_gl = ne get g_ui_theme 0 THEME_LUNAR_BOKEH
+lbl_w = fb_measure_s t_sp_thm0 13
+if ne is_gl 0
+lbl_w = fb_measure_s t_sp_thm1 13
+end
+tw_p = add lbl_w 30
+if le right add tw_p 16
+put g_hb_thm_w 0 0
+ret right
+end
+tx0 = sub right tw_p
+thov = ui_inrc mx my tx0 12 tw_p 28
+tbg = th_col TH_CHIP
+tbdr = th_col TH_BORDER
+if ne thov 0
+tbg = th_col TH_CHIPHI
+tbdr = th_col TH_BORDER_HI
+end
+dl_rrect tx0 12 tw_p 28 14 tbg
+dl_rstr tx0 12 tw_p 28 14 1 tbdr
+dl_line add tx0 12 13 sub add tx0 tw_p 12 13 th_col TH_CATCHLIGHT
+if eq is_gl 0
+sp_icon_crescent add tx0 13 26 th_col TH_ACCENT_B tbg
+dl_text_s add tx0 21 18 13 th_col TH_TEXT t_sp_thm0
+else
+sp_draw_gem add tx0 9 22 8 th_col TH_ACCENT_B
+dl_text_s add tx0 21 18 13 th_col TH_TEXT t_sp_thm1
+end
+put g_hb_thm_x 0 tx0
+put g_hb_thm_w 0 tw_p
+ret sub tx0 8
 end
 
 fn sp_emit_atmo_pill right uint mx uint my uint to uint
@@ -494,6 +550,9 @@ end
 if eq am 3
 lbl_w = fb_measure_s t_sp_atmo3 13
 end
+if eq am 4
+lbl_w = fb_measure_s t_sp_atmo4 13
+end
 aw = add lbl_w 30
 if le right add aw 16
 put g_hb_atmo_w 0 0
@@ -501,37 +560,43 @@ ret right
 end
 ax0 = sub right aw
 ahov = ui_inrc mx my ax0 12 aw 28
-abg = COL_CHIP
-abdr = COL_BORDER
+abg = th_col TH_CHIP
+abdr = th_col TH_BORDER
 if ne ahov 0
-abg = COL_CHIPHI
-abdr = COL_BORDER_HI
+abg = th_col TH_CHIPHI
+abdr = th_col TH_BORDER_HI
 end
 dl_rrect ax0 12 aw 28 14 abg
 dl_rstr ax0 12 aw 28 14 1 abdr
-dl_line add ax0 12 13 sub add ax0 aw 12 13 COL_CATCHLIGHT
-adot = COL_GLACIAL_CYAN
+dl_line add ax0 12 13 sub add ax0 aw 12 13 th_col TH_CATCHLIGHT
+adot = th_col TH_ACCENT_D
 if eq am 1
-adot = COL_WHITEHI
+adot = th_col TH_WHITEHI
 end
 if eq am 2
-adot = COL_GLACIAL_VIOLET
+adot = th_col TH_ACCENT_A
 end
 if eq am 3
-adot = COL_DIM
+adot = th_col TH_DIM
+end
+if eq am 4
+adot = th_col TH_ACCENT_B
 end
 sp_draw_gem add ax0 9 22 8 adot
 if eq am 0
-dl_text_s add ax0 21 18 13 COL_TEXT t_sp_atmo0
+dl_text_s add ax0 21 18 13 th_col TH_TEXT t_sp_atmo0
 end
 if eq am 1
-dl_text_s add ax0 21 18 13 COL_TEXT t_sp_atmo1
+dl_text_s add ax0 21 18 13 th_col TH_TEXT t_sp_atmo1
 end
 if eq am 2
-dl_text_s add ax0 21 18 13 COL_TEXT t_sp_atmo2
+dl_text_s add ax0 21 18 13 th_col TH_TEXT t_sp_atmo2
 end
 if eq am 3
-dl_text_s add ax0 21 18 13 COL_MUTED t_sp_atmo3
+dl_text_s add ax0 21 18 13 th_col TH_MUTED t_sp_atmo3
+end
+if eq am 4
+dl_text_s add ax0 21 18 13 th_col TH_TEXT t_sp_atmo4
 end
 put g_hb_atmo_x 0 ax0
 put g_hb_atmo_w 0 aw
@@ -544,29 +609,34 @@ if eq th 0
 ret
 end
 ax = sp_ag_w get g_ui_lw 0
-dl_line ax th add ax cw th COL_DIV
+dl_line ax th add ax cw th th_col TH_DIV
 put g_hb_tmod_w 0 0
 put g_hb_mimg_w 0 0
 put g_hb_mvid_w 0 0
 put g_hb_cmd_w 0 0
+put g_hb_thm_w 0 0
 put g_hb_atmo_w 0 0
 put g_hb_opt_w 0 0
 mx = get g_sp_mx 0
 my = get g_sp_my 0
 
-note 1. Left: Rounded Crystal Omega Badge + OMEGA PULSAR + mono model · SM_89 tag
+note 1. Left: Rounded Omega Badge + OMEGA PULSAR + mono model · SM_89 tag
 bx = add ax 16
-dl_rrect bx 12 28 28 8 COL_CARD
-dl_rstr bx 12 28 28 8 1 COL_BORDER
-dl_line add bx 6 13 add bx 22 13 COL_CATCHLIGHT
+b_rad = uint 8
+if eq th_col TH_ORB_SHAPE 0
+b_rad = uint 14
+end
+dl_rrect bx 12 28 28 b_rad th_col TH_CARD
+dl_rstr bx 12 28 28 b_rad 1 th_col TH_BORDER
+dl_line add bx 8 13 add bx 20 13 th_col TH_CATCHLIGHT
 if ne get g_ttf_ok 0 0
 ow = fb_measure_s t_sp_omega 15
-dl_text_s add bx div sub 28 ow 2 17 15 COL_GLACIAL_ICE t_sp_omega
+dl_text_s add bx div sub 28 ow 2 17 15 th_col TH_ACCENT_HI t_sp_omega
 else
-dl_text_s add bx 9 18 14 COL_GLACIAL_ICE t_sp_omega_fb
+dl_text_s add bx 9 18 14 th_col TH_ACCENT_HI t_sp_omega_fb
 end
 tx = add bx 36
-dl_text_s tx 11 13 COL_WHITEHI t_sp_brand
+dl_text_s tx 11 13 th_col TH_WHITEHI t_sp_brand
 tb_reset
 if gt get g_sd_pr_cnt 0 0
 sel = ulong get g_sd_pr_sel 0
@@ -581,37 +651,37 @@ end
 if ge cw 760
 tb_app t_sp_sm89
 end
-dl_text tx 27 11 COL_META g_tbuf 0 tb_len
+dl_text tx 27 11 th_col TH_META g_tbuf 0 tb_len
 left_end = add tx fb_measure_s t_sp_brand 13
 tw_sub = fb_measure_utf8 g_tbuf 0 tb_len 11
 if gt add tx tw_sub left_end
 left_end = add tx tw_sub
 end
 
-note 2. Right: Pro drawer pill, Atmosphere pill, and Ctrl K Command Palette pill
+note 2. Right: Pro drawer pill, Atmosphere pill, Theme pill, and Ctrl K Command Palette pill
 rx = sub add ax cw 16
 pro_w = add fb_measure_s t_sp_pro 13 34
 if gt rx add left_end add pro_w 24
 pro_x = sub rx pro_w
 phov = ui_inrc mx my pro_x 12 pro_w 28
-pbg = COL_CHIP
-pbdr = COL_BORDER
-pfg = COL_SUBTEXT
+pbg = th_col TH_CHIP
+pbdr = th_col TH_BORDER
+pfg = th_col TH_SUBTEXT
 if ne get g_sp_tuning 0 0
-pbg = COL_THUMB
-pbdr = COL_GLACIAL_ICE
-pfg = COL_WHITEHI
+pbg = th_col TH_THUMB
+pbdr = th_col TH_ACCENT_HI
+pfg = th_col TH_WHITEHI
 else
 if ne phov 0
-pbg = COL_CHIPHI
-pbdr = COL_BORDER_HI
-pfg = COL_WHITEHI
+pbg = th_col TH_CHIPHI
+pbdr = th_col TH_BORDER_HI
+pfg = th_col TH_WHITEHI
 end
 end
 dl_rrect pro_x 12 pro_w 28 14 pbg
 dl_rstr pro_x 12 pro_w 28 14 1 pbdr
-dl_line add pro_x 12 13 sub add pro_x pro_w 12 13 COL_CATCHLIGHT
-sp_icon_sliders add pro_x 10 20 COL_GLACIAL_SKY
+dl_line add pro_x 12 13 sub add pro_x pro_w 12 13 th_col TH_CATCHLIGHT
+sp_icon_sliders add pro_x 10 20 th_col TH_ACCENT_HI
 dl_text_s add pro_x 25 18 13 pfg t_sp_pro
 put g_hb_opt_x 0 pro_x
 put g_hb_opt_w 0 pro_w
@@ -619,33 +689,34 @@ rx = sub pro_x 8
 end
 
 rx = sp_emit_atmo_pill rx mx my
+rx = sp_emit_theme_pill rx mx my
 
 ck_tw = fb_measure_s t_sp_ctrlk 11
 ck_w = add ck_tw 42
 if gt rx add left_end add ck_w 16
 ck_x = sub rx ck_w
 chov = ui_inrc mx my ck_x 12 ck_w 28
-cbg = COL_CHIP
-cbdr = COL_BORDER
+cbg = th_col TH_CHIP
+cbdr = th_col TH_BORDER
 if or ne chov 0 eq get g_sp_pop 0 POP_CMD
-cbg = COL_CHIPHI
-cbdr = COL_BORDER_HI
+cbg = th_col TH_CHIPHI
+cbdr = th_col TH_BORDER_HI
 end
 dl_rrect ck_x 12 ck_w 28 14 cbg
 dl_rstr ck_x 12 ck_w 28 14 1 cbdr
-dl_line add ck_x 12 13 sub add ck_x ck_w 12 13 COL_CATCHLIGHT
-sp_icon_search add ck_x 10 21 COL_GLACIAL_SKY
+dl_line add ck_x 12 13 sub add ck_x ck_w 12 13 th_col TH_CATCHLIGHT
+sp_icon_search add ck_x 10 21 th_col TH_ACCENT_D
 kx = add ck_x 24
 kw = add ck_tw 10
-dl_rrect kx 17 kw 18 5 COL_INSPIN
-dl_rstr kx 17 kw 18 5 1 COL_BORDER
-dl_text_s add kx 5 20 11 COL_GLACIAL_ICE t_sp_ctrlk
+dl_rrect kx 17 kw 18 5 th_col TH_INSPIN
+dl_rstr kx 17 kw 18 5 1 th_col TH_BORDER
+dl_text_s add kx 5 20 11 th_col TH_ACCENT_HI t_sp_ctrlk
 put g_hb_cmd_x 0 ck_x
 put g_hb_cmd_w 0 ck_w
 rx = sub ck_x 10
 end
 
-note 3. Center: Recessed Polar-Obsidian Segmented Liquid-Lens Switch [ Image | Video ] (196x30)
+note 3. Center: Recessed Segmented Crescent/Liquid-Lens Switch [ Image | Video ] (196x30)
 seg_w = uint 196
 if gt rx add left_end add seg_w 12
 seg_x = add ax div sub cw seg_w 2
@@ -655,29 +726,29 @@ end
 if gt add seg_x seg_w sub rx 4
 seg_x = sub sub rx 4 seg_w
 end
-dl_rrect seg_x 11 seg_w 30 15 COL_TRACK_BG
-dl_rstr seg_x 11 seg_w 30 15 1 COL_BORDER
+dl_rrect seg_x 11 seg_w 30 15 th_col TH_TRACK_BG
+dl_rstr seg_x 11 seg_w 30 15 1 th_col TH_BORDER
 hw = uint 94
 th_x = add seg_x 3
 if ne get g_sd_mode 0 0
 th_x = add seg_x 99
 end
-dl_rrect th_x 14 hw 24 12 COL_THUMB
-dl_rstr th_x 14 hw 24 12 1 COL_GLACIAL_SKY
-dl_line add th_x 14 15 sub add th_x hw 14 15 COL_CATCHLIGHT
-dl_line add th_x 24 36 sub add th_x hw 24 36 COL_GLACIAL_ICE
+dl_rrect th_x 14 hw 24 12 th_col TH_THUMB
+dl_rstr th_x 14 hw 24 12 1 th_col TH_BORDER_HI
+dl_line add th_x 14 15 sub add th_x hw 14 15 th_col TH_CATCHLIGHT
+dl_line add th_x 24 36 sub add th_x hw 24 36 th_col TH_ACCENT_HI
 
-im_col = COL_WHITEHI
-vd_col = COL_MUTED
+im_col = th_col TH_WHITEHI
+vd_col = th_col TH_MUTED
 if ne get g_sd_mode 0 0
-im_col = COL_MUTED
-vd_col = COL_WHITEHI
+im_col = th_col TH_MUTED
+vd_col = th_col TH_WHITEHI
 if ne ui_inrc mx my seg_x 11 98 30 0
-im_col = COL_SUBTEXT
+im_col = th_col TH_SUBTEXT
 end
 else
 if ne ui_inrc mx my add seg_x 98 11 98 30 0
-vd_col = COL_SUBTEXT
+vd_col = th_col TH_SUBTEXT
 end
 end
 im_tw = fb_measure_s t_sp_img 13
@@ -704,24 +775,24 @@ end
 cx = sp_card_x lw
 cw = sp_card_w lw
 my = sp_maskbar_y lh
-dl_rrect cx my cw 48 12 COL_MASKBAR
-dl_rstr cx my cw 48 12 1 COL_BORDER
+dl_rrect cx my cw 48 12 th_col TH_MASKBAR
+dl_rstr cx my cw 48 12 1 th_col TH_BORDER
 
 x = add cx 12
 by = add my 10
 bh = uint 28
 
 note Brush / Box pills
-bbg = COL_CHIP
-bfg = COL_MUTED
-xbg = COL_CHIP
-xfg = COL_MUTED
+bbg = th_col TH_CHIP
+bfg = th_col TH_MUTED
+xbg = th_col TH_CHIP
+xfg = th_col TH_MUTED
 if eq get g_msk_box 0 0
-bbg = COL_CHIPHI
-bfg = COL_WHITE
+bbg = th_col TH_CHIPHI
+bfg = th_col TH_CTA_BG
 else
-xbg = COL_CHIPHI
-xfg = COL_WHITE
+xbg = th_col TH_CHIPHI
+xfg = th_col TH_CTA_BG
 end
 bw = sp_pill or ulong x shl ulong by 32 or bh shl uint 14 16 or ulong bbg shl ulong bfg 32 t_mb_brush 0 len t_mb_brush
 x = add add x bw 4
@@ -734,14 +805,14 @@ put g_hb_mb_rd_x 0 0
 put g_hb_mb_ri_x 0 0
 if eq get g_msk_box 0 0
 put g_hb_mb_rd_x 0 x
-sp_pill_w or ulong x shl ulong by 32 or ulong 24 or shl ulong bh 32 shl ulong 14 48 or ulong COL_CHIP shl ulong COL_TEXT 32 t_mb_minus 0 1
+sp_pill_w or ulong x shl ulong by 32 or ulong 24 or shl ulong bh 32 shl ulong 14 48 or ulong th_col TH_CHIP shl ulong th_col TH_TEXT 32 t_mb_minus 0 1
 x = add x 26
 tb_reset
 tb_app_u32 get g_msk_rad 0
 tb_app t_mb_px
-dl_rrect x by uint 52 bh 14 COL_INSPIN
+dl_rrect x by uint 52 bh 14 th_col TH_INSPIN
 if eq get g_sp_focus 0 FOC_BRUSH
-dl_rstr x by uint 52 bh 14 1 COL_WHITE
+dl_rstr x by uint 52 bh 14 1 th_col TH_CTA_BG
 end
 tw = fb_measure_utf8 g_tbuf 0 tb_len 13
 if eq get g_sp_focus 0 FOC_BRUSH
@@ -759,31 +830,31 @@ end
 if eq get g_sp_focus 0 FOC_BRUSH
 mkw = fb_measure_utf8 g_sp_num_buf 0 get g_sp_num_len 0 13
 if and ne get g_sp_num_fresh 0 0 gt get g_sp_num_len 0 0
-dl_rect sub mkx 2 sub mky 1 add mkw 4 17 COL_SEL
+dl_rect sub mkx 2 sub mky 1 add mkw 4 17 th_col TH_SEL
 end
-dl_text mkx mky 13 COL_TEXT g_sp_num_buf 0 get g_sp_num_len 0
-dl_text_s add mkx mkw mky 13 COL_TEXT t_mb_px
-dl_rect add mkx add mkw 1 mky 1 14 COL_WHITE
+dl_text mkx mky 13 th_col TH_TEXT g_sp_num_buf 0 get g_sp_num_len 0
+dl_text_s add mkx mkw mky 13 th_col TH_TEXT t_mb_px
+dl_rect add mkx add mkw 1 mky 1 14 th_col TH_CTA_BG
 else
-dl_text mkx mky 13 COL_TEXT g_tbuf 0 tb_len
+dl_text mkx mky 13 th_col TH_TEXT g_tbuf 0 tb_len
 end
 x = add x 54
 put g_hb_mb_ri_x 0 x
-sp_pill_w or ulong x shl ulong by 32 or ulong 24 or shl ulong bh 32 shl ulong 14 48 or ulong COL_CHIP shl ulong COL_TEXT 32 t_mb_plus 0 1
+sp_pill_w or ulong x shl ulong by 32 or ulong 24 or shl ulong bh 32 shl ulong 14 48 or ulong th_col TH_CHIP shl ulong th_col TH_TEXT 32 t_mb_plus 0 1
 x = add x 34
 end
 
 note Strength label + - / 0.95 / +
-dl_text_s x add by 6 14 COL_MUTED t_mb_str
+dl_text_s x add by 6 14 th_col TH_MUTED t_mb_str
 x = add add x fb_measure_s t_mb_str 14 8
 put g_hb_mb_sd_x 0 x
-sp_pill_w or ulong x shl ulong by 32 or ulong 24 or shl ulong bh 32 shl ulong 14 48 or ulong COL_CHIP shl ulong COL_TEXT 32 t_mb_minus 0 1
+sp_pill_w or ulong x shl ulong by 32 or ulong 24 or shl ulong bh 32 shl ulong 14 48 or ulong th_col TH_CHIP shl ulong th_col TH_TEXT 32 t_mb_minus 0 1
 x = add x 26
 tb_reset
 tb_app_f100 get g_sd_str100 0
-dl_rrect x by uint 46 bh 14 COL_INSPIN
+dl_rrect x by uint 46 bh 14 th_col TH_INSPIN
 if eq get g_sp_focus 0 FOC_STR
-dl_rstr x by uint 46 bh 14 1 COL_WHITE
+dl_rstr x by uint 46 bh 14 1 th_col TH_CTA_BG
 end
 tw = fb_measure_utf8 g_tbuf 0 tb_len 13
 if eq get g_sp_focus 0 FOC_STR
@@ -799,16 +870,16 @@ mky = sub mky 1
 end
 if eq get g_sp_focus 0 FOC_STR
 if and ne get g_sp_num_fresh 0 0 gt get g_sp_num_len 0 0
-dl_rect sub mkx 2 sub mky 1 add tw 4 17 COL_SEL
+dl_rect sub mkx 2 sub mky 1 add tw 4 17 th_col TH_SEL
 end
-dl_text mkx mky 13 COL_TEXT g_sp_num_buf 0 get g_sp_num_len 0
-dl_rect add mkx add tw 1 mky 1 14 COL_WHITE
+dl_text mkx mky 13 th_col TH_TEXT g_sp_num_buf 0 get g_sp_num_len 0
+dl_rect add mkx add tw 1 mky 1 14 th_col TH_CTA_BG
 else
-dl_text mkx mky 13 COL_TEXT g_tbuf 0 tb_len
+dl_text mkx mky 13 th_col TH_TEXT g_tbuf 0 tb_len
 end
 x = add x 48
 put g_hb_mb_si_x 0 x
-sp_pill_w or ulong x shl ulong by 32 or ulong 24 or shl ulong bh 32 shl ulong 14 48 or ulong COL_CHIP shl ulong COL_TEXT 32 t_mb_plus 0 1
+sp_pill_w or ulong x shl ulong by 32 or ulong 24 or shl ulong bh 32 shl ulong 14 48 or ulong th_col TH_CHIP shl ulong th_col TH_TEXT 32 t_mb_plus 0 1
 x = add x 36
 
 note Mask hue bar (128x14): rainbow + black..white ramp
@@ -826,27 +897,27 @@ dl_rect add hx 96 hy 8 14 4278190080
 dl_rect add hx 104 hy 8 14 4283782485
 dl_rect add hx 112 hy 8 14 4289374890
 dl_rect add hx 120 hy 8 14 4294967295
-dl_rstr hx hy 128 14 3 1 COL_BORDER_HI
+dl_rstr hx hy 128 14 3 1 th_col TH_BORDER_HI
 tx = add hx div mul rem get g_msk_hue 0 480 122 479
-dl_rrect tx sub hy 2 6 18 3 COL_WHITE
+dl_rrect tx sub hy 2 6 18 3 th_col TH_CTA_BG
 x = add hx 140
 
 note Clear / Save / Close pills
 has_m = gt get g_msk_cnt 0 0
-cfg_c = COL_MUTED
+cfg_c = th_col TH_MUTED
 if ne has_m 0
-cfg_c = COL_TEXT
+cfg_c = th_col TH_TEXT
 end
 put g_hb_mb_clr_x 0 x
-clrw = sp_pill or ulong x shl ulong by 32 or bh shl uint 14 16 or ulong COL_CHIP shl ulong cfg_c 32 t_mb_clr 0 len t_mb_clr
+clrw = sp_pill or ulong x shl ulong by 32 or bh shl uint 14 16 or ulong th_col TH_CHIP shl ulong cfg_c 32 t_mb_clr 0 len t_mb_clr
 x = add add x clrw 6
 put g_hb_mb_save_x 0 x
-svw = sp_pill or ulong x shl ulong by 32 or bh shl uint 14 16 or ulong COL_CHIP shl ulong cfg_c 32 t_mb_save 0 len t_mb_save
+svw = sp_pill or ulong x shl ulong by 32 or bh shl uint 14 16 or ulong th_col TH_CHIP shl ulong cfg_c 32 t_mb_save 0 len t_mb_save
 x = add add x svw 6
 put g_hb_mb_cls_x 0 0
 if ne get g_msk_on 0 0
 put g_hb_mb_cls_x 0 x
-ign = sp_pill or ulong x shl ulong by 32 or bh shl uint 14 16 or ulong COL_CHIPHI shl ulong COL_WHITE 32 t_mb_close 0 len t_mb_close
+ign = sp_pill or ulong x shl ulong by 32 or bh shl uint 14 16 or ulong th_col TH_CHIPHI shl ulong th_col TH_CTA_BG 32 t_mb_close 0 len t_mb_close
 end
 end
 
@@ -892,16 +963,16 @@ fn sp_gem_chip x uint y uint gem_col uint a view uchar * n ulong to uint
 tw = fb_measure_utf8 a 0 n 12
 pw = add tw 30
 hov = ui_inrc get g_sp_mx 0 get g_sp_my 0 x y pw 24
-bg = COL_CHIP
-bdr = COL_BORDER
+bg = th_col TH_CHIP
+bdr = th_col TH_BORDER
 if ne hov 0
-bg = COL_CHIPHI
+bg = th_col TH_CHIPHI
 bdr = gem_col
 end
 dl_rrect x y pw 24 12 bg
 dl_rstr x y pw 24 12 1 bdr
 sp_draw_gem add x 8 add y 8 8 gem_col
-dl_text add x 20 add y 5 12 COL_TEXT a 0 n
+dl_text add x 20 add y 5 12 th_col TH_TEXT a 0 n
 ret pw
 end
 
@@ -911,24 +982,24 @@ y = uint shr xy 32
 tw = fb_measure_s s 13
 pw = add tw 32
 hov = ui_inrc get g_sp_mx 0 get g_sp_my 0 x y pw 30
-bg = COL_CHIP
-bdr = COL_BORDER
-fg = COL_SUBTEXT
+bg = th_col TH_CHIP
+bdr = th_col TH_BORDER
+fg = th_col TH_SUBTEXT
 if ne act 0
-bg = COL_THUMB
+bg = th_col TH_THUMB
 bdr = gem_col
-fg = COL_WHITEHI
+fg = th_col TH_WHITEHI
 else
 if ne hov 0
-bg = COL_CHIPHI
-bdr = COL_BORDER_HI
-fg = COL_WHITEHI
+bg = th_col TH_CHIPHI
+bdr = th_col TH_BORDER_HI
+fg = th_col TH_WHITEHI
 end
 end
 dl_rrect x y pw 30 15 bg
 dl_rstr x y pw 30 15 1 bdr
 if or ne act 0 ne hov 0
-dl_line add x 12 add y 1 sub add x pw 12 add y 1 COL_CATCHLIGHT
+dl_line add x 12 add y 1 sub add x pw 12 add y 1 th_col TH_CATCHLIGHT
 end
 sp_draw_gem add x 9 add y 10 9 gem_col
 dl_text_s add x 22 add y 8 13 fg s
@@ -991,10 +1062,10 @@ hx = ax
 if gt cw hw
 hx = add ax div sub cw hw 2
 end
-dl_text hx add hy 2 12 COL_GLACIAL_ICE g_hover_hint 0 hn
+dl_text hx add hy 2 12 th_col TH_ACCENT_HI g_hover_hint 0 hn
 end
 
-note 2. Unified Rounded Cryo-Glass Command Capsule (Again | Change Part | Make Sharp | Make It Move)
+note 2. Unified Rounded Command Capsule (Again | Change Part | Make Sharp | Make It Move)
 dy = sp_deck_y lh
 if eq dy 0
 ret
@@ -1008,9 +1079,9 @@ if gt tot_w sub cw 16
 ret
 end
 dx0 = add ax div sub cw tot_w 2
-dl_rrect dx0 dy tot_w 32 16 COL_CARD
-dl_rstr dx0 dy tot_w 32 16 1 COL_BORDER
-dl_line add dx0 16 dy sub add dx0 tot_w 16 dy COL_CATCHLIGHT
+dl_rrect dx0 dy tot_w 32 16 th_col TH_CARD
+dl_rstr dx0 dy tot_w 32 16 1 th_col TH_BORDER
+dl_line add dx0 16 dy sub add dx0 tot_w 16 dy th_col TH_CATCHLIGHT
 
 put g_hb_dk_y 0 dy
 mx = get g_sp_mx 0
@@ -1020,73 +1091,73 @@ bx = add dx0 4
 
 note Button 0: Again
 hov0 = ui_inrc mx my bx by w0 26
-fg0 = COL_SUBTEXT
+fg0 = th_col TH_SUBTEXT
 if ne hov0 0
-dl_rrect bx by w0 26 13 COL_CHIPHI
-dl_line add bx 10 by sub add bx w0 10 by COL_CATCHLIGHT
-fg0 = COL_WHITEHI
+dl_rrect bx by w0 26 13 th_col TH_CHIPHI
+dl_line add bx 10 by sub add bx w0 10 by th_col TH_CATCHLIGHT
+fg0 = th_col TH_WHITEHI
 end
-sp_icon_again add bx 10 add by 7 COL_GLACIAL_CYAN
+sp_icon_again add bx 10 add by 7 th_col TH_ACCENT_D
 dl_text_s add bx 26 add by 6 12 fg0 t_dk_again
 put g_hb_dk0_x 0 bx
 put g_hb_dk0_w 0 w0
 bx = add bx w0
-dl_line add bx 4 add dy 9 add bx 4 add dy 23 COL_DIV
+dl_line add bx 4 add dy 9 add bx 4 add dy 23 th_col TH_DIV
 bx = add bx 9
 
 note Button 1: Change Part
 hov1 = ui_inrc mx my bx by w1 26
-fg1 = COL_SUBTEXT
+fg1 = th_col TH_SUBTEXT
 if ne get g_msk_on 0 0
-dl_rrect bx by w1 26 13 COL_THUMB
-dl_rstr bx by w1 26 13 1 COL_GLACIAL_TEAL
-fg1 = COL_WHITEHI
+dl_rrect bx by w1 26 13 th_col TH_THUMB
+dl_rstr bx by w1 26 13 1 th_col TH_ACCENT_E
+fg1 = th_col TH_WHITEHI
 else
 if ne hov1 0
-dl_rrect bx by w1 26 13 COL_CHIPHI
-dl_line add bx 10 by sub add bx w1 10 by COL_CATCHLIGHT
-fg1 = COL_WHITEHI
+dl_rrect bx by w1 26 13 th_col TH_CHIPHI
+dl_line add bx 10 by sub add bx w1 10 by th_col TH_CATCHLIGHT
+fg1 = th_col TH_WHITEHI
 end
 end
-sp_icon_pen add bx 10 add by 7 COL_GLACIAL_TEAL
+sp_icon_pen add bx 10 add by 7 th_col TH_ACCENT_E
 dl_text_s add bx 26 add by 6 12 fg1 t_dk_cpart
 put g_hb_dk1_x 0 bx
 put g_hb_dk1_w 0 w1
 bx = add bx w1
-dl_line add bx 4 add dy 9 add bx 4 add dy 23 COL_DIV
+dl_line add bx 4 add dy 9 add bx 4 add dy 23 th_col TH_DIV
 bx = add bx 9
 
 note Button 2: Make Sharp
 hov2 = ui_inrc mx my bx by w2 26
-fg2 = COL_SUBTEXT
+fg2 = th_col TH_SUBTEXT
 if ne hov2 0
-dl_rrect bx by w2 26 13 COL_CHIPHI
-dl_line add bx 10 by sub add bx w2 10 by COL_CATCHLIGHT
-fg2 = COL_WHITEHI
+dl_rrect bx by w2 26 13 th_col TH_CHIPHI
+dl_line add bx 10 by sub add bx w2 10 by th_col TH_CATCHLIGHT
+fg2 = th_col TH_WHITEHI
 end
-sp_icon_spark_4pt add bx 15 add by 13 5 COL_GLACIAL_VIOLET
+sp_icon_spark_4pt add bx 15 add by 13 5 th_col TH_ACCENT_A
 dl_text_s add bx 26 add by 6 12 fg2 t_dk_sharp
 put g_hb_dk2_x 0 bx
 put g_hb_dk2_w 0 w2
 bx = add bx w2
-dl_line add bx 4 add dy 9 add bx 4 add dy 23 COL_DIV
+dl_line add bx 4 add dy 9 add bx 4 add dy 23 th_col TH_DIV
 bx = add bx 9
 
 note Button 3: Make It Move
 hov3 = ui_inrc mx my bx by w3 26
-fg3 = COL_TEXT
+fg3 = th_col TH_TEXT
 if and ne get g_sd_mode 0 0 gt get g_sd_vid_init_len 0 0
-dl_rrect bx by w3 26 13 COL_THUMB
-dl_rstr bx by w3 26 13 1 COL_GLACIAL_SKY
-fg3 = COL_WHITEHI
+dl_rrect bx by w3 26 13 th_col TH_THUMB
+dl_rstr bx by w3 26 13 1 th_col TH_ACCENT_D
+fg3 = th_col TH_WHITEHI
 else
 if ne hov3 0
-dl_rrect bx by w3 26 13 COL_CHIPHI
-dl_line add bx 10 by sub add bx w3 10 by COL_CATCHLIGHT
-fg3 = COL_WHITEHI
+dl_rrect bx by w3 26 13 th_col TH_CHIPHI
+dl_line add bx 10 by sub add bx w3 10 by th_col TH_CATCHLIGHT
+fg3 = th_col TH_WHITEHI
 end
 end
-dl_tri add bx 11 add by 8 8 10 0 COL_GLACIAL_SKY
+dl_tri add bx 11 add by 8 8 10 0 th_col TH_ACCENT_B
 dl_text_s add bx 24 add by 6 12 fg3 t_dk_move
 put g_hb_dk3_x 0 bx
 put g_hb_dk3_w 0 w3
@@ -1103,16 +1174,16 @@ ch = sp_card_h
 mx = get g_sp_mx 0
 my = get g_sp_my 0
 
-dl_rrect cx cy cw ch 18 COL_CARD
-cbdr = COL_BORDER
-catch_c = COL_CATCHLIGHT
+dl_rrect cx cy cw ch 18 th_col TH_CARD
+cbdr = th_col TH_BORDER
+catch_c = th_col TH_CATCHLIGHT
 is_foc = uint 0
 if and eq get g_sp_focus 0 FOC_PROMPT ne get g_ed_foc 0 0
 is_foc = uint 1
 end
 if or ne is_foc 0 ne get g_sd_state 0 SD_ST_IDLE
-cbdr = COL_GLACIAL_ICE
-catch_c = COL_WHITEHI
+cbdr = th_col TH_ACCENT_HI
+catch_c = th_col TH_WHITEHI
 end
 dl_rstr cx cy cw ch 18 1 cbdr
 if gt cw 36
@@ -1124,8 +1195,8 @@ busy = ne get g_sd_state 0 SD_ST_IDLE
 if ne busy 0
 px0 = add cx 18
 pw = sub cw 36
-py = add cy 1
-dl_rrect px0 py pw 2 1 COL_BORDER
+py = add cy 2
+dl_rrect px0 py pw 2 1 th_col TH_BORDER
 pcur = get g_sd_prog_cur 0
 ptot = get g_sd_prog_tot 0
 if and gt ptot 0 gt pcur 0
@@ -1133,7 +1204,7 @@ fw = div mul pw pcur ptot
 if gt fw pw
 fw = pw
 end
-dl_rrect px0 py fw 2 1 COL_GLACIAL_CYAN
+dl_rrect px0 py fw 2 1 th_col TH_ACCENT_B
 else
 seg = shr pw 2
 ms = uint 300
@@ -1141,7 +1212,7 @@ if gt get g_sd_t0 0 0
 ms = uint rem div ulong sub monons get g_sd_t0 0 1000000 1200
 end
 ox = div mul sub pw seg ms 1200
-dl_rrect add px0 ox py seg 2 1 COL_GLACIAL_CYAN
+dl_rrect add px0 ox py seg 2 1 th_col TH_ACCENT_B
 end
 end
 
@@ -1162,7 +1233,7 @@ tb_reset
 tb_app t_sp_mask_c
 tb_app t_sp_dot
 tb_app t_sp_x
-mw = sp_gem_chip chx chy COL_GLACIAL_CYAN g_tbuf tb_len
+mw = sp_gem_chip chx chy th_col TH_ACCENT_B g_tbuf tb_len
 put g_hb_ch_mk_x 0 chx
 put g_hb_ch_mk_w 0 mw
 chx = add add chx mw 6
@@ -1186,7 +1257,7 @@ end
 tb_app_slice g_sd_ref_path bs rlen_s
 tb_app t_sp_dot
 tb_app t_sp_x
-rw = sp_gem_chip chx chy COL_GLACIAL_VIOLET g_tbuf tb_len
+rw = sp_gem_chip chx chy th_col TH_ACCENT_A g_tbuf tb_len
 put g_hb_ch_ref_x 0 chx
 put g_hb_ch_ref_w 0 rw
 chx = add add chx rw 6
@@ -1201,13 +1272,13 @@ end
 tb_app_slice g_sd_lora_buf 0 ll_s
 tb_app t_sp_dot
 tb_app t_sp_x
-lw_c = sp_gem_chip chx chy COL_GLACIAL_ICE g_tbuf tb_len
+lw_c = sp_gem_chip chx chy th_col TH_ACCENT_HI g_tbuf tb_len
 put g_hb_ch_lora_x 0 chx
 put g_hb_ch_lora_w 0 lw_c
 chx = add add chx lw_c 6
 end
 if and gt get g_sd_neg_len 0 0 lt add chx 96 ch_lim
-nw_c = sp_gem_chip chx chy COL_GLACIAL_ROSE t_sp_neg_chip len t_sp_neg_chip
+nw_c = sp_gem_chip chx chy th_col TH_ACCENT_C t_sp_neg_chip len t_sp_neg_chip
 put g_hb_ch_neg_x 0 chx
 put g_hb_ch_neg_w 0 nw_c
 chx = add add chx nw_c 6
@@ -1218,7 +1289,7 @@ tb_app t_sp_seed_c
 tb_app_slice g_sd_seed_buf 0 get g_sd_seed_len 0
 tb_app t_sp_dot
 tb_app t_sp_x
-sw = sp_gem_chip chx chy COL_WHITE g_tbuf tb_len
+sw = sp_gem_chip chx chy th_col TH_CTA_BG g_tbuf tb_len
 put g_hb_ch_sd_x 0 chx
 put g_hb_ch_sd_w 0 sw
 chx = add add chx sw 6
@@ -1242,7 +1313,7 @@ end
 tb_app_slice g_sd_vid_init ibs ilen_s
 tb_app t_sp_dot
 tb_app t_sp_x
-iw_c = sp_gem_chip chx chy COL_GLACIAL_TEAL g_tbuf tb_len
+iw_c = sp_gem_chip chx chy th_col TH_ACCENT_E g_tbuf tb_len
 put g_hb_ch_init_x 0 chx
 put g_hb_ch_init_w 0 iw_c
 chx = add add chx iw_c 6
@@ -1253,25 +1324,29 @@ tb_app t_ch_4up_p
 tb_app_u32 get g_sd_batch 0
 tb_app t_sp_dot
 tb_app t_sp_x
-bw_c = sp_gem_chip chx chy COL_GLACIAL_SKY g_tbuf tb_len
+bw_c = sp_gem_chip chx chy th_col TH_ACCENT_D g_tbuf tb_len
 put g_hb_ch_bat_x 0 chx
 put g_hb_ch_bat_w 0 bw_c
 end
 end
 
-note Prompt Input prefixed with crisp cyan 4-point diamond glyph
+note Prompt Input prefixed with theme glyph (crescent moon in Lunar Bokeh, 4-pt spark in Glacial)
 edy = ui_ed_y lh
-sp_icon_spark_4pt add cx 21 add edy 14 5 COL_GLACIAL_CYAN
+if eq th_col TH_ORB_SHAPE 0
+sp_icon_crescent add cx 21 add edy 14 th_col TH_ACCENT_B th_col TH_CARD
+else
+sp_icon_spark_4pt add cx 21 add edy 14 5 th_col TH_ACCENT_B
+end
 ed_render lw lh
 
 note Bottom toolbar divider + controls row
 tby = sub add cy ch 42
 tbh = uint 30
 if gt cw 28
-dl_line add cx 14 sub tby 6 sub add cx cw 14 sub tby 6 COL_DIV
+dl_line add cx 14 sub tby 6 sub add cx cw 14 sub tby 6 th_col TH_DIV
 end
 
-note Compute Right-aligned Liquid Glacial-Platinum CTA first so left pills never collide
+note Compute Right-aligned Primary Manifest CTA first so left pills never collide
 tb_reset
 if ne busy 0
 el_ms = ulong 440
@@ -1335,20 +1410,21 @@ put g_hb_gen_x 0 gx
 put g_hb_gen_w 0 gw
 
 ghov = ui_inrc mx my gx tby gw tbh
-gbg = COL_WHITE
+gbg = th_col TH_CTA_BG
 if ne ghov 0
-gbg = COL_WHITEHI
+gbg = th_col TH_CTA_HI
 end
+cta_fg = th_col TH_CTA_TXT
 dl_rrect gx tby gw tbh 15 gbg
-dl_rstr gx tby gw tbh 15 1 COL_GLACIAL_SKY
-dl_line add gx 14 add tby 1 sub add gx gw 14 add tby 1 COL_WHITEHI
+dl_rstr gx tby gw tbh 15 1 th_col TH_BORDER_HI
+dl_line add gx 14 add tby 1 sub add gx gw 14 add tby 1 th_col TH_WHITEHI
 if eq eta_w 0
 gtx = add gx div sub gw glbl_w 2
-dl_text gtx add tby 8 13 COL_BG g_tbuf 0 gn
+dl_text gtx add tby 8 13 cta_fg g_tbuf 0 gn
 else
-dl_text add gx 14 add tby 8 13 COL_BG g_tbuf 0 gn
+dl_text add gx 14 add tby 8 13 cta_fg g_tbuf 0 gn
 ex0 = sub sub add gx gw eta_w 6
-dl_rrect ex0 add tby 5 eta_w 20 10 COL_CTA_TAG
+dl_rrect ex0 add tby 5 eta_w 20 10 th_col TH_CTA_TAG
 tb_reset
 tb_app t_sp_eta_p
 if ge eta_ds 100
@@ -1358,7 +1434,7 @@ tb_app_f10 eta_ds
 end
 tb_app t_sp_sec_u
 etw = fb_measure_utf8 g_tbuf 0 tb_len 11
-dl_text add ex0 div sub eta_w etw 2 add tby 9 11 COL_BG g_tbuf 0 tb_len
+dl_text add ex0 div sub eta_w etw 2 add tby 9 11 cta_fg g_tbuf 0 tb_len
 end
 
 left_lim = sub gx 8
@@ -1368,59 +1444,59 @@ canw = add fb_measure_s t_sp_cancel 13 24
 canx = sub sub gx canw 8
 put g_hb_can_x 0 canx
 put g_hb_can_w 0 canw
-cbg = COL_CANCEL
+cbg = th_col TH_CANCEL
 if ne ui_inrc mx my canx tby canw tbh 0
-cbg = COL_CANCELHI
+cbg = th_col TH_CANCELHI
 end
-sp_pill_w or ulong canx shl ulong tby 32 or ulong canw or shl ulong tbh 32 shl ulong 13 48 or ulong cbg shl ulong COL_RED 32 t_sp_cancel 0 len t_sp_cancel
+sp_pill_w or ulong canx shl ulong tby 32 or ulong canw or shl ulong tbh 32 shl ulong 13 48 or ulong cbg shl ulong th_col TH_RED 32 t_sp_cancel 0 len t_sp_cancel
 left_lim = sub canx 8
 end
 
-note Left toolbar: Model selector pill (g_hb_mod_*), Edit pill (g_hb_ed_*), and 4 Diamond-Gem Toggles
+note Left toolbar: Model selector pill (g_hb_mod_*), Edit pill (g_hb_ed_*), and 4 Orb/Gem Toggles
 x = add cx 14
 mod_w = uint 118
 put g_hb_mod_x 0 x
 put g_hb_mod_w 0 mod_w
 mhov = ui_inrc mx my x tby mod_w tbh
-mbg = COL_CHIP
-mbdr = COL_BORDER
+mbg = th_col TH_CHIP
+mbdr = th_col TH_BORDER
 if or ne mhov 0 eq get g_sp_pop 0 POP_MODEL
-mbg = COL_CHIPHI
-mbdr = COL_BORDER_HI
+mbg = th_col TH_CHIPHI
+mbdr = th_col TH_BORDER_HI
 end
 dl_rrect x tby mod_w tbh 15 mbg
 dl_rstr x tby mod_w tbh 15 1 mbdr
-dot = COL_DIM
+dot = th_col TH_DIM
 if and eq get g_sd_unloaded 0 0 and ne get g_sd_warm 0 0 eq get g_sd_warm_pr 0 int get g_sd_pr_sel 0
-dot = COL_GLACIAL_CYAN
+dot = th_col TH_ACCENT_B
 end
 dl_rrect add x 10 add tby 12 6 6 3 dot
 if gt get g_sd_pr_cnt 0 0
 sel = ulong get g_sd_pr_sel 0
 dl_clip add x 20 tby 78 tbh
-dl_text add x 20 add tby 8 13 COL_TEXT g_sd_pr_names get g_sd_pr_noff sel get g_sd_pr_nlen sel
+dl_text add x 20 add tby 8 13 th_col TH_TEXT g_sd_pr_names get g_sd_pr_noff sel get g_sd_pr_nlen sel
 dl_clip_reset
 else
-dl_text_s add x 20 add tby 8 13 COL_TEXT t_sp_def_m
+dl_text_s add x 20 add tby 8 13 th_col TH_TEXT t_sp_def_m
 end
-sp_tri_down add x 101 add tby 13 COL_MUTED
+sp_tri_down add x 101 add tby 13 th_col TH_MUTED
 x = add add x mod_w 6
 
 note Edit pill
 edit_on = or ne get g_msk_on 0 0 or gt get g_msk_cnt 0 0 gt get g_sd_ref_len 0 0
 put g_hb_ed_x 0 x
-ebg = COL_CHIP
-ebdr = COL_BORDER
-efg = COL_SUBTEXT
+ebg = th_col TH_CHIP
+ebdr = th_col TH_BORDER
+efg = th_col TH_SUBTEXT
 if or ne edit_on 0 eq get g_sp_pop 0 POP_EDIT
-ebg = COL_THUMB
-ebdr = COL_GLACIAL_ICE
-efg = COL_WHITEHI
+ebg = th_col TH_THUMB
+ebdr = th_col TH_ACCENT_HI
+efg = th_col TH_WHITEHI
 else
 if ne ui_inrc mx my x tby 54 tbh 0
-ebg = COL_CHIPHI
-ebdr = COL_BORDER_HI
-efg = COL_WHITEHI
+ebg = th_col TH_CHIPHI
+ebdr = th_col TH_BORDER_HI
+efg = th_col TH_WHITEHI
 end
 end
 ew = add fb_measure_s t_sp_edit 13 22
@@ -1430,7 +1506,7 @@ dl_text_s add x 11 add tby 8 13 efg t_sp_edit
 put g_hb_ed_w 0 ew
 x = add add x ew 6
 
-note 4 Diamond-Gem Toggles: Ref (violet), LoRA (cyan), Avoid (rose), 4-Up (sky)
+note 4 Theme-Driven Pearl/Gem Toggles: Ref (ACCENT_A), LoRA (ACCENT_B), Avoid (ACCENT_C), 4-Up (ACCENT_D)
 put g_hb_gref_w 0 0
 put g_hb_glora_w 0 0
 put g_hb_gneg_w 0 0
@@ -1443,7 +1519,7 @@ ref_act = uint 0
 if gt get g_sd_ref_len 0 0
 ref_act = uint 1
 end
-ign_r = sp_gem_toggle or ulong x shl ulong tby 32 ref_act COL_GLACIAL_VIOLET t_gm_ref
+ign_r = sp_gem_toggle or ulong x shl ulong tby 32 ref_act th_col TH_ACCENT_A t_gm_ref
 put g_hb_gref_w 0 w_ref
 x = add add x w_ref 6
 end
@@ -1455,7 +1531,7 @@ lora_act = uint 0
 if or gt get g_sd_lora_len 0 0 eq get g_sp_pop 0 POP_LORA
 lora_act = uint 1
 end
-ign_l = sp_gem_toggle or ulong x shl ulong tby 32 lora_act COL_GLACIAL_CYAN t_gm_lora
+ign_l = sp_gem_toggle or ulong x shl ulong tby 32 lora_act th_col TH_ACCENT_B t_gm_lora
 put g_hb_glora_w 0 w_lora
 x = add add x w_lora 6
 end
@@ -1467,7 +1543,7 @@ neg_act = uint 0
 if or gt get g_sd_neg_len 0 0 and ne get g_sp_tuning 0 0 eq get g_sp_focus 0 FOC_NEG
 neg_act = uint 1
 end
-ign_n = sp_gem_toggle or ulong x shl ulong tby 32 neg_act COL_GLACIAL_ROSE t_gm_avoid
+ign_n = sp_gem_toggle or ulong x shl ulong tby 32 neg_act th_col TH_ACCENT_C t_gm_avoid
 put g_hb_gneg_w 0 w_neg
 x = add add x w_neg 6
 end
@@ -1479,7 +1555,7 @@ b4_act = uint 0
 if eq get g_sd_batch 0 4
 b4_act = uint 1
 end
-ign_4 = sp_gem_toggle or ulong x shl ulong tby 32 b4_act COL_GLACIAL_SKY t_gm_4up
+ign_4 = sp_gem_toggle or ulong x shl ulong tby 32 b4_act th_col TH_ACCENT_D t_gm_4up
 put g_hb_g4up_w 0 w_4up
 end
 end
@@ -1512,8 +1588,8 @@ vbh = uint 38
 put g_hb_vb_y 0 vby
 mx = get g_sp_mx 0
 my = get g_sp_my 0
-dl_rrect cx vby cw vbh 12 COL_MASKBAR
-dl_rstr cx vby cw vbh 12 1 COL_BORDER
+dl_rrect cx vby cw vbh 12 th_col TH_MASKBAR
+dl_rstr cx vby cw vbh 12 1 th_col TH_BORDER
 
 by = add vby 6
 bh = uint 26
@@ -1521,16 +1597,16 @@ x = add cx 10
 
 note Play/Pause button
 put g_hb_vb_play_x 0 x
-pbg = COL_CHIP
-pfg = COL_WHITE
+pbg = th_col TH_CHIP
+pfg = th_col TH_CTA_BG
 if ne ui_inrc mx my x by 30 bh 0
-pbg = COL_CHIPHI
+pbg = th_col TH_CHIPHI
 end
 if ne get g_vid_playing 0 0
-pbg = COL_WHITE
-pfg = COL_BG
+pbg = th_col TH_CTA_BG
+pfg = th_col TH_CTA_TXT
 if ne ui_inrc mx my x by 30 bh 0
-pbg = COL_WHITEHI
+pbg = th_col TH_CTA_HI
 end
 end
 dl_rrect x by 30 bh 13 pbg
@@ -1544,22 +1620,22 @@ x = add x 36
 
 note Frame step prev / next
 put g_hb_vb_prev_x 0 x
-pbg = COL_CHIP
+pbg = th_col TH_CHIP
 if ne ui_inrc mx my x by 24 bh 0
-pbg = COL_CHIPHI
+pbg = th_col TH_CHIPHI
 end
 dl_rrect x by 24 bh 13 pbg
-dl_aarrect add x 5 add by 8 2 10 1 COL_TEXT
-vb_tri_l add x 8 add by 7 COL_TEXT
+dl_aarrect add x 5 add by 8 2 10 1 th_col TH_TEXT
+vb_tri_l add x 8 add by 7 th_col TH_TEXT
 x = add x 28
 put g_hb_vb_next_x 0 x
-pbg = COL_CHIP
+pbg = th_col TH_CHIP
 if ne ui_inrc mx my x by 24 bh 0
-pbg = COL_CHIPHI
+pbg = th_col TH_CHIPHI
 end
 dl_rrect x by 24 bh 13 pbg
-vb_tri_r add x 4 add by 7 COL_TEXT
-dl_aarrect add x 17 add by 8 2 10 1 COL_TEXT
+vb_tri_r add x 4 add by 7 th_col TH_TEXT
+dl_aarrect add x 17 add by 8 2 10 1 th_col TH_TEXT
 x = add x 32
 
 note Right-side controls: Mute (if wav), Loop, Frame counter
@@ -1569,11 +1645,11 @@ mw = uint 54
 rx = sub rx mw
 put g_hb_vb_mute_x 0 rx
 put g_hb_vb_mute_w 0 mw
-mbg = COL_CHIPHI
-mfg = COL_WHITE
+mbg = th_col TH_CHIPHI
+mfg = th_col TH_CTA_BG
 if ne get g_vid_mute 0 0
-mbg = COL_CHIP
-mfg = COL_MUTED
+mbg = th_col TH_CHIP
+mfg = th_col TH_MUTED
 sp_pill_w or ulong rx shl ulong by 32 or ulong mw or shl ulong bh 32 shl ulong 13 48 or ulong mbg shl ulong mfg 32 t_vb_mute 0 len t_vb_mute
 else
 sp_pill_w or ulong rx shl ulong by 32 or ulong mw or shl ulong bh 32 shl ulong 13 48 or ulong mbg shl ulong mfg 32 t_vb_aud 0 len t_vb_aud
@@ -1585,11 +1661,11 @@ lw_b = uint 48
 rx = sub rx lw_b
 put g_hb_vb_loop_x 0 rx
 put g_hb_vb_loop_w 0 lw_b
-lbg = COL_CHIP
-lfg = COL_MUTED
+lbg = th_col TH_CHIP
+lfg = th_col TH_MUTED
 if ne get g_vid_loop 0 0
-lbg = COL_CHIPHI
-lfg = COL_WHITE
+lbg = th_col TH_CHIPHI
+lfg = th_col TH_CTA_BG
 end
 sp_pill_w or ulong rx shl ulong by 32 or ulong lw_b or shl ulong bh 32 shl ulong 13 48 or ulong lbg shl ulong lfg 32 t_vb_loop 0 len t_vb_loop
 rx = sub rx 8
@@ -1602,7 +1678,7 @@ tb_app_u32 get g_spv_nframes 0
 fcn = tb_len
 fcw = fb_measure_utf8 g_tbuf 0 fcn 13
 rx = sub rx add fcw 8
-dl_text rx add by 6 13 COL_META g_tbuf 0 fcn
+dl_text rx add by 6 13 th_col TH_META g_tbuf 0 fcn
 rx = sub rx 8
 
 note Scrub bar in [x .. rx]
@@ -1611,7 +1687,7 @@ scw = sub rx x
 put g_hb_vb_sc_x 0 x
 put g_hb_vb_sc_w 0 scw
 scy = add vby 17
-dl_aarrect x scy scw 4 2 COL_CHIP
+dl_aarrect x scy scw 4 2 th_col TH_CHIP
 nf = get g_spv_nframes 0
 cf = get g_vid_frame 0
 fw = uint 0
@@ -1625,7 +1701,7 @@ if gt fw scw
 fw = scw
 end
 if gt fw 0
-dl_aarrect x scy fw 4 2 COL_WHITE
+dl_aarrect x scy fw 4 2 th_col TH_CTA_BG
 end
 kd = uint 8
 if or ne get g_vid_scrub 0 0 ne ui_inrc mx my x vby scw 38 0
@@ -1641,7 +1717,7 @@ end
 if lt kx x
 kx = x
 end
-dl_aarrect kx sub scy div sub kd 4 2 kd kd div kd 2 COL_WHITE
+dl_aarrect kx sub scy div sub kd 4 2 kd kd div kd 2 th_col TH_CTA_BG
 end
 end
 
@@ -1715,23 +1791,23 @@ end
 ph = uint 32
 bx = add cx div sub cw pw 2
 by = sub base_y add ph 10
-bcol = COL_BORDER
-tcol = COL_TEXT
+bcol = th_col TH_BORDER
+tcol = th_col TH_TEXT
 if ne is_err 0
-bcol = COL_BORDER_RED
-tcol = COL_RED
+bcol = th_col TH_BORDER_RED
+tcol = th_col TH_RED
 end
-dl_rrect bx by pw ph 16 COL_TOAST
+dl_rrect bx by pw ph 16 th_col TH_TOAST
 dl_rstr bx by pw ph 16 1 bcol
 tx = add bx 14
 if ne is_err 0
-dl_rrect add bx 14 add by 12 7 7 3 COL_RED
+dl_rrect add bx 14 add by 12 7 7 3 th_col TH_RED
 tx = add bx 28
 put g_hb_err_x 0 sub add bx pw 28
 put g_hb_err_y 0 by
 put g_hb_err_w 0 26
 put g_hb_err_h 0 ph
-dl_text_s sub add bx pw 20 add by 8 14 COL_MUTED t_sp_x
+dl_text_s sub add bx pw 20 add by 8 14 th_col TH_MUTED t_sp_x
 end
 if eq has_msg 1
 dl_text tx add by 8 14 tcol g_sp_err 0 get g_sp_err_n 0
@@ -1771,18 +1847,18 @@ end
 if ge tx 0
 dl_img uint tx ty TH_DISP TH_DISP 10 dim add i 1
 if ne get g_gal_init ulong i 0
-dl_rrect add uint tx 4 add ty 4 8 8 4 0xff38bdf8
+dl_rrect add uint tx 4 add ty 4 8 8 4 th_col TH_ACCENT_D
 end
 if ne gal_item_is_spv ulong i 0
-dl_rrect add uint tx 38 add ty 38 16 16 8 COL_CARD
-sp_tri_right add uint tx 44 add ty 42 COL_WHITE
+dl_rrect add uint tx 38 add ty 38 16 16 8 th_col TH_CARD
+sp_tri_right add uint tx 44 add ty 42 th_col TH_CTA_BG
 end
 if eq int i sel
 if ge tx 2
-dl_rstr sub uint tx 2 sub ty 2 62 62 12 2 COL_GLACIAL_ICE
+dl_rstr sub uint tx 2 sub ty 2 62 62 12 2 th_col TH_ACCENT_HI
 end
 else
-dl_rstr uint tx ty TH_DISP TH_DISP 10 1 COL_BORDER
+dl_rstr uint tx ty TH_DISP TH_DISP 10 1 th_col TH_BORDER
 end
 end
 end
@@ -2224,18 +2300,18 @@ end
 fn sp_emit_insp_pm xy ulong w uint lbl view uchar * val_n ulong foc_id uint to void
 x = uint and xy 4294967295
 y = uint shr xy 32
-dl_text_s x add y 6 14 COL_MUTED lbl
+dl_text_s x add y 6 14 th_col TH_MUTED lbl
 vx = add x 86
 vw = sub w 86
-sp_pill_w or ulong vx shl ulong y 32 or ulong 28 or shl ulong 28 32 shl ulong 14 48 or ulong COL_CHIP shl ulong COL_TEXT 32 t_mb_minus 0 1
+sp_pill_w or ulong vx shl ulong y 32 or ulong 28 or shl ulong 28 32 shl ulong 14 48 or ulong th_col TH_CHIP shl ulong th_col TH_TEXT 32 t_mb_minus 0 1
 midw = sub vw 64
-bcol = COL_BORDER
+bcol = th_col TH_BORDER
 foc = uint 0
 if eq get g_sp_focus 0 foc_id
 foc = uint 1
-bcol = COL_WHITE
+bcol = th_col TH_CTA_BG
 end
-dl_rrect add vx 32 y midw 28 8 COL_INSPIN
+dl_rrect add vx 32 y midw 28 8 th_col TH_INSPIN
 dl_rstr add vx 32 y midw 28 8 1 bcol
 vn = val_n
 if ne foc 0
@@ -2248,29 +2324,29 @@ end
 tx = add add vx 32 div sub midw tw 2
 if ne foc 0
 if and ne get g_sp_num_fresh 0 0 gt get g_sp_num_len 0 0
-dl_rect sub tx 2 add y 5 add tw 4 18 COL_SEL
+dl_rect sub tx 2 add y 5 add tw 4 18 th_col TH_SEL
 end
 end
 if ne foc 0
-dl_text tx add y 6 14 COL_TEXT g_sp_num_buf 0 vn
-dl_rect add tx add tw 2 add y 6 1 16 COL_WHITE
+dl_text tx add y 6 14 th_col TH_TEXT g_sp_num_buf 0 vn
+dl_rect add tx add tw 2 add y 6 1 16 th_col TH_CTA_BG
 else
-dl_text tx add y 6 14 COL_TEXT g_tbuf 0 val_n
+dl_text tx add y 6 14 th_col TH_TEXT g_tbuf 0 val_n
 end
-sp_pill_w or ulong sub add vx vw 28 shl ulong y 32 or ulong 28 or shl ulong 28 32 shl ulong 14 48 or ulong COL_CHIP shl ulong COL_TEXT 32 t_mb_plus 0 1
+sp_pill_w or ulong sub add vx vw 28 shl ulong y 32 or ulong 28 or shl ulong 28 32 shl ulong 14 48 or ulong th_col TH_CHIP shl ulong th_col TH_TEXT 32 t_mb_plus 0 1
 end
 
 fn sp_emit_insp_txt xy ulong w uint foc_id uint lbl view uchar * to void
 x = uint and xy 4294967295
 y = uint shr xy 32
-dl_text_s x add y 6 14 COL_MUTED lbl
+dl_text_s x add y 6 14 th_col TH_MUTED lbl
 vx = add x 86
 vw = sub w 86
-bcol = COL_BORDER
+bcol = th_col TH_BORDER
 if eq get g_sp_focus 0 foc_id
-bcol = COL_WHITE
+bcol = th_col TH_CTA_BG
 end
-dl_rrect vx y vw 28 8 COL_INSPIN
+dl_rrect vx y vw 28 8 th_col TH_INSPIN
 dl_rstr vx y vw 28 8 1 bcol
 dl_clip add vx 8 y sub vw 10 28
 if eq foc_id FOC_SEED
@@ -2280,20 +2356,20 @@ if and eq get g_sp_focus 0 FOC_SEED ne get g_sp_fld_fresh 0 0
 tb_reset
 tb_app_slice g_sd_seed_buf 0 get g_sd_seed_len 0
 hl_w = fb_measure_utf8 g_tbuf 0 tb_len 14
-dl_rect add vx 6 add y 5 add hl_w 4 18 COL_SEL
+dl_rect add vx 6 add y 5 add hl_w 4 18 th_col TH_SEL
 end
-dl_text add vx 8 add y 6 14 COL_TEXT g_sd_seed_buf 0 get g_sd_seed_len 0
+dl_text add vx 8 add y 6 14 th_col TH_TEXT g_sd_seed_buf 0 get g_sd_seed_len 0
 cx = sub add vx vw 24
 put g_hb_sdx_x 0 cx
 put g_hb_sdx_y 0 y
-xc = COL_MUTED
+xc = th_col TH_MUTED
 if ne ui_inrc get g_sp_mx 0 get g_sp_my 0 cx y 22 28 0
-xc = COL_WHITE
-dl_rrect add cx 2 add y 4 18 20 6 COL_CHIPHI
+xc = th_col TH_CTA_BG
+dl_rrect add cx 2 add y 4 18 20 6 th_col TH_CHIPHI
 end
 dl_text_s add cx 6 add y 6 14 xc t_sp_x
 else
-dl_text_s add vx 8 add y 6 14 COL_DIM t_in_sd_ph
+dl_text_s add vx 8 add y 6 14 th_col TH_DIM t_in_sd_ph
 end
 end
 if eq foc_id FOC_LORA
@@ -2302,11 +2378,11 @@ if and eq get g_sp_focus 0 FOC_LORA ne get g_sp_fld_fresh 0 0
 tb_reset
 tb_app_slice g_sd_lora_buf 0 get g_sd_lora_len 0
 hl_w = fb_measure_utf8 g_tbuf 0 tb_len 14
-dl_rect add vx 6 add y 5 add hl_w 4 18 COL_SEL
+dl_rect add vx 6 add y 5 add hl_w 4 18 th_col TH_SEL
 end
-dl_text add vx 8 add y 6 14 COL_TEXT g_sd_lora_buf 0 get g_sd_lora_len 0
+dl_text add vx 8 add y 6 14 th_col TH_TEXT g_sd_lora_buf 0 get g_sd_lora_len 0
 else
-dl_text_s add vx 8 add y 6 14 COL_DIM t_in_lora_ph
+dl_text_s add vx 8 add y 6 14 th_col TH_DIM t_in_lora_ph
 end
 end
 dl_clip_reset
@@ -2373,8 +2449,8 @@ end
 ix = sp_cw lw
 note Right Options drawer (independent of Left Agent panel)
 ix = sp_insp_x lw
-dl_rect ix 0 iw lh COL_INSP
-dl_line ix 0 ix lh COL_DIV
+dl_rect ix 0 iw lh th_col TH_INSP
+dl_line ix 0 ix lh th_col TH_DIV
 
 pad = uint 16
 x = add ix pad
@@ -2382,8 +2458,8 @@ w = sub iw mul pad 2
 y = uint 16
 
 note Header: PRO OPTIONS (max WxH) | Reset x
-sp_draw_gem x add y 6 8 COL_GLACIAL_CYAN
-dl_text_s add x 14 add y 3 13 COL_GLACIAL_ICE t_in_pro_h
+sp_draw_gem x add y 6 8 th_col TH_ACCENT_B
+dl_text_s add x 14 add y 3 13 th_col TH_ACCENT_HI t_in_pro_h
 mw_l = get g_sd_max_w 0
 mh_l = get g_sd_max_h 0
 if and gt mw_l 0 gt mh_l 0
@@ -2397,11 +2473,11 @@ tb_app t_sp_dot
 tb_app_u32 get g_sd_max_fr 0
 tb_app t_in_max_f
 end
-dl_text add x 108 add y 5 11 COL_MUTED g_tbuf 0 tb_len
+dl_text add x 108 add y 5 11 th_col TH_MUTED g_tbuf 0 tb_len
 end
 rw = fb_measure_s t_in_reset 14
-dl_text_s sub add x w add rw 34 add y 4 14 COL_MUTED t_in_reset
-dl_text_s sub add x w 14 add y 3 15 COL_MUTED t_sp_x
+dl_text_s sub add x w add rw 34 add y 4 14 th_col TH_MUTED t_in_reset
+dl_text_s sub add x w 14 add y 3 15 th_col TH_MUTED t_sp_x
 sd_poll_mem
 if gt get g_sd_ram_tot 0 0
 tb_reset
@@ -2417,7 +2493,7 @@ tb_app t_in_sl
 tb_app_u32 div add get g_sd_vram_tot 0 512 1024
 tb_app t_in_gb_s
 end
-dl_text x sub lh 24 12 COL_MUTED g_tbuf 0 tb_len
+dl_text x sub lh 24 12 th_col TH_MUTED g_tbuf 0 tb_len
 end
 y = add y 36
 
@@ -2433,11 +2509,11 @@ act = uint 0
 if and eq w_v uint and rd 4294967295 eq h_v uint shr rd 32
 act = uint 1
 end
-bg = COL_CHIP
-fg = COL_MUTED
+bg = th_col TH_CHIP
+fg = th_col TH_MUTED
 if ne act 0
-bg = COL_CHIPHI
-fg = COL_WHITE
+bg = th_col TH_CHIPHI
+fg = th_col TH_CTA_BG
 end
 if eq k 0
 sp_pill_w or ulong rx shl ulong y 32 or ulong rbw or shl ulong 26 32 shl ulong 13 48 or ulong bg shl ulong fg 32 t_in_r0 0 len t_in_r0
@@ -2481,11 +2557,11 @@ st_v = get g_sd_steps 0
 qk = uint 0
 while lt qk 3 bound 3
 qx = add x mul qk add qbw 6
-qbg = COL_CHIP
-qfg = COL_MUTED
+qbg = th_col TH_CHIP
+qfg = th_col TH_MUTED
 if eq st_v sd_model_step_tier qk
-qbg = COL_CHIPHI
-qfg = COL_WHITE
+qbg = th_col TH_CHIPHI
+qfg = th_col TH_CTA_BG
 end
 if eq qk 0
 sp_pill_w or ulong qx shl ulong y 32 or ulong qbw or shl ulong 24 32 shl ulong 13 48 or ulong qbg shl ulong qfg 32 t_in_q0 0 len t_in_q0
@@ -2521,16 +2597,16 @@ sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_fps tb_len FOC_FPS
 y = add y 36
 
 put g_hb_in_aud_y 0 y
-dl_text_s x add y 6 14 COL_MUTED t_in_aud
+dl_text_s x add y 6 14 th_col TH_MUTED t_in_aud
 vx_a = add x 86
-abg_i = COL_CHIP
-afg_i = COL_MUTED
+abg_i = th_col TH_CHIP
+afg_i = th_col TH_MUTED
 if eq sd_model_supports_audio 0
-sp_pill_w or ulong vx_a shl ulong y 32 or ulong 104 or shl ulong 28 32 shl ulong 13 48 or ulong COL_CHIP shl ulong COL_DIM 32 t_in_aud_ltx 0 len t_in_aud_ltx
+sp_pill_w or ulong vx_a shl ulong y 32 or ulong 104 or shl ulong 28 32 shl ulong 13 48 or ulong th_col TH_CHIP shl ulong th_col TH_DIM 32 t_in_aud_ltx 0 len t_in_aud_ltx
 else
 if ne get g_sd_audio 0 0
-abg_i = COL_CHIPHI
-afg_i = COL_WHITE
+abg_i = th_col TH_CHIPHI
+afg_i = th_col TH_CTA_BG
 sp_pill_w or ulong vx_a shl ulong y 32 or ulong 56 or shl ulong 28 32 shl ulong 14 48 or ulong abg_i shl ulong afg_i 32 t_in_on 0 len t_in_on
 else
 sp_pill_w or ulong vx_a shl ulong y 32 or ulong 56 or shl ulong 28 32 shl ulong 14 48 or ulong abg_i shl ulong afg_i 32 t_in_off 0 len t_in_off
@@ -2540,12 +2616,12 @@ y = add y 36
 end
 
 note Divider + Advanced collapsible
-dl_line x y add x w y COL_DIV
+dl_line x y add x w y th_col TH_DIV
 y = add y 12
 put g_hb_in_adv_y 0 y
 if ne get g_sp_adv 0 0
-sp_tri_down add x 1 add y 6 COL_MUTED
-dl_text_s add x 16 y 15 COL_TEXT t_in_adv
+sp_tri_down add x 1 add y 6 th_col TH_MUTED
+dl_text_s add x 16 y 15 th_col TH_TEXT t_in_adv
 y = add y 28
 tb_reset
 tb_app_f10 get g_sd_cfg10 0
@@ -2557,44 +2633,44 @@ sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_bat tb_len FOC_BATCH
 y = add y 36
 sp_emit_insp_txt or ulong x shl ulong y 32 w FOC_LORA t_in_lora
 y = add y 38
-dl_text_s x y 14 COL_MUTED t_in_neg
+dl_text_s x y 14 th_col TH_MUTED t_in_neg
 y = add y 22
-nbcol = COL_BORDER
+nbcol = th_col TH_BORDER
 if eq get g_sp_focus 0 FOC_NEG
-nbcol = COL_WHITE
+nbcol = th_col TH_CTA_BG
 end
-dl_rrect x y w 56 8 COL_INSPIN
+dl_rrect x y w 56 8 th_col TH_INSPIN
 dl_rstr x y w 56 8 1 nbcol
 dl_clip add x 8 y sub w 16 56
 if gt get g_sd_neg_len 0 0
 if and eq get g_sp_focus 0 FOC_NEG ne get g_sp_fld_fresh 0 0
 tb_reset
 tb_app_slice g_sd_neg_buf 0 get g_sd_neg_len 0
-dl_rect add x 6 add y 7 add fb_measure_utf8 g_tbuf 0 tb_len 14 4 18 COL_SEL
+dl_rect add x 6 add y 7 add fb_measure_utf8 g_tbuf 0 tb_len 14 4 18 th_col TH_SEL
 end
-dl_text add x 8 add y 8 14 COL_TEXT g_sd_neg_buf 0 get g_sd_neg_len 0
+dl_text add x 8 add y 8 14 th_col TH_TEXT g_sd_neg_buf 0 get g_sd_neg_len 0
 else
-dl_text_s add x 8 add y 8 14 COL_DIM t_in_neg_ph
+dl_text_s add x 8 add y 8 14 th_col TH_DIM t_in_neg_ph
 end
 dl_clip_reset
 y = add y 68
 else
-sp_tri_right add x 3 add y 4 COL_MUTED
-dl_text_s add x 16 y 15 COL_TEXT t_in_adv
+sp_tri_right add x 3 add y 4 th_col TH_MUTED
+dl_text_s add x 16 y 15 th_col TH_TEXT t_in_adv
 y = add y 30
 end
 
 note Selected Recipe Prompt section
 put g_hb_in_pr_y 0 0
 if ne get g_cur_has 0 0
-dl_line x y add x w y COL_DIV
+dl_line x y add x w y th_col TH_DIV
 y = add y 14
 put g_hb_in_pr_y 0 y
 tb_reset
 tb_app t_sp_hash
 tb_app_slice g_cur_id 0 get g_cur_id_n 0
 tb_app t_in_pr_s
-dl_text x add y 3 15 COL_TEXT g_tbuf 0 tb_len
+dl_text x add y 3 15 th_col TH_TEXT g_tbuf 0 tb_len
 cpyx = sub add x w 26
 put g_hb_in_cpy_x 0 cpyx
 usew = add fb_measure_s t_pc_usep 13 16
@@ -2602,17 +2678,17 @@ usex = sub sub cpyx usew 6
 put g_hb_in_use_x 0 usex
 put g_hb_in_use_w 0 usew
 uhov = ui_inrc get g_sp_mx 0 get g_sp_my 0 usex y usew 22
-ubg = COL_CHIP
+ubg = th_col TH_CHIP
 if ne uhov 0
-ubg = COL_CHIPHI
+ubg = th_col TH_CHIPHI
 end
 dl_rrect usex y usew 22 11 ubg
-dl_rstr usex y usew 22 11 1 COL_BORDER
-dl_text_s add usex 8 add y 3 13 COL_TEXT t_pc_usep
+dl_rstr usex y usew 22 11 1 th_col TH_BORDER
+dl_text_s add usex 8 add y 3 13 th_col TH_TEXT t_pc_usep
 note Copy icon (double square)
-dl_rstr add cpyx 9 add y 4 9 11 2 1 COL_MUTED
-dl_rrect add cpyx 6 add y 7 9 11 2 COL_INSP
-dl_rstr add cpyx 6 add y 7 9 11 2 1 COL_MUTED
+dl_rstr add cpyx 9 add y 4 9 11 2 1 th_col TH_MUTED
+dl_rrect add cpyx 6 add y 7 9 11 2 th_col TH_INSP
+dl_rstr add cpyx 6 add y 7 9 11 2 1 th_col TH_MUTED
 y = add y 30
 note Pixel-accurate word-wrapped, scrollable recipe prompt
 pn = get g_cur_prompt_n 0
@@ -2663,10 +2739,10 @@ if gt lend2 lstart2
 if ne get g_pr_sel 0 0
 slw = fb_measure_utf8 g_cur_prompt lstart2 sub lend2 lstart2 14
 if gt slw 0
-dl_rect x uint ly slw 20 COL_SEL
+dl_rect x uint ly slw 20 th_col TH_SEL
 end
 end
-dl_text x uint ly 14 COL_INSP_TXT g_cur_prompt lstart2 sub lend2 lstart2
+dl_text x uint ly 14 th_col TH_INSP_TXT g_cur_prompt lstart2 sub lend2 lstart2
 end
 end
 k = add k 1
@@ -2677,7 +2753,7 @@ if lt th 16
 th = int 16
 end
 ty = add int y0 div mul get g_sp_pr_scrl 0 sub vh th mx_s
-dl_rrect sub add x w 3 uint ty 3 uint th 1 COL_MUTED
+dl_rrect sub add x w 3 uint ty 3 uint th 1 th_col TH_MUTED
 end
 dl_clip_reset
 end
@@ -2710,30 +2786,30 @@ if lt py ph
 py = ph
 end
 by = sub py ph
-dl_rrect px by pw ph 12 COL_CARD
-dl_rstr px by pw ph 12 1 COL_BORDER
+dl_rrect px by pw ph 12 th_col TH_CARD
+dl_rstr px by pw ph 12 1 th_col TH_BORDER
 iy = add by 8
 i = uint 0
 while lt i cnt bound 16
 if eq uint get g_sd_pr_kind ulong i get g_sd_mode 0
-bg = COL_CARD
+bg = th_col TH_CARD
 if or eq i get g_sd_pr_sel 0 ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-bg = COL_CHIPHI
+bg = th_col TH_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 6 bg
-dl_text add px 14 add iy 5 14 COL_TEXT g_sd_pr_names get g_sd_pr_noff ulong i get g_sd_pr_nlen ulong i
+dl_text add px 14 add iy 5 14 th_col TH_TEXT g_sd_pr_names get g_sd_pr_noff ulong i get g_sd_pr_nlen ulong i
 iy = add iy 28
 end
 i = add i 1
 end
-dl_line add px 8 add iy 2 sub add px pw 8 add iy 2 COL_DIV
+dl_line add px 8 add iy 2 sub add px pw 8 add iy 2 th_col TH_DIV
 iy = add iy 6
-ubg = COL_CARD
+ubg = th_col TH_CARD
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-ubg = COL_CHIPHI
+ubg = th_col TH_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 6 ubg
-dl_text_s add px 14 add iy 5 14 COL_MUTED t_pm_unload
+dl_text_s add px 14 add iy 5 14 th_col TH_MUTED t_pm_unload
 ret
 end
 
@@ -2748,29 +2824,29 @@ if lt py ph
 py = ph
 end
 by = sub py ph
-dl_rrect px by pw ph 12 COL_CARD
-dl_rstr px by pw ph 12 1 COL_BORDER
+dl_rrect px by pw ph 12 th_col TH_CARD
+dl_rstr px by pw ph 12 1 th_col TH_BORDER
 iy = add by 8
 note Row 0: Mask area (H)
-r0bg = COL_CARD
+r0bg = th_col TH_CARD
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-r0bg = COL_CHIPHI
+r0bg = th_col TH_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 6 r0bg
-dl_text_s add px 14 add iy 5 14 COL_TEXT t_pe_mask
+dl_text_s add px 14 add iy 5 14 th_col TH_TEXT t_pe_mask
 if or gt get g_msk_cnt 0 0 ne get g_sp_maskbar_on 0 0
-sp_check sub add px pw 30 add iy 8 COL_TEXT
+sp_check sub add px pw 30 add iy 8 th_col TH_TEXT
 end
 iy = add iy 28
 note Row 1: Use current as reference
-r1bg = COL_CARD
+r1bg = th_col TH_CARD
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-r1bg = COL_CHIPHI
+r1bg = th_col TH_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 6 r1bg
-rfg = COL_TEXT
+rfg = th_col TH_TEXT
 if eq ref_ok 0
-rfg = COL_MUTED
+rfg = th_col TH_MUTED
 tb_reset
 tb_app t_pe_refcur
 tb_app t_pe_ref_f3
@@ -2779,13 +2855,13 @@ else
 dl_text_s add px 14 add iy 5 14 rfg t_pe_refcur
 end
 if ne sp_ref_is_cur 0
-sp_check sub add px pw 30 add iy 8 COL_TEXT
+sp_check sub add px pw 30 add iy 8 th_col TH_TEXT
 end
 iy = add iy 28
 note Row 2: Choose reference image...
-r2bg = COL_CARD
+r2bg = th_col TH_CARD
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-r2bg = COL_CHIPHI
+r2bg = th_col TH_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 6 r2bg
 if eq ref_ok 0
@@ -2797,7 +2873,7 @@ else
 dl_text_s add px 14 add iy 5 14 rfg t_pe_reffile
 end
 if and gt get g_sd_ref_len 0 0 eq sp_ref_is_cur 0
-sp_check sub add px pw 30 add iy 8 COL_TEXT
+sp_check sub add px pw 30 add iy 8 th_col TH_TEXT
 end
 ret
 end
@@ -2812,25 +2888,25 @@ if lt py ph
 py = ph
 end
 by = sub py ph
-dl_rrect px by pw ph 12 COL_CARD
-dl_rstr px by pw ph 12 1 COL_BORDER
+dl_rrect px by pw ph 12 th_col TH_CARD
+dl_rstr px by pw ph 12 1 th_col TH_BORDER
 iy = add by 8
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-dl_rrect add px 6 iy sub pw 12 26 6 COL_CHIPHI
+dl_rrect add px 6 iy sub pw 12 26 6 th_col TH_CHIPHI
 end
-dl_text_s add px 14 add iy 5 14 COL_TEXT t_pc_ref
+dl_text_s add px 14 add iy 5 14 th_col TH_TEXT t_pc_ref
 iy = add iy 28
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-dl_rrect add px 6 iy sub pw 12 26 6 COL_CHIPHI
+dl_rrect add px 6 iy sub pw 12 26 6 th_col TH_CHIPHI
 end
-dl_text_s add px 14 add iy 5 14 COL_TEXT t_pc_usep
+dl_text_s add px 14 add iy 5 14 th_col TH_TEXT t_pc_usep
 iy = add iy 28
-dl_line add px 8 add iy 2 sub add px pw 8 add iy 2 COL_DIV
+dl_line add px 8 add iy 2 sub add px pw 8 add iy 2 th_col TH_DIV
 iy = add iy 6
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-dl_rrect add px 6 iy sub pw 12 26 6 COL_CHIPHI
+dl_rrect add px 6 iy sub pw 12 26 6 th_col TH_CHIPHI
 end
-dl_text_s add px 14 add iy 5 14 COL_RED t_pc_del
+dl_text_s add px 14 add iy 5 14 th_col TH_RED t_pc_del
 ret
 end
 
@@ -2852,48 +2928,48 @@ if lt py ph
 py = ph
 end
 by = sub py ph
-dl_rrect px by pw ph 14 COL_CARD
-dl_rstr px by pw ph 14 1 COL_BORDER_HI
-dl_line add px 14 by sub add px pw 14 by COL_CATCHLIGHT
-sp_draw_gem add px 14 add by 13 8 COL_GLACIAL_CYAN
-dl_text_s add px 28 add by 11 13 COL_GLACIAL_ICE t_pl_hdr
-dl_line add px 8 add by 34 sub add px pw 8 add by 34 COL_DIV
+dl_rrect px by pw ph 14 th_col TH_CARD
+dl_rstr px by pw ph 14 1 th_col TH_BORDER_HI
+dl_line add px 14 by sub add px pw 14 by th_col TH_CATCHLIGHT
+sp_draw_gem add px 14 add by 13 8 th_col TH_ACCENT_B
+dl_text_s add px 28 add by 11 13 th_col TH_ACCENT_HI t_pl_hdr
+dl_line add px 8 add by 34 sub add px pw 8 add by 34 th_col TH_DIV
 iy = add by 40
 if eq lcnt 0
-dl_text_s add px 14 add iy 6 12 COL_MUTED t_pl_empty
+dl_text_s add px 14 add iy 6 12 th_col TH_MUTED t_pl_empty
 iy = add iy 28
 else
 li = uint 0
 while lt li lcnt bound 16
-lbg = COL_CARD
+lbg = th_col TH_CARD
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-lbg = COL_CHIPHI
+lbg = th_col TH_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 7 lbg
-sp_draw_gem add px 14 add iy 9 7 COL_GLACIAL_ICE
+sp_draw_gem add px 14 add iy 9 7 th_col TH_ACCENT_HI
 nl_l = get g_sd_lr_nlen ulong li
 if gt nl_l 24
 nl_l = ulong 24
 end
-dl_text add px 26 add iy 5 13 COL_TEXT g_sd_lr_names get g_sd_lr_noff ulong li nl_l
+dl_text add px 26 add iy 5 13 th_col TH_TEXT g_sd_lr_names get g_sd_lr_noff ulong li nl_l
 iy = add iy 28
 li = add li 1
 end
 end
-cbg_l = COL_CARD
+cbg_l = th_col TH_CARD
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-cbg_l = COL_CHIPHI
+cbg_l = th_col TH_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 7 cbg_l
-dl_text_s add px 14 add iy 5 13 COL_SUBTEXT t_pl_custom
+dl_text_s add px 14 add iy 5 13 th_col TH_SUBTEXT t_pl_custom
 iy = add iy 28
 if gt get g_sd_lora_len 0 0
-xbg_l = COL_CARD
+xbg_l = th_col TH_CARD
 if ne ui_inrc mx my add px 6 iy sub pw 12 26 0
-xbg_l = COL_CHIPHI
+xbg_l = th_col TH_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 7 xbg_l
-dl_text_s add px 14 add iy 5 13 COL_GLACIAL_ROSE t_pl_clear
+dl_text_s add px 14 add iy 5 13 th_col TH_ACCENT_C t_pl_clear
 end
 ret
 end
@@ -2903,106 +2979,121 @@ pw = uint 436
 if lt lw 468
 pw = sub lw 32
 end
-ph = uint 310
+ph = uint 342
 cx_m = div sub lw pw 2
-cy_m = uint 88
-if lt lh 420
-cy_m = uint 24
+cy_m = uint 76
+if lt lh 440
+cy_m = uint 20
 end
-dl_rrect sub cx_m 1 sub cy_m 1 add pw 2 add ph 2 17 COL_BG
-dl_rrect cx_m cy_m pw ph 16 COL_CARD
-dl_rstr cx_m cy_m pw ph 16 1 COL_GLACIAL_ICE
-dl_line add cx_m 16 cy_m sub add cx_m pw 16 cy_m COL_WHITEHI
-sp_icon_spark_4pt add cx_m 20 add cy_m 21 5 COL_GLACIAL_CYAN
-dl_text_s add cx_m 34 add cy_m 13 14 COL_WHITEHI t_cmd_hdr
+dl_rrect sub cx_m 1 sub cy_m 1 add pw 2 add ph 2 17 th_col TH_BG
+dl_rrect cx_m cy_m pw ph 16 th_col TH_CARD
+dl_rstr cx_m cy_m pw ph 16 1 th_col TH_ACCENT_HI
+dl_line add cx_m 16 cy_m sub add cx_m pw 16 cy_m th_col TH_WHITEHI
+if eq th_col TH_ORB_SHAPE 0
+sp_icon_crescent add cx_m 20 add cy_m 21 th_col TH_ACCENT_B th_col TH_CARD
+else
+sp_icon_spark_4pt add cx_m 20 add cy_m 21 5 th_col TH_ACCENT_B
+end
+dl_text_s add cx_m 34 add cy_m 13 14 th_col TH_WHITEHI t_cmd_hdr
 esc_w = add fb_measure_s t_cmd_esc 11 12
 esc_x = sub add cx_m pw add esc_w 14
-dl_rrect esc_x add cy_m 12 esc_w 18 5 COL_INSPIN
-dl_rstr esc_x add cy_m 12 esc_w 18 5 1 COL_BORDER
-dl_text_s add esc_x 6 add cy_m 15 11 COL_GLACIAL_ICE t_cmd_esc
-dl_line cx_m add cy_m 42 add cx_m pw add cy_m 42 COL_DIV
+dl_rrect esc_x add cy_m 12 esc_w 18 5 th_col TH_INSPIN
+dl_rstr esc_x add cy_m 12 esc_w 18 5 1 th_col TH_BORDER
+dl_text_s add esc_x 6 add cy_m 15 11 th_col TH_ACCENT_HI t_cmd_esc
+dl_line cx_m add cy_m 42 add cx_m pw add cy_m 42 th_col TH_DIV
 
 iy = add cy_m 50
 ci = uint 0
-while lt ci 8 bound 8
+while lt ci 9 bound 9
 r_hov = ui_inrc mx my add cx_m 8 iy sub pw 16 30
 is_sel = uint 0
 if or ne r_hov 0 eq ci get g_cmd_sel 0
 is_sel = uint 1
 end
 if ne is_sel 0
-dl_rrect add cx_m 8 iy sub pw 16 30 9 COL_THUMB
-dl_rstr add cx_m 8 iy sub pw 16 30 9 1 COL_BORDER_HI
-sp_draw_gem add cx_m 18 add iy 11 7 COL_GLACIAL_CYAN
+dl_rrect add cx_m 8 iy sub pw 16 30 9 th_col TH_THUMB
+dl_rstr add cx_m 8 iy sub pw 16 30 9 1 th_col TH_BORDER_HI
+sp_draw_gem add cx_m 18 add iy 11 7 th_col TH_ACCENT_B
 end
-fg_c = COL_SUBTEXT
+fg_c = th_col TH_SUBTEXT
 if ne is_sel 0
-fg_c = COL_WHITEHI
+fg_c = th_col TH_WHITEHI
 end
 tx_c = add cx_m 32
+kb_in = th_col TH_INSPIN
+kb_bd = th_col TH_BORDER
+kb_fg = th_col TH_ACCENT_HI
 if eq ci 0
 dl_text_s tx_c add iy 7 13 fg_c t_cmd_0
 kw_c = add fb_measure_s t_cmd_k0 11 12
 kx_c = sub add cx_m pw add kw_c 18
-dl_rrect kx_c add iy 6 kw_c 18 5 COL_INSPIN
-dl_rstr kx_c add iy 6 kw_c 18 5 1 COL_BORDER
-dl_text_s add kx_c 6 add iy 9 11 COL_GLACIAL_ICE t_cmd_k0
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k0
 end
 if eq ci 1
 dl_text_s tx_c add iy 7 13 fg_c t_cmd_1
 kw_c = add fb_measure_s t_cmd_k1 11 12
 kx_c = sub add cx_m pw add kw_c 18
-dl_rrect kx_c add iy 6 kw_c 18 5 COL_INSPIN
-dl_rstr kx_c add iy 6 kw_c 18 5 1 COL_BORDER
-dl_text_s add kx_c 6 add iy 9 11 COL_GLACIAL_ICE t_cmd_k1
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k1
 end
 if eq ci 2
 dl_text_s tx_c add iy 7 13 fg_c t_cmd_2
 kw_c = add fb_measure_s t_cmd_k2 11 12
 kx_c = sub add cx_m pw add kw_c 18
-dl_rrect kx_c add iy 6 kw_c 18 5 COL_INSPIN
-dl_rstr kx_c add iy 6 kw_c 18 5 1 COL_BORDER
-dl_text_s add kx_c 6 add iy 9 11 COL_GLACIAL_ICE t_cmd_k2
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k2
 end
 if eq ci 3
 dl_text_s tx_c add iy 7 13 fg_c t_cmd_3
 kw_c = add fb_measure_s t_cmd_k3 11 12
 kx_c = sub add cx_m pw add kw_c 18
-dl_rrect kx_c add iy 6 kw_c 18 5 COL_INSPIN
-dl_rstr kx_c add iy 6 kw_c 18 5 1 COL_BORDER
-dl_text_s add kx_c 6 add iy 9 11 COL_GLACIAL_ICE t_cmd_k3
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k3
 end
 if eq ci 4
 dl_text_s tx_c add iy 7 13 fg_c t_cmd_4
 kw_c = add fb_measure_s t_cmd_k4 11 12
 kx_c = sub add cx_m pw add kw_c 18
-dl_rrect kx_c add iy 6 kw_c 18 5 COL_INSPIN
-dl_rstr kx_c add iy 6 kw_c 18 5 1 COL_BORDER
-dl_text_s add kx_c 6 add iy 9 11 COL_GLACIAL_ICE t_cmd_k4
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k4
 end
 if eq ci 5
 dl_text_s tx_c add iy 7 13 fg_c t_cmd_5
 kw_c = add fb_measure_s t_cmd_k5 11 12
 kx_c = sub add cx_m pw add kw_c 18
-dl_rrect kx_c add iy 6 kw_c 18 5 COL_INSPIN
-dl_rstr kx_c add iy 6 kw_c 18 5 1 COL_BORDER
-dl_text_s add kx_c 6 add iy 9 11 COL_GLACIAL_ICE t_cmd_k5
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k5
 end
 if eq ci 6
 dl_text_s tx_c add iy 7 13 fg_c t_cmd_6
 kw_c = add fb_measure_s t_cmd_k6 11 12
 kx_c = sub add cx_m pw add kw_c 18
-dl_rrect kx_c add iy 6 kw_c 18 5 COL_INSPIN
-dl_rstr kx_c add iy 6 kw_c 18 5 1 COL_BORDER
-dl_text_s add kx_c 6 add iy 9 11 COL_GLACIAL_ICE t_cmd_k6
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k6
 end
 if eq ci 7
 dl_text_s tx_c add iy 7 13 fg_c t_cmd_7
 kw_c = add fb_measure_s t_cmd_k7 11 12
 kx_c = sub add cx_m pw add kw_c 18
-dl_rrect kx_c add iy 6 kw_c 18 5 COL_INSPIN
-dl_rstr kx_c add iy 6 kw_c 18 5 1 COL_BORDER
-dl_text_s add kx_c 6 add iy 9 11 COL_GLACIAL_ICE t_cmd_k7
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k7
+end
+if eq ci 8
+dl_text_s tx_c add iy 7 13 fg_c t_cmd_8
+kw_c = add fb_measure_s t_cmd_k8 11 12
+kx_c = sub add cx_m pw add kw_c 18
+dl_rrect kx_c add iy 6 kw_c 18 5 kb_in
+dl_rstr kx_c add iy 6 kw_c 18 5 1 kb_bd
+dl_text_s add kx_c 6 add iy 9 11 kb_fg t_cmd_k8
 end
 iy = add iy 32
 ci = add ci 1
@@ -3498,14 +3589,14 @@ end
 if gt add ty th lh
 ty = sub lh th
 end
-dl_rrect tx ty tw th 8 4279244829
-dl_rstr tx ty tw th 8 1 COL_BORDER
+dl_rrect tx ty tw th 8 th_col TH_TOAST
+dl_rstr tx ty tw th 8 1 th_col TH_BORDER
 st = ulong 0
 li = uint 0
 while lt li get g_tip_lines 0 bound 64
 en = tip_line_end st maxw
 if gt en st
-dl_text add tx 10 add ty add 6 mul li 18 13 COL_TEXT g_tip_buf st sub en st
+dl_text add tx 10 add ty add 6 mul li 18 13 th_col TH_TEXT g_tip_buf st sub en st
 end
 li = add li 1
 if ge get g_tip_next 0 get g_tip_n 0
@@ -3576,14 +3667,14 @@ aw = sp_ag_w lw
 if eq aw 0
 ret
 end
-dl_rect 0 0 aw lh COL_INSP
-dl_line aw 0 aw lh COL_DIV
+dl_rect 0 0 aw lh th_col TH_INSP
+dl_line aw 0 aw lh th_col TH_DIV
 pad = uint 16
 x = pad
 w = sub aw mul pad 2
 y = uint 16
-dl_text_s x add y 3 16 COL_TEXT t_in_ag_h
-dl_text_s sub add x w 14 add y 3 15 COL_MUTED t_sp_x
+dl_text_s x add y 3 16 th_col TH_TEXT t_in_ag_h
+dl_text_s sub add x w 14 add y 3 15 th_col TH_MUTED t_sp_x
 y = add y 36
 in_y = sub lh 54
 if lt in_y add y 60
@@ -3599,53 +3690,53 @@ end
 mrole = get g_ag_msg_role ulong mi
 moff = get g_ag_msg_off ulong mi
 mlen = get g_ag_msg_len ulong mi
-bbg = COL_CARD
+bbg = th_col TH_CARD
 if eq mrole 1
-bbg = COL_CHIPHI
+bbg = th_col TH_CHIPHI
 end
 dl_rrect x cy w 54 8 bbg
-dl_rstr x cy w 54 8 1 COL_BORDER
+dl_rstr x cy w 54 8 1 th_col TH_BORDER
 if eq mrole 1
-dl_text_s add x 10 add cy 6 12 COL_WHITE t_ag_you
+dl_text_s add x 10 add cy 6 12 th_col TH_CTA_BG t_ag_you
 else
-dl_text_s add x 10 add cy 6 12 COL_MUTED t_ag_bot
+dl_text_s add x 10 add cy 6 12 th_col TH_MUTED t_ag_bot
 end
 l0 = mlen
 if gt l0 30
 l0 = ulong 30
 end
-dl_text add x 10 add cy 22 13 COL_TEXT g_ag_msg_buf moff l0
+dl_text add x 10 add cy 22 13 th_col TH_TEXT g_ag_msg_buf moff l0
 if gt mlen 30
 l1 = sub mlen 30
 if gt l1 30
 l1 = ulong 30
 end
-dl_text add x 10 add cy 38 13 COL_TEXT g_ag_msg_buf add moff 30 l1
+dl_text add x 10 add cy 38 13 th_col TH_TEXT g_ag_msg_buf add moff 30 l1
 end
 cy = add cy 62
 mi = add mi 1
 end
 if ne get g_ag_busy 0 0
-dl_text_s x cy 13 COL_WHITE t_ag_think
+dl_text_s x cy 13 th_col TH_CTA_BG t_ag_think
 cy = add cy 22
 end
 if and ne get g_ag_act_kind 0 0 lt add cy 32 in_y
-sp_pill_w or ulong x shl ulong cy 32 or ulong w or shl ulong 28 32 shl ulong 13 48 or ulong COL_WHITE shl ulong COL_BG 32 t_ag_run 0 len t_ag_run
+sp_pill_w or ulong x shl ulong cy 32 or ulong w or shl ulong 28 32 shl ulong 13 48 or ulong th_col TH_CTA_BG shl ulong th_col TH_CTA_TXT 32 t_ag_run 0 len t_ag_run
 end
 ib_w = sub w 64
-ib_b = COL_BORDER
+ib_b = th_col TH_BORDER
 if eq get g_sp_focus 0 FOC_AGENT
-ib_b = COL_WHITE
+ib_b = th_col TH_CTA_BG
 end
-dl_rrect x in_y ib_w 34 8 COL_CARD
+dl_rrect x in_y ib_w 34 8 th_col TH_CARD
 dl_rstr x in_y ib_w 34 8 1 ib_b
 al = get g_ag_in_len 0
 if gt al 0
-dl_text add x 10 add in_y 9 14 COL_TEXT g_ag_in_buf 0 al
+dl_text add x 10 add in_y 9 14 th_col TH_TEXT g_ag_in_buf 0 al
 else
-dl_text_s add x 10 add in_y 9 14 COL_MUTED t_ag_ph
+dl_text_s add x 10 add in_y 9 14 th_col TH_MUTED t_ag_ph
 end
-sp_pill_w or ulong add add x ib_w 6 shl ulong in_y 32 or ulong 58 or shl ulong 34 32 shl ulong 13 48 or ulong COL_CHIPHI shl ulong COL_WHITE 32 t_ag_send 0 len t_ag_send
+sp_pill_w or ulong add add x ib_w 6 shl ulong in_y 32 or ulong 58 or shl ulong 34 32 shl ulong 13 48 or ulong th_col TH_CHIPHI shl ulong th_col TH_CTA_BG 32 t_ag_send 0 len t_ag_send
 end
 
 text t_cmp_lbl "BEFORE"
@@ -3709,54 +3800,129 @@ fn sp_emit_quartz_corners sx uint sy uint sw uint sh uint to void
 if or lt sw 64 lt sh 64
 ret
 end
+if eq th_col TH_CORNER_STYLE 0
+x0 = add sx 9
+y0 = add sy 9
+x1 = sub add sx sw 9
+y1 = sub add sy sh 9
+c_mid = th_col TH_ACCENT_B
+c_tip = th_col TH_META
+note Top-Left delicate curved crescent-arc + tiny starlight pearl
+dl_line x0 add y0 16 add x0 1 add y0 10 c_tip
+dl_line add x0 1 add y0 10 add x0 5 add y0 5 c_mid
+dl_line add x0 5 add y0 5 add x0 10 add y0 1 c_mid
+dl_line add x0 10 add y0 1 add x0 16 y0 c_tip
+dl_aarrect x0 y0 3 3 2 c_mid
+note Top-Right delicate curved crescent-arc + tiny starlight pearl
+dl_line x1 add y0 16 sub x1 1 add y0 10 c_tip
+dl_line sub x1 1 add y0 10 sub x1 5 add y0 5 c_mid
+dl_line sub x1 5 add y0 5 sub x1 10 add y0 1 c_mid
+dl_line sub x1 10 add y0 1 sub x1 16 y0 c_tip
+dl_aarrect sub x1 3 y0 3 3 2 c_mid
+note Bottom-Left delicate curved crescent-arc + tiny starlight pearl
+dl_line x0 sub y1 16 add x0 1 sub y1 10 c_tip
+dl_line add x0 1 sub y1 10 add x0 5 sub y1 5 c_mid
+dl_line add x0 5 sub y1 5 add x0 10 sub y1 1 c_mid
+dl_line add x0 10 sub y1 1 add x0 16 y1 c_tip
+dl_aarrect x0 sub y1 3 3 3 2 c_mid
+note Bottom-Right delicate curved crescent-arc + tiny starlight pearl
+dl_line x1 sub y1 16 sub x1 1 sub y1 10 c_tip
+dl_line sub x1 1 sub y1 10 sub x1 5 sub y1 5 c_mid
+dl_line sub x1 5 sub y1 5 sub x1 10 sub y1 1 c_mid
+dl_line sub x1 10 sub y1 1 sub x1 16 y1 c_tip
+dl_aarrect sub x1 3 sub y1 3 3 3 2 c_mid
+ret
+end
+
 x0 = add sx 8
 y0 = add sy 8
 x1 = sub add sx sw 8
 y1 = sub add sy sh 8
+c_ct = th_col TH_CATCHLIGHT
+c_wh = th_col TH_WHITEHI
+c_bh = th_col TH_BORDER_HI
+c_gm = th_col TH_ACCENT_B
 
 note Top-Left razor-cut quartz bracket + diamond facet
-dl_line x0 add y0 5 x0 add y0 19 COL_CATCHLIGHT
-dl_line x0 add y0 5 add x0 5 y0 COL_WHITEHI
-dl_line add x0 5 y0 add x0 19 y0 COL_CATCHLIGHT
-dl_line add x0 5 y0 add x0 5 add y0 5 COL_BORDER_HI
-dl_line x0 add y0 5 add x0 5 add y0 5 COL_BORDER_HI
-sp_draw_gem add x0 6 add y0 6 7 COL_GLACIAL_CYAN
+dl_line x0 add y0 5 x0 add y0 19 c_ct
+dl_line x0 add y0 5 add x0 5 y0 c_wh
+dl_line add x0 5 y0 add x0 19 y0 c_ct
+dl_line add x0 5 y0 add x0 5 add y0 5 c_bh
+dl_line x0 add y0 5 add x0 5 add y0 5 c_bh
+sp_draw_gem add x0 6 add y0 6 7 c_gm
 
 note Top-Right razor-cut quartz bracket + diamond facet
-dl_line x1 add y0 5 x1 add y0 19 COL_CATCHLIGHT
-dl_line sub x1 5 y0 x1 add y0 5 COL_WHITEHI
-dl_line sub x1 19 y0 sub x1 5 y0 COL_CATCHLIGHT
-dl_line sub x1 5 y0 sub x1 5 add y0 5 COL_BORDER_HI
-dl_line sub x1 5 add y0 5 x1 add y0 5 COL_BORDER_HI
-sp_draw_gem sub x1 13 add y0 6 7 COL_GLACIAL_CYAN
+dl_line x1 add y0 5 x1 add y0 19 c_ct
+dl_line sub x1 5 y0 x1 add y0 5 c_wh
+dl_line sub x1 19 y0 sub x1 5 y0 c_ct
+dl_line sub x1 5 y0 sub x1 5 add y0 5 c_bh
+dl_line sub x1 5 add y0 5 x1 add y0 5 c_bh
+sp_draw_gem sub x1 13 add y0 6 7 c_gm
 
 note Bottom-Left razor-cut quartz bracket + diamond facet
-dl_line x0 sub y1 19 x0 sub y1 5 COL_CATCHLIGHT
-dl_line x0 sub y1 5 add x0 5 y1 COL_WHITEHI
-dl_line add x0 5 y1 add x0 19 y1 COL_CATCHLIGHT
-dl_line add x0 5 sub y1 5 add x0 5 y1 COL_BORDER_HI
-dl_line x0 sub y1 5 add x0 5 sub y1 5 COL_BORDER_HI
-sp_draw_gem add x0 6 sub y1 13 7 COL_GLACIAL_CYAN
+dl_line x0 sub y1 19 x0 sub y1 5 c_ct
+dl_line x0 sub y1 5 add x0 5 y1 c_wh
+dl_line add x0 5 y1 add x0 19 y1 c_ct
+dl_line add x0 5 sub y1 5 add x0 5 y1 c_bh
+dl_line x0 sub y1 5 add x0 5 sub y1 5 c_bh
+sp_draw_gem add x0 6 sub y1 13 7 c_gm
 
 note Bottom-Right razor-cut quartz bracket + diamond facet
-dl_line x1 sub y1 19 x1 sub y1 5 COL_CATCHLIGHT
-dl_line sub x1 5 y1 x1 sub y1 5 COL_WHITEHI
-dl_line sub x1 19 y1 sub x1 5 y1 COL_CATCHLIGHT
-dl_line sub x1 5 sub y1 5 sub x1 5 y1 COL_BORDER_HI
-dl_line sub x1 5 sub y1 5 x1 sub y1 5 COL_BORDER_HI
-sp_draw_gem sub x1 13 sub y1 13 7 COL_GLACIAL_CYAN
+dl_line x1 sub y1 19 x1 sub y1 5 c_ct
+dl_line sub x1 5 y1 x1 sub y1 5 c_wh
+dl_line sub x1 19 y1 sub x1 5 y1 c_ct
+dl_line sub x1 5 sub y1 5 sub x1 5 y1 c_bh
+dl_line sub x1 5 sub y1 5 x1 sub y1 5 c_bh
+sp_draw_gem sub x1 13 sub y1 13 7 c_gm
 end
 
 fn sp_emit_idle_stage sx uint sy uint sw uint sh uint to void
-dl_rrect sx sy sw sh 14 COL_STAGE_BG
+dl_rrect sx sy sw sh 14 th_col TH_STAGE_BG
 if or lt sw 140 lt sh 120
 ret
 end
 mcx = add sx shr sw 1
 mcy = add sy shr sh 1
+if eq th_col TH_PROG_STYLE 0
+note Minimalist Lunar Eclipse disc (#060916 center + glowing #F5E6C8 crescent rim + subtle horizon)
+hy_l = add sy div mul sh 64 100
+dl_line add sx 36 hy_l sub add sx sw 36 hy_l th_col TH_DIV
+if gt sw 160
+dl_line sub mcx 52 hy_l add mcx 52 hy_l th_col TH_BORDER
+dl_line sub mcx 20 hy_l add mcx 20 hy_l th_col TH_ACCENT_B
+end
+ecy = add sy div mul sh 44 100
+er = div mul sh 15 100
+if lt er 24
+er = uint 24
+end
+if gt er 64
+er = uint 64
+end
+er_out = add er 6
+d_out = mul er_out 2
+dl_aarrect sub mcx er_out sub ecy er_out d_out d_out er_out th_col TH_CHIP
+er_rim = add er 2
+d_rim = mul er_rim 2
+dl_aarrect sub mcx er_rim sub ecy er_rim d_rim d_rim er_rim th_col TH_BORDER
+d_cr = add mul er 2 2
+dl_aarrect sub sub mcx er 1 sub sub ecy er 1 d_cr d_cr add er 1 th_col TH_ACCENT_B
+d_dk = mul er 2
+dl_aarrect add sub mcx er 1 add sub ecy er 1 d_dk d_dk er th_col TH_INSP
+gx_l = sub mcx div mul er 71 100
+gy_l = sub ecy div mul er 71 100
+sp_icon_spark_4pt gx_l gy_l 4 th_col TH_ACCENT_B
+if eq get g_sd_state 0 SD_ST_IDLE
+tw_l = fb_measure_s t_stg_idle 12
+if lt add tw_l 40 sw
+dl_text_s sub mcx shr tw_l 1 sub add sy sh 26 12 th_col TH_MUTED t_stg_idle
+end
+end
+ret
+end
 note Subtle horizon & glacial crystal spire centerpiece
 hy = add sy div mul sh 58 100
-dl_line add sx 36 hy sub add sx sw 36 hy COL_DIV
+dl_line add sx 36 hy sub add sx sw 36 hy th_col TH_DIV
 top_y = sub mcy div mul sh 30 100
 bot_y = add mcy div mul sh 28 100
 mid_y = add top_y shr sub bot_y top_y 1
@@ -3764,41 +3930,216 @@ hw_s = div mul sh 14 100
 if lt hw_s 20
 hw_s = uint 20
 end
-dl_diamond sub mcx hw_s top_y mul hw_s 2 sub bot_y top_y COL_CHIP
-dl_line mcx top_y add mcx hw_s mid_y COL_CATCHLIGHT
-dl_line add mcx hw_s mid_y mcx bot_y COL_GLACIAL_SKY
-dl_line mcx bot_y sub mcx hw_s mid_y COL_GLACIAL_SKY
-dl_line sub mcx hw_s mid_y mcx top_y COL_WHITEHI
-dl_line mcx top_y mcx bot_y COL_BORDER_HI
-dl_line sub mcx hw_s mid_y add mcx hw_s mid_y COL_DIV
-sp_icon_spark_4pt mcx top_y 6 COL_GLACIAL_ICE
+dl_diamond sub mcx hw_s top_y mul hw_s 2 sub bot_y top_y th_col TH_CHIP
+dl_line mcx top_y add mcx hw_s mid_y th_col TH_CATCHLIGHT
+dl_line add mcx hw_s mid_y mcx bot_y th_col TH_ACCENT_D
+dl_line mcx bot_y sub mcx hw_s mid_y th_col TH_ACCENT_D
+dl_line sub mcx hw_s mid_y mcx top_y th_col TH_WHITEHI
+dl_line mcx top_y mcx bot_y th_col TH_BORDER_HI
+dl_line sub mcx hw_s mid_y add mcx hw_s mid_y th_col TH_DIV
+sp_icon_spark_4pt mcx top_y 6 th_col TH_ACCENT_HI
 if eq get g_sd_state 0 SD_ST_IDLE
 tw = fb_measure_s t_stg_idle 12
 if lt add tw 40 sw
-dl_text_s sub mcx shr tw 1 sub add sy sh 26 12 COL_MUTED t_stg_idle
+dl_text_s sub mcx shr tw 1 sub add sy sh 26 12 th_col TH_MUTED t_stg_idle
 end
 end
+end
+
+fn sp_ring_dx idx uint r int to int
+q = div idx 6
+j = rem idx 6
+s0 = int 0
+if eq j 1
+s0 = div mul r 259 1000
+end
+if eq j 2
+s0 = div mul r 500 1000
+end
+if eq j 3
+s0 = div mul r 707 1000
+end
+if eq j 4
+s0 = div mul r 866 1000
+end
+if eq j 5
+s0 = div mul r 966 1000
+end
+c0 = r
+if eq j 1
+c0 = div mul r 966 1000
+end
+if eq j 2
+c0 = div mul r 866 1000
+end
+if eq j 3
+c0 = div mul r 707 1000
+end
+if eq j 4
+c0 = div mul r 500 1000
+end
+if eq j 5
+c0 = div mul r 259 1000
+end
+if eq q 0
+ret s0
+end
+if eq q 1
+ret c0
+end
+if eq q 2
+ret sub 0 s0
+end
+if eq q 3
+ret sub 0 c0
+end
+ret 0
+end
+
+fn sp_ring_dy idx uint r int to int
+q = div idx 6
+j = rem idx 6
+s0 = int 0
+if eq j 1
+s0 = div mul r 259 1000
+end
+if eq j 2
+s0 = div mul r 500 1000
+end
+if eq j 3
+s0 = div mul r 707 1000
+end
+if eq j 4
+s0 = div mul r 866 1000
+end
+if eq j 5
+s0 = div mul r 966 1000
+end
+c0 = r
+if eq j 1
+c0 = div mul r 966 1000
+end
+if eq j 2
+c0 = div mul r 866 1000
+end
+if eq j 3
+c0 = div mul r 707 1000
+end
+if eq j 4
+c0 = div mul r 500 1000
+end
+if eq j 5
+c0 = div mul r 259 1000
+end
+if eq q 0
+ret sub 0 c0
+end
+if eq q 1
+ret s0
+end
+if eq q 2
+ret c0
+end
+if eq q 3
+ret sub 0 s0
+end
+ret sub 0 r
+end
+
+fn sp_emit_eclipse_ring sx uint sy uint sw uint sh uint to void
+mcx = int add sx shr sw 1
+mcy = int add sy shr sh 1
+dl_aarrect uint sub mcx 62 uint sub mcy 62 124 124 62 th_col TH_INSP
+pcur = get g_sd_prog_cur 0
+ptot = get g_sd_prog_tot 0
+lit_seg = uint 16
+if and gt ptot 0 gt pcur 0
+lit_seg = div mul pcur 24 ptot
+if lt lit_seg 2
+lit_seg = uint 2
+end
+if gt lit_seg 24
+lit_seg = uint 24
+end
+end
+c_trk = th_col TH_BORDER
+c_arc = th_col TH_ACCENT_B
+k = uint 0
+while lt k 24 bound 24
+ax0 = uint add mcx sp_ring_dx k 68
+ay0 = uint add mcy sp_ring_dy k 68
+ax1 = uint add mcx sp_ring_dx add k 1 68
+ay1 = uint add mcy sp_ring_dy add k 1 68
+if lt k lit_seg
+dl_line ax0 ay0 ax1 ay1 c_arc
+bx0 = uint add mcx sp_ring_dx k 67
+by0 = uint add mcy sp_ring_dy k 67
+bx1 = uint add mcx sp_ring_dx add k 1 67
+by1 = uint add mcy sp_ring_dy add k 1 67
+dl_line bx0 by0 bx1 by1 c_arc
+else
+dl_line ax0 ay0 ax1 ay1 c_trk
+end
+k = add k 1
+end
+tip_x = uint add mcx sp_ring_dx lit_seg 68
+tip_y = uint add mcy sp_ring_dy lit_seg 68
+dl_aarrect sub tip_x 3 sub tip_y 3 6 6 3 c_arc
+dl_aarrect sub tip_x 2 sub tip_y 2 4 4 2 th_col TH_WHITEHI
+dl_aarrect uint sub mcx 2 uint sub mcy 70 4 4 2 th_col TH_WHITEHI
+ucx = uint mcx
+ucy = uint mcy
+if and eq get g_sd_state 0 SD_ST_LOAD eq pcur 0
+lw1 = fb_measure_s t_ast_load 10
+dl_text_s sub ucx shr lw1 1 sub ucy 13 10 c_arc t_ast_load
+else
+mw1 = fb_measure_s t_ast_manif 10
+dl_text_s sub ucx shr mw1 1 sub ucy 13 10 c_arc t_ast_manif
+end
+tb_reset
+if gt ptot 0
+tb_app t_ast_step
+tb_app_u32 pcur
+tb_app t_sp_sl
+tb_app_u32 ptot
+tb_app t_sp_dot
+cs = mul pcur 22
+if gt get g_sd_t0 0 0
+cs = uint div ulong sub monons get g_sd_t0 0 10000000
+end
+tb_app_f100 cs
+tb_app t_sp_sec_u
+else
+tb_app t_sp_load_m
+end
+sw2 = fb_measure_utf8 g_tbuf 0 tb_len 12
+dl_text sub ucx shr sw2 1 add ucy 3 12 th_col TH_WHITEHI g_tbuf 0 tb_len
 end
 
 fn sp_emit_astrolabe sx uint sy uint sw uint sh uint to void
 if or lt sw 160 lt sh 160
 ret
 end
+if eq th_col TH_PROG_STYLE 0
+sp_emit_eclipse_ring sx sy sw sh
+ret
+end
 mcx = add sx shr sw 1
 mcy = add sy shr sh 1
+c_bh = th_col TH_BORDER_HI
 note Outer 12-tick astrolabe ring (r = 72)
-dl_line sub mcx 8 sub mcy 72 add mcx 8 sub mcy 72 COL_BORDER_HI
-dl_line add mcx 30 sub mcy 65 add mcx 42 sub mcy 58 COL_BORDER_HI
-dl_line add mcx 58 sub mcy 42 add mcx 65 sub mcy 30 COL_BORDER_HI
-dl_line add mcx 72 sub mcy 8 add mcx 72 add mcy 8 COL_BORDER_HI
-dl_line add mcx 65 add mcy 30 add mcx 58 add mcy 42 COL_BORDER_HI
-dl_line add mcx 42 add mcy 58 add mcx 30 add mcy 65 COL_BORDER_HI
-dl_line sub mcx 8 add mcy 72 add mcx 8 add mcy 72 COL_BORDER_HI
-dl_line sub mcx 42 add mcy 58 sub mcx 30 add mcy 65 COL_BORDER_HI
-dl_line sub mcx 65 add mcy 30 sub mcx 58 add mcy 42 COL_BORDER_HI
-dl_line sub mcx 72 sub mcy 8 sub mcx 72 add mcy 8 COL_BORDER_HI
-dl_line sub mcx 65 sub mcy 30 sub mcx 58 sub mcy 42 COL_BORDER_HI
-dl_line sub mcx 42 sub mcy 58 sub mcx 30 sub mcy 65 COL_BORDER_HI
+dl_line sub mcx 8 sub mcy 72 add mcx 8 sub mcy 72 c_bh
+dl_line add mcx 30 sub mcy 65 add mcx 42 sub mcy 58 c_bh
+dl_line add mcx 58 sub mcy 42 add mcx 65 sub mcy 30 c_bh
+dl_line add mcx 72 sub mcy 8 add mcx 72 add mcy 8 c_bh
+dl_line add mcx 65 add mcy 30 add mcx 58 add mcy 42 c_bh
+dl_line add mcx 42 add mcy 58 add mcx 30 add mcy 65 c_bh
+dl_line sub mcx 8 add mcy 72 add mcx 8 add mcy 72 c_bh
+dl_line sub mcx 42 add mcy 58 sub mcx 30 add mcy 65 c_bh
+dl_line sub mcx 65 add mcy 30 sub mcx 58 add mcy 42 c_bh
+dl_line sub mcx 72 sub mcy 8 sub mcx 72 add mcy 8 c_bh
+dl_line sub mcx 65 sub mcy 30 sub mcx 58 sub mcy 42 c_bh
+dl_line sub mcx 42 sub mcy 58 sub mcx 30 sub mcy 65 c_bh
 
 note 6-point crystalline hexagon (progress-lit edges)
 pcur = get g_sd_prog_cur 0
@@ -3823,63 +4164,68 @@ p4y = add mcy 32
 p5x = sub mcx 55
 p5y = sub mcy 32
 
-c_e0 = COL_BORDER
+c_bd = th_col TH_BORDER
+c_wh = th_col TH_WHITEHI
+c_e0 = c_bd
 if ge lit_edges 1
-c_e0 = COL_WHITEHI
+c_e0 = c_wh
 end
 dl_line p0x p0y p1x p1y c_e0
-c_e1 = COL_BORDER
+c_e1 = c_bd
 if ge lit_edges 2
-c_e1 = COL_WHITEHI
+c_e1 = c_wh
 end
 dl_line p1x p1y p2x p2y c_e1
-c_e2 = COL_BORDER
+c_e2 = c_bd
 if ge lit_edges 3
-c_e2 = COL_WHITEHI
+c_e2 = c_wh
 end
 dl_line p2x p2y p3x p3y c_e2
-c_e3 = COL_BORDER
+c_e3 = c_bd
 if ge lit_edges 4
-c_e3 = COL_WHITEHI
+c_e3 = c_wh
 end
 dl_line p3x p3y p4x p4y c_e3
-c_e4 = COL_BORDER
+c_e4 = c_bd
 if ge lit_edges 5
-c_e4 = COL_WHITEHI
+c_e4 = c_wh
 end
 dl_line p4x p4y p5x p5y c_e4
-c_e5 = COL_BORDER
+c_e5 = c_bd
 if ge lit_edges 6
-c_e5 = COL_WHITEHI
+c_e5 = c_wh
 end
 dl_line p5x p5y p0x p0y c_e5
 
-note Interlocking upward (#A5F3FC) & downward (#C4B5FD) crystal triangles
-dl_line mcx sub mcy 54 add mcx 47 add mcy 27 COL_GLACIAL_ICE
-dl_line add mcx 47 add mcy 27 sub mcx 47 add mcy 27 COL_GLACIAL_ICE
-dl_line sub mcx 47 add mcy 27 mcx sub mcy 54 COL_GLACIAL_ICE
+note Interlocking upward & downward crystal triangles
+c_hi = th_col TH_ACCENT_HI
+c_vi = th_col TH_ACCENT_A
+c_cy = th_col TH_ACCENT_B
+dl_line mcx sub mcy 54 add mcx 47 add mcy 27 c_hi
+dl_line add mcx 47 add mcy 27 sub mcx 47 add mcy 27 c_hi
+dl_line sub mcx 47 add mcy 27 mcx sub mcy 54 c_hi
 
-dl_line mcx add mcy 54 add mcx 47 sub mcy 27 COL_GLACIAL_VIOLET
-dl_line add mcx 47 sub mcy 27 sub mcx 47 sub mcy 27 COL_GLACIAL_VIOLET
-dl_line sub mcx 47 sub mcy 27 mcx add mcy 54 COL_GLACIAL_VIOLET
+dl_line mcx add mcy 54 add mcx 47 sub mcy 27 c_vi
+dl_line add mcx 47 sub mcy 27 sub mcx 47 sub mcy 27 c_vi
+dl_line sub mcx 47 sub mcy 27 mcx add mcy 54 c_vi
 
 note 6 vertex diamond glints
-sp_draw_gem sub p0x 3 sub p0y 3 7 COL_GLACIAL_CYAN
-sp_draw_gem sub p1x 3 sub p1y 3 7 COL_GLACIAL_ICE
-sp_draw_gem sub p2x 3 sub p2y 3 7 COL_GLACIAL_VIOLET
-sp_draw_gem sub p3x 3 sub p3y 3 7 COL_GLACIAL_CYAN
-sp_draw_gem sub p4x 3 sub p4y 3 7 COL_GLACIAL_ICE
-sp_draw_gem sub p5x 3 sub p5y 3 7 COL_GLACIAL_VIOLET
+sp_draw_gem sub p0x 3 sub p0y 3 7 c_cy
+sp_draw_gem sub p1x 3 sub p1y 3 7 c_hi
+sp_draw_gem sub p2x 3 sub p2y 3 7 c_vi
+sp_draw_gem sub p3x 3 sub p3y 3 7 c_cy
+sp_draw_gem sub p4x 3 sub p4y 3 7 c_hi
+sp_draw_gem sub p5x 3 sub p5y 3 7 c_vi
 
 note Center frosted cryo medallion label: CRYSTALLIZING / Step X/Y · 0.22s
-dl_rrect sub mcx 76 sub mcy 22 152 44 22 COL_TOAST
-dl_rstr sub mcx 76 sub mcy 22 152 44 22 1 COL_GLACIAL_ICE
+dl_rrect sub mcx 76 sub mcy 22 152 44 22 th_col TH_TOAST
+dl_rstr sub mcx 76 sub mcy 22 152 44 22 1 c_hi
 if and eq get g_sd_state 0 SD_ST_LOAD eq pcur 0
 lw1 = fb_measure_s t_ast_load 10
-dl_text_s sub mcx shr lw1 1 sub mcy 14 10 COL_GLACIAL_ICE t_ast_load
+dl_text_s sub mcx shr lw1 1 sub mcy 14 10 c_hi t_ast_load
 else
 cw1 = fb_measure_s t_ast_cryst 10
-dl_text_s sub mcx shr cw1 1 sub mcy 14 10 COL_GLACIAL_ICE t_ast_cryst
+dl_text_s sub mcx shr cw1 1 sub mcy 14 10 c_hi t_ast_cryst
 end
 tb_reset
 if gt ptot 0
@@ -3898,7 +4244,7 @@ else
 tb_app t_sp_load_m
 end
 sw2 = fb_measure_utf8 g_tbuf 0 tb_len 12
-dl_text sub mcx shr sw2 1 add mcy 2 12 COL_WHITEHI g_tbuf 0 tb_len
+dl_text sub mcx shr sw2 1 add mcy 2 12 c_wh g_tbuf 0 tb_len
 end
 
 fn sp_emit_stage_chrome sx uint sy uint sw uint sh uint cmp_act uint to void
@@ -3918,25 +4264,25 @@ end
 note 1. Luminous Before/After vertical split curtain hairline + badges when Compare is active
 if and ne cmp_act 0 eq get g_vid_active 0 0
 mid_x = add sx shr sw 1
-dl_line sub mid_x 1 add sy 2 sub mid_x 1 sub add sy sh 2 COL_GLACIAL_CYAN
-dl_line mid_x add sy 2 mid_x sub add sy sh 2 COL_WHITEHI
-dl_line add mid_x 1 add sy 2 add mid_x 1 sub add sy sh 2 COL_GLACIAL_CYAN
+dl_line sub mid_x 1 add sy 2 sub mid_x 1 sub add sy sh 2 th_col TH_ACCENT_B
+dl_line mid_x add sy 2 mid_x sub add sy sh 2 th_col TH_WHITEHI
+dl_line add mid_x 1 add sy 2 add mid_x 1 sub add sy sh 2 th_col TH_ACCENT_B
 hy_c = add sy shr sh 1
-dl_rrect sub mid_x 13 sub hy_c 13 26 26 13 COL_CARD
-dl_rstr sub mid_x 13 sub hy_c 13 26 26 13 1 COL_GLACIAL_ICE
-dl_tri sub mid_x 8 sub hy_c 4 4 8 1 COL_GLACIAL_ICE
-dl_tri add mid_x 4 sub hy_c 4 4 8 0 COL_GLACIAL_ICE
+dl_rrect sub mid_x 13 sub hy_c 13 26 26 13 th_col TH_CARD
+dl_rstr sub mid_x 13 sub hy_c 13 26 26 13 1 th_col TH_ACCENT_HI
+dl_tri sub mid_x 8 sub hy_c 4 4 8 1 th_col TH_ACCENT_HI
+dl_tri add mid_x 4 sub hy_c 4 4 8 0 th_col TH_ACCENT_HI
 
 bf_w = add fb_measure_s t_cmp_before 11 18
-dl_rrect add sx 14 add sy 42 bf_w 20 10 COL_TOAST
-dl_rstr add sx 14 add sy 42 bf_w 20 10 1 COL_BORDER
-dl_text_s add sx 23 add sy 45 11 COL_GLACIAL_SKY t_cmp_before
+dl_rrect add sx 14 add sy 42 bf_w 20 10 th_col TH_TOAST
+dl_rstr add sx 14 add sy 42 bf_w 20 10 1 th_col TH_BORDER
+dl_text_s add sx 23 add sy 45 11 th_col TH_ACCENT_D t_cmp_before
 
 af_w = add fb_measure_s t_cmp_after 11 18
 af_x = sub sub add sx sw af_w 14
-dl_rrect af_x add sy 42 af_w 20 10 COL_TOAST
-dl_rstr af_x add sy 42 af_w 20 10 1 COL_BORDER_HI
-dl_text_s add af_x 9 add sy 45 11 COL_GLACIAL_CYAN t_cmp_after
+dl_rrect af_x add sy 42 af_w 20 10 th_col TH_TOAST
+dl_rstr af_x add sy 42 af_w 20 10 1 th_col TH_BORDER_HI
+dl_text_s add af_x 9 add sy 45 11 th_col TH_ACCENT_B t_cmp_after
 end
 
 note 2. Top-left stage pill cluster (Compare, Seed lock, Zoom %, Export MP4)
@@ -3950,18 +4296,18 @@ right_lim = sub add sx sw 32
 if eq get g_vid_active 0 0
 cw_p = add fb_measure_s t_sp_cmp 12 18
 if lt add px cw_p right_lim
-cbg = COL_TOAST
-cbdr = COL_BORDER
-cfg = COL_SUBTEXT
+cbg = th_col TH_TOAST
+cbdr = th_col TH_BORDER
+cfg = th_col TH_SUBTEXT
 if ne cmp_act 0
-cbg = COL_THUMB
-cbdr = COL_GLACIAL_ICE
-cfg = COL_WHITEHI
+cbg = th_col TH_THUMB
+cbdr = th_col TH_ACCENT_HI
+cfg = th_col TH_WHITEHI
 else
 if ne ui_inrc mx my px py cw_p 22 0
-cbg = COL_CHIPHI
-cbdr = COL_BORDER_HI
-cfg = COL_WHITEHI
+cbg = th_col TH_CHIPHI
+cbdr = th_col TH_BORDER_HI
+cfg = th_col TH_WHITEHI
 end
 end
 dl_rrect px py cw_p 22 11 cbg
@@ -3982,20 +4328,20 @@ tb_app t_sp_seed_lk
 end
 sw_p = add fb_measure_utf8 g_tbuf 0 tb_len 12 18
 if lt add px sw_p right_lim
-sbg = COL_TOAST
-sbdr = COL_BORDER
+sbg = th_col TH_TOAST
+sbdr = th_col TH_BORDER
 if ne sp_seed_is_locked 0
-sbg = COL_THUMB
-sbdr = COL_GLACIAL_ICE
+sbg = th_col TH_THUMB
+sbdr = th_col TH_ACCENT_HI
 else
 if ne ui_inrc mx my px py sw_p 22 0
-sbg = COL_CHIPHI
-sbdr = COL_BORDER_HI
+sbg = th_col TH_CHIPHI
+sbdr = th_col TH_BORDER_HI
 end
 end
 dl_rrect px py sw_p 22 11 sbg
 dl_rstr px py sw_p 22 11 1 sbdr
-dl_text add px 9 add py 4 12 COL_TEXT g_tbuf 0 tb_len
+dl_text add px 9 add py 4 12 th_col TH_TEXT g_tbuf 0 tb_len
 put g_hb_seed_x 0 px
 put g_hb_seed_w 0 sw_p
 px = add add px sw_p 6
@@ -4020,13 +4366,13 @@ tb_app_u32 pct
 tb_app t_sp_pct
 zw_p = add fb_measure_utf8 g_tbuf 0 tb_len 12 16
 if lt add px zw_p right_lim
-zbg = COL_TOAST
+zbg = th_col TH_TOAST
 if ne ui_inrc mx my px py zw_p 22 0
-zbg = COL_CHIPHI
+zbg = th_col TH_CHIPHI
 end
 dl_rrect px py zw_p 22 11 zbg
-dl_rstr px py zw_p 22 11 1 COL_BORDER
-dl_text add px 8 add py 4 12 COL_GLACIAL_ICE g_tbuf 0 tb_len
+dl_rstr px py zw_p 22 11 1 th_col TH_BORDER
+dl_text add px 8 add py 4 12 th_col TH_ACCENT_HI g_tbuf 0 tb_len
 put g_hb_zoom_x 0 px
 put g_hb_zoom_w 0 zw_p
 px = add add px zw_p 6
@@ -4047,16 +4393,16 @@ if ne mp4_saved 0
 mw_p = add fb_measure_s t_sp_mp4_ok 12 18
 end
 if lt add px mw_p right_lim
-mbg_p = COL_TOAST
+mbg_p = th_col TH_TOAST
 if ne ui_inrc mx my px py mw_p 22 0
-mbg_p = COL_CHIPHI
+mbg_p = th_col TH_CHIPHI
 end
 dl_rrect px py mw_p 22 11 mbg_p
-dl_rstr px py mw_p 22 11 1 COL_BORDER
+dl_rstr px py mw_p 22 11 1 th_col TH_BORDER
 if ne mp4_saved 0
-dl_text_s add px 9 add py 4 12 COL_GLACIAL_CYAN t_sp_mp4_ok
+dl_text_s add px 9 add py 4 12 th_col TH_ACCENT_B t_sp_mp4_ok
 else
-dl_text_s add px 9 add py 4 12 COL_TEXT t_sp_mp4
+dl_text_s add px 9 add py 4 12 th_col TH_TEXT t_sp_mp4
 end
 put g_hb_mp4_x 0 px
 put g_hb_mp4_w 0 mw_p
@@ -4095,9 +4441,9 @@ end
 meta_w = add fb_measure_utf8 g_tbuf 0 tb_len 11 18
 if gt right_lim add px add meta_w 8
 mx0 = sub right_lim meta_w
-dl_rrect mx0 py meta_w 22 11 COL_TOAST
-dl_rstr mx0 py meta_w 22 11 1 COL_BORDER
-dl_text add mx0 9 add py 5 11 COL_META g_tbuf 0 tb_len
+dl_rrect mx0 py meta_w 22 11 th_col TH_TOAST
+dl_rstr mx0 py meta_w 22 11 1 th_col TH_BORDER
+dl_text add mx0 9 add py 5 11 th_col TH_META g_tbuf 0 tb_len
 put g_hb_meta_x 0 mx0
 put g_hb_meta_w 0 meta_w
 end
@@ -4131,16 +4477,16 @@ note Center image canvas + Frosted Cryo Stage Border + Cut-Quartz Corner Facets
 dl_img cv_x cv_y cw cv_h lh 14 255 0
 if eq get g_sp_full 0 0
 if and gt sw 32 gt sh 32
-sbdr = COL_BORDER
+sbdr = th_col TH_BORDER
 if ne get g_sd_state 0 SD_ST_IDLE
-sbdr = COL_GLACIAL_ICE
+sbdr = th_col TH_ACCENT_HI
 end
 if and gt sx 0 gt sy 0
-dl_rstr sub sx 1 sub sy 1 add sw 2 add sh 2 15 1 COL_BG
+dl_rstr sub sx 1 sub sy 1 add sw 2 add sh 2 15 1 th_col TH_BG
 end
 dl_rstr sx sy sw sh 14 1 sbdr
 if gt sw 32
-dl_line add sx 16 sy sub add sx sw 16 sy COL_CATCHLIGHT
+dl_line add sx 16 sy sub add sx sw 16 sy th_col TH_CATCHLIGHT
 end
 sp_emit_quartz_corners sx sy sw sh
 sp_emit_stage_chrome sx sy sw sh cmp_act
@@ -4540,16 +4886,16 @@ pw = uint 436
 if lt lw 468
 pw = sub lw 32
 end
-ph = uint 310
+ph = uint 342
 cx_m = div sub lw pw 2
-cy_m = uint 88
-if lt lh 420
-cy_m = uint 24
+cy_m = uint 76
+if lt lh 440
+cy_m = uint 20
 end
 if eq ui_inrc mx my cx_m cy_m pw ph 1
 iy = add cy_m 50
 ci = uint 0
-while lt ci 8 bound 8
+while lt ci 9 bound 9
 if eq ui_inrc mx my add cx_m 8 iy sub pw 16 30 1
 put g_sp_pop 0 POP_NONE
 sp_exec_cmd ci lw lh
@@ -4621,7 +4967,7 @@ ret
 end
 if eq ci 5
 am = add get g_atmo_mode 0 1
-if ge am 4
+if ge am 5
 am = uint 0
 end
 put g_atmo_mode 0 am
@@ -4639,6 +4985,14 @@ ret
 end
 if eq ci 7
 cv_reset_view lw lh
+ret
+end
+if eq ci 8
+if eq get g_ui_theme 0 THEME_LUNAR_BOKEH
+ui_set_theme THEME_GLACIAL_PLATINUM
+else
+ui_set_theme THEME_LUNAR_BOKEH
+end
 end
 end
 
@@ -5227,9 +5581,17 @@ put g_sp_pop 0 POP_CMD
 put g_cmd_sel 0 0
 ret 1
 end
+if and gt get g_hb_thm_w 0 0 eq ui_inrc mx my get g_hb_thm_x 0 12 get g_hb_thm_w 0 28 1
+if eq get g_ui_theme 0 THEME_LUNAR_BOKEH
+ui_set_theme THEME_GLACIAL_PLATINUM
+else
+ui_set_theme THEME_LUNAR_BOKEH
+end
+ret 1
+end
 if and gt get g_hb_atmo_w 0 0 eq ui_inrc mx my get g_hb_atmo_x 0 12 get g_hb_atmo_w 0 28 1
 am = add get g_atmo_mode 0 1
-if ge am 4
+if ge am 5
 am = uint 0
 end
 put g_atmo_mode 0 am
@@ -6078,11 +6440,11 @@ put g_sp_pop 0 POP_NONE
 ret 1
 end
 if eq code 103
-put g_cmd_sel 0 rem add get g_cmd_sel 0 7 8
+put g_cmd_sel 0 rem add get g_cmd_sel 0 8 9
 ret 1
 end
 if eq code 108
-put g_cmd_sel 0 rem add get g_cmd_sel 0 1 8
+put g_cmd_sel 0 rem add get g_cmd_sel 0 1 9
 ret 1
 end
 if eq code 28
@@ -6286,6 +6648,9 @@ if and gt get g_hb_mimg_w 0 0 eq ui_inrc mx my get g_hb_mimg_x 0 11 196 30 1
 ret CUR_PTR
 end
 if and gt get g_hb_cmd_w 0 0 eq ui_inrc mx my get g_hb_cmd_x 0 12 get g_hb_cmd_w 0 28 1
+ret CUR_PTR
+end
+if and gt get g_hb_thm_w 0 0 eq ui_inrc mx my get g_hb_thm_x 0 12 get g_hb_thm_w 0 28 1
 ret CUR_PTR
 end
 if and gt get g_hb_atmo_w 0 0 eq ui_inrc mx my get g_hb_atmo_x 0 12 get g_hb_atmo_w 0 28 1

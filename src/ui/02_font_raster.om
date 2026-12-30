@@ -9,7 +9,6 @@ global g_bg_cap ulong 1
 global g_bg_w uint 1
 global g_bg_h uint 1
 global g_bg_mode uint 1
-global g_bg_valid uint 1
 global g_scale uint 1
 global g_clip uint 4
 global g_tbuf uchar 256
@@ -141,7 +140,8 @@ ret shr mul m sub 510 m 8
 end
 
 fn fb_draw_star4 mx uint my uint col uint sz_big uint to void
-fb_cov_px mx my COL_WHITEHI 235
+wht = th_col TH_WHITEHI
+fb_cov_px mx my wht 235
 if gt mx 0
 fb_cov_px sub mx 1 my col 148
 end
@@ -172,6 +172,446 @@ fb_cov_px add mx 1 add my 1 col 42
 end
 end
 
+fn fb_isqrt_u v ulong to uint
+lo = ulong 0
+hi = ulong 65535
+while lt lo hi bound 20
+mid = shr add add lo hi 1 1
+if le mul mid mid v
+lo = mid
+else
+hi = sub mid 1
+end
+end
+ret uint lo
+end
+
+fn fb_screen_px x uint y uint col uint a_col uint a_wht uint to void
+if and eq a_col 0 eq a_wht 0
+ret
+end
+if or ge x get g_fb_w 0 ge y get g_fb_h 0
+ret
+end
+o = mul add mul ulong y ulong get g_fb_w 0 ulong x 4
+sr = add shr mul and shr col 16 255 a_col 8 a_wht
+sg = add shr mul and shr col 8 255 a_col 8 a_wht
+sb = add shr mul and col 255 a_col 8 a_wht
+if gt sr 255
+sr = uint 255
+end
+if gt sg 255
+sg = uint 255
+end
+if gt sb 255
+sb = uint 255
+end
+db = uint get g_fb o
+dg = uint get g_fb add o 1
+dr = uint get g_fb add o 2
+put g_fb o uchar add db shr mul sub 255 db sb 8
+put g_fb add o 1 uchar add dg shr mul sub 255 dg sg 8
+put g_fb add o 2 uchar add dr shr mul sub 255 dr sr 8
+end
+
+fn fb_bokeh_disc cx int cy int rad int col uint base_a uint to void
+if le rad 3
+ret
+end
+fw = int get g_fb_w 0
+fh = int get g_fb_h 0
+x0 = sub cx add rad 2
+if lt x0 0
+x0 = int 0
+end
+y0 = sub cy add rad 2
+if lt y0 0
+y0 = int 0
+end
+x1 = add cx add rad 3
+if gt x1 fw
+x1 = fw
+end
+y1 = add cy add rad 3
+if gt y1 fh
+y1 = fh
+end
+r16 = uint mul rad 16
+rmax2 = mul add rad 2 add rad 2
+py = y0
+while lt py y1 bound 2160
+dy = sub py cy
+dy2 = mul dy dy
+px = x0
+while lt px x1 bound 3840
+dx = sub px cx
+d2 = add mul dx dx dy2
+if le d2 rmax2
+d16 = fb_isqrt_u mul ulong uint d2 256
+t = div mul d16 1000 r16
+if le t 1015
+ac = uint 0
+aw = uint 0
+if le t 760
+ac = div mul base_a add 680 div mul t 120 760 1000
+else
+if le t 890
+u = sub t 760
+ac = div mul base_a add 800 div mul u 220 130 1000
+aw = div mul base_a div mul u 160 130 1000
+else
+if le t 955
+u2 = sub t 890
+ac = div mul base_a sub 1020 div mul u2 220 65 1000
+aw = div mul base_a add 160 div mul u2 200 65 1000
+else
+rt = sub 1015 t
+ac = div mul div mul base_a 800 1000 rt 60
+aw = div mul div mul base_a 360 1000 rt 60
+end
+end
+end
+fb_screen_px uint px uint py col ac aw
+end
+end
+px = add px 1
+end
+py = add py 1
+end
+end
+
+fn fb_bokeh_spec idx uint to ulong
+if eq idx 0
+ret or 855 or shl ulong 165 12 or shl ulong 52 24 shl ulong 48 32
+end
+if eq idx 1
+ret or 895 or shl ulong 130 12 or shl ulong 24 24 shl ulong 76 32
+end
+if eq idx 2
+ret or 790 or shl ulong 235 12 or shl ulong 36 24 shl ulong 52 32
+end
+if eq idx 3
+ret or 935 or shl ulong 255 12 or shl ulong 44 24 shl ulong 54 32
+end
+if eq idx 4
+ret or 910 or shl ulong 290 12 or shl ulong 17 24 shl ulong 82 32
+end
+if eq idx 5
+ret or 830 or shl ulong 92 12 or shl ulong 19 24 shl ulong 74 32
+end
+if eq idx 6
+ret or 875 or shl ulong 430 12 or shl ulong 28 24 shl ulong 62 32
+end
+if eq idx 7
+ret or 945 or shl ulong 515 12 or shl ulong 15 24 shl ulong 84 32
+end
+if eq idx 8
+ret or 845 or shl ulong 585 12 or shl ulong 38 24 shl ulong 48 32
+end
+if eq idx 9
+ret or 880 or shl ulong 615 12 or shl ulong 18 24 shl ulong 78 32
+end
+if eq idx 10
+ret or 930 or shl ulong 735 12 or shl ulong 30 24 shl ulong 56 32
+end
+if eq idx 11
+ret or 85 or shl ulong 760 12 or shl ulong 54 24 shl ulong 46 32
+end
+if eq idx 12
+ret or 125 or shl ulong 720 12 or shl ulong 22 24 shl ulong 78 32
+end
+if eq idx 13
+ret or 165 or shl ulong 610 12 or shl ulong 34 24 shl ulong 54 32
+end
+if eq idx 14
+ret or 62 or shl ulong 565 12 or shl ulong 16 24 shl ulong 82 32
+end
+if eq idx 15
+ret or 195 or shl ulong 845 12 or shl ulong 26 24 shl ulong 60 32
+end
+if eq idx 16
+ret or 115 or shl ulong 425 12 or shl ulong 42 24 shl ulong 48 32
+end
+if eq idx 17
+ret or 148 or shl ulong 392 12 or shl ulong 15 24 shl ulong 84 32
+end
+if eq idx 18
+ret or 75 or shl ulong 265 12 or shl ulong 25 24 shl ulong 66 32
+end
+if eq idx 19
+ret or 155 or shl ulong 165 12 or shl ulong 32 24 shl ulong 52 32
+end
+if eq idx 20
+ret or 92 or shl ulong 110 12 or shl ulong 13 24 shl ulong 86 32
+end
+if eq idx 21
+ret or 655 or shl ulong 95 12 or shl ulong 21 24 shl ulong 64 32
+end
+if eq idx 22
+ret or 345 or shl ulong 725 12 or shl ulong 29 24 shl ulong 50 32
+end
+ret or 540 or shl ulong 340 12 or shl ulong 46 24 shl ulong 42 32
+end
+
+fn fb_bokeh_col idx uint to uint
+m = rem idx 6
+if eq m 0
+ret 0xff60a5fa
+end
+if eq m 1
+ret 0xff38bdf8
+end
+if eq m 2
+ret 0xffa78bfa
+end
+if eq m 3
+ret 0xfff5d9a0
+end
+if eq m 4
+ret 0xffbfdbfe
+end
+ret 0xffe8b4d6
+end
+
+fn fb_blue_spark mx int my int hr int col uint al uint to void
+if le hr 2
+ret
+end
+fw = int get g_fb_w 0
+fh = int get g_fb_h 0
+x0 = sub mx hr
+if lt x0 0
+x0 = int 0
+end
+y0 = sub my hr
+if lt y0 0
+y0 = int 0
+end
+x1 = add add mx hr 1
+if gt x1 fw
+x1 = fw
+end
+y1 = add add my hr 1
+if gt y1 fh
+y1 = fh
+end
+hr16 = uint mul hr 16
+hr2 = mul hr hr
+py = y0
+while lt py y1 bound 2160
+dy = sub py my
+dy2 = mul dy dy
+px = x0
+while lt px x1 bound 3840
+dx = sub px mx
+d2 = add mul dx dx dy2
+if le d2 hr2
+d16 = fb_isqrt_u mul ulong uint d2 256
+if lt d16 hr16
+t = div mul d16 1000 hr16
+ac = uint 0
+aw = uint 0
+if le t 220
+aw = div mul al sub 960 div mul t 520 220 1000
+ac = div mul al 680 1000
+else
+u = sub 1000 t
+u2 = div mul u u 780
+ac = div mul al div mul u2 680 780 1000
+if le t 420
+aw = div mul al div mul sub 420 t 220 200 1000
+end
+end
+fb_screen_px uint px uint py col ac aw
+end
+end
+px = add px 1
+end
+py = add py 1
+end
+if and ge hr 8 and gt mx 4 gt my 4
+if and lt add mx 5 fw lt add my 5 fh
+ga = shr al 2
+fb_screen_px uint sub mx 3 uint my col ga 0
+fb_screen_px uint add mx 3 uint my col ga 0
+fb_screen_px uint mx uint sub my 3 col ga 0
+fb_screen_px uint mx uint add my 3 col ga 0
+fb_screen_px uint sub mx 4 uint my col shr ga 1 0
+fb_screen_px uint add mx 4 uint my col shr ga 1 0
+fb_screen_px uint mx uint sub my 4 col shr ga 1 0
+fb_screen_px uint mx uint add my 4 col shr ga 1 0
+end
+end
+end
+
+fn fb_lunar_wash fw ulong fh ulong to void
+bcx = div mul fw 52 100
+bcy = div mul fh 36 100
+mx_d = fw
+if gt fh mx_d
+mx_d = fh
+end
+br = div mul mx_d 82 100
+if lt br 16
+br = ulong 16
+end
+br2 = mul br br
+mcx = div mul fw 84 100
+mcy = div mul fh 22 100
+mr_out = div mul fw 34 100
+if lt mr_out 16
+mr_out = ulong 16
+end
+mr_out2 = mul mr_out mr_out
+mr_in = div mul fw 18 100
+if lt mr_in 8
+mr_in = ulong 8
+end
+mr_in2 = mul mr_in mr_in
+y = ulong 0
+while lt y fh bound 2160
+row = mul mul y fw 4
+bdy = ulong 0
+if lt y bcy
+bdy = sub bcy y
+else
+bdy = sub y bcy
+end
+bdy2 = mul bdy bdy
+mdy = ulong 0
+if lt y mcy
+mdy = sub mcy y
+else
+mdy = sub y mcy
+end
+mdy2 = mul mdy mdy
+x = ulong 0
+while lt x fw bound 3840
+r = ulong 2
+g = ulong 4
+b = ulong 10
+bdx = ulong 0
+if lt x bcx
+bdx = sub bcx x
+else
+bdx = sub x bcx
+end
+bd2 = add mul bdx bdx bdy2
+if lt bd2 br2
+bw = sub 256 div mul bd2 256 br2
+bw2 = shr mul bw bw 8
+r = add r shr mul bw2 22 8
+g = add g shr mul bw2 35 8
+b = add b shr mul bw2 68 8
+end
+mdx = ulong 0
+if lt x mcx
+mdx = sub mcx x
+else
+mdx = sub x mcx
+end
+md2 = add mul mdx mdx mdy2
+if lt md2 mr_out2
+mw = sub 256 div mul md2 256 mr_out2
+mw2 = shr mul mw mw 8
+r = add r shr mul mw2 15 8
+g = add g shr mul mw2 20 8
+b = add b shr mul mw2 26 8
+if lt md2 mr_in2
+iw = sub 256 div mul md2 256 mr_in2
+iw2 = shr mul iw iw 8
+r = add r shr mul iw2 28 8
+g = add g shr mul iw2 25 8
+b = add b shr mul iw2 19 8
+end
+end
+if gt r 255
+r = ulong 255
+end
+if gt g 255
+g = ulong 255
+end
+if gt b 255
+b = ulong 255
+end
+o = add row mul x 4
+put g_fb o uchar b
+put g_fb add o 1 uchar g
+put g_fb add o 2 uchar r
+put g_fb add o 3 uchar 255
+x = add x 1
+end
+y = add y 1
+end
+end
+
+fn fb_lunar_bokeh_pass fw ulong fh ulong to void
+sc_w = fw
+if lt sc_w 960
+sc_w = ulong 960
+end
+i = uint 0
+while lt i 24 bound 32
+sp = fb_bokeh_spec i
+bx = int div mul and sp 4095 fw 1000
+by = int div mul and shr sp 12 4095 fh 1000
+r0 = and shr sp 24 255
+ba = uint and shr sp 32 255
+rad = int div add mul r0 sc_w 640 1280
+if lt rad 12
+rad = int 12
+end
+fb_bokeh_disc bx by rad fb_bokeh_col i ba
+i = add i 1
+end
+end
+
+fn fb_lunar_motes_pass fw ulong fh ulong to void
+sc_w = fw
+if lt sc_w 960
+sc_w = ulong 960
+end
+seed = ulong 2971215073
+i = ulong 0
+while lt i 110 bound 128
+seed = add mul seed 1103515245 12345
+mx = uint rem shr seed 16 fw
+seed = add mul seed 1103515245 12345
+my = uint rem shr seed 16 fh
+seed = add mul seed 1103515245 12345
+zv = uint add 64 rem shr seed 16 192
+if and gt mx 3 and gt my 3 and lt add ulong mx 4 fw lt add ulong my 4 fh
+if lt rem i 9 2
+scol = uint 0xff38bdf8
+if ne and i 1 0
+scol = uint 0xff60a5fa
+end
+hr = int div mul add 5 div mul ulong zv 6 256 sc_w 1280
+if lt hr 5
+hr = int 5
+end
+al = add 145 shr mul zv 96 8
+fb_blue_spark int mx int my hr scol al
+else
+mcol = uint 0xffe2eeff
+if eq and i 3 0
+mcol = uint 0xfffff3d6
+end
+if gt zv 216
+fb_draw_star4 mx my mcol 1
+else
+if gt zv 164
+fb_draw_star4 mx my mcol 0
+else
+fb_cov_px mx my mcol add 72 shr zv 1
+end
+end
+end
+end
+i = add i 1
+end
+end
+
 fn fb_bake_aurora mode uint to void
 fw = ulong get g_fb_w 0
 fh = ulong get g_fb_h 0
@@ -194,6 +634,28 @@ put g_clip 0 0
 put g_clip 1 0
 put g_clip 2 uint fw
 put g_clip 3 uint fh
+if eq mode 4
+fb_lunar_wash fw fh
+fb_lunar_bokeh_pass fw fh
+fb_lunar_motes_pass fw fh
+bi4 = ulong 0
+while lt bi4 need bound 8294400
+put g_bg_cache bi4 get g_fb bi4
+put g_bg_cache add bi4 1 get g_fb add bi4 1
+put g_bg_cache add bi4 2 get g_fb add bi4 2
+put g_bg_cache add bi4 3 get g_fb add bi4 3
+bi4 = add bi4 4
+end
+put g_bg_w 0 uint fw
+put g_bg_h 0 uint fh
+put g_bg_mode 0 mode
+put g_bg_valid 0 1
+put g_clip 0 oc0
+put g_clip 1 oc1
+put g_clip 2 oc2
+put g_clip 3 oc3
+ret
+end
 cx0 = ulong 0
 cy0 = ulong 0
 cx1 = fw
@@ -399,14 +861,14 @@ if and lt add ulong mx 3 fw lt add ulong my 3 fh
 if and gt mx 2 gt my 2
 mcol = uint 0xffe0f2fe
 if eq and i 3 0
-mcol = COL_GLACIAL_VIOLET
+mcol = th_col TH_ACCENT_A
 else
 if eq and i 3 1
-mcol = COL_GLACIAL_ICE
+mcol = th_col TH_ACCENT_HI
 end
 end
 if eq mode 1
-fb_cov_px mx my COL_WHITEHI 175
+fb_cov_px mx my th_col TH_WHITEHI 175
 fb_cov_px add mx 1 my mcol 95
 fb_cov_px mx add my 1 mcol 95
 if eq and i 1 0
@@ -465,11 +927,12 @@ end
 if or ge cx0 cx1 ge cy0 cy1
 ret
 end
-if ge mode 3
+if eq mode 3
+bg_still = th_col TH_BG
 if and and eq cx0 0 eq cy0 0 and eq cx1 fw eq cy1 fh
-fb_clear COL_BG
+fb_clear bg_still
 else
-fb_rect_phys uint cx0 uint cy0 uint sub cx1 cx0 uint sub cy1 cy0 COL_BG
+fb_rect_phys uint cx0 uint cy0 uint sub cx1 cx0 uint sub cy1 cy0 bg_still
 end
 ret
 end
