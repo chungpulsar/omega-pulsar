@@ -146,3 +146,57 @@ omegapulsar-ui / omegapulsar-drm
 - **Zero-network proof:**
   - Static ELF check: `ldd ./omegapulsar-ui` → `not a dynamic executable`.
   - Syscall proof: `unshare --net ./omegapulsar-ui` runs identically with zero network interfaces; `strace -e trace=network` shows zero `AF_INET` / `AF_INET6` calls (and zero `socket()` calls total on `omegapulsar-drm`).
+
+---
+
+## 6. Cross-Platform Extraction Blueprint (`omega-ui` → `omega-mv/ui/`)
+
+To extract OmegaPulsar's app-agnostic UI/display/audio stack into a reusable **`omega-ui`** package (capable of targeting Linux, macOS, Windows, and headless CI, and upstreaming cleanly into `omega-mv/ui/`), isolate all OS-specific calls behind a single frozen platform boundary:
+
+### 6.1 Directory Layout
+
+```
+omega-ui/
+├── core/                      # 100% OS-agnostic Pure Omega (zero syscalls/OS types)
+│   ├── keys.om                # Semantic KEY_* + MOD_PRIMARY (Ctrl on Linux/Win, Cmd on macOS)
+│   ├── dl.om                  # Draw-command list (dl_*) + Runtime Theme Engine (TH_*)
+│   ├── raster.om              # SDF AA shapes, alpha glass, g_bg_cache (BGRA8888)
+│   ├── ttf.om                 # Pure-Omega TrueType rasterizer + glyph cache
+│   └── widgets.om             # Editor, segmented tracks, steppers, modals, telemetry card
+├── themes/                    # 100% OS-agnostic palettes
+│   ├── lunar_bokeh.om
+│   └── darkroom.om
+├── plat/
+│   ├── CONTRACT.md            # Frozen ~12-fn ABI implemented by every OS backend
+│   ├── headless.om            # Zero-display CI offscreen backend (all OSes)
+│   ├── linux/
+│   │   ├── wayland.om         # Desktop Linux (AF_UNIX + wl_shm + CSD)
+│   │   ├── drm.om             # Direct Linux VT (/dev/dri/card* + evdev)
+│   │   ├── audio_pw.om        # PipeWire/Pulse (AF_UNIX)
+│   │   └── audio_alsa.om      # Direct ALSA (/dev/snd/pcm*)
+│   ├── macos/
+│   │   ├── cocoa.om           # NSWindow + CGImage/IOSurface blit + NSEvent
+│   │   └── audio_ca.om        # CoreAudio PCM output
+│   └── windows/
+│       ├── win32.om           # HWND + 32-bit DIB blit + WM_* events
+│       └── audio_wasapi.om    # WASAPI PCM output
+└── tests/
+    └── offscreen_test.om      # Headless pixel-hash gate (x86linux, a64linux, a64macos)
+```
+
+### 6.2 Frozen Platform Contract (`plat/CONTRACT.md`)
+
+`core/` must never reference Linux evdev scan codes, Wayland opcodes, DRM ioctls, macOS selectors, or Win32 HWNDs. Each `plat/<os>/` adapter implements only:
+
+| Category | Functions | Notes |
+|---|---|---|
+| **Display** | `plat_init(w, h, title)`, `plat_present(fb, w, h, dirty_rect)`, `plat_set_cursor(shape)`, `plat_win_action(act)` | `act ∈ {min, max, close, move, resize}` |
+| **Events** | `plat_poll(timeout_ns)` | Translates native OS input into normalized `EV_KEY(KEY_*, mods)`, `EV_CHAR(utf8)`, `EV_PTR_MOVE`, `EV_PTR_BTN`, `EV_WHEEL`, `EV_RESIZE(w, h, dpi_scale)` |
+| **Clipboard** | `plat_clip_get(buf, cap)`, `plat_clip_set(buf, n)` | Optional internal fallback on headless/DRM |
+| **Audio** | `plat_audio_play_pcm(buf, frames, rate, ch)`, `plat_audio_stop()` | Non-blocking S16_LE playback |
+
+### 6.3 Cross-OS Invariants
+
+1. **Zero-Swizzle Pixel Buffer (`BGRA8888`):** `g_fb` stores little-endian `0xAARRGGBB` (`B, G, R, A` in memory), which is natively zero-conversion across Linux Wayland (`WL_SHM_FORMAT_ARGB8888`), Linux DRM (`DRM_FORMAT_XRGB8888`), macOS (`kCGBitmapByteOrder32Little | NoneSkipFirst`), and Windows (`BI_RGB` 32-bit DIB).
+2. **Semantic Key Normalization:** `core/keys.om` defines platform-neutral `KEY_*` constants and `MOD_PRIMARY` (`Ctrl` on Linux/Windows, `Cmd` on macOS). Each `plat/<os>/` backend maps its native scan codes (`evdev`, macOS `kVK_*`, Win32 `VK_*`) once at ingestion.
+3. **Upstream Path to `omega-mv`:** Keep `omega-ui` 100% Pure Omega (MIT, zero libc/C/Python, zero `/home/` paths) with `tests/offscreen_test.om` passing on `x86linux`, `a64linux`, and `a64macos` so it drops directly into `omega-mv/ui/` while `omega-pulsar` remains a thin studio + `sm_89` compute consumer.
