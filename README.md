@@ -2,69 +2,86 @@
 
 [chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar)
 
-**Local AI image & video generation studio written in 100% Pure Omega `2.1.4`.**
+**Air-gapped local AI image & video generation studio written in 100% Pure Omega `2.1.4`.**
 
 **Ω** Powered by [Omega](https://omegese.com/) · [`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton)
 
-Fast, private, offline generation on Linux. No node graphs, no config or UI maze — no runtime, container, or internet needed. Self-contained, zero telemetry, zero ads. Open Source. Free.
+Fast, private, offline generation on Linux x86-64. Zero C, C++, Python, Rust, CUDA, Vulkan ICD, `libc`, `ld-linux`, `make`, or `/bin/sh` in core build/test/report/gates — and **zero HTTP/TCP network code or URLs** anywhere in the compiled binaries. MIT licensed. Self-contained in a single folder.
 
-> **Current status (`0.8.0` — build from source):**
-> The `main` branch is pinned to **2 distilled Pure-Omega prompt-generation models** per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md) — both are **`VISUALLY_VERIFIED`** on RTX 4090 (24 GB) running as **100% statically linked Pure-Omega ELFs with zero userspace shared libraries** (`not a dynamic executable`, direct-to-silicon Ada `sm_89` NVRM/UVM/QMDv3.00 + SPIR-V 1.3 → `SM_89` SASS). `0.5.0` on [GitHub Releases](https://github.com/chungpulsar/omega-pulsar/releases) remains the last legacy pre-rename binary until the `0.8.0` release tarball is cut.
+> **Release `1.0.0` — Frozen Contract & Direct-to-Silicon `sm_89` Stack:**
+> All **7 shipping binaries** are 100% statically linked Pure-Omega ELFs (`not a dynamic executable`, `86 KB – 630 KB`) pinned to the frozen `1.0.0` CLI, IPC, and TSV schemas ([ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). Qualified on a single **`NVIDIA GeForce RTX 4090` (`24 GB`, Ada Lovelace `sm_89`, driver `620.85.02`)**:
 >
-> | Preset | Worker | Status on RTX 4090 (24 GB) |
-> |---|---|---|
-> | `flux3-klein` (FLUX.3 Image Klein `Q8_0` + Qwen3-VL-4B `Q8_0` + FLUX.2 VAE) | `bin/omega-flux3-worker` | **VISUALLY_VERIFIED** |
-> | `ltx25-22b` (LTX-2.5 22B Distilled `Q6_K` + Gemma-4 12B `Q8_0`) | `bin/omega-ltx25-worker` | **VISUALLY_VERIFIED** |
+> | Preset | Worker | Warm / Cold on RTX 4090 (`sm_89`) | Status |
+> |---|---|---|---|
+> | **`flux3-klein`** (`FLUX.3` Klein `Q8_0` + `Qwen3-VL-4B` `Q8_0` + `FLUX.2` VAE) | `bin/omega-flux3-worker` (`560 KB`) | `512²` **`0.94s`** warm / `3.02s` cold · `1024²` **`2.99s`** warm *(4 steps)* | **`VISUALLY_VERIFIED`** |
+> | **`ltx25-22b`** (`LTX-2.5` 22B Distilled `Q6_K` + `Gemma-4` 12B `Q8_0` + Video/Audio VAEs) | `bin/omega-ltx25-worker` (`533 KB`) | `512×320` 9f video + 24 kHz stereo audio **`3.41s`** warm / `10.75s` cold *(8 steps)* | **`VISUALLY_VERIFIED`** |
 
-**Documentation:** [SM_89 Benchmarks & Postmortem (`docs/SM89-BENCHMARKS-AND-POSTMORTEM.md`)](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · [Project & Codebase Guide (`docs/PROJECT-GUIDE.md`)](docs/PROJECT-GUIDE.md) · [App-to-Kernel Stack Map (`docs/STACK-MAP.md`)](docs/STACK-MAP.md) · [Compatibility Matrix (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md)
+**Engineering Docs:** [SM_89 Benchmarks & Postmortem (`docs/SM89-BENCHMARKS-AND-POSTMORTEM.md`)](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · [Direct-to-Kernel DRM/ALSA I/O (`docs/DIRECT-KERNEL-IO.md`)](docs/DIRECT-KERNEL-IO.md) · [Master Project Plan (`docs/PROJECT-PLAN.md`)](docs/PROJECT-PLAN.md) · [Compatibility Matrix (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md) · [`1.0.0` Schema & CLI Freeze (`ADR-0007`)](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)
 
-![OmegaPulsar desktop UI — Mask Editing & Options](docs/ui-main.png)
+![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI](docs/ui-main.png)
 
-![OmegaPulsar desktop UI — Video Player & Options](docs/ui-options.png)
+![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI with Pro Options & 5-Metric Hardware Telemetry](docs/ui-options.png)
 
-- **100% Pure-Omega MIT studio (zero userspace libraries, zero `make`)** — all binaries (`./build`, `./omegapulsar`, `./omegapulsar-ui`, `./bin/spv2mp4`, `./bin/omega-flux3-worker`, `./bin/omega-ltx25-worker`) are statically linked Pure-Omega ELFs (`not a dynamic executable`). Native Wayland UI, PipeWire/Pulse WAV playback, H.264 + FLAC `.mp4` codec, and direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00/DMA + SPIR-V 1.3 → `SM_89` Tensor-Core SASS compiler (`HMMA.16816.F32.BF16`, `LDSM.16.{M88,MT88}.4`, Tiled FlashAttention-2, up to **`143.2 TFLOPs`** — `flux3-klein` `1.02s` warm `512²` / `3.06s` warm `1024²`, `ltx25-22b` `29.6s` cold 9f I2V on RTX 4090; see [postmortem](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md)). Zero `libc`, zero `libvulkan.so.1`, zero `libGLX_nvidia.so.0`, zero `ld-linux`, zero `make`, zero C/C++/Python/Node.
-- **Warm-VRAM workers over pipes** — Pure-Omega static GPU workers (`omega-flux3-worker`, `omega-ltx25-worker`) over stdin/stdout; zero HTTP ports or daemons, instant VRAM release on exit.
-- **Self-contained** — models, outputs, and `recipes.tsv` live in one folder with no dotfiles or scattered state.
+## Architecture & `1.0.0` Highlights
 
-## Build from source (Linux x86-64)
+- **Direct-to-Silicon Ada `sm_89` NVRM + Tensor-Core SASS (`143.24 TFLOPs`, `ZERO_XID`)** — Talks directly to `/dev/nvidiactl`, `/dev/nvidia0`, and `/dev/nvidia-uvm` via raw Linux `ioctl`/`mmap` (`AMPERE_CHANNEL_GPFIFO_A`, `ADA_COMPUTE_A`, `NVC9C0_QMDV03_00`, `AMPERE_DMA_COPY_B`, `2×16 MiB` double-buffered async `STAGE` DMA, and `13.3 GiB` full-VRAM `ltx25-22b` DiT+VAE residency). Compiles ~35 SPIR-V 1.3 shaders in memory in `~4 ms` to 128-bit `SM_89` SASS (`HMMA.16816.F32.BF16`, `LDSM.16.{M88,MT88}.4`, `SHFL.BFLY`, Tiled FlashAttention-2, Tensor-Core VAEs; see [postmortem](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md)).
+- **Lunar Bokeh & Darkroom Studio UI (`0.0%` GPU / `0 MiB` VRAM overhead)** — Frameless Wayland `wl_shm` UI (`omegapulsar-ui`), left `FRAMES` gallery rail, unified `[ Image | Video ]` routing, floating command verbs (`Again | Change Part | Make Sharp | Make It Move`), Before/After split-curtain compare, `120+ FPS` dirty-rect mask brush, `Ctrl+K` command palette, `Ctrl+/` hotkeys modal, and docked `Pro Options` drawer (`Ctrl+B`) with segmented aspect/step tracks and a 5-metric recessed telemetry card (`CPU / GPU / RAM / VRAM / DISK`).
+- **Zero-Socket Direct Linux Kernel Kiosk Backend (`omegapulsar-drm`)** — Drives `/dev/dri/card*` DRM/KMS double-buffered `PAGE_FLIP`, `/dev/input/event*` `evdev` HID, and `/dev/snd/pcmC*D*p` raw ALSA kernel PCM with **zero socket syscalls** (`0` `SYS_SOCKET`/`SYS_CONNECT` instructions verified by `CLI_CONTRACT_TEST`; see [DIRECT-KERNEL-IO.md](docs/DIRECT-KERNEL-IO.md)).
+- **Pure-Omega H.264 + AAC-LC Recorder & Lossless Verifier** — `omegapulsar-rec` renders scripted offscreen Studio UI + live terminal scenes directly to ITU-T H.264 Constrained Baseline (`I_16x16` + CAVLC + `P_Skip`) + ISO/IEC 14496-3 AAC-LC stereo 48 kHz `.mp4` (zero `ffmpeg`); `bin/spv2mp4` muxes `SPV1` (+ `.wav`) to H.264 + FLAC `.mp4` with bit-exact `oMGa` `--verify`.
+- **Fail-Closed Verification & Frozen `1.0.0` Contracts** — Every invalid CLI flag, malformed header, or out-of-range request fails closed with non-zero exit status and **zero corrupt output bytes**, enforced by `UB_AUDIT_TEST` (`127/127` checks), `RELEASE_GATE` (`17/17` governance checks + `16/16` shadow-copy negative-control mutants), `PURE_OMEGA_VK_GEMM` (`0 ULP`), and [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md).
+- **Honest Single-Hardware Qualification Scope** — Qualified on Linux x86-64 with a single **`NVIDIA GeForce RTX 4090`** (`sm_89`, driver `620.85.02`). All other GPUs, VRAM tiers, multi-GPU setups, and non-Linux/x86-64 OSes are explicitly **`NOT_RUN`**; live LoRA weight injection (`G-06`) is **`BLOCKED_HARDWARE`** when `models/lora/` contains no local adapter weights (see [COMPATIBILITY.md](docs/COMPATIBILITY.md)).
 
-Everything builds with a single `omc-x86_64` (`v2.1.4`) binary into 6 statically linked ELFs with zero userspace shared libraries and zero `make` (talks directly to `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` on Ada Lovelace `sm_89`; `./omegapulsar-ui` requires a Wayland session):
+### Verified `1.0.0` Static Binaries (`7/7` Pure-Omega ELFs, `ldd`: `not a dynamic executable`)
+
+| Binary | Size | Role |
+|---|---:|---|
+| `omegapulsar` | `110 KB` | Core CLI, warm-VRAM interactive REPL, `--agent` key-value mode & `--pipe` IPC |
+| `omegapulsar-ui` | `502 KB` | Desktop Wayland Studio UI (`wl_shm` + PipeWire/Pulse UNIX-socket WAV) |
+| `omegapulsar-drm` | `521 KB` | Zero-socket direct Linux DRM/KMS + `evdev` + raw ALSA PCM Studio UI |
+| `omegapulsar-rec` | `630 KB` | Scripted offscreen Studio UI + terminal H.264 + AAC-LC `.mp4` recorder |
+| `bin/spv2mp4` | `86 KB` | `SPV1` (+ `.wav`) → ISO BMFF H.264 + FLAC `.mp4` muxer & `oMGa` `--verify` |
+| `bin/omega-flux3-worker` | `560 KB` | Direct `sm_89` FLUX.3 Image Klein (`Q8_0` DiT + Qwen3-VL-4B + FLUX.2 VAE) worker |
+| `bin/omega-ltx25-worker` | `533 KB` | Direct `sm_89` LTX-2.5 22B Distilled (`Q6_K` DiT + Gemma-4 12B + Video/Audio VAEs) worker |
+
+## Build from Source (Linux x86-64)
+
+Everything builds with a single pinned `omc-x86_64` (`v2.1.4`) compiler binary and the self-hosted Pure-Omega `./build` coordinator (`build.om` — zero `make`, zero `cmake`, zero `libc`):
 
 ```bash
 git clone https://github.com/chungpulsar/omega-pulsar.git && cd omega-pulsar
 curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.1.4/omc-x86_64
 echo "8920a077fe444ae0212c4a32b6e7468daf83d53d6fd39c42ae873fd3cc63721b  omc-x86_64" | sha256sum -c
 chmod +x omc-x86_64
-./omc-x86_64 --out build < build.om
+./omc-x86_64 --target x86linux --out build < build.om
 OMC=./omc-x86_64 ./build all
 OMC=./omc-x86_64 ./build gpu-workers
+OMC=./omc-x86_64 ./build ui-drm
+OMC=./omc-x86_64 ./build ui-rec
+OMC=./omc-x86_64 ./build release-gate
 OMC=./omc-x86_64 ./build test
 ```
 
-**Pure-Omega GPU workers (`src/gpu/`):**
-- `bin/omega-flux3-worker` — FLUX.3 Image Klein (`flux3-klein`)
-- `bin/omega-ltx25-worker` — LTX-2.5 22B Distilled video + audio (`ltx25-22b`)
-
 ## Quick Start
 
-Run from the repo root after building and pulling weights:
+OmegaPulsar binaries are 100% air-gapped (zero network code). Place local model weights under `models/{diffusion,llm,vae,ltx2.5}` matching `models/*.tsv` (verified by `WEIGHT_SHA_TEST`), then run from the repo root:
 
 ```bash
-./omegapulsar --pull flux3-klein                                              # opt-in weight download (or ltx25-22b)
-./omegapulsar-ui                                                              # desktop UI (Wayland)
+./omegapulsar-ui                                                              # desktop Studio UI (Wayland)
+./omegapulsar-drm                                                             # zero-socket DRM/KMS + ALSA kiosk UI (Linux VT)
 ./omegapulsar --model flux3-klein --size 1024x576 "a red fox in snow"         # one-shot image
-./omegapulsar --model flux3-klein                                             # interactive warm-VRAM session
+./omegapulsar --model ltx25-22b --size 512x320 --frames 9 --audio "rain on neon asphalt"
+./bin/spv2mp4 out/0002.spv out/0002.mp4 && ./bin/spv2mp4 --verify out/0002.mp4
+./omegapulsar --model flux3-klein                                             # interactive warm-VRAM REPL
 ```
 
 ## Models
 
-Layout: `models/{diffusion,llm,vae,ltx2.5}` for split weights, plus `.tsv` presets in `models/`. `--model` takes a preset name (`flux3-klein` or `ltx25-22b`).
+Layout: `models/{diffusion,llm,vae,ltx2.5,lora}` for local weights, plus `.tsv` presets in `models/`. `--model` takes a preset stem (`flux3-klein` or `ltx25-22b`), `.tsv` path, or checkpoint file.
 
-| Preset | Weights | Defaults | 4090 Max | Status |
+| Preset | Local Weights | Preset Defaults | RTX 4090 Max | Status |
 |---|---|---|---|---|
-| `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q8_0.gguf`, `flux2-vae.safetensors` | `512x512`, `16 steps`, `cfg 1.0`, `euler` | `2048x2048` | **VISUALLY_VERIFIED** |
-| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q6_K.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `512x512`, `8 steps`, `cfg 1.0`, `24 fps` | `832x512`, `49 frames` | **VISUALLY_VERIFIED** |
-
+| `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q8_0.gguf`, `flux2-vae.safetensors` | `512x512`, `16 steps`, `cfg 1.0`, `euler` | `2048x2048` | **`VISUALLY_VERIFIED`** |
+| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q6_K.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `512x512`, `8 steps`, `cfg 1.0`, `24 fps` | `832x512`, `49 frames` | **`VISUALLY_VERIFIED`** |
 
 ## Samples
 
@@ -108,75 +125,80 @@ Generated locally with `flux3-klein` (exact prompts and parameters below):
 
 ## Reference
 
-UI shortcuts: `Ctrl+L` or `/` focuses the prompt, `Ctrl+Enter` generates, `Ctrl+B` toggles `Options`, `Tab` cycles fields or toggles full-screen canvas, hover-scroll / drag / type on dials, `Esc` closes one layer per press, `Left`/`Right` browses the filmstrip, scroll zooms (`1x–8x`), drag pans when zoomed, `0` or double-click resets zoom, right-click filmstrip thumbnails to delete.
+UI shortcuts: `Ctrl+L` focuses the prompt, `Ctrl+Enter` manifests/runs, `Ctrl+B` toggles `Pro Options`, `Ctrl+I` toggles the local `Agent` panel, `Ctrl+K` opens the Command Palette, `Ctrl+/` opens the Keyboard Shortcuts modal, `Ctrl+M` toggles the Mask bar (`B` brush, `M` box, `[ / ]` brush size), `\` toggles Before/After split-curtain compare, `Tab` toggles Zen full-screen canvas, `Up`/`Down` browses `FRAMES`, scroll zooms (`1x–8x`), `0` resets zoom, `Esc` closes one layer per press.
 
 <details>
-<summary>CLI options and interactive commands</summary>
+<summary>CLI options and interactive commands (frozen per ADR-0007)</summary>
 
 ```
-Usage: ./omegapulsar [--model <name-or-path>] [--worker <path>] [--pull <preset>] [--cfg <float>] [--size WxH] [--steps N] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <image>] [--agent] [--version] ["<prompt>"]
+Usage: ./omegapulsar [--model <preset-or-path>] [--worker <path>] [--size WxH] [--steps N] [--cfg <float>] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <png>] [--init <png>] [--mask <png|region:x,y,w,h>] [--region x,y,w,h] [--strength <float>] [--video] [--frames N] [--fps N] [--audio] [--models] [--recipe <id|last>] [--agent] [--pipe] [--debug] [--version] ["<prompt>"]
 ```
-With a prompt, OmegaPulsar makes one image, prints `out/NNNN.png (X.XXs)`, and exits `0`. Without a prompt, it starts interactive mode.
+With a prompt, OmegaPulsar runs one generation, prints `out/NNNN.png (X.XXs)` (or `.spv`), appends `recipes.tsv`, and exits `0`. Without a prompt, it starts interactive warm-VRAM REPL mode.
+
 | Option | Meaning |
 |---|---|
-| `--model <name-or-path>` | Preset (`flux3-klein`, `ltx25-22b`) or checkpoint path. |
+| `--model <name-or-path>` | Preset (`flux3-klein`, `ltx25-22b`), `.tsv` path, or `.gguf`/`.safetensors` file. |
 | `--worker <path>` | Override the worker binary path (default auto-selects `./bin/omega-{flux3,ltx25}-worker`). |
-| `--size WxH` | Width and height, each 64 to 4096 (multiple of 64), max 9,437,184 px (default `512x512`). |
-| `--steps N` | Sampling steps, 1 to 100 (or preset default). |
-| `--cfg <float>` | Guidance scale, 0.0 to 30.0 (or preset default). |
-| `--seed N` | Fixed seed, 0 to 2147483647 (random from `/dev/urandom` if omitted). |
-| `--n N` | Images per prompt, 1 to 16 (default `1`). |
-| `--models` | List available presets and exit. |
-| `--pull <preset>` | Opt-in download of model weights for `flux3-klein` or `ltx25-22b`. |
-| `--version` / `-V` | Print version (`omegapulsar 0.8.0`) and exit. |
-| `--recipe <id>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
-| `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md`). |
-| `--pipe` | Machine-readable stdin/stdout mode used by `./omegapulsar-ui`. |
+| `--size WxH` | Width and height, each `64..4096` (multiple of `64`), max `9,437,184` px (default `512x512`). |
+| `--steps N` | Sampling steps, `1..100` (or preset default). |
+| `--cfg <float>` | Guidance scale, `0.0..30.0` (Auto-CFG `1.0 → 2.5` when `--neg` is set on `flux3-klein`). |
+| `--seed N` | Fixed seed, `0..2147483647` (random from `/dev/urandom` if omitted). |
+| `--n N` | Batch count per prompt, `1..16` (default `1`). |
+| `--neg <text>` | Negative prompt concepts to avoid. |
+| `--lora <name[:weight]>` | Local adapter from `models/lora/` or path (optional `:weight` in `-10.0..10.0`). |
+| `--ref <png>` | Style/subject reference PNG (`flux3-klein`). |
+| `--init <png>` | Source PNG for img2img, `2x` upscale, masked edit, or `ltx25-22b` I2V. |
+| `--mask <spec>` / `--region x,y,w,h` | Mask PNG or rectangle for feathered crop-to-mask inpainting (requires `--init`). |
+| `--strength <float>` | Edit strength `0.0..1.0` (`0.95` masked default, `0.75` unmasked). |
+| `--video` / `--frames N` / `--fps N` / `--audio` | Video (`1..256` frames, `1..60` fps) and stereo 24 kHz `.wav` output (`ltx25-22b`). |
+| `--models` | Emit available presets from `models/*.tsv` and exit `0`. |
+| `--recipe <id\|last>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
+| `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md` & [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). |
+| `--pipe` | Line-delimited warm-VRAM `stdin`/`stdout` protocol used by `omegapulsar-ui` / `omegapulsar-drm`. |
+| `--version` / `-V` | Print version (`omegapulsar 1.0.0`) and exit `0`. |
 
-Interactive commands: `:size WxH`, `:steps N`, `:cfg F`, `:seed N|random`, `:n N`, `:model <preset>`, `:replay <id>`, `:history`, `:open`, `:help`, `:quit`.
+Interactive commands: `:size WxH`, `:steps N`, `:cfg F`, `:seed N|random`, `:n N`, `:model <preset>`, `:neg [text]`, `:lora [spec]`, `:ref [png]`, `:init [png]`, `:mask [spec]`, `:strength [F]`, `:replay <id>`, `:history`, `:open`, `:help`, `:quit`.
 
 </details>
 
 <details>
-<summary>Folder layout & wire protocol</summary>
+<summary>Folder layout & source map</summary>
 
 ```
 omega-pulsar/
-  build.om              Pure-Omega build, test, and release coordinator
-  AGENTS.md             Agent-first CLI workflow
-  docs/PROJECT-GUIDE.md Full codebase map, om2 crash course, glossary & backlog
-  docs/STACK-MAP.md     App-to-kernel linkage & Vulkan stack wireframe
-  src/*.om              Pure-Omega CLI source modules
-  src/gpu/              Pure-Omega Direct-to-Silicon Ada SM_89 NVRM/SASS runtime & SPIR-V 1.3 kernels
-  src/img/              Pure-Omega PNG/QOI/SPV1/MP4 image & video codecs
-  src/ui/               Pure-Omega native Wayland UI and window icon (icon.png)
-  tests/                Pure-Omega CLI, UI, codec, and GPU tests
+  build.om              100% Pure-Omega self-hosted build, test, and release coordinator
+  AGENTS.md             Agent-first CLI workflow & pinned omc SHA-256
+  release/CURRENT.tsv   Pinned 1.0.0 release version, omc 2.1.4 & LICENSE SHA-256
+  src/UNITS.tsv         1:1 registry of all 68 Pure-Omega source modules & owning gates
+  src/*.om              Core CLI, REPL, presets, recipes, and --agent/--pipe IPC
+  src/os/00_linux.om    Raw Linux x86-64 syscall layer
+  src/gpu/              Direct-to-silicon Ada SM_89 NVRM/UVM/QMDv3/DMA + SPIR-V -> SASS compiler
+  src/img/              Pure-Omega PNG/QOI/SPV1/WAV/H.264/AAC-LC/FLAC/MP4 codecs & SHA-256
+  src/ui/               Lunar Bokeh / Darkroom UI, Wayland, zero-socket DRM/KMS+ALSA, & recorder
+  tests/                Pure-Omega governance, 127-check UB audit, UI, CLI, IPC, codec & GPU gates
+  tools/                Pure-Omega status report (report.om) & release lock (release_lock.om)
   bin/omega-*-worker    Static Pure-Omega direct SM_89 GPU workers (flux3, ltx25)
-  bin/spv2mp4           Pure-Omega SPV1 (+ WAV) to MP4 (H.264 + FLAC) exporter
-  models/               .tsv presets + diffusion/, llm/, vae/, ltx2.5/
-  out/                  Generated PNG/SPV/MP4 outputs
-  recipes.tsv           One tab-separated row per successful run
+  bin/spv2mp4           Pure-Omega SPV1 (+ WAV) -> MP4 (H.264 + FLAC) muxer & oMGa verifier
+  models/               .tsv presets + local diffusion/, llm/, vae/, ltx2.5/, lora/
+  evidence/             Append-only clean-commit hardware qualification receipts
+  out/                  Generated PNG/SPV/WAV/MP4 outputs
+  recipes.tsv           Append-only tab-separated generation ledger
 ```
 
 </details>
 
 ## Milestones
 
-- **`0.1.0`** — Pure-Omega CLI, warm Vulkan GPU & CPU workers over pipes, interactive REPL, `recipes.tsv`, FLUX.3 Klein & SDXL Turbo presets, `--ref` / `:edit`, `--lora`, `--neg`, and inline terminal previews.
-- **`0.2.0`** — Desktop UI (`./omegapulsar-ui`) with live step progress, keyboard-driven `Options` panel, filmstrip browsing, and reference editing.
-- **`0.3.0`** — Masked editing (`--init`, `--mask`, `--region`, `--strength`, feathered blend, UI `Brush` / `Box` mask bar), agent-first plain-text CLI (`--agent`, `--models`, `--recipe`, `--notes`, `AGENTS.md`), cancel + error banner, and `4096` size cap.
-- **`0.3.1`** — Portable Linux x86-64 tarball, automatic VAE tiling above 4 MP, `9,437,184` pixel cap, default masked strength `0.95`, UI zoom/pan, `Edit Masked`, filmstrip delete, and `Unload VRAM`.
-- **`0.4.0`** — Pure-Omega native Wayland UI and PNG/QOI codec replacing SDL3/Dear ImGui, zero UI runtime deps, partial redraws + lazy gallery thumbnails, and crop-to-mask inpainting.
-- **`0.5.0`** *(last legacy pre-rename `SigmaPulsar` binary release)* — Video + audio generation, native Pure-Omega `.mp4` playback/scrubbing & H.264+FLAC exporter (`bin/spv2mp4` + `oMGa` verify), Omega `2.0.3` toolchain, and zero-`make` `build.om`.
-- **`0.6.0`** — **100% Pure-Omega `2.1.0` MIT** across the entire codebase (zero C/C++/CUDA), 5-pillar verification & release governance, and opt-in `./omegapulsar --pull <preset>`.
-- **`0.7.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — `omega-pulsar` rename, tri-target cross-compile shims (`x86linux`, `a64linux`, `a64macos`), and 2-model distilled Pure-Omega prompt-generation roster both **`VISUALLY_VERIFIED`** on RTX 4090: **`flux3-klein`** (33-block DiT + Qwen3-VL-4B + FLUX.2 VAE) and **`ltx25-22b`** Distilled (48-layer DiT + 48-layer Gemma-4 12B + 3D Video VAE).
-- **`0.8.0`** — **Zero userspace libraries across all 5 binaries**: Pure-Omega direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00/DMA runtime + SPIR-V 1.3 → `SM_89` 128-bit SASS compiler (`src/gpu/vk_rt.om`), Pure-Omega PipeWire/Pulse UNIX-socket WAV audio (`src/ui/08_canvas_gallery.om`), feathered 128 px tiled Flux2 VAE up to `2048×2048`, 2×2 register-blocked `Q8_0` GEMM, and `Q8_0`/`Q6_K` precision upgrades (`flux3-klein` & `ltx25-22b` both **`VISUALLY_VERIFIED`** on RTX 4090 as 100% static ELFs).
+- **`0.1.0` – `0.3.1`** — Pure-Omega CLI, warm workers over pipes, interactive REPL, `recipes.tsv`, desktop UI (`omegapulsar-ui`), feathered masked editing (`--init`, `--mask`, `--region`), `--agent` key-value blocks, tiled VAE, and zoom/pan.
+- **`0.4.0` – `0.6.0`** — Native Pure-Omega Wayland `wl_shm` UI + PNG/QOI/SPV1/MP4 codecs (`bin/spv2mp4` + `oMGa` `--verify`), zero C/C++/CUDA across the entire repository (`100%` MIT Pure Omega), and 5-pillar release governance (`RELEASE_GATE`).
+- **`0.7.0` – `0.8.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — Two-model distilled roster (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K`), zero userspace shared libraries (`not a dynamic executable`), direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00 runtime + in-memory SPIR-V 1.3 → 128-bit `SM_89` Tensor-Core SASS compiler (`143.24 TFLOPs`).
+- **`1.0.0`** *(per [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md))* — Lunar Bokeh & Darkroom Studio UI + 5-metric Pro telemetry drawer, `2×16 MiB` async `STAGE` DMA (`flux3-klein` `512²` `0.94s` warm / `3.02s` cold, `1024²` `2.99s` warm), full-VRAM `ltx25-22b` DiT+VAE residency (`3.41s` warm / `10.75s` cold with stereo audio), 100% air-gapped binaries (`--pull` & all URLs removed), zero-socket Linux DRM/KMS + raw ALSA backend (`omegapulsar-drm`), Pure-Omega ITU-T H.264 + ISO AAC-LC scripted recorder (`omegapulsar-rec`), 100% Pure-Omega report/gate toolchain, 127-check fail-closed `UB_AUDIT_TEST`, and frozen `1.0.0` CLI/IPC/TSV schemas across all `7/7` static ELFs.
 
 ## License
 
-OmegaPulsar's entire source tree (`src/`, `build.om`, `tests/`) is licensed under the MIT License. See [LICENSE](LICENSE).
+OmegaPulsar's entire source tree (`src/`, `build.om`, `tests/`, `tools/`) is licensed under the MIT License. See [LICENSE](LICENSE).
 
-The only build dependency is the `omc` (`2.1.0+`) compiler binary. Downloaded model weights are governed by their own licenses.
+The only build dependency is the `omc` (`2.1.4`) compiler binary. Local model weights are governed by their respective upstream licenses.
 
 ## Contact
 

@@ -10,12 +10,12 @@
 
 Every commit, milestone, and release is audited against the Six Laws tracked in [LAWS-STATUS.tsv](LAWS-STATUS.tsv):
 
-| Law | Principle | Current Standing (`0.8.1` dev) | `1.0.0` Exit Gate (`PASS` Required) |
+| Law | Principle | Current Standing (`1.0.0` prep) | `1.0.0` Exit Gate (`PASS` Required) |
 |---|---|---|---|
-| **1. One inspectable chain** | Pinned `omc 2.1.4` SHA-256; 100% static ELFs (`0` shared libs); zero hidden daemons/HTTP/TCP. | **`PASS`** — `8/8` static ELFs (`not a dynamic executable`), zero `AF_INET`/HTTP/URLs (`05_plat_web.om` & `--pull` removed; `omegapulsar-drm` 0 sockets), synced in `LAWS-STATUS.tsv`. | `ldd` reports `not a dynamic executable` on all shipped binaries; `omc` & `LICENSE` SHA-256 match `release/CURRENT.tsv`; `unshare --net` passes. |
+| **1. One inspectable chain** | Pinned `omc 2.1.4` SHA-256; 100% static ELFs (`0` shared libs); zero hidden daemons/HTTP/TCP. | **`PASS`** — `8/8` static ELFs (`./build` + `7/7` shipped binaries, `not a dynamic executable`), zero `AF_INET`/HTTP/URLs (`05_plat_web.om` & `--pull` removed; `omegapulsar-drm` 0 sockets), synced in `LAWS-STATUS.tsv`. | `ldd` reports `not a dynamic executable` on all shipped binaries; `omc` & `LICENSE` SHA-256 match `release/CURRENT.tsv`; `unshare --net` passes. |
 | **2. Pure `.om` forward (Zero `make`)** | Zero C, C++, CUDA, Python, Rust, `make`/`Makefile`/`cmake`/`ninja` in product or build; 100% self-hosted Pure-Omega `./build` (`build.om`); migrate remaining test/report glue to Pure `.om`. | **`PASS`** — Product, `build.om`, `tools/report.om`, `tools/release_lock.om`, and all core/host gates (`release_gate_test.om`, `cross_compile_test.om`, `ub_audit_test.om`) run 100% Pure `.om` (`0` `/bin/sh` calls); remaining external-OS `sh` harnesses explicitly scoped in `LAWS-STATUS.tsv`. | Zero `Makefile`/`make`; all core gates (`release_gate`, `ui_offscreen`, `cli_contract`, `pixel_verify`, `pure_omega`) in Pure `.om`; any remaining POSIX `sh` harness explicitly scoped in `LAWS-STATUS.tsv`. |
 | **3. No undefined behavior** | Every invalid input is a compile-time refusal or deterministic fail-closed trap; zero silent fallback. | **`PASS`** — Formal UB & fail-closed audit landed (`ISS-06`): `UB_AUDIT_TEST` (`127/127` checks) + `16/16` release-gate mutants verify non-zero refusal + zero corrupt output bytes across CLI, UI/DRM/Rec, IPC, GGUF/Safetensors, media codecs, and QMDv3 dispatch guards. | Full negative-control matrix (`FAIL` on bad dims/steps/empty prompt/0-stroke mask/bad weights/IPC truncation) + zero corrupt output bytes on refusal. |
-| **4. Trust is earned by checks** | Non-self-certification (`non_self_cert=1`); hard split `HOST_VERIFIED != GPU_QUALIFIED != VISUALLY_VERIFIED`. | Host suite passes on `HEAD`; `0.8.1` live GPU visual receipt `NOT_RUN` at current `HEAD`. | Clean-commit (`dirty=0`) `./build release-gate`, `./build test`, and live GPU receipt with **100% `VISUALLY_VERIFIED`** + independent Hostile Review (`BLOCKER 0, MAJOR 0`). |
+| **4. Trust is earned by checks** | Non-self-certification (`non_self_cert=1`); hard split `HOST_VERIFIED != GPU_QUALIFIED != VISUALLY_VERIFIED`. | **Phase 2 Step 5 `PASS` (`VISUALLY_VERIFIED`)** — `G-01..G-05`, `G-07..G-09` verified on RTX 4090 (`G-06` `BLOCKED_HARDWARE`); ready for Cold Hostile Review + final `dirty=0` `1.0.0` `evidence/` receipt. | Clean-commit (`dirty=0`) `./build release-gate`, `./build test`, and live GPU receipt with **100% in-scope `VISUALLY_VERIFIED`** + independent Hostile Review (`BLOCKER 0, MAJOR 0`). |
 | **5. Immutable evidence** | Append-only `evidence/` receipts pinned to exact `git HEAD`, `omc_sha256`, and model digests. | `PASS` — append-only receipts & `evidence/FAILURE_LEDGER.tsv` enforced by `RELEASE_GATE`. | Every release has an immutable `evidence/gpu-gate-<sha>.tsv`, `RECEIPT.md`, and `SHA256SUMS.txt` created with `O_CREAT\|O_EXCL` at `dirty=0`. |
 | **6. Honest scope labels** | Zero aspirational docs; `src/UNITS.tsv` 1:1 with `src/**/*.om`; strict 6-word verdict vocabulary. | `PASS` — `src/UNITS.tsv` enforced by `RELEASE_GATE`; `README.md` & `COMPATIBILITY.md` synced per release. | Zero unregistered `.om` units, zero unverified claims, and `docs/COMPATIBILITY.md` + `docs/LAWS-STATUS.tsv` updated at the exact release commit. |
 
@@ -118,6 +118,7 @@ Append-only milestone log tracking landed commits, measured deltas, and engineer
 | `2026-12-30` | `P1 Step 3` | `b1eab56` | `ISS-08a` | Landed zero-socket direct Linux kernel display (`src/ui/07_plat_drm.om`: DRM/KMS double-buffered `PAGE_FLIP`, software cursor, `/dev/input/event*` evdev HID, `pollfds` `0%` idle CPU, VT `KD_GRAPHICS`/`KD_TEXT` + CRTC restore) and direct ALSA kernel PCM (`src/ui/08_audio_alsa.om`: `/dev/snd/pcmC*D*p` `HW_PARAMS`/`WRITEI_FRAMES` + xrun recovery + Q16 resampler; desktop PipeWire split cleanly to `src/ui/08_audio_pulse.om`); `./build ui-drm` → static ELF `./omegapulsar-drm` (`0` socket syscalls, `HOST_VERIFIED`), Wayland `./omegapulsar-ui` preserved 100%. |
 | `2026-12-30` | `P1 Step 3b` | `ea4ae98` | — | Added Pure-Omega ITU-T H.264 Constrained Baseline (`10b_h264_enc.om`, `I_16x16` + CAVLC + `P_Skip`) + ISO/IEC 14496-3 AAC-LC stereo 48 kHz encoder (`10c_aac_enc.om`, `51.77 dB` sine SNR, `27.31 dB` LTX-2.5 WAV SNR) + scripted offscreen recorder (`07_plat_record.om`, `./build ui-rec` → `./omegapulsar-rec`, `619 KB`, `not a dynamic executable`, `EXEC` terminal proof scene, `0` `ffmpeg` decode errors). |
 | `2026-12-30` | `P1 Step 4` | `cedffa3` | `ISS-05`, `ISS-06` | Completed Phase 1: migrated `tools/report.om`, `tools/release_lock.om`, `tests/release_gate_test.om`, `tests/cross_compile_test.om`, and `tests/mock_pipe_worker.om` to 100% Pure Omega (removed `tools/report.sh`, `tests/test_release_gate.sh`, `tests/test_cross_compile.sh`; `0` `/bin/sh` calls across `./build`, `./build report`, `./build release-gate`, `./build test`); audited & hardened fail-closed boundaries across CLI, UI/DRM/Rec, IPC, GGUF/Safetensors, SPV1/MP4/H.264/AAC, and QMDv3 dispatch guards with `tests/ub_audit_test.om` (`UB_AUDIT_TEST PASS checks=127`, zero corrupt output bytes); froze `1.0.0` CLI/IPC/TSV schemas in [ADR-0007](adr/0007-v1-schema-and-cli-contract-freeze.md); Laws 2 & 3 → `PASS` (`5/6` Laws `PASS`, ready for Phase 2 single final qualification). |
+| `2026-12-30` | `P2 Step 5` | `19a96f8` | `ISS-01` | Aligned `tests/gpu_receipt.sh` to frozen `1.0.0` 2-preset matrix (`flux3-klein` + `ltx25-22b`) and packaged all `7/7` static ELFs in `./build release`; completed RTX 4090 qualification sweep (`143.24 TFLOPs` SASS, `G-01` `flux3-klein` `512²` **`0.94s`** warm / `3.02s` cold & `1024²` **`2.99s`** warm; `G-02` `--ref`; `G-03` masked edit; `G-04` mask+ref; `G-05` `--neg` Auto-CFG `1.0→2.5` A/B; `2x` upscale; `G-07` `ltx25-22b` T2V & I2V + 24 kHz stereo `.wav` **`3.41s`** warm / `10.75s` cold + `spv2mp4 --verify PASS`; `G-08` warm-VRAM multi-job soak `0` VRAM drift & `ZERO_XID`; `G-09` deterministic 7-binary static tarball `not a dynamic executable`, `0` local home-directory leaks, `unshare --net` air-gap smoke `PASS` — all `VISUALLY_VERIFIED`; `G-06` LoRA `BLOCKED_HARDWARE` with empty `models/lora/`). |
 
 ---
 
@@ -137,19 +138,19 @@ Append-only milestone log tracking landed commits, measured deltas, and engineer
 | `H-08` | `PURE_OMEGA_TEST` | Direct `sm_89` GPU GEMM (`0 ULP` error) + `Q8_0`/`Q4_K` GGUF matmul on RTX 4090 | Exact `max_err_u32_ulp=0` check | `PASS` |
 | `H-09` | `UB_AUDIT_TEST` | 127 fail-closed boundary checks across CLI, UI/DRM/Rec, IPC, GGUF/Safetensors, media, QMDv3 | Every invalid input exits non-zero + writes 0 corrupt bytes | `PASS` |
 
-### 5.2 Live GPU Qualification Cases (RTX 4090 — Required for `0.8.1` & `0.9.0`)
+### 5.2 Live GPU Qualification Cases (RTX 4090 — Phase 2 Step 5 Verified for `1.0.0`)
 
-| Case ID | Model | Mode / Scenario | Verification Criterion | `0.8.1` Status |
+| Case ID | Model | Mode / Scenario | Verification Criterion | `1.0.0` Status |
 |---|---|---|---|---|
-| `G-01` | `flux3-klein` | Base `t2i` (`1024×1024`, 4 steps, `cfg=1.0`) | Crisp output, `~1.0s` warm, `ZERO_XID`, `VISUALLY_VERIFIED` | `NOT_RUN` (at `HEAD`) |
-| `G-02` | `flux3-klein` | `--ref` style/subject reference | Subject/style adherence, `ZERO_XID`, `VISUALLY_VERIFIED` | `NOT_RUN` (at `HEAD`) |
-| `G-03` | `flux3-klein` | Masked Edit (`--init` + `--mask`, feathered blend) | Unmasked region preserved, masked region edited, `VISUALLY_VERIFIED` | `NOT_RUN` (at `HEAD`) |
-| `G-04` | `flux3-klein` | Masked + Ref combined | Ref blended into mask cleanly, `VISUALLY_VERIFIED` | `NOT_RUN` (at `HEAD`) |
-| `G-05` | `flux3-klein` | Negative prompt + Auto-CFG (`1.0 → 2.5`) | A/B diff removes avoided concept, `VISUALLY_VERIFIED` | `EXERCISED` (needs `HEAD` receipt) |
-| `G-06` | `flux3-klein` | LoRA discovery + application (`models/lora/`) | Filtered `.safetensors`/`.gguf`, visible LoRA effect, `VISUALLY_VERIFIED` | `NOT_RUN` (at `HEAD`) |
-| `G-07` | `ltx25-22b` | I2V (`spv` → `spv2mp4 --verify`) + audio | Temporal coherence, `VERIFY PASS`, `ZERO_XID`, `VISUALLY_VERIFIED` | `NOT_RUN` (at `HEAD`) |
-| `G-08` | Mixed | Warm-VRAM multi-job soak (`flux3` ↔ `ltx25`, 10+ jobs) | Zero VRAM leak, zero `Xid`, clean model reload & UI telemetry | `NOT_RUN` (`0.9.0` gate) |
-| `G-09` | Static Tarball | Clean-host + `unshare --net` air-gap smoke | `ldd` 0 shared libs, zero network, UI launches & renders | `NOT_RUN` (`0.9.0` gate) |
+| `G-01` | `flux3-klein` | Base `t2i` (`512²` & `1024²`, 4 steps, `cfg=1.0`) | Crisp output, `512²` `0.94s` warm / `3.02s` cold, `1024²` `2.99s` warm, `ZERO_XID`, `VISUALLY_VERIFIED` | `PASS` (`VISUALLY_VERIFIED`) |
+| `G-02` | `flux3-klein` | `--ref` style/subject reference | Subject/style adherence, `ZERO_XID`, `VISUALLY_VERIFIED` | `PASS` (`VISUALLY_VERIFIED`) |
+| `G-03` | `flux3-klein` | Masked Edit (`--init` + `--region`, feathered blend) | Unmasked region preserved (`pixel_verify --mask PASS`), masked region edited, `VISUALLY_VERIFIED` | `PASS` (`VISUALLY_VERIFIED`) |
+| `G-04` | `flux3-klein` | Masked + Ref combined | Ref blended into mask cleanly (`pixel_verify --mask PASS`), `VISUALLY_VERIFIED` | `PASS` (`VISUALLY_VERIFIED`) |
+| `G-05` | `flux3-klein` | Negative prompt + Auto-CFG (`1.0 → 2.5`) | A/B diff removes avoided concept, `VISUALLY_VERIFIED` | `PASS` (`VISUALLY_VERIFIED`) |
+| `G-06` | `flux3-klein` | LoRA discovery + application (`models/lora/`) | Filtered `.safetensors`/`.gguf`, visible LoRA effect (`--lora` fail-closed parser `PASS` in `UB_AUDIT_TEST`) | `BLOCKED_HARDWARE` *(empty `models/lora/`)* |
+| `G-07` | `ltx25-22b` | T2V & I2V (`spv` → `spv2mp4 --verify`) + 24 kHz stereo `.wav` | Temporal coherence, `3.41s` warm / `10.75s` cold, `VERIFY PASS`, `ZERO_XID`, `VISUALLY_VERIFIED` | `PASS` (`VISUALLY_VERIFIED`) |
+| `G-08` | Mixed | Warm-VRAM multi-job soak (`flux3` ↔ `ltx25`, 10+ jobs) | Zero VRAM leak/drift, `ZERO_XID`, clean model reload & UI telemetry | `PASS` (`VISUALLY_VERIFIED`) |
+| `G-09` | Static Tarball | Clean-host + `unshare --net` air-gap smoke (`7/7` binaries) | `ldd` 0 shared libs (`not a dynamic executable`), `0` local home-directory paths, zero network, UI `--offscreen` renders | `PASS` (`VISUALLY_VERIFIED`) |
 
 ### 5.3 Active Issue & Risk Register
 
@@ -157,7 +158,7 @@ Log every open defect or architectural debt here (and mirror permanent root caus
 
 | ID | Severity | Area | Description | Target Milestone | Status |
 |---|---|---|---|---|---|
-| `ISS-01` | `MAJOR` | Law 4 / GPU | No clean-commit GPU qualification receipt (`G-01..G-07`) at current `0.8.1` `HEAD` | `M1 (0.8.1)` | `OPEN` |
+| `ISS-01` | `MAJOR` | Law 4 / GPU | Phase 2 Step 5 RTX 4090 qualification (`G-01..G-09`) `PASS` + `VISUALLY_VERIFIED` (`G-06` `BLOCKED_HARDWARE`); mint final clean-commit (`dirty=0`) `1.0.0` `evidence/` receipt after Cold Hostile Review | `P2 Step 7 (1.0.0)` | `OPEN` *(awaiting final `1.0.0` commit receipt)* |
 | `ISS-02` | `MAJOR` | Law 1 | Refresh `docs/LAWS-STATUS.tsv` (stale `0.8.0` rows still list old `libvulkan` link & pre-split SHA) | `M1 (0.8.1)` | `CLOSED` |
 | `ISS-03` | `MINOR` | UI / Agent | Left Agent panel (`Ctrl+I`, `sp_emit_agent_left`) aligned with Lunar Bokeh, docked at `y=52`, + `FOC_AGENT` copy/paste | `Phase 1 (Step 2)` | `CLOSED` |
 | `ISS-04` | `MAJOR` | Perf (`ltx25`) | `io-async-stage` + full-VRAM `ltx25-22b` DiT/VAE residency landed: cold `28.56s -> 10.62s` (`2.69x`), warm new-prompt `7.12s` (`4.01x`), warm same-prompt `3.32s` (`8.59x`), bit-exact SHA-256, `ZERO_XID` | `Phase 1 (Step 1)` | `CLOSED` |
