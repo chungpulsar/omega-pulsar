@@ -1041,6 +1041,7 @@ ret 16
 end
 fsh = fw_flow_shift nImg
 fshm1 = sub fsh 1.0f32
+dtPrev = f32 0.0
 st = ulong 0
 if and eq get meActive 0 1 ne get fwHasInitL 0 0
 str = get meStrength 0
@@ -1113,7 +1114,7 @@ nRef = ulong 0
 if ne hasRef 0
 nRef = nImg
 end
-if and ne get fwHeun 0 0 lt add st 1 steps
+if and eq get fwHeun 0 1 lt add st 1 steps
 if not fw_eval_v nImg nRef T negT cfg 0
 ret 20
 end
@@ -1151,9 +1152,32 @@ else
 if not fw_eval_v nImg nRef T negT cfg 1
 ret 20
 end
-for idx ulong latN bound 2097152
-put fwLat idx add get fwLat idx mul dt get fwVPos idx
+if and eq get fwHeun 0 2 gt st 0
+rStep = div dt dtPrev
+if lt rStep 0.0f32
+rStep = f32 0.0
 end
+if gt rStep 2.0f32
+rStep = f32 2.0
+end
+cPrev = mul -0.5f32 rStep
+cCur = sub 1.0f32 cPrev
+for idx ulong latN bound 2097152
+vCur = get fwVPos idx
+v2m = add mul cCur vCur mul cPrev get fwV1 idx
+put fwLat idx add get fwLat idx mul dt v2m
+put fwV1 idx vCur
+end
+else
+for idx ulong latN bound 2097152
+vCur = get fwVPos idx
+put fwLat idx add get fwLat idx mul dt vCur
+if eq get fwHeun 0 2
+put fwV1 idx vCur
+end
+end
+end
+dtPrev = dt
 end
 if and ne get fwHasInitL 0 0 lt add st 1 steps
 omS = sub 1.0f32 sNxt
@@ -1506,6 +1530,9 @@ if ge sal 4
 sa0 = get cs 6
 if and eq get fwLine sa0 104 and eq get fwLine add sa0 1 101 and eq get fwLine add sa0 2 117 eq get fwLine add sa0 3 110
 put fwHeun 0 1
+end
+if and eq get fwLine sa0 100 and eq get fwLine add sa0 1 112 eq get fwLine add sa0 2 109
+put fwHeun 0 2
 end
 end
 end

@@ -5,6 +5,8 @@ note Composes after: gguf.om.
 
 const QB_HT_SZ   ulong 262144
 const QB_HT_MASK ulong 262143
+const QB_M_SZ    ulong 524288
+const QB_M_MASK  ulong 524287
 const QB_STR_CAP ulong 3145728
 
 global qbStrs uchar 3145728
@@ -14,10 +16,18 @@ global qbTokLen uint 262144
 global qbVocabN ulong 1
 global qbHtKey ulong 262144
 global qbHtId uint 262144
+global qbMKey ulong 524288
+global qbMRank uint 524288
+global qbMMerged uint 524288
+global qbHasMerges ulong 1
+global qbMBuf uchar 128
+global qbMCat uchar 128
+global qbSyms ulong 256
 global qbMapped uchar 8192
 global qbOutToks ulong 512
 
 text qbKeyToks "tokenizer.ggml.tokens"
+text qbKeyMerges "tokenizer.ggml.merges"
 
 fn qb_fnv64 buf view uchar * off ulong n ulong to ulong
 h = ulong 14695981039346656037
@@ -77,7 +87,47 @@ end
 ret -1
 end
 
-note Load tokenizer.ggml.tokens directly from an already-opened GGUF file (rewinds stream & restores nothing; call before/after gguf_open)
+fn qb_m_hash key ulong to ulong
+h = xor key shr key 30
+h = mul h 0xbf58476d1ce4e5b9
+h = xor h shr h 27
+ret and h QB_M_MASK
+end
+
+fn qb_m_insert idA ulong idB ulong rank ulong idM ulong to void
+key = or shl add idA 1 20 add idB 1
+slot = qb_m_hash key
+for probe ulong 128
+k = get qbMKey slot
+if or eq k 0 eq k key
+if eq k 0
+put qbMKey slot key
+put qbMRank slot uint rank
+put qbMMerged slot uint idM
+end
+ret
+end
+slot = and add slot 1 QB_M_MASK
+end
+end
+
+fn qb_m_find idA ulong idB ulong to long
+key = or shl add idA 1 20 add idB 1
+slot = qb_m_hash key
+for probe ulong 128
+k = get qbMKey slot
+if eq k 0
+ret -1
+end
+if eq k key
+ret long slot
+end
+slot = and add slot 1 QB_M_MASK
+end
+ret -1
+end
+
+note Load tokenizer.ggml.tokens and tokenizer.ggml.merges directly from an already-opened GGUF file
 fn qb_load_from_gguf path view uchar * plen ulong to bool
 fdl = fopen path 0 plen 0 0
 if lt fdl 0
@@ -89,8 +139,12 @@ put ggBufLen 0 0
 put ggFilePos 0 0
 put qbStrPos 0 0
 put qbVocabN 0 0
+put qbHasMerges 0 0
 for i ulong QB_HT_SZ bound 262144
 put qbHtKey i 0
+end
+for i ulong QB_M_SZ bound 524288
+put qbMKey i 0
 end
 
 if not gg_u32
@@ -116,6 +170,7 @@ end
 nkv = get ggVal 0
 
 found = false
+foundM = false
 ki = ulong 0
 while lt ki nkv bound 1024
 if not gg_u64
@@ -124,15 +179,24 @@ ret false
 end
 klen = get ggVal 0
 is_toks = eq klen len qbKeyToks
-if is_toks
+is_merges = eq klen len qbKeyMerges
+if or is_toks is_merges
 j = ulong 0
 while lt j klen bound 64
 if not gg_u8
 ign = fclose int fdl
 ret false
 end
-if ne uchar get ggVal 0 get qbKeyToks j
+bv = uchar get ggVal 0
+if is_toks
+if ne bv get qbKeyToks j
 is_toks = false
+end
+end
+if is_merges
+if ne bv get qbKeyMerges j
+is_merges = false
+end
 end
 j = add j 1
 end
@@ -194,6 +258,72 @@ end
 ti = add ti 1
 end
 found = true
+if foundM
+break
+end
+else
+if and is_merges and eq vt 9 found
+if not gg_u32
+ign = fclose int fdl
+ret false
+end
+if not gg_u64
+ign = fclose int fdl
+ret false
+end
+mcnt = get ggVal 0
+mi = ulong 0
+while lt mi mcnt bound 262144
+if not gg_u64
+ign = fclose int fdl
+ret false
+end
+ml = get ggVal 0
+if and gt ml 2 le ml 96
+sp = ulong 0
+j = ulong 0
+while lt j ml bound 96
+if not gg_u8
+ign = fclose int fdl
+ret false
+end
+ch = uchar get ggVal 0
+put qbMBuf j ch
+if and eq sp 0 eq ch 32
+sp = j
+end
+j = add j 1
+end
+if and gt sp 0 lt add sp 1 ml
+lenA = sp
+lenB = sub sub ml sp 1
+if le add lenA lenB 48
+idA = qb_ht_find qbMBuf 0 lenA
+idB = qb_ht_find qbMBuf add sp 1 lenB
+if and ge idA 0 ge idB 0
+for k ulong lenA bound 48
+put qbMCat k get qbMBuf k
+end
+for k ulong lenB bound 48
+put qbMCat add lenA k get qbMBuf add add sp 1 k
+end
+idM = qb_ht_find qbMCat 0 add lenA lenB
+if ge idM 0
+qb_m_insert ulong idA ulong idB mi ulong idM
+end
+end
+end
+end
+else
+if not gg_skip ml
+ign = fclose int fdl
+ret false
+end
+end
+mi = add mi 1
+end
+put qbHasMerges 0 1
+foundM = true
 break
 else
 if not gg_skip_val vt
@@ -201,11 +331,70 @@ ign = fclose int fdl
 ret false
 end
 end
+end
 ki = add ki 1
 end
 ign = fclose int fdl
 put ggFd 0 -1
 ret found
+end
+
+note Encode a single pre-tokenized word qbMapped[wStart..wEnd) using exact BPE merge ranks
+fn qb_bpe_word wStart ulong wEnd ulong nt ulong to ulong
+ns = ulong 0
+p = wStart
+while and lt p wEnd lt ns 250 bound 256
+cl = ulong 1
+b0 = get qbMapped p
+if ge b0 0xc0
+if and lt add p 1 wEnd lt b0 0xe0
+cl = ulong 2
+end
+end
+tid = qb_ht_find qbMapped p cl
+if ge tid 0
+put qbSyms ns ulong tid
+ns = add ns 1
+end
+p = add p cl
+end
+while gt ns 1 bound 256
+bestRank = ulong 4294967295
+bestPos = ulong 0
+bestId = ulong 0
+foundPair = false
+j = ulong 0
+while lt add j 1 ns bound 256
+sl = qb_m_find get qbSyms j get qbSyms add j 1
+if ge sl 0
+rk = ulong get qbMRank ulong sl
+if lt rk bestRank
+bestRank = rk
+bestPos = j
+bestId = ulong get qbMMerged ulong sl
+foundPair = true
+end
+end
+j = add j 1
+end
+if not foundPair
+break
+end
+put qbSyms bestPos bestId
+k = add bestPos 1
+while lt add k 1 ns bound 256
+put qbSyms k get qbSyms add k 1
+k = add k 1
+end
+ns = sub ns 1
+end
+for j ulong ns bound 256
+if lt nt 500
+put qbOutToks nt get qbSyms j
+nt = add nt 1
+end
+end
+ret nt
 end
 
 note Encode UTF-8 prompt into qbOutToks wrapped with FLUX.3 Qwen3 chat template.
@@ -242,7 +431,27 @@ put qbOutToks 1 872
 put qbOutToks 2 198
 nt = ulong 3
 
-note 3. Greedy longest-match BPE over qbMapped[0..mlen)
+note 3. Exact BPE merge-rank encoding (or greedy longest-match fallback if GGUF has no merges)
+if ne get qbHasMerges 0 0
+pos = ulong 0
+while and lt pos mlen lt nt 500 bound 4096
+wStart = pos
+pos = add pos 1
+if and eq get qbMapped wStart 0xc4 lt pos mlen
+pos = add pos 1
+end
+while and lt pos mlen lt sub pos wStart 200 bound 256
+if and eq get qbMapped pos 0xc4 lt add pos 1 mlen
+b1 = get qbMapped add pos 1
+if or eq b1 0xa0 eq b1 0x8a
+break
+end
+end
+pos = add pos 1
+end
+nt = qb_bpe_word wStart pos nt
+end
+else
 pos = ulong 0
 while and lt pos mlen lt nt 500 bound 4096
 maxl = sub mlen pos
@@ -264,6 +473,7 @@ l = sub l 1
 end
 if not matched
 pos = add pos 1
+end
 end
 end
 

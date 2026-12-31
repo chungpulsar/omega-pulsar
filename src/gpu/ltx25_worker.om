@@ -32,17 +32,21 @@ global lxwACtx    f32 524288
 global lxwNegCtx  f32 1048576
 global lxwNegACtx f32 524288
 global lxwLat     f32 524288
+global lxwBaseLat f32 524288
 global lxwVc      f32 524288
 global lxwVu      f32 524288
-global lxwInitLat f32 65536
+global lxwInitLat f32 131072
 global lxwALat    f32 65536
 global lxwALatVae f32 65536
 global lxwAVel    f32 65536
 global lxwAVelU   f32 65536
-global lxwDec     f32 1572864
-global lxwRgb     uchar 1572864
+global lxwDec     f32 2097152
+global lxwRgb     uchar 2097152
 global lxwTileLat f32 327680
-global lxwTailF32 f32 12582912
+global lxwTailF32 f32 16777216
+global lxwAllPcm  f32 655360
+global lxwRefineS f32 4
+global lxwOutFr   ulong 1
 global lxwConnBytes     uchar 16777216
 global lxwAConnBytes    uchar 8388608
 global lxwNegConnBytes  uchar 16777216
@@ -158,6 +162,211 @@ lxw_unpatchify_rgb decH decW outW
 ret true
 end
 
+note Catmull-Rom 2x spatial latent upsampler: lxwBaseLat[T, hB, wB, 128] -> lxwLat[T, 2*hB, 2*wB, 128]
+fn lxw_upsample_lat2x T ulong hB ulong wB ulong hD ulong wD ulong to void
+for ti ulong T bound 32
+for oy ulong hD bound 32
+fy = sub mul add f32 oy 0.5f32 0.5f32 0.5f32
+iy0 = long fy
+if lt fy 0.0f32
+iy0 = sub iy0 1
+end
+ty = sub fy f32 iy0
+ty2 = mul ty ty
+ty3 = mul ty2 ty
+wy0 = mul 0.5f32 add add neg ty mul 2.0f32 ty2 neg ty3
+wy1 = mul 0.5f32 add add 2.0f32 mul -5.0f32 ty2 mul 3.0f32 ty3
+wy2 = mul 0.5f32 add add ty mul 4.0f32 ty2 mul -3.0f32 ty3
+wy3 = mul 0.5f32 sub ty3 ty2
+for ox ulong wD bound 64
+fx = sub mul add f32 ox 0.5f32 0.5f32 0.5f32
+ix0 = long fx
+if lt fx 0.0f32
+ix0 = sub ix0 1
+end
+tx = sub fx f32 ix0
+tx2 = mul tx tx
+tx3 = mul tx2 tx
+wx0 = mul 0.5f32 add add neg tx mul 2.0f32 tx2 neg tx3
+wx1 = mul 0.5f32 add add 2.0f32 mul -5.0f32 tx2 mul 3.0f32 tx3
+wx2 = mul 0.5f32 add add tx mul 4.0f32 tx2 mul -3.0f32 tx3
+wx3 = mul 0.5f32 sub tx3 tx2
+dstOff = mul add add mul mul ti hD wD mul oy wD ox 128
+for c ulong 128
+acc = f32 0.0
+for ky ulong 4
+sy = sub add iy0 long ky 1
+if lt sy 0
+sy = long 0
+end
+if ge sy long hB
+sy = sub long hB 1
+end
+wy = wy0
+if eq ky 1
+wy = wy1
+end
+if eq ky 2
+wy = wy2
+end
+if eq ky 3
+wy = wy3
+end
+rowSum = f32 0.0
+for kx ulong 4
+sx = sub add ix0 long kx 1
+if lt sx 0
+sx = long 0
+end
+if ge sx long wB
+sx = sub long wB 1
+end
+wx = wx0
+if eq kx 1
+wx = wx1
+end
+if eq kx 2
+wx = wx2
+end
+if eq kx 3
+wx = wx3
+end
+sOff = add mul add add mul mul ti hB wB mul ulong sy wB ulong sx 128 c
+rowSum = add rowSum mul wx get lxwBaseLat sOff
+end
+acc = add acc mul wy rowSum
+end
+put lxwLat add dstOff c acc
+end
+end
+end
+end
+end
+
+note Decode lxwLat[segT, hLat, wLat, 128] via single-pass or temporal-tiled 3D VAE and append to open SPV1 stream
+fn lxw_decode_and_emit segT ulong hLat ulong wLat ulong tileT ulong tileStride ulong skipFirst ulong to bool
+decH = mul hLat 8
+decW = mul wLat 8
+outW = mul wLat 32
+frameNel = mul mul decH decW 48
+latFrameNel = mul mul hLat wLat 128
+segLatNel = mul segT latFrameNel
+segOut = ulong 1
+if gt segT 1
+segOut = add mul sub segT 1 8 1
+end
+if le segT tileT
+if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwLat segLatNel
+ret false
+end
+if not l2v_decode segT hLat wLat
+ret false
+end
+fr = skipFirst
+while lt fr segOut bound 128
+if not lxw_download_frame fr decH decW outW frameNel
+ret false
+end
+if not spvo_add_frame get lxwOutFr 0 lxwRgb
+ret false
+end
+put lxwOutFr 0 add get lxwOutFr 0 1
+fr = add fr 1
+end
+ret true
+end
+s0 = ulong 0
+while lt s0 segT bound 32
+remT = sub segT s0
+isLast = le remT tileT
+cT = tileT
+if isLast
+cT = remT
+end
+cLatNel = mul cT latFrameNel
+srcOff = mul s0 latFrameNel
+for ci ulong cLatNel bound 327680
+put lxwTileLat ci get lxwLat add srcOff ci
+end
+if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwTileLat cLatNel
+ret false
+end
+if not l2v_decode cT hLat wLat
+ret false
+end
+cOut = get l2vDims 0
+if eq s0 0
+emitEnd = sub cOut 8
+fr = skipFirst
+while lt fr emitEnd bound 64
+if not lxw_download_frame fr decH decW outW frameNel
+ret false
+end
+if not spvo_add_frame get lxwOutFr 0 lxwRgb
+ret false
+end
+put lxwOutFr 0 add get lxwOutFr 0 1
+fr = add fr 1
+end
+for k ulong 8
+if not lxw_download_f32 add emitEnd k frameNel
+ret false
+end
+tBase = mul k frameNel
+for bi ulong frameNel bound 2097152
+put lxwTailF32 add tBase bi get lxwDec bi
+end
+end
+else
+for k ulong 8
+if not lxw_download_f32 add 1 k frameNel
+ret false
+end
+tBase = mul k frameNel
+w1 = div add mul f32 k 2.0f32 1.0f32 16.0f32
+w0 = sub 1.0f32 w1
+for bi ulong frameNel bound 2097152
+put lxwDec bi add mul w0 get lxwTailF32 add tBase bi mul w1 get lxwDec bi
+end
+lxw_unpatchify_rgb decH decW outW
+if not spvo_add_frame get lxwOutFr 0 lxwRgb
+ret false
+end
+put lxwOutFr 0 add get lxwOutFr 0 1
+end
+emitEnd = cOut
+if not isLast
+emitEnd = sub cOut 8
+end
+fr = ulong 9
+while lt fr emitEnd bound 64
+if not lxw_download_frame fr decH decW outW frameNel
+ret false
+end
+if not spvo_add_frame get lxwOutFr 0 lxwRgb
+ret false
+end
+put lxwOutFr 0 add get lxwOutFr 0 1
+fr = add fr 1
+end
+if isLast
+break
+end
+for k ulong 8
+if not lxw_download_f32 add emitEnd k frameNel
+ret false
+end
+tBase = mul k frameNel
+for bi ulong frameNel bound 2097152
+put lxwTailF32 add tBase bi get lxwDec bi
+end
+end
+end
+s0 = add s0 tileStride
+end
+ret true
+end
+
 fn lxw_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong wantAud ulong to bool
 put lxwOom 0 0
 put spvoHasInit 0 0
@@ -169,7 +378,7 @@ ret false
 end
 end
 if eq get lxwGpuInit 0 0
-if not vk_init 2214592512 17155969792 2147483648 33554432
+if not vk_init 2248146944 17155969792 2147483648 33554432
 put lxwOom 0 1
 ret false
 end
@@ -194,31 +403,58 @@ end
 if lt h 256
 h = ulong 256
 end
-if gt w 832
-w = ulong 832
+if gt w 1024
+w = ulong 1024
 end
-if gt h 512
-h = ulong 512
+if gt h 640
+h = ulong 640
 end
+isHd = or gt w 832 gt h 512
+if isHd
+w = and w not ulong 63
+h = and h not ulong 63
+else
 w = and w not ulong 31
 h = and h not ulong 31
+end
 if eq steps 0
 steps = ulong 2
 end
 if eq fps 0
 fps = ulong 24
 end
-tLat = ulong 1
+tLatTotal = ulong 1
 if gt frames 1
-tLat = add div sub frames 1 8 1
+tLatTotal = add div sub frames 1 8 1
 end
-if gt tLat 25
-tLat = ulong 25
+if gt tLatTotal 32
+tLatTotal = ulong 32
 end
 hLat = div h 32
 wLat = div w 32
-while and gt tLat 1 gt mul mul tLat hLat wLat 4096 bound 32
-tLat = sub tLat 1
+hBase = hLat
+wBase = wLat
+if isHd
+hBase = div hLat 2
+wBase = div wLat 2
+end
+hwMax = mul hLat wLat
+maxSegTLat = div 4096 hwMax
+if isHd
+if gt maxSegTLat 6
+maxSegTLat = ulong 6
+end
+else
+if gt maxSegTLat 13
+maxSegTLat = ulong 13
+end
+end
+if lt maxSegTLat 2
+maxSegTLat = ulong 2
+end
+tLat = tLatTotal
+if gt tLat maxSegTLat
+tLat = maxSegTLat
 end
 if eq get wioDebug 0 1
 wio_dbg_ts
@@ -466,7 +702,7 @@ end
 gguf_close
 end
 
-note Optional True Latent-Space I2V: encode --init PNG via LTX-2.5 3D Video VAE Encoder in VK_BUF_LORA scratch!
+note Optional True Latent-Space I2V: encode --init PNG at Stage-1 base resolution via LTX-2.5 3D Video VAE Encoder!
 initToks = ulong 0
 initNel = ulong 0
 if hasInit
@@ -482,10 +718,10 @@ ret false
 end
 st_close
 end
-encH0 = mul hLat 8
-encW0 = mul wLat 8
-outW0 = mul wLat 32
-outH0 = mul hLat 32
+encH0 = mul hBase 8
+encW0 = mul wBase 8
+outW0 = mul wBase 32
+outH0 = mul hBase 32
 if not spvo_patchify_init outW0 outH0
 ret false
 end
@@ -495,16 +731,16 @@ end
 if not l2v_encode 1 encH0 encW0
 ret false
 end
-initToks = mul hLat wLat
+initToks = mul hBase wBase
 initNel = mul initToks 128
 if not dm_download_f32 VK_BUF_WORK L2V_W_B initNel
 ret false
 end
-for i ulong initNel bound 65536
+for i ulong initNel bound 131072
 put lxwInitLat i get dmF32Buf i
 end
 if ne get lxwHasStat 0 0
-for i ulong initNel bound 65536
+for i ulong initNel bound 131072
 cc = rem i 128
 sd = get lxwStatStd cc
 if gt sd 0.00001f32
@@ -512,51 +748,40 @@ put lxwInitLat i div sub get lxwInitLat i get lxwStatMean cc sd
 end
 end
 end
-put ltxCondToks 0 initToks
 end
+
+note Ensure 3D Video VAE Decoder weights + stats are loaded before streaming segments
+if eq get l2vLoaded 0 0
+if not st_open wioVaePath get wioVaeLen 0
+ret false
+end
+if not l2v_load_weights
+st_close
+ret false
+end
+lxw_read_vae_stats
+st_close
+end
+
+outH = mul hLat 32
+outW = mul wLat 32
+tOutTotal = ulong 1
+if gt tLatTotal 1
+tOutTotal = add mul sub tLatTotal 1 8 1
+end
+flags = ulong 0
+if ne wantAud 0
+flags = ulong 1
+end
+if not spvo_begin_stream wioOutPath get wioOutLen 0 outW outH fps tOutTotal flags
+ret false
+end
+put lxwOutFr 0 0
 
 connBytes2 = mul Tctx 16384
-vk_stage_write 0 lxwConnBytes 0 connBytes2
-if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 connBytes2
-ret false
-end
-if gt Ta 0
-aconnBytes2 = mul Tctx 8192
-vk_stage_write 0 lxwAConnBytes 0 aconnBytes2
-if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_ACTX 0 aconnBytes2
-ret false
-end
-if or not ltx_upload_rope1d_audio Ta LTX_W_ACOS LTX_W_ASIN not ltx_upload_rope1d_vid_time tLat hLat wLat fps LTX_W_VTCOS LTX_W_VTSIN
-ret false
-end
-end
-if not ltx_upload_rope3d tLat hLat wLat fps LTX_W_COS LTX_W_SIN
-ret false
-end
-if gt initToks 0
-if or not dm_upload_sin_t LTX_W_TSIN 0.0f32 not ltx_project_vtime_zero
-ret false
-end
-end
-
 if eq seed 0
 seed = ulong 42
 end
-put wioRng 0 xor seed 0x9e3779b97f4a7c15
-latNel = mul mul tLat mul hLat wLat 128
-for i ulong latNel bound 524288
-put lxwLat i wio_randn
-end
-if gt initNel 0
-for i ulong initNel bound 65536
-put lxwLat i get lxwInitLat i
-end
-end
-for i ulong 32768
-put lxwALat i wio_randn
-end
-
-wio_dbg lxwDbgEnc
 put lxwDistill8 0 1.0f32
 put lxwDistill8 1 0.99375f32
 put lxwDistill8 2 0.9875f32
@@ -566,8 +791,100 @@ put lxwDistill8 5 0.909375f32
 put lxwDistill8 6 0.725f32
 put lxwDistill8 7 0.421875f32
 put lxwDistill8 8 0.0f32
+put lxwRefineS 0 0.421875f32
+put lxwRefineS 1 0.25f32
+put lxwRefineS 2 0.10f32
+put lxwRefineS 3 0.0f32
 
+tileT = ulong 5
+tileStride = ulong 3
+if isHd
+tileT = ulong 3
+tileStride = ulong 1
+end
 cfg = get wioReqCfg 0
+baseFrameNel = mul mul hBase wBase 128
+latDone = ulong 0
+segIdx = ulong 0
+pcmDone = ulong 0
+while lt latDone tLatTotal bound 16
+vk_stage_write 0 lxwConnBytes 0 connBytes2
+if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 connBytes2
+ign_s0 = spvo_finish_stream
+ret false
+end
+if ne wantAud 0
+aconnBytes2 = mul Tctx 8192
+vk_stage_write 0 lxwAConnBytes 0 aconnBytes2
+if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_ACTX 0 aconnBytes2
+ign_s1 = spvo_finish_stream
+ret false
+end
+end
+remLat = sub tLatTotal latDone
+segTLat = maxSegTLat
+skipFirst = ulong 0
+if eq segIdx 0
+if lt remLat segTLat
+segTLat = remLat
+end
+else
+skipFirst = ulong 1
+needT = add remLat 1
+if lt needT segTLat
+segTLat = needT
+end
+end
+segTv = mul segTLat mul hBase wBase
+segLatNel = mul segTv 128
+segVFrames = ulong 1
+if gt segTLat 1
+segVFrames = add mul sub segTLat 1 8 1
+end
+segEmitFrames = sub segVFrames skipFirst
+segTa = ulong 0
+if ne wantAud 0
+segTa = div add mul segVFrames 25 sub fps 1 fps
+if lt segTa 1
+segTa = ulong 1
+end
+if gt segTa 256
+segTa = ulong 256
+end
+if or not ltx_upload_rope1d_audio segTa LTX_W_ACOS LTX_W_ASIN not ltx_upload_rope1d_vid_time segTLat hBase wBase fps LTX_W_VTCOS LTX_W_VTSIN
+ign_sr0 = spvo_finish_stream
+ret false
+end
+end
+if not ltx_upload_rope3d segTLat hBase wBase fps LTX_W_COS LTX_W_SIN
+ign_sr1 = spvo_finish_stream
+ret false
+end
+put ltxCondToks 0 initToks
+if gt initToks 0
+if or not dm_upload_sin_t LTX_W_TSIN 0.0f32 not ltx_project_vtime_zero
+ign_sr2 = spvo_finish_stream
+ret false
+end
+end
+
+segSeed = xor add seed mul segIdx 7919 0x9e3779b97f4a7c15
+put wioRng 0 segSeed
+for i ulong segLatNel bound 524288
+put lxwLat i wio_randn
+end
+if gt initNel 0
+for i ulong initNel bound 131072
+put lxwLat i get lxwInitLat i
+end
+end
+if gt segTa 0
+for i ulong mul segTa 128 bound 65536
+put lxwALat i wio_randn
+end
+end
+
+wio_dbg lxwDbgEnc
 st = ulong 0
 while lt st steps bound 32
 sigma = f32 0.0
@@ -583,56 +900,68 @@ sNxt = div mul 2.05f32 u1 add 1.0f32 mul 1.05f32 u1
 end
 dt = sub sigma sNxt
 if not dm_upload_sin_t LTX_W_TSIN sigma
+ign_sd0 = spvo_finish_stream
 ret false
 end
-if not dm_upload_f32 VK_BUF_WORK LTX_W_RAW lxwLat mul Tv 128
+if not dm_upload_f32 VK_BUF_WORK LTX_W_RAW lxwLat segLatNel
+ign_sd1 = spvo_finish_stream
 ret false
 end
-if gt Ta 0
-if not dm_upload_f32 VK_BUF_WORK LTX_W_ARAW lxwALat mul Ta 128
+if gt segTa 0
+if not dm_upload_f32 VK_BUF_WORK LTX_W_ARAW lxwALat mul segTa 128
+ign_sd2 = spvo_finish_stream
 ret false
 end
 end
 if not ltx_project_time_from_tsin
+ign_sd3 = spvo_finish_stream
 ret false
 end
-put vkoLinDims 0 Tv
+put vkoLinDims 0 segTv
 put vkoLinDims 1 128
 put vkoLinDims 2 4096
 if not ltx_dit_bf16_proj LTX_TOP_PIN_W LTX_TOP_PIN_B LTX_W_RAW LTX_W_VX
+ign_sd4 = spvo_finish_stream
 ret false
 end
-if not ltx_add_keyframe_pos hLat wLat
+if not ltx_add_keyframe_pos hBase wBase
+ign_sd5 = spvo_finish_stream
 ret false
 end
-if gt Ta 0
-put vkoLinDims 0 Ta
+if gt segTa 0
+put vkoLinDims 0 segTa
 put vkoLinDims 1 128
 put vkoLinDims 2 2048
 if not ltx_dit_bf16_proj LTX_TOP_APIN_W LTX_TOP_APIN_B LTX_W_ARAW LTX_W_AX
+ign_sd6 = spvo_finish_stream
 ret false
 end
 end
-if not ltx_forward_all Tv Ta Tctx
+if not ltx_forward_all segTv segTa Tctx
+ign_sd7 = spvo_finish_stream
 ret false
 end
-if not ltx_final_proj_out Tv
+if not ltx_final_proj_out segTv
+ign_sd8 = spvo_finish_stream
 ret false
 end
-if gt Ta 0
-if not ltx_final_audio_proj_out Ta
+if gt segTa 0
+if not ltx_final_audio_proj_out segTa
+ign_sd9 = spvo_finish_stream
 ret false
 end
 end
-if not dm_download_f32 VK_BUF_WORK LTX_W_RAW mul Tv 128
+if not dm_download_f32 VK_BUF_WORK LTX_W_RAW segLatNel
+ign_sd10 = spvo_finish_stream
 ret false
 end
-for li ulong latNel bound 524288
+for li ulong segLatNel bound 524288
 put lxwVc li get dmF32Buf li
 end
-if gt Ta 0
-aLatNel = mul Ta 128
+if gt segTa 0
+aLatNel = mul segTa 128
 if not dm_download_f32 VK_BUF_WORK LTX_W_ARAW aLatNel
+ign_sd11 = spvo_finish_stream
 ret false
 end
 for ai ulong aLatNel bound 65536
@@ -643,58 +972,70 @@ if gt cfg 1.01f32
 uconnB2 = mul Tuctx 16384
 vk_stage_write 0 lxwNegConnBytes 0 uconnB2
 if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 uconnB2
+ign_sc0 = spvo_finish_stream
 ret false
 end
-if gt Ta 0
+if gt segTa 0
 uaconnB2 = mul Tuctx 8192
 vk_stage_write 0 lxwNegAConnBytes 0 uaconnB2
 if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_ACTX 0 uaconnB2
+ign_sc1 = spvo_finish_stream
 ret false
 end
-if not dm_upload_f32 VK_BUF_WORK LTX_W_ARAW lxwALat mul Ta 128
+if not dm_upload_f32 VK_BUF_WORK LTX_W_ARAW lxwALat mul segTa 128
+ign_sc2 = spvo_finish_stream
 ret false
 end
 end
-if not dm_upload_f32 VK_BUF_WORK LTX_W_RAW lxwLat mul Tv 128
+if not dm_upload_f32 VK_BUF_WORK LTX_W_RAW lxwLat segLatNel
+ign_sc3 = spvo_finish_stream
 ret false
 end
-put vkoLinDims 0 Tv
+put vkoLinDims 0 segTv
 put vkoLinDims 1 128
 put vkoLinDims 2 4096
 if not ltx_dit_bf16_proj LTX_TOP_PIN_W LTX_TOP_PIN_B LTX_W_RAW LTX_W_VX
+ign_sc4 = spvo_finish_stream
 ret false
 end
-if not ltx_add_keyframe_pos hLat wLat
+if not ltx_add_keyframe_pos hBase wBase
+ign_sc5 = spvo_finish_stream
 ret false
 end
-if gt Ta 0
-put vkoLinDims 0 Ta
+if gt segTa 0
+put vkoLinDims 0 segTa
 put vkoLinDims 1 128
 put vkoLinDims 2 2048
 if not ltx_dit_bf16_proj LTX_TOP_APIN_W LTX_TOP_APIN_B LTX_W_ARAW LTX_W_AX
+ign_sc6 = spvo_finish_stream
 ret false
 end
 end
-if not ltx_forward_all Tv Ta Tuctx
+if not ltx_forward_all segTv segTa Tuctx
+ign_sc7 = spvo_finish_stream
 ret false
 end
-if not ltx_final_proj_out Tv
+if not ltx_final_proj_out segTv
+ign_sc8 = spvo_finish_stream
 ret false
 end
-if gt Ta 0
-if not ltx_final_audio_proj_out Ta
+if gt segTa 0
+if not ltx_final_audio_proj_out segTa
+ign_sc9 = spvo_finish_stream
 ret false
 end
 end
-if not dm_download_f32 VK_BUF_WORK LTX_W_RAW mul Tv 128
+if not dm_download_f32 VK_BUF_WORK LTX_W_RAW segLatNel
+ign_sc10 = spvo_finish_stream
 ret false
 end
-for li ulong latNel bound 524288
+for li ulong segLatNel bound 524288
 put lxwVu li get dmF32Buf li
 end
-if gt Ta 0
-aLatNelU = mul Ta 128
+if gt segTa 0
+aLatNelU = mul segTa 128
 if not dm_download_f32 VK_BUF_WORK LTX_W_ARAW aLatNelU
+ign_sc11 = spvo_finish_stream
 ret false
 end
 for ai ulong aLatNelU bound 65536
@@ -703,17 +1044,19 @@ end
 end
 vk_stage_write 0 lxwConnBytes 0 connBytes2
 if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 connBytes2
+ign_sc12 = spvo_finish_stream
 ret false
 end
-if gt Ta 0
+if gt segTa 0
 aconnB2r = mul Tctx 8192
 vk_stage_write 0 lxwAConnBytes 0 aconnB2r
 if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_ACTX 0 aconnB2r
+ign_sc13 = spvo_finish_stream
 ret false
 end
 end
 end
-for i ulong latNel bound 524288
+for i ulong segLatNel bound 524288
 if ge i initNel
 v = get lxwVc i
 if gt cfg 1.01f32
@@ -725,8 +1068,8 @@ else
 put lxwLat i get lxwInitLat i
 end
 end
-if gt Ta 0
-aLatNel2 = mul Ta 128
+if gt segTa 0
+aLatNel2 = mul segTa 128
 for ai ulong aLatNel2 bound 65536
 av = get lxwAVel ai
 if gt cfg 1.01f32
@@ -737,181 +1080,76 @@ put lxwALat ai sub get lxwALat ai mul dt av
 end
 end
 st = add st 1
+if eq segIdx 0
 wio_prog st steps
+end
 wio_dbg_u lxwDbgStep st
 end
 
+note Save final denoised Stage-1 latent frame for next autoregressive I2V chained segment (Q6)
+lastBaseOff = mul sub segTLat 1 baseFrameNel
+for bi ulong baseFrameNel bound 131072
+put lxwInitLat bi get lxwLat add lastBaseOff bi
+end
+initToks = mul hBase wBase
+initNel = baseFrameNel
+
+note Q5: Optional Stage-2 HD 2x Latent Bicubic Upsample + 3-Step Distilled Refine (up to 1024x640!)
+decLatNel = segLatNel
+if isHd
+for bi ulong segLatNel bound 524288
+put lxwBaseLat bi get lxwLat bi
+end
+lxw_upsample_lat2x segTLat hBase wBase hLat wLat
+hdTv = mul segTLat mul hLat wLat
+decLatNel = mul hdTv 128
+sig0 = get lxwRefineS 0
+omSig0 = sub 1.0f32 sig0
+for hi ulong decLatNel bound 524288
+put lxwLat hi add mul omSig0 get lxwLat hi mul sig0 wio_randn
+end
+if not ltx_upload_rope3d segTLat hLat wLat fps LTX_W_COS LTX_W_SIN
+ign_hd0 = spvo_finish_stream
+ret false
+end
+put ltxCondToks 0 0
+for rst ulong 3
+rsig = get lxwRefineS rst
+rnxt = get lxwRefineS add rst 1
+rdt = sub rsig rnxt
+if or not dm_upload_sin_t LTX_W_TSIN rsig or not dm_upload_f32 VK_BUF_WORK LTX_W_RAW lxwLat decLatNel not ltx_project_time_from_tsin
+ign_hd1 = spvo_finish_stream
+ret false
+end
+put vkoLinDims 0 hdTv
+put vkoLinDims 1 128
+put vkoLinDims 2 4096
+if or not ltx_dit_bf16_proj LTX_TOP_PIN_W LTX_TOP_PIN_B LTX_W_RAW LTX_W_VX or not ltx_add_keyframe_pos hLat wLat or not ltx_forward_all hdTv 0 Tctx or not ltx_final_proj_out hdTv not dm_download_f32 VK_BUF_WORK LTX_W_RAW decLatNel
+ign_hd2 = spvo_finish_stream
+ret false
+end
+for hi ulong decLatNel bound 524288
+put lxwLat hi sub get lxwLat hi mul rdt get dmF32Buf hi
+end
+end
+end
+
 wio_dbg lxwDbgVae
-note Stage 3: LTX-2.5 3D Video VAE (resident in WT[12.375 GiB..)) -> SPV1 + optional 24 kHz stereo WAV
-if eq get l2vLoaded 0 0
-if not st_open wioVaePath get wioVaeLen 0
-ret false
-end
-if not l2v_load_weights
-st_close
-ret false
-end
-lxw_read_vae_stats
-st_close
-end
 if ne get lxwHasStat 0 0
-for i ulong latNel bound 524288
+for i ulong decLatNel bound 524288
 cc = rem i 128
 put lxwLat i add mul get lxwLat i get lxwStatStd cc get lxwStatMean cc
 end
 end
-
-decH = mul hLat 8
-decW = mul wLat 8
-outH = mul hLat 32
-outW = mul wLat 32
-frameNel = mul mul decH decW 48
-frameRgbBytes = mul mul outW outH 3
-tOut = ulong 1
-if gt tLat 1
-tOut = add mul sub tLat 1 8 1
-end
-flags = ulong 0
-if ne wantAud 0
-flags = ulong 1
-end
-if not spvo_begin_stream wioOutPath get wioOutLen 0 outW outH fps tOut flags
+if not lxw_decode_and_emit segTLat hLat wLat tileT tileStride skipFirst
+ign_dv = spvo_finish_stream
 ret false
-end
-if le tLat 5
-if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwLat latNel
-ign_fd0 = spvo_finish_stream
-ret false
-end
-if not l2v_decode tLat hLat wLat
-ign_fd1 = spvo_finish_stream
-ret false
-end
-fr = ulong 0
-while lt fr tOut bound 128
-if not lxw_download_frame fr decH decW outW frameNel
-ign_fd = spvo_finish_stream
-ret false
-end
-if not spvo_add_frame fr lxwRgb
-ign_f = spvo_finish_stream
-ret false
-end
-fr = add fr 1
-end
-else
-note Temporal-tiled 3D Video VAE decode (chunkT <= 5, stride = 3, 8-frame linear cross-fade, O(1) VRAM!)
-latFrameNel = mul mul hLat wLat 128
-s0 = ulong 0
-outFr = ulong 0
-while lt s0 tLat bound 16
-remT = sub tLat s0
-isLast = le remT 5
-cT = ulong 5
-if isLast
-cT = remT
-end
-cLatNel = mul cT latFrameNel
-srcOff = mul s0 latFrameNel
-for ci ulong cLatNel bound 327680
-put lxwTileLat ci get lxwLat add srcOff ci
-end
-if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwTileLat cLatNel
-ign_t0 = spvo_finish_stream
-ret false
-end
-if not l2v_decode cT hLat wLat
-ign_t1 = spvo_finish_stream
-ret false
-end
-cOut = get l2vDims 0
-if eq s0 0
-emitEnd = sub cOut 8
-fr = ulong 0
-while lt fr emitEnd bound 64
-if not lxw_download_frame fr decH decW outW frameNel
-ign_t2 = spvo_finish_stream
-ret false
-end
-if not spvo_add_frame outFr lxwRgb
-ign_t3 = spvo_finish_stream
-ret false
-end
-outFr = add outFr 1
-fr = add fr 1
-end
-for k ulong 8
-if not lxw_download_f32 add emitEnd k frameNel
-ign_t4 = spvo_finish_stream
-ret false
-end
-tBase = mul k frameNel
-for bi ulong frameNel bound 1572864
-put lxwTailF32 add tBase bi get lxwDec bi
-end
-end
-else
-for k ulong 8
-if not lxw_download_f32 add 1 k frameNel
-ign_t5 = spvo_finish_stream
-ret false
-end
-tBase = mul k frameNel
-w1 = div add mul f32 k 2.0f32 1.0f32 16.0f32
-w0 = sub 1.0f32 w1
-for bi ulong frameNel bound 1572864
-put lxwDec bi add mul w0 get lxwTailF32 add tBase bi mul w1 get lxwDec bi
-end
-lxw_unpatchify_rgb decH decW outW
-if not spvo_add_frame outFr lxwRgb
-ign_t6 = spvo_finish_stream
-ret false
-end
-outFr = add outFr 1
-end
-emitEnd = cOut
-if not isLast
-emitEnd = sub cOut 8
-end
-fr = ulong 9
-while lt fr emitEnd bound 64
-if not lxw_download_frame fr decH decW outW frameNel
-ign_t7 = spvo_finish_stream
-ret false
-end
-if not spvo_add_frame outFr lxwRgb
-ign_t8 = spvo_finish_stream
-ret false
-end
-outFr = add outFr 1
-fr = add fr 1
-end
-if isLast
-break
-end
-for k ulong 8
-if not lxw_download_f32 add emitEnd k frameNel
-ign_t9 = spvo_finish_stream
-ret false
-end
-tBase = mul k frameNel
-for bi ulong frameNel bound 1572864
-put lxwTailF32 add tBase bi get lxwDec bi
-end
-end
-end
-s0 = add s0 3
-end
 end
 
-if not spvo_finish_stream
-ret false
-end
 if ne wantAud 0
-lxw_make_wav_path
-audFrames = div mul tOut 24000 fps
-if gt audFrames 262144
-audFrames = ulong 262144
+segAudFrames = div mul segEmitFrames 24000 fps
+if gt segAudFrames 262144
+segAudFrames = ulong 262144
 end
 usedAvae = false
 if gt get wioAVaeLen 0 0
@@ -923,8 +1161,7 @@ st_close
 end
 end
 if avaeReady
-note Denormalize audio latents via per_channel_statistics and transpose [Ta, 8, 16] -> [Ta, 16, 8]
-for aT ulong Ta bound 512
+for aT ulong segTa bound 512
 for aC ulong 8
 for aF ulong 16
 aCi = add mul aC 16 aF
@@ -936,9 +1173,9 @@ put lxwALatVae add mul add mul aT 16 aF 8 aC aVal
 end
 end
 end
-if dm_upload_f32 VK_BUF_WORK L2A_W_A lxwALatVae mul Ta 128
-if l2a_decode Ta
-if l2a_mel_to_pcm get l2aDims 0 audFrames
+if dm_upload_f32 VK_BUF_WORK L2A_W_A lxwALatVae mul segTa 128
+if l2a_decode segTa
+if l2a_mel_to_pcm get l2aDims 0 segAudFrames
 usedAvae = true
 end
 end
@@ -946,11 +1183,38 @@ end
 end
 end
 if not usedAvae
-for i ulong mul audFrames 2 bound 524288
+for i ulong mul segAudFrames 2 bound 524288
 put l2aPcm i mul get lxwALat rem i 2048 0.05f32
 end
 end
-if not spvo_write_wav lxwWavPath get lxwWavLen 0 l2aPcm audFrames 24000
+for ai ulong segAudFrames bound 262144
+if lt add pcmDone ai 327680
+dstP = mul add pcmDone ai 2
+srcP = mul ai 2
+put lxwAllPcm dstP get l2aPcm srcP
+put lxwAllPcm add dstP 1 get l2aPcm add srcP 1
+end
+end
+pcmDone = add pcmDone segAudFrames
+if gt pcmDone 327680
+pcmDone = ulong 327680
+end
+end
+
+if eq segIdx 0
+latDone = add latDone segTLat
+else
+latDone = add latDone sub segTLat 1
+end
+segIdx = add segIdx 1
+end
+
+if not spvo_finish_stream
+ret false
+end
+if ne wantAud 0
+lxw_make_wav_path
+if not spvo_write_wav lxwWavPath get lxwWavLen 0 lxwAllPcm pcmDone 24000
 ret false
 end
 end
