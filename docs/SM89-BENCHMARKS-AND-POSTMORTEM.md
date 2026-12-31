@@ -364,11 +364,11 @@ Following the 7 pure compute/compiler steps, Step 8 eliminated the remaining PCI
 
 ---
 
-## 8. Master Optimization Status (`#1–#15`) & Remaining System Bottlenecks
+## 8. Master Optimization Status (`#1–#25`) & Remaining System Bottlenecks
 
-With Steps 1–8 landed on `main`, both **`flux3-klein` (`3.02s` cold / `1.00s` warm)** and **`ltx25-22b` (`10.62s` cold / `3.32–7.12s` warm)** are compute- or host-orchestration-bound rather than PCIe-re-stream-bound:
-- On **`flux3 512²` warm (`1.00s`)**, `Q8_0` + `AttnHd128` + `Flux2 VAE` GPU compute takes `~350 ms` total, leaving per-op GPFIFO sync + elementwise passes (`~170 ms/step`) and CPU PNG DEFLATE write (`~40 ms`).
-- On **`ltx25-22b` cold (`10.62s`)** / warm new-prompt (`7.12s`), remaining time is dominated by `Gemma-4 12B` (`~3.8s`) single-pass streaming (`LORA` scratch) and per-op GPFIFO sync across 48 DiT blocks (`2.85s` for 8 steps).
+With Steps 1–8 landed on `main`, both **`flux3-klein` (`3.02s` cold / `1.00s` warm)** and **`ltx25-22b` (`10.62s` cold / `3.32–7.12s` warm; `14.07–15.75s` cold with `BigVGAN-v2` audio)** are compute- or host-orchestration-bound rather than PCIe-re-stream-bound:
+- On **`flux3 512²` warm (`1.00s`)**, `Q8_0` + `AttnHd128` + `Flux2 VAE` GPU compute takes `~350 ms` total, leaving per-op GPFIFO sync + elementwise passes (`~170 ms/step`), per-token/per-row sync DMAs (`fw_upload_flux3_rope`, VAE row download, CPU Euler updates), and bit-by-bit CPU PNG CRC32/DEFLATE write (`~40 ms`).
+- On **`ltx25-22b` cold (`10.62–15.75s`)** / warm new-prompt (`7.12s`), remaining time is dominated by `Gemma-4 12B` (`~3.8s`) single-pass streaming + CPU attention/norm/transpose (`g4_host_attn`, `g4_save_layer`, `g4_project_video_ctx`), per-op GPFIFO sync + separate bias dispatches across 48 DiT blocks (`2.85s` for 8 steps), and `BigVGAN-v2` CPU `16→24 kHz` sinc resampling (`~2.1M` `f64` trig calls).
 
 | Rank | Optimization | Layer | Status & Verified Impact (or Remaining Target) |
 |---:|---|---|---|
@@ -377,16 +377,33 @@ With Steps 1–8 landed on `main`, both **`flux3-klein` (`3.02s` cold / `1.00s` 
 | **3** | **Async `2 × 16 MiB` (`32 MiB`) ping-pong `STAGE` + lazy VAE encoder** | Runtime (`nvrm_ctx.om`, `qmd_v3.om`, `vk_diff_rt.om`) | **`DONE` (`f4236b4`, S8a):** Cuts `flux3` cold load `4.56s → 3.015s` (`-1.55s`), warm `1.002s` *(note: `256 MiB` regressed `+688 ms`)* |
 | **4** | Direct `SHFL.BFLY` (`0x7f89`/`0x7389`) in `AttnHd128`/Norms | Compiler + Shader | **`DONE` (`7517cc8`, S2):** `ATTN 502→275 ms`, `1024² -13s`, `ltx25 →72.4s` |
 | **5** | Live-range regalloc + anti-WAR reuse (`64→40r`) | Compiler (`vk_rt.om` only) | **`DONE` (`e770053`, S3):** `+24` free GPRs enabling Steps 4–7 |
-| **6** | On-disk `SM_89` SASS cache + persistent CLI daemon | Runtime + CLI | `PROPOSED` *(note: SASS compile is already `~4 ms`, so persistent worker VRAM is the real `-3.6s` cold win)* |
-| **7** | Fused `QKV` / `Gate+Up` GEMMs + fused elementwise + batched GPFIFO submit | Shaders + Workers | **`NEXT #1 `512²` WARM WIN`:** Attacks remaining `~170 ms/step` non-GEMM/sync overhead (`1.02s → ~0.5–0.7s`) |
-| **8** | Async Copy (`0xC7B5`) + Compute (`0xC9C0`) overlap | Runtime (`vk_rt.om`) | `PROPOSED`: Hides `Gemma-4 12B` (`4.15s`) streaming latency on `ltx25` |
+| **6** | On-disk `SM_89` SASS cache + persistent CLI daemon | Runtime + CLI | `PROPOSED` *(note: SASS compile is already `~4 ms`, so persistent worker VRAM is the real `-2.1s` `flux3` / `-7.0s` `ltx25` cold CLI win)* |
+| **7** | Fused `QKV` / `MLP_in` GEMMs + fused elementwise (`QK-RMSNorm+RoPE128`, `ResAdd+GateAdd`, multi-seg `AdaLN`) | Shaders + Workers | **`NEXT #1 WARM WIN` (`Medium` effort):** Attacks remaining `~170 ms/step` non-GEMM/sync overhead (`flux3 512²` `0.94s → ~0.5–0.6s`, `ltx25` DiT `2.85s → ~1.5s`) |
+| **8** | Async Copy (`0xC7B5`) + Compute (`0xC9C0`) overlap (`2×1 GiB` `LORA` ping-pong) | Runtime + Worker (`qmd_v3.om`, `ltx25_vk.om`) | `PROPOSED` (`Med–High` effort): Hides `Gemma-4 12B` (`~3.8s`) PCIe streaming latency on `ltx25` (`-1.5 to -2.5s`) |
 | **9** | Direct `SM_89` Tensor-Core Tiled FlashAttention-2 (`AttnHd128`) | Compiler + Shader | **`DONE` (`b77ea9b`, S6):** `ATTN 271→6 ms` (`80.5×` vs S0), `1024² 21.86→5.31s` (`127.2 TF`) |
-| **10** | `BF16` intermediate activations & KV cache | Shaders + Workers | `PROPOSED`: Halves activation VRAM bandwidth & doubles max video frame count |
+| **10** | `BF16` intermediate activations & KV cache | Shaders + Workers | `PROPOSED` (`High` effort): Halves activation VRAM bandwidth & doubles max video frame count |
 | **11** | Direct `SM_89` Tensor-Core `K0_BF16` + `AttnHd512` FA2 + `GroupNorm` + `Conv3D` | Shaders + Runtime | **`DONE` (`20b4dad`, S7):** **`143.23 TF`**, `Flux2 VAE 5.8–7.4×`, `512² →1.02s`, `1024² →3.06s`, `ltx25 →29.63s` |
-| **12** | Ada Uniform Datapath (`UR0..UR63`, `ULDC`, `UIADD3`) | Compiler (`vk_rt.om`) | `PROPOSED`: Offloads scalar loop/CB math across all shaders |
+| **12** | Ada Uniform Datapath (`UR0..UR63`, `ULDC`, `UIADD3`) | Compiler (`sm89_enc.om`, `spv_sm89_cc.om`) | `PROPOSED` (`High` effort): Offloads warp-uniform CB0/loop math; drops `Q6_K` `72r → 64r` (`4 CTAs/SM`, `62 → 75–85 TF`) |
 | **13** | `4×4` Register-Blocked `64×64` FP32 GEMM + `LDG/LDS/STS.128` | Compiler + Shader | **`DONE` (`e886a6a`, S4):** `Q8_9K 29.0 TF`, `Q6K_4K 26.4 TF` (`12×`), `ltx25 →39.36s` |
 | **14** | Direct `SM_89` Tensor-Core `HMMA.16816.F32.BF16` + `LDSM.16.M88.4` GEMMs | Compiler + Shader | **`DONE` (`50798c6`, S5):** `Q8_3K 72.9 TF`, `Q8_9K 80.6 TF`, `Q6K_4K 61.8 TF`, `512² →2.55s` |
 | **15** | TeaCache / First-Block Residual Caching *(opt-in approximate)* | Worker (`ltx25_worker.om`) | `PROPOSED` *(approximate speed-vs-quality tier, strictly opt-in)* |
+| **16** | **Batch `flux3_worker.om` sync DMA storms & GPU Euler step** (`fw_upload_flux3_rope` `2,112–8,256× → 2×`; row-by-row VAE `vk_download` `512–1,024× → 1×` or GPU `F32→RGB8`; keep latents in VRAM) | Worker (`flux3_worker.om`) | `PROPOSED` (`Low` effort, **`0 ULP` bit-exact**): Eliminates thousands of synchronous PCIe/semaphore round-trips (`-80 to -200 ms` on `flux3` warm) |
+| **17** | **Raise QMD batch flush cap (`64 → 2048+`), cache `f3BlkTi`, & 256-entry LUT `png_crc32`** | Workers + Runtime (`flux3_vk.om`, `vk_ops.om`, `qwen3_vk.om`, `png_out.om`) | `PROPOSED` (`Very Low` effort, **`0 ULP` bit-exact**): Uses full `ADA_MAX_DISPS=4096` chain (1 doorbell/step instead of 10–40 stalls), removes 304×/step linear GGUF name scans, speeds PNG CRC32 ~8× (`-50 to -150 ms` `flux3`, `-200 to -400 ms` `ltx25`) |
+| **18** | **Precompute 3-phase polyphase table in `BigVGAN-v2` `16→24 kHz` resampler** | Audio Worker (`ltx25_audio.om`) | `PROPOSED` (`Very Low` effort, **`0 ULP` bit-exact**): Exact `3:2` ratio needs only 48 precomputed taps, eliminating `~2.1M` software `f64` `dm_sin`/`dm_cos` calls (`-0.5 to -1.5s` on `ltx25 --audio`) |
+| **19** | **Fold bias addition into `Q6_K`/`Q8_0` GEMM epilogues** | Shaders + Worker (`spv_gguf.om`, `ltx25_vk.om`) | `PROPOSED` (`Medium` effort): Eliminates `~600+` separate `ltx_add_dit_bias` full-tensor VRAM passes and L1/L2 flushes per `ltx25` step |
+| **20** | **Move `Gemma-4 12B` CPU attention, layer-history norm & `[49,3840]` transpose to GPU** (`g4_host_attn`, `g4_save_layer`, `g4_project_video_ctx`) | Worker (`ltx25_vk.om`) | `PROPOSED` (`Medium` effort): Eliminates 48× GPU-CPU attention stalls + `2×T×48` token-by-token sync DMAs (`-1.0 to -1.8s` off `Gemma-4`) |
+| **21** | **Relax `DEPENDENT_QMD0` full L1/L2 cache flush (`0x13`) between independent kernels** | Runtime (`qmd_v3.om`) | `PROPOSED` (`Medium` effort): Avoids draining all 128 SMs + invalidating L1/L2 between independent `Q/K/V`, `QK-RMSNorm`, `RoPE`, and parallel `attn_out`/`mlp_in` dispatches (`-80 to -150 ms` `flux3`, `-250 to -400 ms` `ltx25`) |
+| **22** | **Repack `Q8_0` scales separately for aligned `LDG.E.128` weight loads** | Shader + Loader (`spv_gguf.om`, `flux3_vk.om`) | `PROPOSED` (`High` effort): Replaces 4× scalar 32-bit `LDG.E` weight loads with aligned 128-bit loads (`Q8_0` `73 → 100–115 TF`) |
+| **23** | **Opt-in `HMMA.16816.F16.F16` (`330.3 TFLOPs` `AD102` roof)** | Compiler + Shaders (`sm89_enc.om`, `spv_sm89_cc.om`, `spv_gguf.om`) | `PROPOSED` (`Very High` effort, accuracy-gated): Unlocks `2×` consumer `AD102` FP16-accum Tensor Core rate (`330.3` vs `165.15 TF`) for well-conditioned projections |
+| **24** | **Temporal-tiled 3D Video VAE decode + lift `tLat`/`Tv` & `l2aPcm` caps** | Workers (`ltx25_vae.om`, `ltx25_worker.om`, `ltx25_audio.om`) | `PROPOSED` (`Low–Med` effort, **#1 longer-clip blocker**): Decodes 3D VAE in overlapping temporal chunks (`O(1)` VRAM regardless of `T`), lifts `tLat <= 7` / `Tv <= 2048 → 4096` (already fits `F32` `WORK`) and `l2aPcm` (`5.46s` cap) → **`97–121f` (`4–5s`) at `512²` / `161–193f` (`6.7–8s`) at `512×320`** (and **`193–241f` / `8–10s`** when combined with `#10` `BF16` activations) |
+| **25** | **Autoregressive Latent I2V Chaining** *(reuses `f3dc11b` latent-space 3D VAE I2V)* | Worker (`ltx25_worker.om`) | `PROPOSED` (`Low` effort): Chains 49–97f segments by conditioning each new segment directly on the previous segment's final latent frame(s) — **unlimited `10s–60s+` clips** at constant VRAM with zero pixel-reencode drift |
+
+### Post-`1.0.0` Recommended Execution Order (ROI: Win vs. Effort)
+1. **Zero-risk `0 ULP` quick-win bundle (`#16 + #17 + #18`):** Under a day combined, zero shader/ISA risk; clears host DMA storms, 64-dispatch sync caps, `png_crc32`, and `BigVGAN-v2` trig overhead.
+2. **Longer video clips (`#24 + #25`):** Temporal-tiled 3D VAE unlocks `97–193f` (`4–8s`) single-shot clips; latent I2V chaining unlocks unlimited `10–60s+` clips.
+3. **Warm compute fusion (`#7 + #19 + #21`):** Biggest single warm-inference win (`flux3 512²` `0.94s → ~0.50–0.60s`; `ltx25` 8-step DiT `2.85s → ~1.4–1.6s`).
+4. **`LTX-2.5` prompt-encoder acceleration (`#20 + #8`):** Cuts `Gemma-4 12B` from `~3.8s → ~1.0–1.5s`.
+5. **Silicon ceiling & memory-bandwidth work (`#10 + #22 + #12 + #23` + CLI daemon `#6`):** Multi-day compiler/shader architecture upgrades for `1024²+` and `193–241f` (`8–10s`) single-shot video throughput.
 
 ---
 
