@@ -2903,6 +2903,102 @@ py = add py 1
 end
 end
 
+note Anti-aliased horizontal gradient rounded rect via 4x4 supersampled corners
+fn fb_aa_rrect_hgrad lx uint ly uint lw uint lh uint rad uint col0 uint col1 uint to void
+x0 = sc_px lx
+y0 = sc_px ly
+w = int sub sc_px add lx lw x0
+h = int sub sc_px add ly lh y0
+if or le w 0 le h 0
+ret
+end
+r = int sc_px rad
+if gt mul r 2 w
+r = shr w 1
+end
+if gt mul r 2 h
+r = shr h 1
+end
+w16 = mul w 16
+h16 = mul h 16
+r16 = mul r 16
+rr16 = mul r16 r16
+a0 = int and shr col0 24 255
+r0 = int and shr col0 16 255
+g0 = int and shr col0 8 255
+b0 = int and col0 255
+a1 = int and shr col1 24 255
+r1 = int and shr col1 16 255
+g1 = int and shr col1 8 255
+b1 = int and col1 255
+den = sub w 1
+if le den 0
+den = int 1
+end
+py = int 0
+while lt py h bound 512
+yy = add int y0 py
+if and ge yy 0 lt yy int get g_fb_h 0
+in_mid_y = uint 0
+if and ge py r lt py sub h r
+in_mid_y = uint 1
+end
+px = int 0
+while lt px w bound 4096
+xx = add int x0 px
+if and ge xx 0 lt xx int get g_fb_w 0
+cov = int 16
+if eq in_mid_y 0
+if or lt px r ge px sub w r
+cov = int 0
+sy0 = int 0
+while lt sy0 4 bound 4
+sy = add mul py 16 add mul sy0 4 2
+cy = sy
+if lt cy r16
+cy = r16
+end
+if gt cy sub h16 r16
+cy = sub h16 r16
+end
+dy = sub sy cy
+dy2 = mul dy dy
+sx0 = int 0
+while lt sx0 4 bound 4
+sx = add mul px 16 add mul sx0 4 2
+cx = sx
+if lt cx r16
+cx = r16
+end
+if gt cx sub w16 r16
+cx = sub w16 r16
+end
+dx = sub sx cx
+if le add mul dx dx dy2 rr16
+cov = add cov 1
+end
+sx0 = add sx0 1
+end
+sy0 = add sy0 1
+end
+end
+end
+if gt cov 0
+ca = add a0 div mul sub a1 a0 px den
+cr = add r0 div mul sub r1 r0 px den
+cg = add g0 div mul sub g1 g0 px den
+cb = add b0 div mul sub b1 b0 px den
+pcol = or or shl uint ca 24 shl uint cr 16 or shl uint cg 8 uint cb
+fb_cov_px uint xx uint yy pcol uint div mul cov 255 16
+end
+end
+px = add px 1
+end
+end
+py = add py 1
+end
+end
+
 note Layer C bridge: replay shared draw-command list (01_ui_core.om) onto wl_shm framebuffer
 fn dl_replay_fb lw uint lh uint pw uint ph uint scale120 uint to int
 if lt fb_ensure pw ph 0
@@ -2944,6 +3040,9 @@ fb_check x y col
 end
 if eq op CMD_AARR
 fb_aa_shape x y w h p1 0 col
+end
+if eq op CMD_RGRAD
+fb_aa_rrect_hgrad x y w h p1 col get g_dl_col2 u
 end
 if eq op CMD_TRI
 fb_aa_shape x y w h 0 add 1 p1 col
