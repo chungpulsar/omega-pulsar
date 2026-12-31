@@ -400,10 +400,25 @@ With Steps 1–8 landed on `main`, both **`flux3-klein` (`3.02s` cold / `1.00s` 
 
 ### Post-`1.0.0` Recommended Execution Order (ROI: Win vs. Effort)
 1. ~~**Zero-risk `0 ULP` quick-win bundle (`#16 + #17 + #18`):**~~ **`DONE`** (`flux3 512²` warm `1.00s → 0.69s`, `1024²` `3.06s → 2.48s`, `BigVGAN-v2` 3-phase LUT).
-2. **Longer video clips (`#24` `DONE` + `#25` next):** Temporal-tiled 3D VAE (`#24`) is **`DONE`** (`97f` verified, `max_frames=193`, `-704 MiB` VRAM); latent I2V chaining (`#25`) unlocks unlimited `10–60s+` clips.
-3. **Warm compute fusion (`#7 + #19 + #21`):** Biggest remaining warm-inference win (`flux3 512²` `0.69s → ~0.45–0.55s`; `ltx25` 8-step DiT `2.85s → ~1.4–1.6s`).
-4. **`LTX-2.5` prompt-encoder acceleration (`#20 + #8`):** Cuts `Gemma-4 12B` from `~3.8s → ~1.0–1.5s`.
-5. **Silicon ceiling & memory-bandwidth work (`#10 + #22 + #12 + #23` + CLI daemon `#6`):** Multi-day compiler/shader architecture upgrades for `1024²+` and `193–241f` (`8–10s`) single-shot video throughput.
+2. **Quality-first quick fixes (`Q1 + Q4 + Q3`):** Fix FLUX.3 128-token silent truncation, LTX-2.5 `--neg`/connector CFG, and `DPM++ 2M` / TPDF dithering so visual quality is locked before deeper kernel fusions.
+3. **Longer & sharper video clips (`#24` `DONE` + `#25` / `Q5`):** Temporal-tiled 3D VAE (`#24`) is **`DONE`** (`97f` verified, `max_frames=193`, `-704 MiB` VRAM); latent I2V chaining (`#25` / `Q6`) unlocks unlimited `10–60s+` clips and 2-stage latent spatial refine (`Q5`) unlocks `1280×768+`.
+4. **Warm compute fusion (`#7 + #19 + #21`):** Biggest remaining warm-inference win (`flux3 512²` `0.69s → ~0.45–0.55s`; `ltx25` 8-step DiT `2.85s → ~1.4–1.6s`).
+5. **`LTX-2.5` prompt-encoder acceleration (`#20 + #8`):** Cuts `Gemma-4 12B` from `~3.8s → ~1.0–1.5s`.
+6. **Silicon ceiling & memory-bandwidth work (`#10 + #22 + #12 + #23` + CLI daemon `#6`):** Multi-day compiler/shader architecture upgrades for `1024²+` and `193–241f` (`8–10s`) single-shot video throughput.
+
+### 8.1 Post-`1.0.0` Quality Audit & Fidelity Backlog (`Q1–Q7`)
+
+Direct code + checkpoint metadata audit (`ltx-2.5-video-vae-conv-bf16.safetensors` verified non-residual decoder, residual encoder, `timestep_conditioning: False`):
+
+| ID | Model | Quality Finding / Upgrade | Source | Impact · Effort | Status |
+|---|---|---|---|---|---|
+| **`Q1`** | `flux3-klein` | **Fix silent 128-token prompt truncation:** `qb_encode_flux3` supports `512` tokens, but `fw_encode_qwen3_one` & `qw_forward_flux3_8layers` loop with `bound 128`, silently dropping trailing instructions & closing `<\|im_end\|>` template tokens on >95-word prompts. Raise to `256–512` and preserve closing template tokens. | `src/gpu/flux3_worker.om`, `src/gpu/qwen3_vk.om` | **HIGH** · Low | `PROPOSED` |
+| **`Q2`** | `flux3-klein` | **Exact BPE merge-rank tokenization:** Replace greedy longest-prefix matching in `qwen_bpe.om` with true BPE merge priority for cleaner rare-word / quoted-text typography. | `src/gpu/qwen_bpe.om` | **MEDIUM** · Medium | `PROPOSED` |
+| **`Q3`** | `flux3-klein` | **`DPM++ 2M` / `UniPC` 2nd-order solver + subtle TPDF dithering:** Sharper micro-texture at 1× DiT cost (vs 2× for Heun) and zero 8-bit sky/bokeh gradient banding on `F32 → u8` rounding. | `src/gpu/flux3_worker.om` | **LOW–MED** · Low | `PROPOSED` |
+| **`Q4`** | `ltx25-22b` | **Fix `--neg` & connector-matched video+audio CFG:** When `cfg > 1.01`, `needUncond` ignores `wioNeg` (uses 1 BOS token `2`), skips the 8-block `ltx_run_video_connector` (`1` vs `1024` tokens), and sets `Ta=0` (no audio CFG). Route `wioNeg` through both video + audio connectors and apply CFG to both streams. | `src/gpu/ltx25_worker.om` | **HIGH** *(when `cfg > 1`)* · Low–Med | `PROPOSED` |
+| **`Q5`** | `ltx25-22b` | **2-stage spatial latent upscale / refine past `832×512`:** Generate coherent motion at `512×320`–`768×512`, then 2× latent upsample + 3–4 distilled refine steps for crisp `1280×768`–`1536×1024` video. | `src/gpu/ltx25_worker.om`, `src/gpu/ltx25_vae.om` | **HIGH** · Med–High | `PROPOSED` |
+| **`Q6`** | `ltx25-22b` | **Long-clip coherence via Autoregressive Latent I2V Chaining (`#25`):** Chain 49–97f segments directly in latent space (conditioning on final 1–2 latent frames) to avoid temporal softening past `121f`. | `src/gpu/ltx25_worker.om` | **HIGH** *(>5s clips)* · Low | `PROPOSED` |
+| **`Q7`** | `ltx25-22b` | **Gemma-4 prompt formatting & pre-clamp `F32` temporal-tile blending:** Match upstream Gemma prompt wrapping and blend `#24` temporal-VAE overlap frames in `F32` before `u8` quantization. | `src/gpu/ltx25_worker.om` | **LOW–MED** · Low | `PROPOSED` |
 
 ---
 
