@@ -1,64 +1,524 @@
-note Pure-Omega Vulkan 1.1 LTX-2.5 Audio VAE Decoder (28 BF16 2D conv layers).
-note Decodes [T_lat, 16, 8] audio latents -> [4*T_lat, 64, 2] stereo mel spectrogram on GPU
-note using models/ltx2.5/ltx-2.5-audio-vae-bf16.safetensors, then synthesizes 24 kHz stereo PCM.
+note Pure-Omega Vulkan 1.1 LTX-2.5 Causal Audio VAE Decoder + BigVGAN-v2 Neural Vocoder.
+note Decodes [T_lat, 128] audio latents (denormalized via per_channel_statistics & transposed [8,16]->[16,8])
+note -> causal [4*T_lat-3, 64, 2] stereo mel spectrogram -> BigVGAN-v2 AMP1 SnakeBeta 16 kHz stereo PCM
+note -> 24 kHz windowed-sinc resampled stereo PCM, using models/ltx2.5/ltx-2.5-audio-vae-bf16.safetensors
+note loaded into VK_BUF_LORA scratch (~295 MiB).
 note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
 note                 spv_dit.om, st_read.om, vk_ops.om, dit_math.om.
 
-const L2A_EPS     uint 0x358637bd
-const L2A_WT_BASE ulong 14193524736
-const L2A_WT_CAP  ulong 134217728
-const L2A_W_A   ulong 0x00000000
-const L2A_W_B   ulong 0x04000000
-const L2A_W_R   ulong 0x08000000
-const L2A_W_IM  ulong 0x0c000000
-const L2A_W_TMP ulong 0x14000000
+const L2A_EPS    uint 0x358637bd
+const L2A_WT_CAP ulong 536870912
+const L2A_W_A    ulong 0x00000000
+const L2A_W_B    ulong 0x04000000
+const L2A_W_R    ulong 0x08000000
+const L2A_W_IM   ulong 0x0c000000
+const L2A_W_TMP  ulong 0x14000000
+const L2A_W_XS   ulong 0x18000000
+const L2A_W_XT   ulong 0x1c000000
+const L2A_W_UP   ulong 0x20000000
+const L2A_W_H    ulong 0x24000000
 
-global l2aPipes     ulong 8
+global l2aPipes     ulong 12
 global l2aTensorOff ulong 4096
 global l2aWtPos     ulong 1
 global l2aOnesOff   ulong 1
 global l2aDims      ulong 4
 global l2aMel       f32 65536
+global l2aPcm16     f32 262144
 global l2aPcm       f32 262144
+global l2aStatMean  f32 128
+global l2aStatStd   f32 128
+global l2aHasStat   ulong 1
 global l2aLoaded    ulong 1
 global l2aFixedOff  ulong 4
 global l2aMidOff    ulong 12
 global l2aBlkOff    ulong 54
 global l2aUpOff     ulong 6
+global vocFixedOff  ulong 7
+global vocUpOff     ulong 12
+global vocRbOff     ulong 648
+global vocDims      ulong 4
 
-text l2aPfx   "audio_vae.decoder."
-text l2aInW   "audio_vae.decoder.conv_in.conv.weight"
-text l2aInB   "audio_vae.decoder.conv_in.conv.bias"
-text l2aOutW  "audio_vae.decoder.conv_out.conv.weight"
-text l2aOutB  "audio_vae.decoder.conv_out.conv.bias"
-text l2aMid1  "audio_vae.decoder.mid.block_1."
-text l2aMid2  "audio_vae.decoder.mid.block_2."
-text l2aUpP   "audio_vae.decoder.up."
-text l2aBlkM  ".block."
-text l2aDot   "."
-text l2aC1W   "conv1.conv.weight"
-text l2aC1B   "conv1.conv.bias"
-text l2aC2W   "conv2.conv.weight"
-text l2aC2B   "conv2.conv.bias"
-text l2aScW   "nin_shortcut.conv.weight"
-text l2aScB   "nin_shortcut.conv.bias"
-text l2aUpCW  ".upsample.conv.conv.weight"
-text l2aUpCB  ".upsample.conv.conv.bias"
+text l2aStatM  "audio_vae.per_channel_statistics.mean-of-means"
+text l2aStatS  "audio_vae.per_channel_statistics.std-of-means"
+text l2aInW    "audio_vae.decoder.conv_in.conv.weight"
+text l2aInB    "audio_vae.decoder.conv_in.conv.bias"
+text l2aOutW   "audio_vae.decoder.conv_out.conv.weight"
+text l2aOutB   "audio_vae.decoder.conv_out.conv.bias"
+text l2aMid1   "audio_vae.decoder.mid.block_1."
+text l2aMid2   "audio_vae.decoder.mid.block_2."
+text l2aUpP    "audio_vae.decoder.up."
+text l2aBlkM   ".block."
+text l2aDot    "."
+text l2aC1W    "conv1.conv.weight"
+text l2aC1B    "conv1.conv.bias"
+text l2aC2W    "conv2.conv.weight"
+text l2aC2B    "conv2.conv.bias"
+text l2aScW    "nin_shortcut.conv.weight"
+text l2aScB    "nin_shortcut.conv.bias"
+text l2aUpCW   ".upsample.conv.conv.weight"
+text l2aUpCB   ".upsample.conv.conv.bias"
+
+text vocPreW   "vocoder.vocoder.conv_pre.weight"
+text vocPreB   "vocoder.vocoder.conv_pre.bias"
+text vocPostW  "vocoder.vocoder.conv_post.weight"
+text vocActPA  "vocoder.vocoder.act_post.act.alpha"
+text vocActPB  "vocoder.vocoder.act_post.act.beta"
+text vocActPU  "vocoder.vocoder.act_post.upsample.filter"
+text vocActPD  "vocoder.vocoder.act_post.downsample.lowpass.filter"
+text vocUpsP   "vocoder.vocoder.ups."
+text vocW      ".weight"
+text vocB      ".bias"
+text vocRbP    "vocoder.vocoder.resblocks."
+text vocA1P    ".acts1."
+text vocA2P    ".acts2."
+text vocC1P    ".convs1."
+text vocC2P    ".convs2."
+text vocAl     ".act.alpha"
+text vocBe     ".act.beta"
+text vocUf     ".upsample.filter"
+text vocDf     ".downsample.lowpass.filter"
+
+note Causal-Height 3x3 im2col BF16: pad_top=2, pad_bottom=0, pad_left=1, pad_right=1
+note pc[0]=offX, pc[1]=offA, pc[2]=H, pc[3]=W, pc[4]=Cin
+fn emit_l2a_im2col3x3_causal_h to ulong
+spv_preamble 130 16 16 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 9
+spv_i3 43 6 43 32767
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 38 44 7
+spv_i4 65 24 45 25 27
+spv_i3 61 6 46 45
+spv_i4 65 24 47 25 28
+spv_i3 61 6 48 47
+spv_load_pc 49 50 27
+spv_load_pc 51 52 28
+spv_load_pc 53 54 30
+spv_load_pc 55 56 40
+spv_load_pc 57 58 41
+spv_i4 194 6 59 58 28
+spv_i4 132 6 60 59 42
+spv_i4 132 6 61 54 56
+spv_i4 176 9 62 46 60
+spv_i4 176 9 63 48 61
+spv_i4 167 9 64 62 63
+spv_i2 247 120 0
+spv_i3 250 64 65 120
+spv_i1 248 65
+spv_i2 62 44 27
+spv_i4 134 6 66 46 59
+spv_i4 132 6 67 66 59
+spv_i4 130 6 68 46 67
+spv_i4 134 6 69 66 40
+spv_i4 132 6 70 69 40
+spv_i4 130 6 71 66 70
+spv_i4 134 6 72 48 56
+spv_i4 132 6 73 72 56
+spv_i4 130 6 74 48 73
+note iy_s = oy + ky (valid if >=2 and < H+2), ix_s = ox + kx (valid if >=1 and < W+1)
+spv_i4 128 6 75 72 69
+spv_i4 128 6 76 74 71
+spv_i4 128 6 77 54 30
+spv_i4 128 6 78 56 28
+spv_i4 174 9 79 75 30
+spv_i4 176 9 80 75 77
+spv_i4 174 9 81 76 28
+spv_i4 176 9 82 76 78
+spv_i4 167 9 83 79 80
+spv_i4 167 9 84 81 82
+spv_i4 167 9 85 83 84
+spv_i2 247 110 0
+spv_i3 250 85 86 110
+spv_i1 248 86
+spv_i4 130 6 87 75 30
+spv_i4 130 6 88 76 28
+spv_i4 132 6 89 87 56
+spv_i4 128 6 90 89 88
+spv_i4 132 6 91 90 58
+spv_i4 196 6 92 68 28
+spv_i4 128 6 93 91 92
+spv_i4 128 6 94 50 93
+spv_load_u32 15 95 97 94
+spv_i4 128 6 98 94 28
+spv_load_u32 15 99 101 98
+spv_i4 128 6 102 97 43
+spv_i4 194 6 103 102 29
+spv_i4 128 6 104 101 43
+spv_i4 194 6 105 104 29
+spv_i4 196 6 106 105 29
+spv_i4 197 6 107 103 106
+spv_i2 62 44 107
+spv_i1 249 110
+spv_i1 248 110
+spv_i3 61 6 111 44
+spv_i4 132 6 112 48 60
+spv_i4 128 6 113 112 46
+spv_i4 128 6 114 52 113
+spv_store_u32 15 115 114 111
+spv_i1 249 120
+spv_i1 248 120
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note 1D Conv im2col BF16: X[T, Cin] -> A[T, K*Cin/2]
+note pc[0]=offX, pc[1]=offA, pc[2]=T, pc[3]=Cin, pc[4]=K, pc[5]=dil, pc[6]=pad
+fn emit_voc_im2col_1d to ulong
+spv_preamble 120 16 16 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i3 43 6 43 6
+spv_i3 43 6 44 32767
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 38 45 7
+spv_i4 65 24 46 25 27
+spv_i3 61 6 47 46
+spv_i4 65 24 48 25 28
+spv_i3 61 6 49 48
+spv_load_pc 50 51 27
+spv_load_pc 52 53 28
+spv_load_pc 54 55 30
+spv_load_pc 56 57 40
+spv_load_pc 58 59 41
+spv_load_pc 60 61 42
+spv_load_pc 62 63 43
+spv_i4 194 6 64 57 28
+spv_i4 132 6 65 64 59
+spv_i4 176 9 66 47 65
+spv_i4 176 9 67 49 55
+spv_i4 167 9 68 66 67
+spv_i2 247 110 0
+spv_i3 250 68 69 110
+spv_i1 248 69
+spv_i2 62 45 27
+spv_i4 134 6 70 47 64
+spv_i4 132 6 71 70 64
+spv_i4 130 6 72 47 71
+spv_i4 132 6 73 70 61
+spv_i4 128 6 74 49 73
+spv_i4 128 6 75 55 63
+spv_i4 174 9 76 74 63
+spv_i4 176 9 77 74 75
+spv_i4 167 9 78 76 77
+spv_i2 247 100 0
+spv_i3 250 78 79 100
+spv_i1 248 79
+spv_i4 130 6 80 74 63
+spv_i4 132 6 81 80 57
+spv_i4 196 6 82 72 28
+spv_i4 128 6 83 81 82
+spv_i4 128 6 84 51 83
+spv_load_u32 15 85 87 84
+spv_i4 128 6 88 84 28
+spv_load_u32 15 89 91 88
+spv_i4 128 6 92 87 44
+spv_i4 194 6 93 92 29
+spv_i4 128 6 94 91 44
+spv_i4 194 6 95 94 29
+spv_i4 196 6 96 95 29
+spv_i4 197 6 97 93 96
+spv_i2 62 45 97
+spv_i1 249 100
+spv_i1 248 100
+spv_i3 61 6 101 45
+spv_i4 132 6 102 49 65
+spv_i4 128 6 103 102 47
+spv_i4 128 6 104 53 103
+spv_store_u32 15 105 104 101
+spv_i1 249 110
+spv_i1 248 110
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note 1D ConvTranspose im2col BF16: X[Tin, Cin] -> A[Tout, K*Cin/2]
+note pc[0]=offX, pc[1]=offA, pc[2]=Tin, pc[3]=Tout, pc[4]=Cin, pc[5]=K, pc[6]=stride, pc[7]=pad
+fn emit_voc_im2col_tr1d to ulong
+spv_preamble 130 16 16 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i3 43 6 43 6
+spv_i3 43 6 44 7
+spv_i3 43 6 45 32767
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 38 46 7
+spv_i4 65 24 47 25 27
+spv_i3 61 6 48 47
+spv_i4 65 24 49 25 28
+spv_i3 61 6 50 49
+spv_load_pc 51 52 27
+spv_load_pc 53 54 28
+spv_load_pc 55 56 30
+spv_load_pc 57 58 40
+spv_load_pc 59 60 41
+spv_load_pc 61 62 42
+spv_load_pc 63 64 43
+spv_load_pc 65 66 44
+spv_i4 194 6 67 60 28
+spv_i4 132 6 68 67 62
+spv_i4 176 9 69 48 68
+spv_i4 176 9 70 50 58
+spv_i4 167 9 71 69 70
+spv_i2 247 120 0
+spv_i3 250 71 72 120
+spv_i1 248 72
+spv_i2 62 46 27
+spv_i4 134 6 73 48 67
+spv_i4 132 6 74 73 67
+spv_i4 130 6 75 48 74
+note num = tout + pad; valid if num >= k and (num - k) % stride == 0 and (num - k) / stride < Tin
+spv_i4 128 6 76 50 66
+spv_i4 174 9 77 76 73
+spv_i2 247 110 0
+spv_i3 250 77 78 110
+spv_i1 248 78
+spv_i4 130 6 79 76 73
+spv_i4 134 6 80 79 64
+spv_i4 132 6 81 80 64
+spv_i4 170 9 82 81 79
+spv_i4 176 9 83 80 56
+spv_i4 167 9 84 82 83
+spv_i2 247 108 0
+spv_i3 250 84 85 108
+spv_i1 248 85
+spv_i4 132 6 86 80 60
+spv_i4 196 6 87 75 28
+spv_i4 128 6 88 86 87
+spv_i4 128 6 89 52 88
+spv_load_u32 15 90 92 89
+spv_i4 128 6 93 89 28
+spv_load_u32 15 94 96 93
+spv_i4 128 6 97 92 45
+spv_i4 194 6 98 97 29
+spv_i4 128 6 99 96 45
+spv_i4 194 6 100 99 29
+spv_i4 196 6 101 100 29
+spv_i4 197 6 102 98 101
+spv_i2 62 46 102
+spv_i1 249 108
+spv_i1 248 108
+spv_i1 249 110
+spv_i1 248 110
+spv_i3 61 6 111 46
+spv_i4 132 6 112 50 68
+spv_i4 128 6 113 112 48
+spv_i4 128 6 114 54 113
+spv_store_u32 15 115 114 111
+spv_i1 249 120
+spv_i1 248 120
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note Fused UpSample1d(ratio=2, k=12, replicate pad) + SnakeBeta(alpha_logscale=True)
+note X[T, C] -> Y[2*T, C]; alpha/beta/filt in binding 1 (VK_BUF_LORA)
+note pc[0]=offX, pc[1]=offY, pc[2]=offAl, pc[3]=offBe, pc[4]=offFilt, pc[5]=T, pc[6]=C
+fn emit_voc_up_snake to ulong
+spv_preamble 160 16 16 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i3 43 6 43 6
+spv_i3 43 6 44 17
+spv_i3 43 8 45 0x40000000
+spv_i3 43 8 46 0x3089705f
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 37 47 7
+spv_i3 59 38 48 7
+spv_i4 65 24 49 25 27
+spv_i3 61 6 50 49
+spv_i4 65 24 51 25 28
+spv_i3 61 6 52 51
+spv_load_pc 53 54 27
+spv_load_pc 55 56 28
+spv_load_pc 57 58 30
+spv_load_pc 59 60 40
+spv_load_pc 61 62 41
+spv_load_pc 63 64 42
+spv_load_pc 65 66 43
+spv_i4 196 6 67 64 28
+spv_i4 176 9 68 50 66
+spv_i4 176 9 69 52 67
+spv_i4 167 9 70 68 69
+spv_i2 247 150 0
+spv_i3 250 70 71 150
+spv_i1 248 71
+spv_i4 128 6 72 52 44
+spv_i4 199 6 73 72 28
+spv_i4 130 6 74 64 28
+spv_i2 62 47 31
+spv_i2 62 48 27
+spv_i1 249 80
+spv_i1 248 80
+spv_i3 61 6 81 48
+spv_i4 176 9 82 81 43
+spv_i3 246 120 83 0
+spv_i3 250 82 84 120
+spv_i1 248 84
+note k = k0 + 2*j; idx_p = (p - k) >> 1; tin = clamp(idx_p - 6, 0, T-1)
+spv_i4 196 6 85 81 28
+spv_i4 128 6 86 73 85
+spv_i4 130 6 87 72 86
+spv_i4 194 6 88 87 28
+spv_i4 176 9 89 88 43
+spv_i4 130 6 90 88 43
+spv_i5 169 6 91 89 27 90
+spv_i4 174 9 92 91 74
+spv_i5 169 6 93 92 74 91
+spv_i4 132 6 94 93 66
+spv_i4 128 6 95 94 50
+spv_i4 128 6 96 54 95
+spv_load_f32 15 97 98 99 96
+spv_i4 128 6 100 62 86
+spv_load_f32 16 101 102 103 100
+spv_i4 133 8 104 99 103
+spv_i3 61 8 105 47
+spv_i4 129 8 106 105 104
+spv_i2 62 47 106
+spv_i1 249 83
+spv_i1 248 83
+spv_i4 128 6 107 81 28
+spv_i2 62 48 107
+spv_i1 249 80
+spv_i1 248 120
+note val = 2.0 * acc; a = exp(alpha[c]); b = exp(beta[c]); out = val + sin(val*a)^2 / (b + 1e-9)
+spv_i3 61 8 121 47
+spv_i4 133 8 122 121 45
+spv_i4 128 6 123 58 50
+spv_load_f32 16 124 125 126 123
+spv_glsl1 127 27 126
+spv_i4 128 6 128 60 50
+spv_load_f32 16 129 130 131 128
+spv_glsl1 132 27 131
+spv_i4 129 8 133 132 46
+spv_i4 133 8 134 122 127
+spv_glsl1 135 13 134
+spv_i4 133 8 136 135 135
+spv_i4 136 8 137 136 133
+spv_i4 129 8 138 122 137
+spv_i4 132 6 139 52 66
+spv_i4 128 6 140 139 50
+spv_i4 128 6 141 56 140
+spv_store_f32 15 142 143 141 138
+spv_i1 249 150
+spv_i1 248 150
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note DownSample1d(ratio=2, k=12, replicate pad): Y[2*T, C] -> Z[T, C]; filt in binding 1 (VK_BUF_LORA)
+note pc[0]=offY, pc[1]=offZ, pc[2]=offFilt, pc[3]=T, pc[4]=C
+fn emit_voc_down to ulong
+spv_preamble 130 16 16 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i3 43 6 43 12
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 37 44 7
+spv_i3 59 38 45 7
+spv_i4 65 24 46 25 27
+spv_i3 61 6 47 46
+spv_i4 65 24 48 25 28
+spv_i3 61 6 49 48
+spv_load_pc 50 51 27
+spv_load_pc 52 53 28
+spv_load_pc 54 55 30
+spv_load_pc 56 57 40
+spv_load_pc 58 59 41
+spv_i4 176 9 60 47 59
+spv_i4 176 9 61 49 57
+spv_i4 167 9 62 60 61
+spv_i2 247 120 0
+spv_i3 250 62 63 120
+spv_i1 248 63
+spv_i4 196 6 64 57 28
+spv_i4 130 6 65 64 28
+spv_i4 196 6 66 49 28
+spv_i2 62 44 31
+spv_i2 62 45 27
+spv_i1 249 70
+spv_i1 248 70
+spv_i3 61 6 71 45
+spv_i4 176 9 72 71 43
+spv_i3 246 110 73 0
+spv_i3 250 72 74 110
+spv_i1 248 74
+note yin = clamp(2*tout + k - 5, 0, 2*T - 1)
+spv_i4 128 6 75 66 71
+spv_i4 176 9 76 75 42
+spv_i4 130 6 77 75 42
+spv_i5 169 6 78 76 27 77
+spv_i4 174 9 79 78 65
+spv_i5 169 6 80 79 65 78
+spv_i4 132 6 81 80 59
+spv_i4 128 6 82 81 47
+spv_i4 128 6 83 51 82
+spv_load_f32 15 84 85 86 83
+spv_i4 128 6 87 55 71
+spv_load_f32 16 88 89 90 87
+spv_i4 133 8 91 86 90
+spv_i3 61 8 92 44
+spv_i4 129 8 93 92 91
+spv_i2 62 44 93
+spv_i1 249 73
+spv_i1 248 73
+spv_i4 128 6 94 71 28
+spv_i2 62 45 94
+spv_i1 249 70
+spv_i1 248 110
+spv_i3 61 8 111 44
+spv_i4 132 6 112 49 59
+spv_i4 128 6 113 112 47
+spv_i4 128 6 114 53 113
+spv_store_f32 15 115 116 114 111
+spv_i1 249 120
+spv_i1 248 120
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
 
 fn l2a_build_pipes to bool
 put l2aPipes 0 vk_create_pipeline SPV_BASE emit_k0_bf16_gemm
 put l2aPipes 1 vk_create_pipeline SPV_BASE emit_k1_cast_bf16
-put l2aPipes 2 vk_create_pipeline SPV_BASE emit_k2_im2col3x3_bf16
+put l2aPipes 2 vk_create_pipeline SPV_BASE emit_l2a_im2col3x3_causal_h
 put l2aPipes 3 vk_create_pipeline SPV_BASE emit_dit_rmsnorm
 put l2aPipes 4 vk_create_pipeline SPV_BASE emit_k12_silu
 put l2aPipes 5 vk_create_pipeline SPV_BASE emit_k9_res_add
 put l2aPipes 6 vk_create_pipeline SPV_BASE emit_k11_upsample2x
-for i ulong 7
+put l2aPipes 7 vk_create_pipeline SPV_BASE emit_voc_im2col_1d
+put l2aPipes 8 vk_create_pipeline SPV_BASE emit_voc_im2col_tr1d
+put l2aPipes 9 vk_create_pipeline SPV_BASE emit_voc_up_snake
+put l2aPipes 10 vk_create_pipeline SPV_BASE emit_voc_down
+for i ulong 11
 if eq get l2aPipes i 0
 ret false
 end
 end
 ret true
+end
+
+fn l2a_nb_app_u d ulong to void
+if ge d 10
+vko_nb_app_d div d 10
+vko_nb_app_d rem d 10
+else
+vko_nb_app_d d
+end
 end
 
 fn l2a_find_pfx pfx view uchar * plen ulong suf view uchar * to long
@@ -98,7 +558,71 @@ put l2aBlkOff add slotBase 5 get l2aTensorOff ulong i5
 end
 end
 
+note Transpose ConvTranspose1d BF16 weight [Cin, Cout, K] -> [Cout, K, Cin] in VK_BUF_LORA[dstPos]
+fn l2a_load_conv_tr1d_bf16 fd int fileOff ulong dstPos ulong Cin ulong Cout ulong K ulong to bool
+outRowBytes = mul mul K Cin 2
+batchCo = div 1048576 outRowBytes
+if eq batchCo 0
+batchCo = ulong 1
+end
+inStride = mul mul Cout K 2
+K2 = mul K 2
+Cin2 = mul Cin 2
+co0 = ulong 0
+while lt co0 Cout bound 2048
+bCo = sub Cout co0
+if gt bCo batchCo
+bCo = batchCo
+end
+sliceBytes = mul bCo K2
+for ci ulong Cin bound 2048
+offIn = add fileOff add mul ci inStride mul co0 K2
+rr = pread fd vkoIoBuf 0 sliceBytes long offIn
+if ne rr long sliceBytes
+ret false
+end
+for br ulong bCo bound 2048
+for k ulong K bound 16
+src = add mul br K2 mul k 2
+dst = add mul br outRowBytes add mul k Cin2 mul ci 2
+put vkoOutBuf dst get vkoIoBuf src
+put vkoOutBuf add dst 1 get vkoIoBuf add src 1
+end
+end
+end
+if not vk_stage_batch_append_buf vkoOutBuf 0 VK_BUF_LORA add dstPos mul co0 outRowBytes mul bCo outRowBytes
+ret false
+end
+co0 = add co0 bCo
+end
+ret true
+end
+
+fn l2a_read_stats to void
+if ne get l2aHasStat 0 0
+ret
+end
+im = st_find l2aStatM len l2aStatM
+is = st_find l2aStatS len l2aStatS
+if and ge im 0 ge is 0
+fd = get stFd 0
+db = get stDataBase 0
+rm = pread fd vkoIoBuf 0 256 long add db get stOff ulong im
+rs = pread fd vkoRowBuf 0 256 long add db get stOff ulong is
+if and eq rm 256 eq rs 256
+for c ulong 128
+bm = or uint get vkoIoBuf mul c 2 shl uint get vkoIoBuf add mul c 2 1 8
+bs = or uint get vkoRowBuf mul c 2 shl uint get vkoRowBuf add mul c 2 1 8
+put l2aStatMean c bitcast f32 shl bm 16
+put l2aStatStd c bitcast f32 shl bs 16
+end
+put l2aHasStat 0 1
+end
+end
+end
+
 fn l2a_load_weights to bool
+l2a_read_stats
 if ne get l2aLoaded 0 0
 ret true
 end
@@ -108,12 +632,12 @@ end
 fd = get stFd 0
 nt = get stCount 0
 db = get stDataBase 0
-put vkoDstBuf 0 0
+put vkoDstBuf 0 1
 vk_stage_batch_reset
 for k ulong 512
 vk_w32 add 16384 mul k 4 0x3f800000
 end
-if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT L2A_WT_BASE 2048
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_LORA 0 2048
 vk_stage_batch_reset
 ret false
 end
@@ -123,12 +647,16 @@ put l2aWtPos 0 2048
 ti = ulong 0
 while lt ti nt bound 4096
 off_n = get stNameOff ti
-note Only load audio_vae.decoder.* ('a'=97, and byte 10='d'=100)
-if and ge get stNameLen ti 18 and eq get stNames off_n 97 eq get stNames add off_n 10 100
+nlen = get stNameLen ti
+c0 = get stNames off_n
+note Load audio_vae.decoder.* ('a'=97, [10]='d'=100) AND vocoder.vocoder.* ('v'=118, [8]='v'=118)
+isAdec = and ge nlen 18 and eq c0 97 eq get stNames add off_n 10 100
+isVoc  = and ge nlen 16 and eq c0 118 eq get stNames add off_n 8 118
+if or isAdec isVoc
 nb = get stSize ti
 nel = div nb 2
 pos = and add get l2aWtPos 0 255 not ulong 255
-if eq get stNdims ti 1
+if or eq get stNdims ti 1 le nel 16
 if gt add pos mul nel 4 L2A_WT_CAP
 vk_stage_batch_reset
 ret false
@@ -142,7 +670,7 @@ for k ulong nel bound 4096
 b16 = or uint get vkoIoBuf mul k 2 shl uint get vkoIoBuf add mul k 2 1 8
 vk_w32 add 16384 mul k 4 shl b16 16
 end
-if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT add L2A_WT_BASE pos mul nel 4
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_LORA pos mul nel 4
 vk_stage_batch_reset
 ret false
 end
@@ -153,12 +681,24 @@ if gt add pos nb L2A_WT_CAP
 vk_stage_batch_reset
 ret false
 end
+note Check if vocoder.vocoder.ups.* ([16]='u'=117, [17]='p'=112, [18]='s'=115) -> ConvTranspose1d [Cin, Cout, K]
+isUps = and isVoc and ge nlen 20 and eq get stNames add off_n 16 117 eq get stNames add off_n 17 112
+if isUps
+Cin = get stD0 ti
+Cout = get stD1 ti
+K = get stD2 ti
+if not l2a_load_conv_tr1d_bf16 fd add db get stOff ti pos Cin Cout K
+vk_stage_batch_reset
+ret false
+end
+else
 Cout = get stD0 ti
 Cin = get stD1 ti
 K = mul get stD2 ti mul get stD3 ti get stD4 ti
-if not vko_st_load_conv_bf16 fd add db get stOff ti add L2A_WT_BASE pos Cout Cin K 0
+if not vko_st_load_conv_bf16 fd add db get stOff ti pos Cout Cin K 0
 vk_stage_batch_reset
 ret false
+end
 end
 put l2aTensorOff ti pos
 put l2aWtPos 0 add pos nb
@@ -169,6 +709,9 @@ end
 if not vk_stage_batch_flush
 ret false
 end
+put vkoDstBuf 0 0
+
+note Cache Audio VAE decoder offsets
 put l2aFixedOff 0 get l2aTensorOff ulong st_find l2aInW len l2aInW
 put l2aFixedOff 1 get l2aTensorOff ulong st_find l2aInB len l2aInB
 put l2aFixedOff 2 get l2aTensorOff ulong st_find l2aOutW len l2aOutW
@@ -209,17 +752,136 @@ vko_nb_app l2aUpCB
 put l2aUpOff add mul st 2 1 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
 end
 end
+
+note Cache BigVGAN-v2 Vocoder offsets
+put vocFixedOff 0 get l2aTensorOff ulong st_find vocPreW len vocPreW
+put vocFixedOff 1 get l2aTensorOff ulong st_find vocPreB len vocPreB
+put vocFixedOff 2 get l2aTensorOff ulong st_find vocPostW len vocPostW
+put vocFixedOff 3 get l2aTensorOff ulong st_find vocActPA len vocActPA
+put vocFixedOff 4 get l2aTensorOff ulong st_find vocActPB len vocActPB
+put vocFixedOff 5 get l2aTensorOff ulong st_find vocActPU len vocActPU
+put vocFixedOff 6 get l2aTensorOff ulong st_find vocActPD len vocActPD
+for u ulong 6
+vko_nb_reset
+vko_nb_app vocUpsP
+vko_nb_app_d u
+vko_nb_app vocW
+put vocUpOff mul u 2 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app vocUpsP
+vko_nb_app_d u
+vko_nb_app vocB
+put vocUpOff add mul u 2 1 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+end
+for rb ulong 18
+rbase = mul rb 36
+for m ulong 3
+note acts1[m]: alpha, beta, up_filt, dn_filt
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocA1P
+vko_nb_app_d m
+vko_nb_app vocAl
+put vocRbOff add rbase mul m 4 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocA1P
+vko_nb_app_d m
+vko_nb_app vocBe
+put vocRbOff add rbase add mul m 4 1 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocA1P
+vko_nb_app_d m
+vko_nb_app vocUf
+put vocRbOff add rbase add mul m 4 2 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocA1P
+vko_nb_app_d m
+vko_nb_app vocDf
+put vocRbOff add rbase add mul m 4 3 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+note acts2[m]: alpha, beta, up_filt, dn_filt
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocA2P
+vko_nb_app_d m
+vko_nb_app vocAl
+put vocRbOff add rbase add 12 mul m 4 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocA2P
+vko_nb_app_d m
+vko_nb_app vocBe
+put vocRbOff add rbase add 13 mul m 4 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocA2P
+vko_nb_app_d m
+vko_nb_app vocUf
+put vocRbOff add rbase add 14 mul m 4 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocA2P
+vko_nb_app_d m
+vko_nb_app vocDf
+put vocRbOff add rbase add 15 mul m 4 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+note convs1[m] w, b
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocC1P
+vko_nb_app_d m
+vko_nb_app vocW
+put vocRbOff add rbase add 24 mul m 2 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocC1P
+vko_nb_app_d m
+vko_nb_app vocB
+put vocRbOff add rbase add 25 mul m 2 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+note convs2[m] w, b
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocC2P
+vko_nb_app_d m
+vko_nb_app vocW
+put vocRbOff add rbase add 30 mul m 2 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app vocRbP
+l2a_nb_app_u rb
+vko_nb_app vocC2P
+vko_nb_app_d m
+vko_nb_app vocB
+put vocRbOff add rbase add 31 mul m 2 get l2aTensorOff ulong st_find vkoNb get vkoNbLen 0
+end
+end
 put l2aLoaded 0 1
 ret true
 end
 
 fn l2a_conv2d offIn ulong offOut ulong wOff ulong bOff ulong Cin ulong Cout ulong to bool
-wtBase = add get vkBufH VK_BUF_WT L2A_WT_BASE
+wtBase = get vkBufH VK_BUF_LORA
 H = get l2aDims 0
 W = get l2aDims 1
 HW = mul H W
 Kp = shr mul 9 Cin 1
-if not vko_im2col3x3 get l2aPipes 2 offIn L2A_W_IM H W Cin 1
+vk_w32 3072 uint shr offIn 2
+vk_w32 3076 uint shr L2A_W_IM 2
+vk_w32 3080 uint H
+vk_w32 3084 uint W
+vk_w32 3088 uint Cin
+if not vko_disp get l2aPipes 2 5 div add Kp 15 16 div add HW 15 16 1
 ret false
 end
 vk_w32 3072 uint HW
@@ -235,7 +897,7 @@ ret vko_disp_wt wtBase get l2aPipes 0 9 div add Cout 63 64 div add HW 63 64 1
 end
 
 fn l2a_resblock_slot isMid ulong sb ulong offIn ulong offOut ulong Cin ulong Cout ulong to bool
-wtBase = add get vkBufH VK_BUF_WT L2A_WT_BASE
+wtBase = get vkBufH VK_BUF_LORA
 onesVa = add wtBase get l2aOnesOff 0
 HW = mul get l2aDims 0 get l2aDims 1
 w1 = get l2aBlkOff sb
@@ -271,9 +933,9 @@ end
 ret vko_res_add get l2aPipes 5 skipOff L2A_W_TMP offOut mul HW Cout
 end
 
-note Decode [Tlat, 16, 8] in WORK[L2A_W_A] -> [4*Tlat, 64, 2] stereo mel in WORK[L2A_W_B]
+note Decode [Tlat, 16, 8] in WORK[L2A_W_A] -> causal [4*Tlat-3, 64, 2] stereo mel in WORK[L2A_W_B]
 fn l2a_decode Tlat ulong to bool
-wtBase = add get vkBufH VK_BUF_WT L2A_WT_BASE
+wtBase = get vkBufH VK_BUF_LORA
 onesVa = add wtBase get l2aOnesOff 0
 put l2aDims 0 Tlat
 put l2aDims 1 16
@@ -287,7 +949,7 @@ end
 curBuf = L2A_W_B
 altBuf = L2A_W_A
 curC = ulong 512
-note Stages 2 -> 1 -> 0 (channels 512 -> 256 -> 128, 2x upsample after stages 2 and 1)
+note Stages 2 -> 1 -> 0 (channels 512 -> 256 -> 128, causal 2x upsample + crop row 0 after stages 2 and 1)
 for si ulong 3
 st = sub 2 si
 nextC = curC
@@ -324,11 +986,13 @@ vk_w32 3088 uint curC
 if not vko_disp get l2aPipes 6 5 mul H2 W2 div add curC 255 256 1
 ret false
 end
-put l2aDims 0 H2
+note Causal height crop: drop row 0 -> Hc = 2*H - 1, starting at L2A_W_TMP + W2*curC*4
+Hc = sub H2 1
+put l2aDims 0 Hc
 put l2aDims 1 W2
 uw = get l2aUpOff mul st 2
 ub = get l2aUpOff add mul st 2 1
-if not l2a_conv2d L2A_W_TMP altBuf uw ub curC curC
+if not l2a_conv2d add L2A_W_TMP mul mul W2 curC 4 altBuf uw ub curC curC
 ret false
 end
 tb2 = curBuf
@@ -344,7 +1008,97 @@ end
 ret vko_flush
 end
 
-note Download decoded mel spectrogram [Tm, 64, 2] -> l2aMel and synthesize 24 kHz stereo PCM -> l2aPcm
+note Vocoder 1D Conv: X[T, Cin] -> Y[T, Cout] (vocDims: [0]=T, [1]=Cin, [2]=Cout, [3]=hasBias)
+fn voc_conv1d offX ulong offY ulong wOff ulong bOff ulong K ulong dil ulong to bool
+wtBase = get vkBufH VK_BUF_LORA
+T = get vocDims 0
+Cin = get vocDims 1
+Cout = get vocDims 2
+hasBias = get vocDims 3
+pad = shr sub mul K dil dil 1
+Kp = shr mul K Cin 1
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr L2A_W_IM 2
+vk_w32 3080 uint T
+vk_w32 3084 uint Cin
+vk_w32 3088 uint K
+vk_w32 3092 uint dil
+vk_w32 3096 uint pad
+if not vko_disp get l2aPipes 7 7 div add Kp 15 16 div add T 15 16 1
+ret false
+end
+flags = uint 256
+if ne hasBias 0
+flags = uint 769
+end
+vk_w32 3072 uint T
+vk_w32 3076 uint Cout
+vk_w32 3080 uint Kp
+vk_w32 3084 flags
+vk_w32 3088 uint shr L2A_W_IM 2
+vk_w32 3092 uint shr wOff 2
+vk_w32 3096 uint shr offY 2
+vk_w32 3100 uint shr bOff 2
+vk_w32 3104 0
+ret vko_disp_wt wtBase get l2aPipes 0 9 div add Cout 63 64 div add T 63 64 1
+end
+
+note Vocoder 1D ConvTranspose: X[Tin, Cin] -> Y[Tin*stride, Cout] (vocDims: [0]=Tin, [1]=Cin, [2]=Cout)
+fn voc_conv_tr1d offX ulong offY ulong wOff ulong bOff ulong K ulong stride ulong to bool
+wtBase = get vkBufH VK_BUF_LORA
+Tin = get vocDims 0
+Cin = get vocDims 1
+Cout = get vocDims 2
+Tout = mul Tin stride
+pad = shr sub K stride 1
+Kp = shr mul K Cin 1
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr L2A_W_IM 2
+vk_w32 3080 uint Tin
+vk_w32 3084 uint Tout
+vk_w32 3088 uint Cin
+vk_w32 3092 uint K
+vk_w32 3096 uint stride
+vk_w32 3100 uint pad
+if not vko_disp get l2aPipes 8 8 div add Kp 15 16 div add Tout 15 16 1
+ret false
+end
+vk_w32 3072 uint Tout
+vk_w32 3076 uint Cout
+vk_w32 3080 uint Kp
+vk_w32 3084 769
+vk_w32 3088 uint shr L2A_W_IM 2
+vk_w32 3092 uint shr wOff 2
+vk_w32 3096 uint shr offY 2
+vk_w32 3100 uint shr bOff 2
+vk_w32 3104 0
+ret vko_disp_wt wtBase get l2aPipes 0 9 div add Cout 63 64 div add Tout 63 64 1
+end
+
+note Anti-Aliased Activation1d(SnakeBeta): X[T, C] -> Y[T, C] via 2x UpSample+SnakeBeta -> 2x DownSample
+fn voc_act1d offX ulong offY ulong alOff ulong beOff ulong ufOff ulong dfOff ulong T ulong C ulong to bool
+wtBase = get vkBufH VK_BUF_LORA
+T2 = mul T 2
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr L2A_W_UP 2
+vk_w32 3080 uint shr alOff 2
+vk_w32 3084 uint shr beOff 2
+vk_w32 3088 uint shr ufOff 2
+vk_w32 3092 uint T
+vk_w32 3096 uint C
+if not vko_disp_wt wtBase get l2aPipes 9 7 div add C 15 16 div add T2 15 16 1
+ret false
+end
+vk_w32 3072 uint shr L2A_W_UP 2
+vk_w32 3076 uint shr offY 2
+vk_w32 3080 uint shr dfOff 2
+vk_w32 3084 uint T
+vk_w32 3088 uint C
+ret vko_disp_wt wtBase get l2aPipes 10 5 div add C 15 16 div add T 15 16 1
+end
+
+note Run BigVGAN-v2 AMP1 Vocoder on decoded stereo mel in WORK[L2A_W_B] ([Tm, 64, 2])
+note -> 16 kHz stereo PCM -> 24 kHz windowed-sinc resampled stereo PCM in l2aPcm[audFrames*2]
 fn l2a_mel_to_pcm Tm ulong audFrames ulong to bool
 melNel = mul mul Tm 64 2
 if gt melNel 65536
@@ -353,28 +1107,199 @@ end
 if not dm_download_chunk VK_BUF_WORK L2A_W_B melNel
 ret false
 end
-for k ulong melNel bound 65536
-put l2aMel k get dmF32Buf k
+note Reorder stereo mel [Tm, 64, 2] -> [Tm, 128] with channels [0..63]=Left, [64..127]=Right
+for t ulong Tm bound 512
+for f ulong 64
+src = mul add mul t 64 f 2
+dst = mul t 128
+put l2aMel add dst f get dmF32Buf src
+put l2aMel add dst add 64 f get dmF32Buf add src 1
 end
+end
+if not dm_upload_f32 VK_BUF_WORK L2A_W_A l2aMel melNel
+ret false
+end
+
+note conv_pre: [Tm, 128] -> [Tm, 1536], K=7
+put vocDims 0 Tm
+put vocDims 1 128
+put vocDims 2 1536
+put vocDims 3 1
+if not voc_conv1d L2A_W_A L2A_W_B get vocFixedOff 0 get vocFixedOff 1 7 1
+ret false
+end
+
+curT = Tm
+curC = ulong 1536
+for u ulong 6
+rate = ulong 2
+uk = ulong 4
+if eq u 0
+rate = ulong 5
+uk = ulong 11
+end
+nextC = shr curC 1
+put vocDims 0 curT
+put vocDims 1 curC
+put vocDims 2 nextC
+if not voc_conv_tr1d L2A_W_B L2A_W_A get vocUpOff mul u 2 get vocUpOff add mul u 2 1 uk rate
+ret false
+end
+curT = mul curT rate
+curC = nextC
+nel = mul curT curC
+put vocDims 0 curT
+put vocDims 1 curC
+put vocDims 2 curC
+put vocDims 3 1
+
+note 3 parallel AMP1 ResBlocks (kernels 3, 7, 11; dilations 1, 3, 5), averaged (/ 3.0)
+for j ulong 3
+rb = add mul u 3 j
+rbase = mul rb 36
+rk = ulong 3
+if eq j 1
+rk = ulong 7
+end
+if eq j 2
+rk = ulong 11
+end
+note Copy input L2A_W_A -> L2A_W_XT
+vk_w32 3072 uint shr L2A_W_A 2
+vk_w32 3076 uint shr L2A_W_A 2
+vk_w32 3080 uint shr L2A_W_XT 2
+vk_w32 3084 uint nel
+vk_w32 3088 0x3f800000
+vk_w32 3092 0
+if not vko_disp get l2aPipes 5 6 div add nel 255 256 1 1
+ret false
+end
+for m ulong 3
+dil = ulong 1
+if eq m 1
+dil = ulong 3
+end
+if eq m 2
+dil = ulong 5
+end
+a1 = add rbase mul m 4
+a2 = add rbase add 12 mul m 4
+c1 = add rbase add 24 mul m 2
+c2 = add rbase add 30 mul m 2
+if not voc_act1d L2A_W_XT L2A_W_H get vocRbOff a1 get vocRbOff add a1 1 get vocRbOff add a1 2 get vocRbOff add a1 3 curT curC
+ret false
+end
+if not voc_conv1d L2A_W_H L2A_W_R get vocRbOff c1 get vocRbOff add c1 1 rk dil
+ret false
+end
+if not voc_act1d L2A_W_R L2A_W_H get vocRbOff a2 get vocRbOff add a2 1 get vocRbOff add a2 2 get vocRbOff add a2 3 curT curC
+ret false
+end
+if not voc_conv1d L2A_W_H L2A_W_R get vocRbOff c2 get vocRbOff add c2 1 rk 1
+ret false
+end
+if not vko_res_add get l2aPipes 5 L2A_W_XT L2A_W_R L2A_W_XT nel
+ret false
+end
+end
+note Accumulate L2A_W_XT * (1/3) into L2A_W_XS (j=0..1) or L2A_W_B (j=2)
+if eq j 0
+vk_w32 3072 uint shr L2A_W_XT 2
+vk_w32 3076 uint shr L2A_W_XT 2
+vk_w32 3080 uint shr L2A_W_XS 2
+vk_w32 3084 uint nel
+vk_w32 3088 0x3eaaaaab
+vk_w32 3092 0
+else
+dstAcc = L2A_W_XS
+if eq j 2
+dstAcc = L2A_W_B
+end
+vk_w32 3072 uint shr L2A_W_XS 2
+vk_w32 3076 uint shr L2A_W_XT 2
+vk_w32 3080 uint shr dstAcc 2
+vk_w32 3084 uint nel
+vk_w32 3088 0x3f800000
+vk_w32 3092 0x3eaaaaab
+end
+if not vko_disp get l2aPipes 5 6 div add nel 255 256 1 1
+ret false
+end
+end
+end
+
+note act_post + conv_post (24 -> 2, K=7, no bias) -> [curT, 2] 16 kHz stereo PCM in L2A_W_B
+if not voc_act1d L2A_W_B L2A_W_A get vocFixedOff 3 get vocFixedOff 4 get vocFixedOff 5 get vocFixedOff 6 curT 24
+ret false
+end
+put vocDims 0 curT
+put vocDims 1 24
+put vocDims 2 2
+put vocDims 3 0
+if not voc_conv1d L2A_W_A L2A_W_B get vocFixedOff 2 0 7 1
+ret false
+end
+if not vko_flush
+ret false
+end
+
+pcm16Nel = mul curT 2
+if gt pcm16Nel 262144
+pcm16Nel = ulong 262144
+curT = shr pcm16Nel 1
+end
+if not dm_download_f32 VK_BUF_WORK L2A_W_B pcm16Nel
+ret false
+end
+for k ulong pcm16Nel bound 262144
+v = get dmF32Buf k
+if gt v 1.0f32
+v = f32 1.0
+end
+if lt v -1.0f32
+v = f32 -1.0
+end
+put l2aPcm16 k v
+end
+
+note Resample 16000 Hz stereo (curT frames) -> 24000 Hz stereo (audFrames frames) via 16-tap Hann-windowed sinc
+pi = f64 3.141592653589793
 for i ulong audFrames bound 131072
-tIdx = div mul i Tm audFrames
-if ge tIdx Tm
-tIdx = sub Tm 1
+pos = div mul f64 i f64 2.0 f64 3.0
+cIdx = long pos
+sL = f64 0.0
+sR = f64 0.0
+wSum = f64 0.0
+for k ulong 16
+off = sub long k 7
+idx = add cIdx off
+dx = sub pos f64 idx
+w = f64 1.0
+if or gt dx f64 1.0e-7 lt dx f64 -1.0e-7
+px = mul pi dx
+w = div dm_sin px px
 end
-sec = div f64 i f64 24000.0
-sL = f32 0.0
-sR = f32 0.0
-for b ulong 16
-melOff = mul add mul tIdx 64 mul b 4 2
-aL = get l2aMel melOff
-aR = get l2aMel add melOff 1
-freq = add f64 80.0 mul f64 b f64 110.0
-w = f32 dm_sin mul mul f64 6.283185307179586 freq sec
-sL = add sL mul aL w
-sR = add sR mul aR w
+note Hann window over [-8, +8]
+hw = mul f64 0.5 add f64 1.0 dm_cos div mul pi dx f64 8.0
+wt = mul w hw
+cidx = idx
+if lt cidx 0
+cidx = long 0
 end
-put l2aPcm mul i 2 mul sL 0.06f32
-put l2aPcm add mul i 2 1 mul sR 0.06f32
+if ge cidx long curT
+cidx = sub long curT 1
+end
+uIdx = ulong cidx
+sL = add sL mul wt f64 get l2aPcm16 mul uIdx 2
+sR = add sR mul wt f64 get l2aPcm16 add mul uIdx 2 1
+wSum = add wSum wt
+end
+if gt wSum f64 1.0e-9
+sL = div sL wSum
+sR = div sR wSum
+end
+put l2aPcm mul i 2 f32 sL
+put l2aPcm add mul i 2 1 f32 sR
 end
 ret true
 end

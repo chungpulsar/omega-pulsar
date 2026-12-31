@@ -28,16 +28,19 @@ global lxwStatStd  f32 128
 global lxwDistill8 f32 9
 global lxwWavLen  ulong 1
 global lxwCtx     f32 1048576
+global lxwACtx    f32 524288
 global lxwUncond  f32 4096
 global lxwLat     f32 524288
 global lxwVc      f32 524288
 global lxwVu      f32 524288
 global lxwInitLat f32 65536
-global lxwALat      f32 65536
-global lxwAVel      f32 4096
-global lxwDec       f32 1572864
-global lxwRgb       uchar 1572864
-global lxwConnBytes uchar 16777216
+global lxwALat    f32 65536
+global lxwALatVae f32 65536
+global lxwAVel    f32 65536
+global lxwDec     f32 1572864
+global lxwRgb     uchar 1572864
+global lxwConnBytes  uchar 16777216
+global lxwAConnBytes uchar 8388608
 global lxwGpuInit   ulong 1
 global lxwTokLoaded ulong 1
 global lxwLastPrH   ulong 1
@@ -113,7 +116,7 @@ ret false
 end
 end
 if eq get lxwGpuInit 0 0
-if not vk_init 2952790016 14327742464 2147483648 33554432
+if not vk_init 2952790016 17155969792 2147483648 33554432
 put lxwOom 0 1
 ret false
 end
@@ -191,6 +194,7 @@ needPrompt = or eq ntok 0 ne prH get lxwLastPrH 0
 needUncond = and gt get wioReqCfg 0 1.01f32 or needPrompt eq get lxwHasUncond 0 0
 if or needPrompt needUncond
 put l2vEncLoaded 0 0
+put l2aLoaded 0 0
 if not gguf_open wioLlmPath get wioLlmLen 0
 ret false
 end
@@ -233,6 +237,17 @@ end
 for d ulong mul ntok 4096 bound 1048576
 put lxwCtx d get dmF32Buf d
 end
+if not g4_project_audio_ctx ntok
+gguf_close
+ret false
+end
+if not dm_download_f32 VK_BUF_WORK LTX_W_ACTX mul ntok 2048
+gguf_close
+ret false
+end
+for d ulong mul ntok 2048 bound 524288
+put lxwACtx d get dmF32Buf d
+end
 put lxwHasUncond 0 0
 end
 if needUncond
@@ -265,12 +280,19 @@ end
 gguf_close
 end
 
-note Stage 2: LTX-2.5-22B Video Embeddings Connector + Lazy VAE Encoder (I2V) + Full-VRAM Resident Dual-Stream DiT
+note Stage 2: LTX-2.5-22B Video+Audio Embeddings Connectors + Lazy VAE Encoder (I2V) + Full-VRAM Resident Dual-Stream DiT
 Tv = mul tLat mul hLat wLat
 if gt Tv 3072
 Tv = ulong 3072
 end
-Ta = ulong 16
+vFramesEst = add mul sub tLat 1 8 1
+Ta = div add mul vFramesEst 25 sub fps 1 fps
+if lt Ta 1
+Ta = ulong 1
+end
+if gt Ta 128
+Ta = ulong 128
+end
 if eq wantAud 0
 Ta = ulong 0
 end
@@ -281,6 +303,7 @@ ret false
 end
 if needPrompt
 put l2vEncLoaded 0 0
+put l2aLoaded 0 0
 if not dm_upload_f32 VK_BUF_WORK LTX_W_VCTX lxwCtx mul ntok 4096
 gguf_close
 ret false
@@ -296,6 +319,21 @@ gguf_close
 ret false
 end
 ign_mc = mapread vk_stage_map 0 lxwConnBytes 0 connBytes
+if not dm_upload_f32 VK_BUF_WORK LTX_W_ACTX lxwACtx mul ntok 2048
+gguf_close
+ret false
+end
+Tactx = ltx_run_audio_connector ntok
+if eq Tactx 0
+gguf_close
+ret false
+end
+aconnBytes = mul Tactx 8192
+if not vk_stage_copy_from_buf 0 VK_BUF_WORK LTX_W_ACTX aconnBytes
+gguf_close
+ret false
+end
+ign_amc = mapread vk_stage_map 0 lxwAConnBytes 0 aconnBytes
 put lxwLastPrH 0 prH
 put lxwLastNtok 0 ntok
 put lxwLastTctx 0 Tctx
@@ -312,6 +350,7 @@ initToks = ulong 0
 initNel = ulong 0
 if hasInit
 if or eq get l2vEncLoaded 0 0 eq get lxwHasStat 0 0
+put l2aLoaded 0 0
 if not st_open wioVaePath get wioVaeLen 0
 ret false
 end
@@ -359,6 +398,16 @@ connBytes2 = mul Tctx 16384
 vk_stage_write 0 lxwConnBytes 0 connBytes2
 if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 connBytes2
 ret false
+end
+if gt Ta 0
+aconnBytes2 = mul Tctx 8192
+vk_stage_write 0 lxwAConnBytes 0 aconnBytes2
+if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_ACTX 0 aconnBytes2
+ret false
+end
+if or not ltx_upload_rope1d_audio Ta LTX_W_ACOS LTX_W_ASIN not ltx_upload_rope1d_vid_time tLat hLat wLat fps LTX_W_VTCOS LTX_W_VTSIN
+ret false
+end
 end
 if not ltx_upload_rope3d tLat hLat wLat fps LTX_W_COS LTX_W_SIN
 ret false
@@ -450,10 +499,7 @@ if not ltx_final_proj_out Tv
 ret false
 end
 if gt Ta 0
-put vkoLinDims 0 Ta
-put vkoLinDims 1 2048
-put vkoLinDims 2 128
-if not ltx_dit_bf16_proj LTX_TOP_APOUT_W LTX_TOP_APOUT_B LTX_W_AX LTX_W_ARAW
+if not ltx_final_audio_proj_out Ta
 ret false
 end
 end
@@ -464,10 +510,11 @@ for li ulong latNel bound 524288
 put lxwVc li get dmF32Buf li
 end
 if gt Ta 0
-if not dm_download_chunk VK_BUF_WORK LTX_W_ARAW mul Ta 128
+aLatNel = mul Ta 128
+if not dm_download_f32 VK_BUF_WORK LTX_W_ARAW aLatNel
 ret false
 end
-for ai ulong mul Ta 128 bound 4096
+for ai ulong aLatNel bound 65536
 put lxwAVel ai get dmF32Buf ai
 end
 end
@@ -517,7 +564,8 @@ put lxwLat i get lxwInitLat i
 end
 end
 if gt Ta 0
-for ai ulong mul Ta 128 bound 4096
+aLatNel2 = mul Ta 128
+for ai ulong aLatNel2 bound 65536
 put lxwALat ai sub get lxwALat ai mul dt get lxwAVel ai
 end
 end
@@ -624,7 +672,20 @@ st_close
 end
 end
 if avaeReady
-if dm_upload_f32 VK_BUF_WORK L2A_W_A lxwALat mul Ta 128
+note Denormalize audio latents via per_channel_statistics and transpose [Ta, 8, 16] -> [Ta, 16, 8]
+for aT ulong Ta bound 512
+for aC ulong 8
+for aF ulong 16
+aCi = add mul aC 16 aF
+aVal = get lxwALat add mul aT 128 aCi
+if ne get l2aHasStat 0 0
+aVal = add mul aVal get l2aStatStd aCi get l2aStatMean aCi
+end
+put lxwALatVae add mul add mul aT 16 aF 8 aC aVal
+end
+end
+end
+if dm_upload_f32 VK_BUF_WORK L2A_W_A lxwALatVae mul Ta 128
 if l2a_decode Ta
 if l2a_mel_to_pcm get l2aDims 0 audFrames
 usedAvae = true
