@@ -18,9 +18,31 @@ Fast, private, offline generation on Linux x86-64. Zero C, C++, Python, Rust, CU
 
 **Engineering Docs:** [SM_89 Benchmarks & Postmortem (`docs/SM89-BENCHMARKS-AND-POSTMORTEM.md`)](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · [Direct-to-Kernel DRM/ALSA I/O (`docs/DIRECT-KERNEL-IO.md`)](docs/DIRECT-KERNEL-IO.md) · [Master Project Plan (`docs/PROJECT-PLAN.md`)](docs/PROJECT-PLAN.md) · [Compatibility Matrix (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md) · [`1.0.0` Schema & CLI Freeze (`ADR-0007`)](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)
 
-![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI](docs/ui-main.png)
+![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI (Orbital Rocket Launch)](docs/ui-main.png)
 
 ![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI with Pro Options & 5-Metric Hardware Telemetry](docs/ui-options.png)
+
+## Benchmarks (RTX 4090, `sm_89` Direct-to-Silicon)
+
+All numbers below are silicon-verified on a single **`NVIDIA GeForce RTX 4090`** (`24564 MiB`, Linux x86-64, NVIDIA Open Kernel Module `620.85.02`, `ZERO_XID`, `0` shared libraries).
+
+### 1. Silicon Compute, Bandwidth & Efficiency
+| Metric | Measured (`1.0.0` Pure Omega) | Hardware Ceiling / Reference | Notes |
+|---|---:|---:|---|
+| **`BF16 → FP32` Tensor-Core GEMM (`4096³`)** | **`143.24 TFLOPs`** (`959 µs`) | **`86.7%`** of `165.2 TFLOPs` `BF16→FP32` peak | `HMMA.16816.F32.BF16`, `0` mismatches, `0 ULP` exact (`330 TFLOPs` spec sheet is `BF16→FP16` acc.) |
+| **VRAM Copy (`AMPERE_DMA_COPY_B`, `256 MiB`)** | **`908.5 GB/s`** (`295 µs`) | **`90.1%`** of `1,008 GB/s` GDDR6X peak | Direct `/dev/nvidia*` `0xC7B5` DMA engine, `0` mismatches |
+| **Energy per Image (`flux3-klein` `512²`)** | **`0.257 kJ`** (`252 W` avg) | **`9.0×`** less vs `S0` (`16×` vs `0.8.0`) | `66°C` max, `0 µs` thermal throttle, `ZERO_XID` |
+| **Studio UI Idle Overhead** | **`0.0%` GPU / `0 MiB` VRAM** | `wl_shm` / DRM dumb scanout | Full GPU VRAM reserved 100% for models |
+| **Total Runtime Footprint (UI + 2 Workers)** | **`1.6 MB`** (`0` shared libs) | `~10–15 GB` (Python/PyTorch/CUDA/FFmpeg) | `not a dynamic executable` across all `7/7` static ELFs |
+
+### 2. End-to-End Inference Speedups (`0.8.0` → `1.0.0`)
+| Workload (RTX 4090, `sm_89`) | Pre-Tuning (`0.8.0`) | Step 0 (`d1b7aaf`) | **`1.0.0` Cold** | **`1.0.0` Warm (`--pipe`)** | Speedup vs `0.8.0` |
+|---|---:|---:|---:|---:|---:|
+| **`flux3-klein` `512×512`** (4 steps, `Q8_0`) | `22.61 s` | `6.85 s` | **`3.02 s`** | **`0.94 s`** | **`24.1×`** |
+| **`flux3-klein` `1024×1024`** (4 steps, `Q8_0`) | — | `48.00 s` | **`5.05 s`** | **`2.99 s`** | **`16.1×`** *(vs `S0`)* |
+| **`ltx25-22b` `512×320` 9f Video + Stereo Audio** (8 steps, `Q6_K`) | `172.19 s` | `93.97 s` | **`10.75 s`** | **`3.41 s`** *(same prompt)* / **`7.12 s`** *(new)* | **`50.5×`** |
+
+Full ablation tables, `SM_89` ISA encodings, power/thermal curves, and pixel-parity PSNR are documented in [docs/SM89-BENCHMARKS-AND-POSTMORTEM.md](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md).
 
 ## Architecture & `1.0.0` Highlights
 
