@@ -1207,8 +1207,8 @@ spv_hmma_16816 add id0 22 72 add id0 18 add id0 19 0 1
 spv_hmma_16816 add id0 23 73 add id0 18 add id0 19 1 0
 end
 
-fn emit_gguf_q6_k_gemm to ulong
-spv_preamble 920 256 1 1
+fn emit_gguf_q6_k_gemm_ex with_bias ulong to ulong
+spv_preamble 980 256 1 1
 note Types & Double-Buffered Shared Memory: %44=uint 2048 (8 KiB each, 16 KiB total), %48=shA, %49=shB
 spv_i3 23 40 8 2
 spv_i3 23 41 8 4
@@ -1441,7 +1441,7 @@ end
 
 for rh uint 2
 row_id = add uint 737 rh
-rb_id = add uint 770 mul rh 64
+rb_id = add uint 770 mul rh 96
 spv_i4 176 9 rb_id row_id 99
 spv_i2 247 add rb_id 2 0
 spv_i3 250 rb_id add rb_id 1 add rb_id 2
@@ -1454,13 +1454,19 @@ comp = add mul rh 2 and c 1
 col_id = add uint 742 c
 cok_id = add uint 750 c
 qv_id = add uint 758 b_idx
-cb_id = add add rb_id 5 mul c 6
+cb_id = add add rb_id 5 mul c 10
 spv_i2 247 add cb_id 1 0
 spv_i3 250 cok_id cb_id add cb_id 1
 spv_i1 248 cb_id
 spv_i4 81 8 add cb_id 2 qv_id comp
 spv_i4 128 6 add cb_id 3 add rb_id 4 col_id
+if ne with_bias 0
+spv_load_f32 17 add cb_id 6 add cb_id 7 add cb_id 8 col_id
+spv_i4 129 8 add cb_id 9 add cb_id 2 add cb_id 8
+spv_store_f32 15 add cb_id 4 add cb_id 5 add cb_id 3 add cb_id 9
+else
 spv_store_f32 15 add cb_id 4 add cb_id 5 add cb_id 3 add cb_id 2
+end
 spv_i1 249 add cb_id 1
 spv_i1 248 add cb_id 1
 end
@@ -1471,6 +1477,14 @@ end
 spv_op 1 253
 spv_op 1 56
 ret spv_bytes
+end
+
+fn emit_gguf_q6_k_gemm to ulong
+ret emit_gguf_q6_k_gemm_ex 0
+end
+
+fn emit_gguf_q6_k_gemm_bias to ulong
+ret emit_gguf_q6_k_gemm_ex 1
 end
 
 note =========================================================================
@@ -1815,6 +1829,184 @@ spv_store_f32 15 72 73 71 70
 spv_i1 249 80
 
 spv_i1 248 80
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note =========================================================================
+note Fused QK-RMSNorm + Interleaved RoPE128 (replaces 4 dispatches: NormQ, NormK, RoPEQ, RoPEK!)
+note Push constants:
+note   pc[0]=offQ, pc[1]=offK, pc[2]=offWq(WT0), pc[3]=offWk(WT0),
+note   pc[4]=offCos, pc[5]=offSin, pc[6]=T, pc[7]=H, pc[8]=epsBits
+note LocalSize(64, 1, 1), dispatch gx=T, gy=H, gz=2 (wgid.z: 0=Q, 1=K)
+note =========================================================================
+fn emit_dit_qknorm_rope128 to ulong
+spv_preamble 170 64 1 1
+spv_i3 43 6 44 64
+spv_i3 28 40 8 44
+spv_i3 32 41 4 40
+spv_i3 32 42 4 8
+spv_i3 59 41 43 4
+spv_i3 43 6 45 3
+spv_i3 43 6 46 4
+spv_i3 43 6 47 5
+spv_i3 43 6 48 6
+spv_i3 43 6 49 7
+spv_i3 43 6 50 8
+spv_i3 43 6 51 128
+spv_i3 43 6 52 32
+spv_i3 43 8 53 0x43000000
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note i=%56 (lid.x), t=%58 (wgid.x), h=%60 (wgid.y), qk=%62 (wgid.z)
+spv_i4 65 24 55 33 27
+spv_i3 61 6 56 55
+spv_i4 65 24 57 34 27
+spv_i3 61 6 58 57
+spv_i4 65 24 59 34 28
+spv_i3 61 6 60 59
+spv_i4 65 24 61 34 30
+spv_i3 61 6 62 61
+
+note offQ=%64, offK=%66, offWq=%68, offWk=%70, offCos=%72, offSin=%74, T=%76, H=%78, epsBits=%80
+spv_load_pc 63 64 27
+spv_load_pc 65 66 28
+spv_load_pc 67 68 30
+spv_load_pc 69 70 45
+spv_load_pc 71 72 46
+spv_load_pc 73 74 47
+spv_load_pc 75 76 48
+spv_load_pc 77 78 49
+spv_load_pc 79 80 50
+
+note Branchless Q/K select: isK=%81, offX=%82, offW=%83
+spv_i4 171 9 81 62 27
+spv_i5 169 6 82 81 66 64
+spv_i5 169 6 83 81 70 68
+
+note headBase = offX + (t * H + h) * 128 (%87), c0 = 2*i (%88), c1 = c0+1 (%89)
+spv_i4 132 6 84 58 78
+spv_i4 128 6 85 84 60
+spv_i4 132 6 86 85 51
+spv_i4 128 6 87 82 86
+spv_i4 196 6 88 56 28
+spv_i4 128 6 89 88 28
+spv_i4 128 6 90 87 88
+spv_i4 128 6 91 87 89
+
+note Load x0 (%94) and x1 (%97), compute sq = x0*x0 + x1*x1 (%100)
+spv_load_f32 15 92 93 94 90
+spv_load_f32 15 95 96 97 91
+spv_i4 133 8 98 94 94
+spv_i4 133 8 99 97 97
+spv_i4 129 8 100 98 99
+
+note 5x SHFL.BFLY (16,8,4,2,1) + 2-warp combine via sh[0] + sh[32] -> inv (%121)
+spv_shfl_xor 8 101 45 100 29
+spv_i4 129 8 102 100 101
+spv_shfl_xor 8 103 45 102 50
+spv_i4 129 8 104 102 103
+spv_shfl_xor 8 105 45 104 46
+spv_i4 129 8 106 104 105
+spv_shfl_xor 8 107 45 106 30
+spv_i4 129 8 108 106 107
+spv_shfl_xor 8 109 45 108 28
+spv_i4 129 8 110 108 109
+spv_i4 65 42 111 43 56
+spv_i2 62 111 110
+spv_wg_barrier
+spv_i4 65 42 112 43 27
+spv_i3 61 8 113 112
+spv_i4 65 42 114 43 52
+spv_i3 61 8 115 114
+spv_i4 129 8 116 113 115
+spv_i4 136 8 117 116 53
+spv_i3 124 8 118 80
+spv_i4 129 8 119 117 118
+spv_glsl1 120 31 119
+spv_i4 136 8 121 32 120
+
+note RMSNorm scale from WT0: nx0 = x0*inv*w0 (%131), nx1 = x1*inv*w1 (%133)
+spv_i4 128 6 122 83 88
+spv_load_f32 16 123 124 125 122
+spv_i4 128 6 126 83 89
+spv_load_f32 16 127 128 129 126
+spv_i4 133 8 130 94 121
+spv_i4 133 8 131 130 125
+spv_i4 133 8 132 97 121
+spv_i4 133 8 133 132 129
+
+note Interleaved RoPE128: csIdx = t*64 + i (%135)
+spv_i4 132 6 134 58 44
+spv_i4 128 6 135 134 56
+spv_i4 128 6 136 72 135
+spv_load_f32 15 137 138 139 136
+spv_i4 128 6 140 74 135
+spv_load_f32 15 141 142 143 140
+spv_i4 133 8 144 131 139
+spv_i4 133 8 145 133 143
+spv_i4 131 8 146 144 145
+spv_i4 133 8 147 131 143
+spv_i4 133 8 148 133 139
+spv_i4 129 8 149 147 148
+spv_store_f32 15 150 151 90 146
+spv_store_f32 15 152 153 91 149
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note =========================================================================
+note Fused ResAdd + GateAdd: X[t, c] += (A[t, c] + B[t, c]) * gate[c]
+note Push constants: pc[0]=offX, pc[1]=offA, pc[2]=offB, pc[3]=offGate, pc[4]=T, pc[5]=C
+note LocalSize(1, 256, 1): gid.x = t, gid.y = c
+note =========================================================================
+fn emit_dit_res_gate_add to ulong
+spv_preamble 100 1 256 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i4 65 24 43 25 28
+spv_i3 61 6 44 43
+spv_i4 65 24 45 25 27
+spv_i3 61 6 46 45
+
+spv_load_pc 47 48 27
+spv_load_pc 49 50 28
+spv_load_pc 51 52 30
+spv_load_pc 53 54 40
+spv_load_pc 55 56 41
+spv_load_pc 57 58 42
+
+spv_i4 176 9 59 44 58
+spv_i4 176 9 60 46 56
+spv_i4 167 9 61 59 60
+spv_i2 247 95 0
+spv_i3 250 61 62 95
+
+spv_i1 248 62
+spv_i4 132 6 63 46 58
+spv_i4 128 6 64 63 44
+spv_i4 128 6 65 48 64
+spv_load_f32 15 66 67 68 65
+spv_i4 128 6 69 50 64
+spv_load_f32 15 70 71 72 69
+spv_i4 128 6 73 52 64
+spv_load_f32 15 74 75 76 73
+spv_i4 129 8 77 72 76
+spv_i4 128 6 78 54 44
+spv_load_f32 15 79 80 81 78
+spv_i4 133 8 82 77 81
+spv_i4 129 8 83 68 82
+spv_store_f32 15 84 85 65 83
+spv_i1 249 95
+
+spv_i1 248 95
 spv_op 1 253
 spv_op 1 56
 ret spv_bytes

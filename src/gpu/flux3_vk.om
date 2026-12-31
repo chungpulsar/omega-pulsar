@@ -44,7 +44,7 @@ const F3_M_FINAL ulong 0xdd040000
 const F3_M_EIMG0 ulong 0xdd050000
 const F3_M_SIMG0 ulong 0xdd060000
 
-global f3Pipes ulong 12
+global f3Pipes ulong 14
 global f3TensorOff ulong 1024
 global f3TensorArena ulong 1024
 global f3TensorType uint 1024
@@ -215,7 +215,9 @@ put f3Pipes 8 vk_create_pipeline SPV_BASE emit_dit_attn_hd128
 put f3Pipes 9 vk_create_pipeline SPV_BASE emit_dit_swiglu
 put f3Pipes 10 vk_create_pipeline SPV_BASE emit_k12_silu
 put f3Pipes 11 vk_create_pipeline SPV_BASE emit_k9_res_add
-for i ulong 12
+put f3Pipes 12 vk_create_pipeline SPV_BASE emit_dit_qknorm_rope128
+put f3Pipes 13 vk_create_pipeline SPV_BASE emit_dit_res_gate_add
+for i ulong 14
 if eq get f3Pipes i 0
 ret false
 end
@@ -643,6 +645,17 @@ gy = div add F3_DIM 255 256
 ret f3_disp 6 6 T gy 1
 end
 
+fn f3_res_gate_add offX ulong offA ulong offB ulong offMod ulong T ulong to bool
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr offA 2
+vk_w32 3080 uint shr offB 2
+vk_w32 3084 uint shr add offMod mul mul F3_DIM 2 4 2
+vk_w32 3088 uint T
+vk_w32 3092 uint F3_DIM
+gy = div add F3_DIM 255 256
+ret f3_disp 13 6 T gy 1
+end
+
 note Single FLUX.3 Block (works for early single-mode blocks AND joint single_blocks!)
 fn f3_block slotBase ulong offX ulong T1 ulong offM1 ulong T2 ulong offM2 ulong to bool
 offCos = get f3PeOff 0
@@ -688,43 +701,17 @@ if not f3_linear t_v T F3_W_XMOD F3_W_V
 ret false
 end
 
-note 3. QK-RMSNorm (head_dim=128)
+note 3+4. Fused QK-RMSNorm + Interleaved RoPE128 (1 dispatch replaces 4!)
 vk_w32 3072 uint shr F3_W_Q 2
-vk_w32 3076 uint shr get f3TensorOff t_qn 2
-vk_w32 3080 uint shr F3_W_Q 2
-vk_w32 3084 uint F3_HD
-vk_w32 3088 F3_EPS
-vk_w32 3092 256
-if not f3_disp 4 6 mul T F3_HEADS 1 1
-ret false
-end
-vk_w32 3072 uint shr F3_W_K 2
-vk_w32 3076 uint shr get f3TensorOff t_kn 2
-vk_w32 3080 uint shr F3_W_K 2
-vk_w32 3084 uint F3_HD
-vk_w32 3088 F3_EPS
-vk_w32 3092 256
-if not f3_disp 4 6 mul T F3_HEADS 1 1
-ret false
-end
-
-note 4. RoPE128 (Interleaved mode=1 for FLUX!)
-vk_w32 3072 uint shr F3_W_Q 2
-vk_w32 3076 uint shr offCos 2
-vk_w32 3080 uint shr offSin 2
-vk_w32 3084 uint T
-vk_w32 3088 uint F3_HEADS
-vk_w32 3092 1
-if not f3_disp 7 6 T F3_HEADS 1
-ret false
-end
-vk_w32 3072 uint shr F3_W_K 2
-vk_w32 3076 uint shr offCos 2
-vk_w32 3080 uint shr offSin 2
-vk_w32 3084 uint T
-vk_w32 3088 uint F3_HEADS
-vk_w32 3092 1
-if not f3_disp 7 6 T F3_HEADS 1
+vk_w32 3076 uint shr F3_W_K 2
+vk_w32 3080 uint shr get f3TensorOff t_qn 2
+vk_w32 3084 uint shr get f3TensorOff t_kn 2
+vk_w32 3088 uint shr offCos 2
+vk_w32 3092 uint shr offSin 2
+vk_w32 3096 uint T
+vk_w32 3100 uint F3_HEADS
+vk_w32 3104 F3_EPS
+if not f3_disp 12 9 T F3_HEADS 2
 ret false
 end
 
@@ -761,30 +748,19 @@ end
 if not f3_linear t_m2 T F3_W_MLP2 F3_W_O
 ret false
 end
-note update = UPD + O
-vk_w32 3072 uint shr F3_W_UPD 2
-vk_w32 3076 uint shr F3_W_O 2
-vk_w32 3080 uint shr F3_W_UPD 2
-vk_w32 3084 uint mul T F3_DIM
-vk_w32 3088 0x3f800000
-vk_w32 3092 0x3f800000
-if not f3_disp 11 6 div add mul T F3_DIM 255 256 1 1
-ret false
-end
-
-note 7. Gated residual add: X = X + update * gate
-if not f3_gate_add offX F3_W_UPD offM1 offX T1
+note 7. Fused ResAdd + Gated residual add: X += (UPD + O) * gate (1 dispatch replaces ResAdd + GateAdd!)
+if not f3_res_gate_add offX F3_W_UPD F3_W_O offM1 T1
 ret false
 end
 if gt T2 0
 s1B = mul mul T1 F3_DIM 4
-if not f3_gate_add add offX s1B add F3_W_UPD s1B offM2 add offX s1B T2
+if not f3_res_gate_add add offX s1B add F3_W_UPD s1B add F3_W_O s1B offM2 T2
 ret false
 end
 end
 if gt T3 0
 s12B = mul mul add T1 T2 F3_DIM 4
-if not f3_gate_add add offX s12B add F3_W_UPD s12B offM3 add offX s12B T3
+if not f3_res_gate_add add offX s12B add F3_W_UPD s12B add F3_W_O s12B offM3 T3
 ret false
 end
 end
