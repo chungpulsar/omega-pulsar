@@ -6,8 +6,9 @@
 
 > **A local AI image & 22B video/audio studio in `1.6 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.**
 
-[![▶ Watch OmegaPulsar 1.0.0 Live Demo (recorded in 100% Pure Omega H.264 + AAC-LC)](docs/ui-main.png)](https://chungpulsar.com/img/x-launch.mp4)
-*▶ Click to watch the [OmegaPulsar 1.0.0 Live Demo (`x-launch.mp4`)](https://chungpulsar.com/img/x-launch.mp4) — captured end-to-end by `./omegapulsar-rec` (`630 KB` static Pure-Omega H.264 + AAC-LC recorder).*
+https://github.com/user-attachments/assets/72ea4c17-1520-4216-b720-d1beb6542258
+
+*Generated & encoded 100% locally in Pure Omega (`flux3-klein` still → `ltx25-22b` 49-frame true latent I2V + GPU BigVGAN-v2 stereo rocket audio → `bin/om-media` H.264 + AAC-LC) · [Full Studio UI Demo (`x-launch.mp4`)](https://chungpulsar.com/img/x-launch.mp4)*
 
 ```text
 Typical AI Stack : Browser → Electron → Python → PyTorch → CUDA → cuDNN → Vulkan → FFmpeg   (~12 GB)
@@ -20,6 +21,8 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 ./bin/omega-flux3-worker: not a dynamic executable   # 560 KB · 0.94s warm 512² FLUX.3
 ./bin/omega-ltx25-worker: not a dynamic executable   # 533 KB · 3.41s warm 22B video+audio
 ```
+
+![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI (Orbital Rocket Launch)](docs/ui-main.png)
 
 ![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI with Pro Options & 5-Metric Hardware Telemetry](docs/ui-options.png)
 
