@@ -5,6 +5,8 @@ note and IEEE 754 binary16 -> binary32 converter.
 global png_raw uchar *
 global pngOut  uchar *
 global pngPos  ulong 1
+global pngCrcTab ulong 256
+global pngCrcInit ulong 1
 
 fn png_ensure_raw rawLen ulong to bool
 rc = enlarge png_raw add rawLen 4096
@@ -41,11 +43,12 @@ put pngOut add pos 2 uchar and shr v 8 255
 put pngOut add pos 3 uchar and v 255
 end
 
-fn png_crc32 off ulong n ulong to ulong
-c = ulong 0xffffffff
-i = ulong 0
-while lt i n bound 33554432
-c = xor c ulong get pngOut add off i
+fn png_crc32_init to void
+if ne get pngCrcInit 0 0
+ret
+end
+for n ulong 256
+c = n
 for b ulong 8
 if ne and c 1 0
 c = xor shr c 1 0xedb88320
@@ -53,6 +56,18 @@ else
 c = shr c 1
 end
 end
+put pngCrcTab n c
+end
+put pngCrcInit 0 1
+end
+
+fn png_crc32 off ulong n ulong to ulong
+png_crc32_init
+c = ulong 0xffffffff
+i = ulong 0
+while lt i n bound 33554432
+idx = and xor c ulong get pngOut add off i 255
+c = xor shr c 8 get pngCrcTab idx
 i = add i 1
 end
 ret xor c 0xffffffff
@@ -132,9 +147,11 @@ q = add q 5
 for i ulong blen bound 65535
 bv = get png_raw add off i
 put pngOut add q i bv
-s1 = rem add s1 ulong bv 65521
-s2 = rem add s2 s1 65521
+s1 = add s1 ulong bv
+s2 = add s2 s1
 end
+s1 = rem s1 65521
+s2 = rem s2 65521
 q = add q blen
 off = add off blen
 end

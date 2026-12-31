@@ -58,6 +58,7 @@ global f3WtPos0 ulong 1
 global f3WtPos1 ulong 1
 global f3BatchOpen ulong 1
 global f3BatchCount ulong 1
+global f3BlkTi ulong 384
 global f3IoBuf uchar 1048576
 global f3Nb uchar 128
 global f3NbLen ulong 1
@@ -192,7 +193,7 @@ ret false
 end
 vk_cmd_dispatch get f3Pipes pid 3072 mul pc_words 4 gx gy gz
 put f3BatchCount 0 add get f3BatchCount 0 1
-if ge get f3BatchCount 0 64
+if ge get f3BatchCount 0 2048
 ret f3_flush
 end
 ret true
@@ -288,6 +289,47 @@ put f3WtPos1 0 add p1 nb
 end
 end
 ti = add ti 1
+end
+note Pre-resolve all 43 block tensor indices once (img 0..4, cond 5..9, txt 10..14, sgl 15..42)
+for bi ulong F3_DEPTH
+bb0 = mul bi 8
+put f3BlkTi bb0 f3_find_blk f3PfxImg bi f3SufQ
+put f3BlkTi add bb0 1 f3_find_blk f3PfxImg bi f3SufK
+put f3BlkTi add bb0 2 f3_find_blk f3PfxImg bi f3SufV
+put f3BlkTi add bb0 3 f3_find_blk f3PfxImg bi f3SufO
+put f3BlkTi add bb0 4 f3_find_blk f3PfxImg bi f3SufM1
+put f3BlkTi add bb0 5 f3_find_blk f3PfxImg bi f3SufM2
+put f3BlkTi add bb0 6 f3_find_blk f3PfxImg bi f3SufQn
+put f3BlkTi add bb0 7 f3_find_blk f3PfxImg bi f3SufKn
+bb1 = mul add bi 5 8
+put f3BlkTi bb1 f3_find_blk f3PfxCond bi f3SufQ
+put f3BlkTi add bb1 1 f3_find_blk f3PfxCond bi f3SufK
+put f3BlkTi add bb1 2 f3_find_blk f3PfxCond bi f3SufV
+put f3BlkTi add bb1 3 f3_find_blk f3PfxCond bi f3SufO
+put f3BlkTi add bb1 4 f3_find_blk f3PfxCond bi f3SufM1
+put f3BlkTi add bb1 5 f3_find_blk f3PfxCond bi f3SufM2
+put f3BlkTi add bb1 6 f3_find_blk f3PfxCond bi f3SufQn
+put f3BlkTi add bb1 7 f3_find_blk f3PfxCond bi f3SufKn
+bb2 = mul add bi 10 8
+put f3BlkTi bb2 f3_find_blk f3PfxTxt bi f3SufQ
+put f3BlkTi add bb2 1 f3_find_blk f3PfxTxt bi f3SufK
+put f3BlkTi add bb2 2 f3_find_blk f3PfxTxt bi f3SufV
+put f3BlkTi add bb2 3 f3_find_blk f3PfxTxt bi f3SufO
+put f3BlkTi add bb2 4 f3_find_blk f3PfxTxt bi f3SufM1
+put f3BlkTi add bb2 5 f3_find_blk f3PfxTxt bi f3SufM2
+put f3BlkTi add bb2 6 f3_find_blk f3PfxTxt bi f3SufQn
+put f3BlkTi add bb2 7 f3_find_blk f3PfxTxt bi f3SufKn
+end
+for bi ulong F3_SDEPTH
+bb3 = mul add bi 15 8
+put f3BlkTi bb3 f3_find_blk f3PfxSgl bi f3SufQ
+put f3BlkTi add bb3 1 f3_find_blk f3PfxSgl bi f3SufK
+put f3BlkTi add bb3 2 f3_find_blk f3PfxSgl bi f3SufV
+put f3BlkTi add bb3 3 f3_find_blk f3PfxSgl bi f3SufO
+put f3BlkTi add bb3 4 f3_find_blk f3PfxSgl bi f3SufM1
+put f3BlkTi add bb3 5 f3_find_blk f3PfxSgl bi f3SufM2
+put f3BlkTi add bb3 6 f3_find_blk f3PfxSgl bi f3SufQn
+put f3BlkTi add bb3 7 f3_find_blk f3PfxSgl bi f3SufKn
 end
 ret vk_stage_batch_flush
 end
@@ -602,7 +644,7 @@ ret f3_disp 6 6 T gy 1
 end
 
 note Single FLUX.3 Block (works for early single-mode blocks AND joint single_blocks!)
-fn f3_block pfx view uchar * bIdx ulong offX ulong T1 ulong offM1 ulong T2 ulong offM2 ulong to bool
+fn f3_block slotBase ulong offX ulong T1 ulong offM1 ulong T2 ulong offM2 ulong to bool
 offCos = get f3PeOff 0
 offSin = get f3PeOff 1
 T3 = get f3Seg3 0
@@ -625,14 +667,15 @@ ret false
 end
 end
 
-t_q = f3_find_blk pfx bIdx f3SufQ
-t_k = f3_find_blk pfx bIdx f3SufK
-t_v = f3_find_blk pfx bIdx f3SufV
-t_o = f3_find_blk pfx bIdx f3SufO
-t_m1 = f3_find_blk pfx bIdx f3SufM1
-t_m2 = f3_find_blk pfx bIdx f3SufM2
-t_qn = f3_find_blk pfx bIdx f3SufQn
-t_kn = f3_find_blk pfx bIdx f3SufKn
+bb = mul slotBase 8
+t_q = get f3BlkTi bb
+t_k = get f3BlkTi add bb 1
+t_v = get f3BlkTi add bb 2
+t_o = get f3BlkTi add bb 3
+t_m1 = get f3BlkTi add bb 4
+t_m2 = get f3BlkTi add bb 5
+t_qn = get f3BlkTi add bb 6
+t_kn = get f3BlkTi add bb 7
 
 note 2. Q, K, V projections (Q8_0)
 if not f3_linear t_q T F3_W_XMOD F3_W_Q
@@ -886,7 +929,7 @@ put f3PeOff 1 F3_W_SIN
 put f3Seg3 0 0
 put f3Seg3 1 0
 for bi ulong F3_DEPTH
-if not f3_block f3PfxImg bi F3_W_JOINT nImg F3_M_EIMG 0 0
+if not f3_block bi F3_W_JOINT nImg F3_M_EIMG 0 0
 ret false
 end
 end
@@ -895,7 +938,7 @@ refPeOff = mul mul nImg 64 4
 put f3PeOff 0 add F3_W_COS refPeOff
 put f3PeOff 1 add F3_W_SIN refPeOff
 for bi ulong F3_DEPTH
-if not f3_block f3PfxCond bi add F3_W_JOINT imgOnlyBytes nRef F3_M_EIMG0 0 0
+if not f3_block add bi 5 add F3_W_JOINT imgOnlyBytes nRef F3_M_EIMG0 0 0
 ret false
 end
 end
@@ -904,7 +947,7 @@ txtPeOff = mul mul nImgAll 64 4
 put f3PeOff 0 add F3_W_COS txtPeOff
 put f3PeOff 1 add F3_W_SIN txtPeOff
 for bi ulong F3_DEPTH
-if not f3_block f3PfxTxt bi add F3_W_JOINT imgBytes nTxt F3_M_ETXT 0 0
+if not f3_block add bi 10 add F3_W_JOINT imgBytes nTxt F3_M_ETXT 0 0
 ret false
 end
 end
@@ -915,7 +958,7 @@ put f3PeOff 1 F3_W_SIN
 put f3Seg3 0 nTxt
 put f3Seg3 1 F3_M_STXT
 for bi ulong F3_SDEPTH
-if not f3_block f3PfxSgl bi F3_W_JOINT nImg F3_M_SIMG nRef F3_M_SIMG0
+if not f3_block add bi 15 F3_W_JOINT nImg F3_M_SIMG nRef F3_M_SIMG0
 ret false
 end
 end

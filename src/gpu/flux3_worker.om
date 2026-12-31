@@ -174,7 +174,6 @@ ret vk_upload VK_BUF_WORK dstOff stg 1024
 end
 
 fn fw_upload_flux3_rope hP ulong wP ulong nTxt ulong hasRef ulong to bool
-stg = add get vkState 14 16384
 ln10k = f64 9.210340371976184
 freqs = new f64 16 f64 0.0
 for k ulong 16
@@ -186,6 +185,7 @@ if ne hasRef 0
 nImgAll = mul nImg 2
 end
 tot = add nImgAll nTxt
+vk_stage_batch_reset
 for ti ulong tot bound 16384
 p0 = f64 0.0
 p1 = f64 0.0
@@ -211,8 +211,28 @@ vk_w32 add 16384 mul add k 16 4 bitcast uint f32 fw_cos mul p1 fk
 vk_w32 add 16384 mul add k 32 4 bitcast uint f32 fw_cos mul p2 fk
 vk_w32 add 16384 mul add k 48 4 bitcast uint f32 fw_cos mul p3 fk
 end
-if not vk_upload VK_BUF_WORK add F3_W_COS mul ti 256 stg 256
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add F3_W_COS mul ti 256 256
+vk_stage_batch_reset
 ret false
+end
+end
+for ti ulong tot bound 16384
+p0 = f64 0.0
+p1 = f64 0.0
+p2 = f64 0.0
+p3 = f64 0.0
+if lt ti nImg
+p1 = mul f64 div ti wP f64 0.5
+p2 = mul f64 rem ti wP f64 0.5
+else
+if lt ti nImgAll
+ri = sub ti nImg
+p0 = f64 10.0
+p1 = mul f64 div ri wP f64 0.5
+p2 = mul f64 rem ri wP f64 0.5
+else
+p3 = f64 sub ti nImgAll
+end
 end
 for k ulong 16
 fk = get freqs k
@@ -221,11 +241,12 @@ vk_w32 add 16384 mul add k 16 4 bitcast uint f32 fw_sin mul p1 fk
 vk_w32 add 16384 mul add k 32 4 bitcast uint f32 fw_sin mul p2 fk
 vk_w32 add 16384 mul add k 48 4 bitcast uint f32 fw_sin mul p3 fk
 end
-if not vk_upload VK_BUF_WORK add F3_W_SIN mul ti 256 stg 256
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add F3_W_SIN mul ti 256 256
+vk_stage_batch_reset
 ret false
 end
 end
-ret true
+ret vk_stage_batch_flush
 end
 
 fn fw_starts_with buf view uchar * blen ulong pfx view uchar * to bool
@@ -385,14 +406,17 @@ end
 if eq T 0
 ret 0
 end
+vk_stage_batch_reset
 for ti ulong T bound 128
 if not qw_embed_token embIdx get qbOutToks ti
+vk_stage_batch_reset
 ret 0
 end
 for j ulong QW_DIM bound 2560
 vk_w32 add 16384 mul j 4 bitcast uint get qwEmbRow j
 end
-if not vk_upload VK_BUF_WORK add QW_W_X mul mul ti QW_DIM 4 stg mul QW_DIM 4
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add QW_W_X mul mul ti QW_DIM 4 mul QW_DIM 4
+vk_stage_batch_reset
 ret 0
 end
 end
@@ -403,17 +427,24 @@ freq = fw_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
 ang = mul f64 ti freq
 vk_w32 add 16384 mul k 4 bitcast uint f32 fw_cos ang
 end
-if not vk_upload VK_BUF_WORK add QW_W_COS mul ti 256 stg 256
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add QW_W_COS mul ti 256 256
+vk_stage_batch_reset
 ret 0
 end
+end
+for ti ulong T bound 128
 for k ulong 64
 freq = fw_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
 ang = mul f64 ti freq
 vk_w32 add 16384 mul k 4 bitcast uint f32 fw_sin ang
 end
-if not vk_upload VK_BUF_WORK add QW_W_SIN mul ti 256 stg 256
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add QW_W_SIN mul ti 256 256
+vk_stage_batch_reset
 ret 0
 end
+end
+if not vk_stage_batch_flush
+ret 0
 end
 if not qw_forward_flux3_8layers T
 ret 0
@@ -432,8 +463,8 @@ ret T
 end
 
 fn fw_upload_txt srcId ulong nTxt ulong to bool
-stg = add get vkState 14 16384
 txtN = mul nTxt 20480
+vk_stage_batch_reset
 tDone = ulong 0
 while lt tDone txtN bound 512
 ch = sub txtN tDone
@@ -449,16 +480,17 @@ for i ulong ch bound 8192
 vk_w32 add 16384 mul i 4 bitcast uint get fwNegTxt add tDone i
 end
 end
-if not vk_upload VK_BUF_WORK add F3_W_TXT mul tDone 4 stg mul ch 4
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add F3_W_TXT mul tDone 4 mul ch 4
+vk_stage_batch_reset
 ret false
 end
 tDone = add tDone ch
 end
-ret true
+ret vk_stage_batch_flush
 end
 
 fn fw_eval_v nImg ulong nRef ulong T ulong negT ulong cfg f32 dstId ulong to bool
-stg = add get vkState 14 16384
+sm = vk_stage_map
 latN = mul nImg 128
 if gt cfg 1.01f32
 if not fw_upload_txt 0 T
@@ -468,15 +500,16 @@ end
 if not f3_forward_step nImg nRef T
 ret false
 end
+if not vk_stage_copy_from_buf 0 VK_BUF_WORK F3_W_OUT mul latN 4
+ret false
+end
 lDone = ulong 0
 while lt lDone latN bound 512
 ch = sub latN lDone
 if gt ch 8192
 ch = ulong 8192
 end
-if not vk_download stg VK_BUF_WORK add F3_W_OUT mul lDone 4 mul ch 4
-ret false
-end
+ign_r1 = mapread sm mul lDone 4 vkIo 16384 mul ch 4
 if eq dstId 0
 for i ulong ch bound 8192
 put fwV1 add lDone i bitcast f32 vk_r32 add 16384 mul i 4
@@ -495,15 +528,16 @@ end
 if not f3_forward_step nImg nRef negT
 ret false
 end
+if not vk_stage_copy_from_buf 0 VK_BUF_WORK F3_W_OUT mul latN 4
+ret false
+end
 lDone = ulong 0
 while lt lDone latN bound 512
 ch = sub latN lDone
 if gt ch 8192
 ch = ulong 8192
 end
-if not vk_download stg VK_BUF_WORK add F3_W_OUT mul lDone 4 mul ch 4
-ret false
-end
+ign_r2 = mapread sm mul lDone 4 vkIo 16384 mul ch 4
 if eq dstId 0
 for i ulong ch bound 8192
 idx = add lDone i
@@ -1040,6 +1074,7 @@ end
 if not fw_upload_temb add F3_W_TVEC 2048 sNxt
 ret 18
 end
+vk_stage_batch_reset
 lDone = ulong 0
 while lt lDone latN bound 512
 ch = sub latN lDone
@@ -1049,7 +1084,8 @@ end
 for i ulong ch bound 8192
 vk_w32 add 16384 mul i 4 bitcast uint get fwLat add lDone i
 end
-if not vk_upload VK_BUF_WORK add F3_W_IMG mul lDone 4 stg mul ch 4
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add F3_W_IMG mul lDone 4 mul ch 4
+vk_stage_batch_reset
 ret 19
 end
 lDone = add lDone ch
@@ -1064,11 +1100,15 @@ end
 for i ulong ch bound 8192
 vk_w32 add 16384 mul i 4 bitcast uint get fwRefLat add rDone i
 end
-if not vk_upload VK_BUF_WORK add add F3_W_IMG mul latN 4 mul rDone 4 stg mul ch 4
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add add F3_W_IMG mul latN 4 mul rDone 4 mul ch 4
+vk_stage_batch_reset
 ret 19
 end
 rDone = add rDone ch
 end
+end
+if not vk_stage_batch_flush
+ret 19
 end
 nRef = ulong 0
 if ne hasRef 0
@@ -1078,6 +1118,7 @@ if and ne get fwHeun 0 0 lt add st 1 steps
 if not fw_eval_v nImg nRef T negT cfg 0
 ret 20
 end
+vk_stage_batch_reset
 lDone = ulong 0
 while lt lDone latN bound 512
 ch = sub latN lDone
@@ -1088,10 +1129,14 @@ for i ulong ch bound 8192
 idx = add lDone i
 vk_w32 add 16384 mul i 4 bitcast uint add get fwLat idx mul dt get fwV1 idx
 end
-if not vk_upload VK_BUF_WORK add F3_W_IMG mul lDone 4 stg mul ch 4
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add F3_W_IMG mul lDone 4 mul ch 4
+vk_stage_batch_reset
 ret 19
 end
 lDone = add lDone ch
+end
+if not vk_stage_batch_flush
+ret 19
 end
 if not fw_upload_temb F3_W_TVEC sNxt
 ret 17
@@ -1166,10 +1211,12 @@ end
 if not f2v_decode_gpu hLat wLat
 ret 29
 end
-for y ulong H bound 1024
-if not vk_download stg VK_BUF_WORK add DF_W_A mul mul y rowF 4 mul rowF 4
+if not vk_stage_copy_from_buf 0 VK_BUF_WORK DF_W_A mul mul H rowF 4
 ret 30
 end
+smVae = vk_stage_map
+for y ulong H bound 1024
+ign_vr = mapread smVae mul mul y rowF 4 vkIo 16384 mul rowF 4
 ro = mul y rowStride
 put png_raw ro 0
 for xx ulong W bound 1024
@@ -1262,10 +1309,12 @@ end
 thPx = mul th 8
 twPx = mul tw 8
 tRowF = mul twPx 3
-for py ulong thPx bound 768
-if not vk_download stg VK_BUF_WORK add DF_W_A mul mul py tRowF 4 mul tRowF 4
+if not vk_stage_copy_from_buf 0 VK_BUF_WORK DF_W_A mul mul thPx tRowF 4
 ret 30
 end
+smTile = vk_stage_map
+for py ulong thPx bound 768
+ign_tr = mapread smTile mul mul py tRowF 4 vkIo 16384 mul tRowF 4
 wy = f32 1.0
 if and gt sy0 0 lt py 128
 wy = div add f32 py 0.5f32 128.0f32

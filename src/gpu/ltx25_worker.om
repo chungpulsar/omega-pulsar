@@ -39,6 +39,8 @@ global lxwALatVae f32 65536
 global lxwAVel    f32 65536
 global lxwDec     f32 1572864
 global lxwRgb     uchar 1572864
+global lxwTileLat f32 327680
+global lxwTailRgb uchar 12582912
 global lxwConnBytes  uchar 16777216
 global lxwAConnBytes uchar 8388608
 global lxwGpuInit   ulong 1
@@ -105,6 +107,39 @@ end
 end
 end
 
+fn lxw_download_frame fr ulong decH ulong decW ulong outW ulong frameNel ulong to bool
+fOff = mul mul fr frameNel 4
+done2 = ulong 0
+while lt done2 frameNel bound 16
+ch = sub frameNel done2
+if gt ch 262144
+ch = ulong 262144
+end
+if not dm_download_chunk VK_BUF_WORK add L2V_W_B add fOff shl done2 2 ch
+ret false
+end
+for k ulong ch bound 262144
+put lxwDec add done2 k get dmF32Buf k
+end
+done2 = add done2 ch
+end
+for y ulong decH bound 256
+for x ulong decW bound 256
+base = mul add mul y decW x 48
+for py ulong 4
+for px ulong 4
+po = mul add mul add mul y 4 py outW add mul x 4 px 3
+subi = add mul px 4 py
+put lxwRgb po wio_clamp_u8 get lxwDec add base subi
+put lxwRgb add po 1 wio_clamp_u8 get lxwDec add base add 16 subi
+put lxwRgb add po 2 wio_clamp_u8 get lxwDec add base add 32 subi
+end
+end
+end
+end
+ret true
+end
+
 fn lxw_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong wantAud ulong to bool
 put lxwOom 0 0
 put spvoHasInit 0 0
@@ -116,7 +151,7 @@ ret false
 end
 end
 if eq get lxwGpuInit 0 0
-if not vk_init 2952790016 17155969792 2147483648 33554432
+if not vk_init 2214592512 17155969792 2147483648 33554432
 put lxwOom 0 1
 ret false
 end
@@ -159,12 +194,12 @@ tLat = ulong 1
 if gt frames 1
 tLat = add div sub frames 1 8 1
 end
-if gt tLat 7
-tLat = ulong 7
+if gt tLat 25
+tLat = ulong 25
 end
 hLat = div h 32
 wLat = div w 32
-while and gt tLat 1 gt mul mul tLat hLat wLat 2048 bound 8
+while and gt tLat 1 gt mul mul tLat hLat wLat 4096 bound 32
 tLat = sub tLat 1
 end
 if eq get wioDebug 0 1
@@ -290,8 +325,8 @@ Ta = div add mul vFramesEst 25 sub fps 1 fps
 if lt Ta 1
 Ta = ulong 1
 end
-if gt Ta 128
-Ta = ulong 128
+if gt Ta 256
+Ta = ulong 256
 end
 if eq wantAud 0
 Ta = ulong 0
@@ -594,19 +629,16 @@ put lxwLat i add mul get lxwLat i get lxwStatStd cc get lxwStatMean cc
 end
 end
 
-if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwLat latNel
-ret false
-end
-if not l2v_decode tLat hLat wLat
-ret false
-end
-
-tOut = get l2vDims 0
 decH = mul hLat 8
 decW = mul wLat 8
 outH = mul hLat 32
 outW = mul wLat 32
 frameNel = mul mul decH decW 48
+frameRgbBytes = mul mul outW outH 3
+tOut = ulong 1
+if gt tLat 1
+tOut = add mul sub tLat 1 8 1
+end
 flags = ulong 0
 if ne wantAud 0
 flags = ulong 1
@@ -614,43 +646,131 @@ end
 if not spvo_begin_stream wioOutPath get wioOutLen 0 outW outH fps tOut flags
 ret false
 end
-fr = ulong 0
-while lt fr tOut bound 128
-fOff = mul mul fr frameNel 4
-done2 = ulong 0
-while lt done2 frameNel bound 16
-ch = sub frameNel done2
-if gt ch 262144
-ch = ulong 262144
-end
-if not dm_download_chunk VK_BUF_WORK add L2V_W_B add fOff shl done2 2 ch
-ign_fd = spvo_finish_stream
+if le tLat 5
+if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwLat latNel
+ign_fd0 = spvo_finish_stream
 ret false
 end
-for k ulong ch bound 262144
-put lxwDec add done2 k get dmF32Buf k
+if not l2v_decode tLat hLat wLat
+ign_fd1 = spvo_finish_stream
+ret false
 end
-done2 = add done2 ch
-end
-for y ulong decH bound 256
-for x ulong decW bound 256
-base = mul add mul y decW x 48
-for py ulong 4
-for px ulong 4
-po = mul add mul add mul y 4 py outW add mul x 4 px 3
-subi = add mul px 4 py
-put lxwRgb po wio_clamp_u8 get lxwDec add base subi
-put lxwRgb add po 1 wio_clamp_u8 get lxwDec add base add 16 subi
-put lxwRgb add po 2 wio_clamp_u8 get lxwDec add base add 32 subi
-end
-end
-end
+fr = ulong 0
+while lt fr tOut bound 128
+if not lxw_download_frame fr decH decW outW frameNel
+ign_fd = spvo_finish_stream
+ret false
 end
 if not spvo_add_frame fr lxwRgb
 ign_f = spvo_finish_stream
 ret false
 end
 fr = add fr 1
+end
+else
+note Temporal-tiled 3D Video VAE decode (chunkT <= 5, stride = 3, 8-frame linear cross-fade, O(1) VRAM!)
+latFrameNel = mul mul hLat wLat 128
+s0 = ulong 0
+outFr = ulong 0
+while lt s0 tLat bound 16
+remT = sub tLat s0
+isLast = le remT 5
+cT = ulong 5
+if isLast
+cT = remT
+end
+cLatNel = mul cT latFrameNel
+srcOff = mul s0 latFrameNel
+for ci ulong cLatNel bound 327680
+put lxwTileLat ci get lxwLat add srcOff ci
+end
+if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwTileLat cLatNel
+ign_t0 = spvo_finish_stream
+ret false
+end
+if not l2v_decode cT hLat wLat
+ign_t1 = spvo_finish_stream
+ret false
+end
+cOut = get l2vDims 0
+if eq s0 0
+emitEnd = sub cOut 8
+fr = ulong 0
+while lt fr emitEnd bound 64
+if not lxw_download_frame fr decH decW outW frameNel
+ign_t2 = spvo_finish_stream
+ret false
+end
+if not spvo_add_frame outFr lxwRgb
+ign_t3 = spvo_finish_stream
+ret false
+end
+outFr = add outFr 1
+fr = add fr 1
+end
+for k ulong 8
+if not lxw_download_frame add emitEnd k decH decW outW frameNel
+ign_t4 = spvo_finish_stream
+ret false
+end
+tBase = mul k frameRgbBytes
+for bi ulong frameRgbBytes bound 1572864
+put lxwTailRgb add tBase bi get lxwRgb bi
+end
+end
+else
+for k ulong 8
+if not lxw_download_frame add 1 k decH decW outW frameNel
+ign_t5 = spvo_finish_stream
+ret false
+end
+tBase = mul k frameRgbBytes
+w1 = add mul k 2 1
+w0 = sub 16 w1
+for bi ulong frameRgbBytes bound 1572864
+p0 = ulong get lxwTailRgb add tBase bi
+p1 = ulong get lxwRgb bi
+put lxwRgb bi uchar shr add add mul w0 p0 mul w1 p1 8 4
+end
+if not spvo_add_frame outFr lxwRgb
+ign_t6 = spvo_finish_stream
+ret false
+end
+outFr = add outFr 1
+end
+emitEnd = cOut
+if not isLast
+emitEnd = sub cOut 8
+end
+fr = ulong 9
+while lt fr emitEnd bound 64
+if not lxw_download_frame fr decH decW outW frameNel
+ign_t7 = spvo_finish_stream
+ret false
+end
+if not spvo_add_frame outFr lxwRgb
+ign_t8 = spvo_finish_stream
+ret false
+end
+outFr = add outFr 1
+fr = add fr 1
+end
+if isLast
+break
+end
+for k ulong 8
+if not lxw_download_frame add emitEnd k decH decW outW frameNel
+ign_t9 = spvo_finish_stream
+ret false
+end
+tBase = mul k frameRgbBytes
+for bi ulong frameRgbBytes bound 1572864
+put lxwTailRgb add tBase bi get lxwRgb bi
+end
+end
+end
+s0 = add s0 3
+end
 end
 
 if not spvo_finish_stream
@@ -659,8 +779,8 @@ end
 if ne wantAud 0
 lxw_make_wav_path
 audFrames = div mul tOut 24000 fps
-if gt audFrames 131072
-audFrames = ulong 131072
+if gt audFrames 262144
+audFrames = ulong 262144
 end
 usedAvae = false
 if gt get wioAVaeLen 0 0
@@ -695,7 +815,7 @@ end
 end
 end
 if not usedAvae
-for i ulong mul audFrames 2 bound 262144
+for i ulong mul audFrames 2 bound 524288
 put l2aPcm i mul get lxwALat rem i 2048 0.05f32
 end
 end
