@@ -1,59 +1,57 @@
 # OmegaPulsar
 
-[chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar)
+[chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar) · **MIT Open Source** · **Ω** Built in [Omega `2.1.4`](https://omegese.com/) ([`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton))
 
-**Offline local AI image & video generation studio written in 100% Pure Omega `2.1.4`.**
+### **0 Python. 0 PyTorch. 0 C/C++. 0 Rust. 0 CUDA. 0 Vulkan. 0 libc. 0 ffmpeg.**
 
-**Ω** Powered by [Omega](https://omegese.com/) · [`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton)
+> **A local AI image & 22B video/audio studio in `1.6 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.**
 
-Fast, private, offline generation on Linux x86-64. Zero C, C++, Python, Rust, CUDA, Vulkan ICD, `libc`, `ld-linux`, `make`, or `/bin/sh` in core build/test/report/gates — and **zero HTTP/TCP network code or URLs** anywhere in the compiled binaries. MIT licensed. Self-contained in a single folder.
+[![▶ Watch OmegaPulsar 1.0.0 Live Demo (recorded in 100% Pure Omega H.264 + AAC-LC)](docs/ui-main.png)](https://chungpulsar.com/img/x-launch.mp4)
+*▶ Click to watch the [OmegaPulsar 1.0.0 Live Demo (`x-launch.mp4`)](https://chungpulsar.com/img/x-launch.mp4) — captured end-to-end by `./omegapulsar-rec` (`630 KB` static Pure-Omega H.264 + AAC-LC recorder).*
 
-> **Release `1.0.0` — Frozen Contract & Direct-to-Silicon `sm_89` Stack:**
-> All **7 shipping binaries** are 100% statically linked Pure-Omega ELFs (`not a dynamic executable`, `86 KB – 630 KB`) pinned to the frozen `1.0.0` CLI, IPC, and TSV schemas ([ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). Qualified on a single **`NVIDIA GeForce RTX 4090` (`24 GB`, Ada Lovelace `sm_89`, driver `620.85.02`)**:
->
-> | Preset | Worker | Warm / Cold on RTX 4090 (`sm_89`) | Status |
-> |---|---|---|---|
-> | **`flux3-klein`** (`FLUX.3` Klein `Q8_0` + `Qwen3-VL-4B` `Q8_0` + `FLUX.2` VAE) | `bin/omega-flux3-worker` (`560 KB`) | `512²` **`0.94s`** warm / `3.02s` cold · `1024²` **`2.99s`** warm *(4 steps)* | **`VISUALLY_VERIFIED`** |
-> | **`ltx25-22b`** (`LTX-2.5` 22B Distilled `Q6_K` + `Gemma-4` 12B `Q8_0` + Video/Audio VAEs) | `bin/omega-ltx25-worker` (`533 KB`) | `512×320` 9f video + 24 kHz stereo audio **`3.41s`** warm / `10.75s` cold *(8 steps)* | **`VISUALLY_VERIFIED`** |
+```text
+Typical AI Stack : Browser → Electron → Python → PyTorch → CUDA → cuDNN → Vulkan → FFmpeg   (~12 GB)
+OmegaPulsar 1.0  : Pure-Omega Static ELFs ──▶ Linux Kernel (/dev/nvidia*, /dev/dri, /dev/snd) (~1.6 MB)
+```
 
-**Engineering Docs:** [SM_89 Benchmarks & Postmortem (`docs/SM89-BENCHMARKS-AND-POSTMORTEM.md`)](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · [Direct-to-Kernel DRM/ALSA I/O (`docs/DIRECT-KERNEL-IO.md`)](docs/DIRECT-KERNEL-IO.md) · [Master Project Plan (`docs/PROJECT-PLAN.md`)](docs/PROJECT-PLAN.md) · [Compatibility Matrix (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md) · [`1.0.0` Schema & CLI Freeze (`ADR-0007`)](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)
-
-![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI (Orbital Rocket Launch)](docs/ui-main.png)
+```bash
+$ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
+./omegapulsar-drm:        not a dynamic executable   # 521 KB · 0 socket syscalls
+./bin/omega-flux3-worker: not a dynamic executable   # 560 KB · 0.94s warm 512² FLUX.3
+./bin/omega-ltx25-worker: not a dynamic executable   # 533 KB · 3.41s warm 22B video+audio
+```
 
 ![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI with Pro Options & 5-Metric Hardware Telemetry](docs/ui-options.png)
 
-## Benchmarks (RTX 4090, `sm_89` Direct-to-Silicon)
+**Deep Dives:** [SM_89 Postmortem & Benchmarks](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · [Direct-to-Kernel DRM/ALSA I/O](docs/DIRECT-KERNEL-IO.md) · [Project Plan](docs/PROJECT-PLAN.md) · [Compatibility Matrix](docs/COMPATIBILITY.md) · [`1.0.0` Schema Freeze (`ADR-0007`)](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)
 
-All numbers below are silicon-verified on a single **`NVIDIA GeForce RTX 4090`** (`24564 MiB`, Linux x86-64, NVIDIA Open Kernel Module `620.85.02`, `ZERO_XID`, `0` shared libraries).
+---
 
-### 1. Silicon Compute, Bandwidth & Efficiency
-| Metric | Measured (`1.0.0` Pure Omega) | Hardware Ceiling / Reference | Notes |
-|---|---:|---:|---|
-| **`BF16 → FP32` Tensor-Core GEMM (`4096³`)** | **`143.24 TFLOPs`** (`959 µs`) | **`86.7%`** of `165.2 TFLOPs` `BF16→FP32` peak | `HMMA.16816.F32.BF16`, `0` mismatches, `0 ULP` exact (`330 TFLOPs` spec sheet is `BF16→FP16` acc.) |
-| **VRAM Copy (`AMPERE_DMA_COPY_B`, `256 MiB`)** | **`908.5 GB/s`** (`295 µs`) | **`90.1%`** of `1,008 GB/s` GDDR6X peak | Direct `/dev/nvidia*` `0xC7B5` DMA engine, `0` mismatches |
-| **Energy per Image (`flux3-klein` `512²`)** | **`0.257 kJ`** (`252 W` avg) | **`9.0×`** less vs `S0` (`16×` vs `0.8.0`) | `66°C` max, `0 µs` thermal throttle, `ZERO_XID` |
-| **Studio UI Idle Overhead** | **`0.0%` GPU / `0 MiB` VRAM** | `wl_shm` / DRM dumb scanout | Full GPU VRAM reserved 100% for models |
-| **Total Runtime Footprint (UI + 2 Workers)** | **`1.6 MB`** (`0` shared libs) | `~10–15 GB` (Python/PyTorch/CUDA/FFmpeg) | `not a dynamic executable` across all `7/7` static ELFs |
+## Benchmarks (Stock RTX 4090, `sm_89`)
 
-### 2. End-to-End Inference Speedups (`0.8.0` → `1.0.0`)
-| Workload (RTX 4090, `sm_89`) | Pre-Tuning (`0.8.0`) | Step 0 (`d1b7aaf`) | **`1.0.0` Cold** | **`1.0.0` Warm (`--pipe`)** | Speedup vs `0.8.0` |
-|---|---:|---:|---:|---:|---:|
-| **`flux3-klein` `512×512`** (4 steps, `Q8_0`) | `22.61 s` | `6.85 s` | **`3.02 s`** | **`0.94 s`** | **`24.1×`** |
-| **`flux3-klein` `1024×1024`** (4 steps, `Q8_0`) | — | `48.00 s` | **`5.05 s`** | **`2.99 s`** | **`16.1×`** *(vs `S0`)* |
-| **`ltx25-22b` `512×320` 9f Video + Stereo Audio** (8 steps, `Q6_K`) | `172.19 s` | `93.97 s` | **`10.75 s`** | **`3.41 s`** *(same prompt)* / **`7.12 s`** *(new)* | **`50.5×`** |
+Silicon-verified on a single stock `NVIDIA GeForce RTX 4090` (`24 GB`, Linux x86-64, driver `620.85.02`, `ZERO_XID`, `0` shared libs):
 
-Full ablation tables, `SM_89` ISA encodings, power/thermal curves, and pixel-parity PSNR are documented in [docs/SM89-BENCHMARKS-AND-POSTMORTEM.md](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md).
+| Metric | `1.0.0` Pure Omega | Reference / Ceiling |
+|---|---:|---:|
+| **`BF16 → FP32` Tensor-Core GEMM (`4096³`)** | **`143.24 TFLOPs`** (`0 ULP`) | **`86.7%`** of `165.2 TFLOPs` `BF16→FP32` peak |
+| **VRAM Copy (`256 MiB`)** | **`908.5 GB/s`** (`295 µs`) | **`90.1%`** of `1,008 GB/s` GDDR6X peak |
+| **`flux3-klein` `512²` / `1024²` (warm)** | **`0.94 s`** / **`2.99 s`** | **`24.1×`** faster vs `0.8.0` (`22.61 s`) |
+| **`ltx25-22b` 22B Video + Audio (warm / cold)** | **`3.41 s`** / **`10.75 s`** | **`50.5×`** faster vs `0.8.0` (`172.19 s`) |
+| **Energy per Image (`flux3-klein` `512²`)** | **`0.257 kJ`** (`66°C` max) | **`16×`** less energy vs `0.8.0` (`4.11 kJ`) |
+| **UI Idle Overhead / Total Footprint** | **`0.0%` GPU · `0 MiB` VRAM · `1.6 MB`** | `~12 GB` (Python/PyTorch/CUDA/FFmpeg) |
 
-## Architecture & `1.0.0` Highlights
+![OmegaPulsar 0.8.0 vs 1.0.0 Inference Latency on RTX 4090](docs/bench-latency.svg)
 
-- **Direct-to-Silicon Ada `sm_89` NVRM + Tensor-Core SASS (`143.24 TFLOPs`, `ZERO_XID`)** — Talks directly to `/dev/nvidiactl`, `/dev/nvidia0`, and `/dev/nvidia-uvm` via raw Linux `ioctl`/`mmap` (`AMPERE_CHANNEL_GPFIFO_A`, `ADA_COMPUTE_A`, `NVC9C0_QMDV03_00`, `AMPERE_DMA_COPY_B`, `2×16 MiB` double-buffered async `STAGE` DMA, and `13.3 GiB` full-VRAM `ltx25-22b` DiT+VAE residency). Compiles ~35 SPIR-V 1.3 shaders in memory in `~4 ms` to 128-bit `SM_89` SASS (`HMMA.16816.F32.BF16`, `LDSM.16.{M88,MT88}.4`, `SHFL.BFLY`, Tiled FlashAttention-2, Tensor-Core VAEs; see [postmortem](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md)).
-- **Lunar Bokeh & Darkroom Studio UI (`0.0%` GPU / `0 MiB` VRAM overhead)** — Frameless Wayland `wl_shm` UI (`omegapulsar-ui`), left `FRAMES` gallery rail, unified `[ Image | Video ]` routing, floating command verbs (`Again | Change Part | Make Sharp | Make It Move`), Before/After split-curtain compare, `120+ FPS` dirty-rect mask brush, `Ctrl+K` command palette, `Ctrl+/` hotkeys modal, and docked `Pro Options` drawer (`Ctrl+B`) with segmented aspect/step tracks and a 5-metric recessed telemetry card (`CPU / GPU / RAM / VRAM / DISK`).
-- **Zero-Socket Direct Linux Kernel Kiosk Backend (`omegapulsar-drm`)** — Drives `/dev/dri/card*` DRM/KMS double-buffered `PAGE_FLIP`, `/dev/input/event*` `evdev` HID, and `/dev/snd/pcmC*D*p` raw ALSA kernel PCM with **zero socket syscalls** (`0` `SYS_SOCKET`/`SYS_CONNECT` instructions verified by `CLI_CONTRACT_TEST`; see [DIRECT-KERNEL-IO.md](docs/DIRECT-KERNEL-IO.md)).
-- **Pure-Omega H.264 + AAC-LC Recorder & Lossless Verifier** — `omegapulsar-rec` renders scripted offscreen Studio UI + live terminal scenes directly to ITU-T H.264 Constrained Baseline (`I_16x16` + CAVLC + `P_Skip`) + ISO/IEC 14496-3 AAC-LC stereo 48 kHz `.mp4` (zero `ffmpeg`); `bin/spv2mp4` muxes `SPV1` (+ `.wav`) to H.264 + FLAC `.mp4` with bit-exact `oMGa` `--verify`.
-- **Fail-Closed Verification & Frozen `1.0.0` Contracts** — Every invalid CLI flag, malformed header, or out-of-range request fails closed with non-zero exit status and **zero corrupt output bytes**, enforced by `UB_AUDIT_TEST` (`127/127` checks), `RELEASE_GATE` (`17/17` governance checks + `16/16` shadow-copy negative-control mutants), `PURE_OMEGA_VK_GEMM` (`0 ULP`), and [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md).
-- **Honest Single-Hardware Qualification Scope** — Qualified on Linux x86-64 with a single **`NVIDIA GeForce RTX 4090`** (`sm_89`, driver `620.85.02`). All other GPUs, VRAM tiers, multi-GPU setups, and non-Linux/x86-64 OSes are explicitly **`NOT_RUN`**; live LoRA weight injection (`G-06`) is **`BLOCKED_HARDWARE`** when `models/lora/` contains no local adapter weights (see [COMPATIBILITY.md](docs/COMPATIBILITY.md)).
+![OmegaPulsar Energy Efficiency and CUDA vs Pure Omega Footprint](docs/bench-energy.svg)
 
-### Verified `1.0.0` Static Binaries (`7/7` Pure-Omega ELFs, `ldd`: `not a dynamic executable`)
+---
+
+## What's Inside (`8/8` Static ELFs · `not a dynamic executable`)
+
+- **Direct `/dev/nvidia*` `SM_89` Compiler:** Compiles ~35 SPIR-V shaders in `~4 ms` to Ada Tensor-Core SASS (`HMMA`, FlashAttention-2, full-VRAM `ltx25-22b`).
+- **Dual Zero-VRAM Studio UIs:** Wayland (`omegapulsar-ui`) + **zero-socket** bare-metal Linux DRM/KMS + raw ALSA (`omegapulsar-drm`).
+- **Pure-Omega Media Stack:** Clean-room H.264 + AAC-LC `.mp4` recorder (`omegapulsar-rec`), PNG TTF `drawtext` & multi-SPV encoder (`bin/om-media`), and `oMGa` verifier (`bin/spv2mp4`).
+- **6/6 Drake's Laws `PASS`:** 100% offline, zero `make`, `127/127` fail-closed `UB_AUDIT_TEST`, `17/17` + `16/16` mutant `RELEASE_GATE`, frozen `1.0.0` schemas ([ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). Single-GPU scope: Linux x86-64 RTX 4090 (`sm_89`); other GPUs/OSes `NOT_RUN` ([COMPATIBILITY.md](docs/COMPATIBILITY.md)).
 
 | Binary | Size | Role |
 |---|---:|---|
@@ -61,6 +59,7 @@ Full ablation tables, `SM_89` ISA encodings, power/thermal curves, and pixel-par
 | `omegapulsar-ui` | `502 KB` | Desktop Wayland Studio UI (`wl_shm` + PipeWire/Pulse UNIX-socket WAV) |
 | `omegapulsar-drm` | `521 KB` | Zero-socket direct Linux DRM/KMS + `evdev` + raw ALSA PCM Studio UI |
 | `omegapulsar-rec` | `630 KB` | Scripted offscreen Studio UI + terminal H.264 + AAC-LC `.mp4` recorder |
+| `bin/om-media` | `268 KB` | Pure-Omega PNG TTF `drawtext` + multi-SPV/WAV H.264 + AAC-LC `.mp4` encoder |
 | `bin/spv2mp4` | `86 KB` | `SPV1` (+ `.wav`) → ISO BMFF H.264 + FLAC `.mp4` muxer & `oMGa` `--verify` |
 | `bin/omega-flux3-worker` | `560 KB` | Direct `sm_89` FLUX.3 Image Klein (`Q8_0` DiT + Qwen3-VL-4B + FLUX.2 VAE) worker |
 | `bin/omega-ltx25-worker` | `533 KB` | Direct `sm_89` LTX-2.5 22B Distilled (`Q6_K` DiT + Gemma-4 12B + Video/Audio VAEs) worker |
@@ -214,7 +213,7 @@ omega-pulsar/
 - **`0.1.0` – `0.3.1`** — Pure-Omega CLI, warm workers over pipes, interactive REPL, `recipes.tsv`, desktop UI (`omegapulsar-ui`), feathered masked editing (`--init`, `--mask`, `--region`), `--agent` key-value blocks, tiled VAE, and zoom/pan.
 - **`0.4.0` – `0.6.0`** — Native Pure-Omega Wayland `wl_shm` UI + PNG/QOI/SPV1/MP4 codecs (`bin/spv2mp4` + `oMGa` `--verify`), zero C/C++/CUDA across the entire repository (`100%` MIT Pure Omega), and 5-pillar release governance (`RELEASE_GATE`).
 - **`0.7.0` – `0.8.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — Two-model distilled roster (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K`), zero userspace shared libraries (`not a dynamic executable`), direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00 runtime + in-memory SPIR-V 1.3 → 128-bit `SM_89` Tensor-Core SASS compiler (`143.24 TFLOPs`).
-- **`1.0.0`** *(per [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md))* — Lunar Bokeh & Darkroom Studio UI + 5-metric Pro telemetry drawer, `2×16 MiB` async `STAGE` DMA (`flux3-klein` `512²` `0.94s` warm / `3.02s` cold, `1024²` `2.99s` warm), full-VRAM `ltx25-22b` DiT+VAE residency (`3.41s` warm / `10.75s` cold with stereo audio), 100% offline binaries (`--pull` & all URLs removed), zero-socket Linux DRM/KMS + raw ALSA backend (`omegapulsar-drm`), Pure-Omega ITU-T H.264 + ISO AAC-LC scripted recorder (`omegapulsar-rec`), 100% Pure-Omega report/gate toolchain, 127-check fail-closed `UB_AUDIT_TEST`, and frozen `1.0.0` CLI/IPC/TSV schemas across all `7/7` static ELFs.
+- **`1.0.0`** *(per [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md))* — Lunar Bokeh & Darkroom Studio UI + 5-metric Pro telemetry drawer, `2×16 MiB` async `STAGE` DMA (`flux3-klein` `512²` `0.94s` warm / `3.02s` cold, `1024²` `2.99s` warm), full-VRAM `ltx25-22b` DiT+VAE residency (`3.41s` warm / `10.75s` cold with stereo audio), 100% offline binaries (`--pull` & all URLs removed), zero-socket Linux DRM/KMS + raw ALSA backend (`omegapulsar-drm`), Pure-Omega ITU-T H.264 + ISO AAC-LC scripted recorder (`omegapulsar-rec`), Pure-Omega media CLI (`bin/om-media`), 100% Pure-Omega report/gate toolchain, 127-check fail-closed `UB_AUDIT_TEST`, and frozen `1.0.0` CLI/IPC/TSV schemas across all `8/8` static ELFs.
 
 ## License
 

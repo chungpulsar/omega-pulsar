@@ -1,4 +1,4 @@
-note Pure-Omega Vulkan 1.1 LTX-2.5 3D Video VAE Decoder (86 BF16 decoder tensors).
+note Pure-Omega Vulkan 1.1 LTX-2.5 3D Video VAE Encoder + Decoder (84 encoder + 84 decoder BF16 tensors).
 note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
 note                 spv_dit.om, spv_conv3d.om, st_read.om, vk_ops.om.
 
@@ -6,11 +6,12 @@ const L2V_EPS     uint 0x358637bd
 const L2V_OUT_EPS uint 0x322bcc77
 const L2V_WT_BASE ulong 13287555072
 const L2V_WT_CAP  ulong 905969664
+const L2V_ENC_CAP ulong 2147483648
 const L2V_W_A   ulong 0x00000000
-const L2V_W_B   ulong 0x05000000
-const L2V_W_R   ulong 0x0a000000
-const L2V_W_TMP ulong 0x0f000000
-const L2V_W_IM  ulong 0x15000000
+const L2V_W_B   ulong 0x24000000
+const L2V_W_R   ulong 0x48000000
+const L2V_W_TMP ulong 0x6c000000
+const L2V_W_IM  ulong 0x90000000
 
 global l2vPipes     ulong 8
 global l2vTensorOff ulong 4096
@@ -22,11 +23,23 @@ global l2vFixedOff  ulong 4
 global l2vResOff    ulong 288
 global l2vUpOff     ulong 18
 
+global l2vEncLoaded   ulong 1
+global l2vEncPos      ulong 1
+global l2vEncOnesOff  ulong 1
+global l2vEncFixedOff ulong 4
+global l2vEncResOff   ulong 288
+global l2vEncDnOff    ulong 18
+
 text l2vInW  "decoder.conv_in.conv.weight"
 text l2vInB  "decoder.conv_in.conv.bias"
 text l2vOutW "decoder.conv_out.conv.weight"
 text l2vOutB "decoder.conv_out.conv.bias"
 text l2vUpP  "decoder.up_blocks."
+text l2vEInW  "encoder.conv_in.conv.weight"
+text l2vEInB  "encoder.conv_in.conv.bias"
+text l2vEOutW "encoder.conv_out.conv.weight"
+text l2vEOutB "encoder.conv_out.conv.bias"
+text l2vDnP   "encoder.down_blocks."
 text l2vResM ".res_blocks."
 text l2vC1W  ".conv1.conv.weight"
 text l2vC1B  ".conv1.conv.bias"
@@ -130,6 +143,153 @@ spv_op 1 56
 ret spv_bytes
 end
 
+note Fused LTX-2.5 SpaceToDepthDownsample + causal group-mean residual shortcut:
+note   out[ot, oy, ox, c] = s2d(conv)[ot, oy, ox, c] + (1/g) * sum_{k=0..g-1} s2d(skip)[ot, oy, ox, c*g + k]
+note Push constants:
+note   pc[0]=convOff, pc[1]=skipOff, pc[2]=outOff, pc[3]=Hin, pc[4]=Win, pc[5]=Tout
+note   pc[6]=Cout, pc[7]=st, pc[8]=sh, pc[9]=sw, pc[10]=g, pc[11]=Cin
+note Dispatch: (ceil(Tout*Hout*Wout/16), ceil(Cout/16), 1), LocalSize(16, 16, 1)
+fn emit_l2v_s2d_res to ulong
+spv_preamble 195 16 16 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+spv_i3 43 6 43 6
+spv_i3 43 6 44 7
+spv_i3 43 6 45 8
+spv_i3 43 6 46 9
+spv_i3 43 6 47 10
+spv_i3 43 6 48 11
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 37 50 7
+spv_i3 59 38 51 7
+spv_i4 65 24 52 25 27
+spv_i3 61 6 53 52
+spv_i4 65 24 54 25 28
+spv_i3 61 6 55 54
+
+spv_load_pc 56 57 27
+spv_load_pc 58 59 28
+spv_load_pc 60 61 30
+spv_load_pc 62 63 40
+spv_load_pc 64 65 41
+spv_load_pc 66 67 42
+spv_load_pc 68 69 43
+spv_load_pc 70 71 44
+spv_load_pc 72 73 45
+spv_load_pc 74 75 46
+spv_load_pc 76 77 47
+spv_load_pc 78 79 48
+
+spv_i4 134 6 80 63 73
+spv_i4 134 6 81 65 75
+spv_i4 132 6 82 80 81
+spv_i4 132 6 83 67 82
+spv_i4 176 9 84 53 83
+spv_i4 176 9 85 55 69
+spv_i4 167 9 86 84 85
+spv_i2 247 190 0
+spv_i3 250 86 87 190
+
+spv_i1 248 87
+spv_i4 134 6 88 53 82
+spv_i4 137 6 89 53 82
+spv_i4 134 6 90 89 81
+spv_i4 137 6 91 89 81
+spv_i4 132 6 92 90 73
+spv_i4 132 6 93 91 75
+spv_i4 132 6 94 88 71
+spv_i4 170 9 95 71 30
+spv_i4 132 6 96 71 73
+spv_i4 132 6 97 96 75
+spv_i4 134 6 98 69 97
+
+spv_i4 137 6 99 55 75
+spv_i4 134 6 100 55 75
+spv_i4 137 6 101 100 73
+spv_i4 134 6 102 100 73
+spv_i4 137 6 103 102 71
+spv_i4 134 6 104 102 71
+spv_i4 128 6 105 94 103
+spv_i4 171 9 106 105 27
+spv_i4 130 6 107 105 28
+spv_i5 169 6 108 106 107 27
+spv_i5 169 6 109 95 108 105
+spv_i4 128 6 110 92 101
+spv_i4 128 6 111 93 99
+spv_i4 132 6 112 109 63
+spv_i4 128 6 113 112 110
+spv_i4 132 6 114 113 65
+spv_i4 128 6 115 114 111
+spv_i4 132 6 116 115 98
+spv_i4 128 6 117 116 104
+spv_i4 128 6 118 57 117
+spv_load_f32 15 119 120 121 118
+
+spv_i4 132 6 122 55 77
+spv_i2 62 50 31
+spv_i2 62 51 27
+spv_i1 249 125
+spv_i1 248 125
+spv_i3 246 175 172 0
+spv_i1 249 126
+spv_i1 248 126
+spv_i3 61 6 127 51
+spv_i4 176 9 128 127 77
+spv_i3 250 128 129 175
+
+spv_i1 248 129
+spv_i4 128 6 130 122 127
+spv_i4 137 6 131 130 75
+spv_i4 134 6 132 130 75
+spv_i4 137 6 133 132 73
+spv_i4 134 6 134 132 73
+spv_i4 137 6 135 134 71
+spv_i4 134 6 136 134 71
+spv_i4 128 6 137 94 135
+spv_i4 171 9 138 137 27
+spv_i4 130 6 139 137 28
+spv_i5 169 6 140 138 139 27
+spv_i5 169 6 141 95 140 137
+spv_i4 128 6 142 92 133
+spv_i4 128 6 143 93 131
+spv_i4 132 6 144 141 63
+spv_i4 128 6 145 144 142
+spv_i4 132 6 146 145 65
+spv_i4 128 6 147 146 143
+spv_i4 132 6 148 147 79
+spv_i4 128 6 149 148 136
+spv_i4 128 6 150 59 149
+spv_load_f32 15 151 152 153 150
+spv_i3 61 8 154 50
+spv_i4 129 8 155 154 153
+spv_i2 62 50 155
+spv_i1 249 172
+
+spv_i1 248 172
+spv_i4 128 6 173 127 28
+spv_i2 62 51 173
+spv_i1 249 125
+
+spv_i1 248 175
+spv_i3 61 8 176 50
+spv_i3 112 8 177 77
+spv_i4 136 8 178 176 177
+spv_i4 129 8 179 121 178
+spv_i4 132 6 180 53 69
+spv_i4 128 6 181 180 55
+spv_i4 128 6 182 61 181
+spv_store_f32 15 183 184 182 179
+spv_i1 249 190
+
+spv_i1 248 190
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
 fn l2v_build_pipes to bool
 put l2vPipes 0 vk_create_pipeline SPV_BASE emit_k0_bf16_gemm
 put l2vPipes 1 vk_create_pipeline SPV_BASE emit_vid_im2col3d_bf16
@@ -138,7 +298,8 @@ put l2vPipes 3 vk_create_pipeline SPV_BASE emit_k12_silu
 put l2vPipes 4 vk_create_pipeline SPV_BASE emit_k9_res_add
 put l2vPipes 5 vk_create_pipeline SPV_BASE emit_vid_depth_to_space
 put l2vPipes 6 vk_create_pipeline SPV_BASE emit_l2v_d2s_res_add
-for i ulong 7
+put l2vPipes 7 vk_create_pipeline SPV_BASE emit_l2v_s2d_res
+for i ulong 8
 if eq get l2vPipes i 0
 ret false
 end
@@ -383,6 +544,260 @@ ret false
 end
 THWf = mul get l2vDims 0 mul get l2vDims 1 get l2vDims 2
 if or not vko_rmsnorm_wt onesVa get l2vPipes 2 L2V_W_B L2V_W_R 128 L2V_OUT_EPS THWf or not vko_silu get l2vPipes 3 L2V_W_R mul THWf 128 not l2v_conv3d L2V_W_R L2V_W_B get l2vFixedOff 2 get l2vFixedOff 3 128 48
+ret false
+end
+ret vko_flush
+end
+
+fn l2v_find_enc_res blk ulong ridx ulong suf view uchar * to ulong
+vko_nb_reset
+vko_nb_app l2vDnP
+vko_nb_app_d blk
+vko_nb_app l2vResM
+vko_nb_app_d ridx
+vko_nb_app suf
+ret ulong st_find vkoNb get vkoNbLen 0
+end
+
+note Lazily load all 84 BF16 encoder.* tensors (~608 MiB) into VK_BUF_LORA scratch (0 B permanent DiT VRAM!)
+fn l2v_load_enc_weights to bool
+if ne get l2vEncLoaded 0 0
+ret true
+end
+if not vko_flush
+ret false
+end
+fd = get stFd 0
+nt = get stCount 0
+db = get stDataBase 0
+put vkoDstBuf 0 1
+vk_stage_batch_reset
+for k ulong 1024
+vk_w32 add 16384 mul k 4 0x3f800000
+end
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_LORA 0 4096
+put vkoDstBuf 0 0
+vk_stage_batch_reset
+ret false
+end
+put l2vEncOnesOff 0 0
+put l2vEncPos 0 4096
+
+ti = ulong 0
+while lt ti nt bound 4096
+if eq get stNames get stNameOff ti 101
+nb = get stSize ti
+nel = div nb 2
+pos = and add get l2vEncPos 0 255 not ulong 255
+if eq get stNdims ti 1
+if gt add pos mul nel 4 L2V_ENC_CAP
+put vkoDstBuf 0 0
+vk_stage_batch_reset
+ret false
+end
+rr = pread fd vkoIoBuf 0 nb long add db get stOff ti
+if ne rr long nb
+put vkoDstBuf 0 0
+vk_stage_batch_reset
+ret false
+end
+for k ulong nel bound 8192
+b16 = or uint get vkoIoBuf mul k 2 shl uint get vkoIoBuf add mul k 2 1 8
+vk_w32 add 16384 mul k 4 shl b16 16
+end
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_LORA pos mul nel 4
+put vkoDstBuf 0 0
+vk_stage_batch_reset
+ret false
+end
+put l2vTensorOff ti pos
+put l2vEncPos 0 add pos mul nel 4
+else
+if gt add pos nb L2V_ENC_CAP
+put vkoDstBuf 0 0
+vk_stage_batch_reset
+ret false
+end
+Cout = get stD0 ti
+Cin = get stD1 ti
+K = mul get stD2 ti mul get stD3 ti get stD4 ti
+if not vko_st_load_conv_bf16 fd add db get stOff ti pos Cout Cin K 0
+put vkoDstBuf 0 0
+vk_stage_batch_reset
+ret false
+end
+put l2vTensorOff ti pos
+put l2vEncPos 0 add pos nb
+end
+end
+ti = add ti 1
+end
+put vkoDstBuf 0 0
+if not vk_stage_batch_flush
+ret false
+end
+put l2vEncFixedOff 0 get l2vTensorOff ulong st_find l2vEInW len l2vEInW
+put l2vEncFixedOff 1 get l2vTensorOff ulong st_find l2vEInB len l2vEInB
+put l2vEncFixedOff 2 get l2vTensorOff ulong st_find l2vEOutW len l2vEOutW
+put l2vEncFixedOff 3 get l2vTensorOff ulong st_find l2vEOutB len l2vEOutB
+for blk ulong 9
+if eq and blk 1 0
+nres = ulong 2
+if or eq blk 0 eq blk 4
+nres = ulong 4
+end
+if eq blk 2
+nres = ulong 6
+end
+for r ulong nres bound 8
+rb = mul add mul blk 8 r 4
+put l2vEncResOff rb get l2vTensorOff l2v_find_enc_res blk r l2vC1W
+put l2vEncResOff add rb 1 get l2vTensorOff l2v_find_enc_res blk r l2vC1B
+put l2vEncResOff add rb 2 get l2vTensorOff l2v_find_enc_res blk r l2vC2W
+put l2vEncResOff add rb 3 get l2vTensorOff l2v_find_enc_res blk r l2vC2B
+end
+else
+vko_nb_reset
+vko_nb_app l2vDnP
+vko_nb_app_d blk
+vko_nb_app l2vUpCW
+put l2vEncDnOff mul blk 2 get l2vTensorOff ulong st_find vkoNb get vkoNbLen 0
+vko_nb_reset
+vko_nb_app l2vDnP
+vko_nb_app_d blk
+vko_nb_app l2vUpCB
+put l2vEncDnOff add mul blk 2 1 get l2vTensorOff ulong st_find vkoNb get vkoNbLen 0
+end
+end
+put l2vEncLoaded 0 1
+ret true
+end
+
+fn l2v_enc_conv3d offIn ulong offOut ulong wOff ulong bOff ulong Cin ulong Cout ulong to bool
+wtBase = get vkBufH VK_BUF_LORA
+T = get l2vDims 0
+H = get l2vDims 1
+W = get l2vDims 2
+HW = mul H W
+Kp = shr mul 27 Cin 1
+fStride = mul mul HW Cout 4
+ft = ulong 0
+while lt ft T bound 64
+vk_w32 3072 uint shr offIn 2
+vk_w32 3076 uint shr L2V_W_IM 2
+vk_w32 3080 uint T
+vk_w32 3084 uint H
+vk_w32 3088 uint W
+vk_w32 3092 uint Cin
+vk_w32 3096 uint Kp
+vk_w32 3100 uint or 5 shl ft 8
+if not vko_disp get l2vPipes 1 8 div add Kp 15 16 div add HW 15 16 1
+ret false
+end
+vk_w32 3072 uint HW
+vk_w32 3076 uint Cout
+vk_w32 3080 uint Kp
+vk_w32 3084 769
+vk_w32 3088 uint shr L2V_W_IM 2
+vk_w32 3092 uint shr wOff 2
+vk_w32 3096 uint shr add offOut mul ft fStride 2
+vk_w32 3100 uint shr bOff 2
+vk_w32 3104 0
+if not vko_disp_wt wtBase get l2vPipes 0 9 div add Cout 63 64 div add HW 63 64 1
+ret false
+end
+ft = add ft 1
+end
+ret true
+end
+
+fn l2v_enc_resblock blk ulong ridx ulong offIn ulong offOut ulong C ulong to bool
+wtBase = get vkBufH VK_BUF_LORA
+onesVa = add wtBase get l2vEncOnesOff 0
+THW = mul get l2vDims 0 mul get l2vDims 1 get l2vDims 2
+rb = mul add mul blk 8 ridx 4
+w1 = get l2vEncResOff rb
+b1 = get l2vEncResOff add rb 1
+w2 = get l2vEncResOff add rb 2
+b2 = get l2vEncResOff add rb 3
+if or not vko_rmsnorm_wt onesVa get l2vPipes 2 offIn L2V_W_R C L2V_EPS THW or not vko_silu get l2vPipes 3 L2V_W_R mul THW C not l2v_enc_conv3d L2V_W_R L2V_W_TMP w1 b1 C C
+ret false
+end
+if or not vko_rmsnorm_wt onesVa get l2vPipes 2 L2V_W_TMP L2V_W_R C L2V_EPS THW or not vko_silu get l2vPipes 3 L2V_W_R mul THW C not l2v_enc_conv3d L2V_W_R L2V_W_TMP w2 b2 C C
+ret false
+end
+ret vko_res_add get l2vPipes 4 offIn L2V_W_TMP offOut mul THW C
+end
+
+fn l2v_enc_res_seq blk ulong nres ulong offA ulong offB ulong C ulong to bool
+cur = offA
+alt = offB
+for r ulong nres bound 8
+if not l2v_enc_resblock blk r cur alt C
+ret false
+end
+t = cur
+cur = alt
+alt = t
+end
+ret true
+end
+
+fn l2v_dn_stage blk ulong offIn ulong offOut ulong Cin ulong Cout ulong st ulong sh ulong sw ulong to bool
+T = get l2vDims 0
+H = get l2vDims 1
+W = get l2vDims 2
+dw = get l2vEncDnOff mul blk 2
+db2 = get l2vEncDnOff add mul blk 2 1
+factor = mul st mul sh sw
+Cmid = div Cout factor
+g = div Cin Cmid
+if not l2v_enc_conv3d offIn L2V_W_TMP dw db2 Cin Cmid
+ret false
+end
+tOut = T
+if eq st 2
+tOut = shr add T 1 1
+end
+hOut = div H sh
+wOut = div W sw
+thwOut = mul tOut mul hOut wOut
+vk_w32 3072 uint shr L2V_W_TMP 2
+vk_w32 3076 uint shr offIn 2
+vk_w32 3080 uint shr offOut 2
+vk_w32 3084 uint H
+vk_w32 3088 uint W
+vk_w32 3092 uint tOut
+vk_w32 3096 uint Cout
+vk_w32 3100 uint st
+vk_w32 3104 uint sh
+vk_w32 3108 uint sw
+vk_w32 3112 uint g
+vk_w32 3116 uint Cin
+if not vko_disp get l2vPipes 7 12 div add thwOut 15 16 div add Cout 15 16 1
+ret false
+end
+put l2vDims 0 tOut
+put l2vDims 1 hOut
+put l2vDims 2 wOut
+ret true
+end
+
+note Encode patchified [T, H0=8*hLat, W0=8*wLat, 48] in WORK[L2V_W_A] -> [tLat, hLat, wLat, 128] mean latent in WORK[L2V_W_B]
+fn l2v_encode T ulong H0 ulong W0 ulong to bool
+wtBase = get vkBufH VK_BUF_LORA
+onesVa = add wtBase get l2vEncOnesOff 0
+put l2vDims 0 T
+put l2vDims 1 H0
+put l2vDims 2 W0
+if not l2v_enc_conv3d L2V_W_A L2V_W_B get l2vEncFixedOff 0 get l2vEncFixedOff 1 48 128
+ret false
+end
+if or not l2v_enc_res_seq 0 4 L2V_W_B L2V_W_A 128 or not l2v_dn_stage 1 L2V_W_B L2V_W_A 128 256 1 2 2 or not l2v_enc_res_seq 2 6 L2V_W_A L2V_W_B 256 or not l2v_dn_stage 3 L2V_W_A L2V_W_B 256 512 2 1 1 or not l2v_enc_res_seq 4 4 L2V_W_B L2V_W_A 512 or not l2v_dn_stage 5 L2V_W_B L2V_W_A 512 1024 2 2 2 or not l2v_enc_res_seq 6 2 L2V_W_A L2V_W_B 1024 or not l2v_dn_stage 7 L2V_W_A L2V_W_B 1024 1024 2 2 2 not l2v_enc_res_seq 8 2 L2V_W_B L2V_W_A 1024
+ret false
+end
+THWf = mul get l2vDims 0 mul get l2vDims 1 get l2vDims 2
+if or not vko_rmsnorm_wt onesVa get l2vPipes 2 L2V_W_B L2V_W_R 1024 L2V_OUT_EPS THWf or not vko_silu get l2vPipes 3 L2V_W_R mul THWf 1024 not l2v_enc_conv3d L2V_W_R L2V_W_B get l2vEncFixedOff 2 get l2vEncFixedOff 3 1024 128
 ret false
 end
 ret vko_flush

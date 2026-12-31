@@ -62,7 +62,7 @@ ret mul p sc
 end
 
 global dmIoBuf  uchar 1048576
-global dmF32Buf f32 262144
+global dmF32Buf f32 2097152
 
 note Chunked F32 host -> VRAM upload via 32 MiB double-buffered async STAGE DMA
 fn dm_upload_f32 buf_id ulong dstOff ulong src view f32 * nel ulong to bool
@@ -121,6 +121,41 @@ for k ulong ch bound 262144
 o = shl k 2
 u = or or uint get dmIoBuf o shl uint get dmIoBuf add o 1 8 or shl uint get dmIoBuf add o 2 16 shl uint get dmIoBuf add o 3 24
 put dmF32Buf k bitcast f32 u
+end
+ret true
+end
+
+note Chunked F32 VRAM -> dmF32Buf[0..nel-1] download (nel <= 2097152) via 1 MiB STAGE DMA chunks
+fn dm_download_f32 buf_id ulong srcOff ulong nel ulong to bool
+if eq nel 0
+ret true
+end
+if gt nel 2097152
+ret false
+end
+if not vko_flush
+ret false
+end
+if not vk_stage_batch_flush
+ret false
+end
+done = ulong 0
+while lt done nel bound 16
+ch = sub nel done
+if gt ch 262144
+ch = ulong 262144
+end
+nb = shl ch 2
+if not vk_stage_copy_from_buf 0 buf_id add srcOff shl done 2 nb
+ret false
+end
+ign_mr2 = mapread vk_stage_map 0 dmIoBuf 0 nb
+for k ulong ch bound 262144
+o = shl k 2
+u = or or uint get dmIoBuf o shl uint get dmIoBuf add o 1 8 or shl uint get dmIoBuf add o 2 16 shl uint get dmIoBuf add o 3 24
+put dmF32Buf add done k bitcast f32 u
+end
+done = add done ch
 end
 ret true
 end

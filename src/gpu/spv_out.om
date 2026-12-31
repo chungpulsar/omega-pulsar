@@ -16,6 +16,7 @@ global spvoH    ulong 1
 global spvoHasInit ulong 1
 global spvoInitW   ulong 1
 global spvoInitH   ulong 1
+global spvoPatch   f32 1572864
 
 note Decode optional I2V init PNG into g_rgba (via src/img/03_png.om) for frame-0 anchoring.
 fn spvo_load_init path view uchar * plen ulong to bool
@@ -39,6 +40,63 @@ end
 put spvoInitW 0 get g_w 0
 put spvoInitH 0 get g_h 0
 put spvoHasInit 0 1
+ret true
+end
+
+note Bilinear-resize loaded init PNG (g_rgba, iw x ih) -> [-1, 1] RGB and 4x4-patchify into spvoPatch [1, outH/4, outW/4, 48]
+fn spvo_patchify_init outW ulong outH ulong to bool
+if eq get spvoHasInit 0 0
+ret false
+end
+iw = get spvoInitW 0
+ih = get spvoInitH 0
+if or eq iw 0 or eq ih 0 or eq outW 0 eq outH 0
+ret false
+end
+decW = shr outW 2
+wh = f32 mul outW outH
+fy = ulong 0
+while lt fy outH bound 2048
+ny = mul fy ih
+y0 = div ny outH
+ry = rem ny outH
+y1 = add y0 1
+if ge y1 ih
+y1 = sub ih 1
+end
+omy = f32 sub outH ry
+ryf = f32 ry
+yb = shr fy 2
+py = and fy 3
+fx = ulong 0
+while lt fx outW bound 2048
+nx = mul fx iw
+x0 = div nx outW
+rx = rem nx outW
+x1 = add x0 1
+if ge x1 iw
+x1 = sub iw 1
+end
+omx = f32 sub outW rx
+rxf = f32 rx
+p00 = mul add mul y0 iw x0 4
+p10 = mul add mul y0 iw x1 4
+p01 = mul add mul y1 iw x0 4
+p11 = mul add mul y1 iw x1 4
+ir = div add mul omy add mul omx f32 get g_rgba p00 mul rxf f32 get g_rgba p10 mul ryf add mul omx f32 get g_rgba p01 mul rxf f32 get g_rgba p11 wh
+ig = div add mul omy add mul omx f32 get g_rgba add p00 1 mul rxf f32 get g_rgba add p10 1 mul ryf add mul omx f32 get g_rgba add p01 1 mul rxf f32 get g_rgba add p11 1 wh
+ib = div add mul omy add mul omx f32 get g_rgba add p00 2 mul rxf f32 get g_rgba add p10 2 mul ryf add mul omx f32 get g_rgba add p01 2 mul rxf f32 get g_rgba add p11 2 wh
+xb = shr fx 2
+px = and fx 3
+base = mul add mul yb decW xb 48
+subi = add mul px 4 py
+put spvoPatch add base subi sub div ir 127.5f32 1.0f32
+put spvoPatch add base add 16 subi sub div ig 127.5f32 1.0f32
+put spvoPatch add base add 32 subi sub div ib 127.5f32 1.0f32
+fx = add fx 1
+end
+fy = add fy 1
+end
 ret true
 end
 
@@ -190,20 +248,6 @@ put spvoOut add p 12 3
 put spvoOut add p 13 0
 p = add p 14
 
-i2vA = ulong 0
-if ne get spvoHasInit 0 0
-nf_t = get spvoNf 0
-if eq idx 0
-i2vA = ulong 255
-else
-if and gt nf_t 1 lt idx nf_t
-i2vA = div mul sub sub nf_t 1 idx 128 sub nf_t 1
-end
-end
-end
-iw = get spvoInitW 0
-ih = get spvoInitH 0
-
 pr = uchar 0
 pg = uchar 0
 pb = uchar 0
@@ -214,37 +258,6 @@ o = mul i 3
 r = get rgb o
 g = get rgb add o 1
 b = get rgb add o 2
-if gt i2vA 0
-fy = div i w
-fx = rem i w
-ny = mul fy ih
-nx = mul fx iw
-y0 = div ny h
-x0 = div nx w
-ry = rem ny h
-rx = rem nx w
-y1 = add y0 1
-if ge y1 ih
-y1 = sub ih 1
-end
-x1 = add x0 1
-if ge x1 iw
-x1 = sub iw 1
-end
-p00 = mul add mul y0 iw x0 4
-p10 = mul add mul y0 iw x1 4
-p01 = mul add mul y1 iw x0 4
-p11 = mul add mul y1 iw x1 4
-omx = sub w rx
-omy = sub h ry
-wh = mul w h
-ir = div add mul omy add mul omx ulong get g_rgba p00 mul rx ulong get g_rgba p10 mul ry add mul omx ulong get g_rgba p01 mul rx ulong get g_rgba p11 wh
-ig = div add mul omy add mul omx ulong get g_rgba add p00 1 mul rx ulong get g_rgba add p10 1 mul ry add mul omx ulong get g_rgba add p01 1 mul rx ulong get g_rgba add p11 1 wh
-ib = div add mul omy add mul omx ulong get g_rgba add p00 2 mul rx ulong get g_rgba add p10 2 mul ry add mul omx ulong get g_rgba add p01 2 mul rx ulong get g_rgba add p11 2 wh
-r = uchar div add mul ulong r sub 255 i2vA mul ir i2vA 255
-g = uchar div add mul ulong g sub 255 i2vA mul ig i2vA 255
-b = uchar div add mul ulong b sub 255 i2vA mul ib i2vA 255
-end
 if and eq r pr and eq g pg eq b pb
 run = add run 1
 if or eq run 62 eq add i 1 npix

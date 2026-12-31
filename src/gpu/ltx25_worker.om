@@ -27,11 +27,12 @@ global lxwStatMean f32 128
 global lxwStatStd  f32 128
 global lxwDistill8 f32 9
 global lxwWavLen  ulong 1
-global lxwCtx     f32 262144
-global lxwUncond  f32 262144
-global lxwLat     f32 262144
-global lxwVc      f32 262144
-global lxwVu      f32 262144
+global lxwCtx     f32 1048576
+global lxwUncond  f32 4096
+global lxwLat     f32 524288
+global lxwVc      f32 524288
+global lxwVu      f32 524288
+global lxwInitLat f32 65536
 global lxwALat      f32 65536
 global lxwAVel      f32 4096
 global lxwDec       f32 1572864
@@ -60,16 +61,59 @@ end
 put lxwWavLen 0 add base 4
 end
 
+fn lxw_read_vae_stats to void
+if ne get lxwHasStat 0 0
+ret
+end
+im = st_find lxwStatM len lxwStatM
+is = st_find lxwStatS len lxwStatS
+if and ge im 0 ge is 0
+fdv = get stFd 0
+dbv = get stDataBase 0
+nbm = sub get st_doff_end ulong im get st_doff_start ulong im
+nbs = sub get st_doff_end ulong is get st_doff_start ulong is
+if and eq nbm 512 eq nbs 512
+rm = pread fdv vkoIoBuf 0 512 long add dbv get st_doff_start ulong im
+rs = pread fdv vkoRowBuf 0 512 long add dbv get st_doff_start ulong is
+if and eq rm 512 eq rs 512
+for c ulong 128
+o = mul c 4
+um = or or uint get vkoIoBuf o shl uint get vkoIoBuf add o 1 8 or shl uint get vkoIoBuf add o 2 16 shl uint get vkoIoBuf add o 3 24
+us = or or uint get vkoRowBuf o shl uint get vkoRowBuf add o 1 8 or shl uint get vkoRowBuf add o 2 16 shl uint get vkoRowBuf add o 3 24
+put lxwStatMean c bitcast f32 um
+put lxwStatStd c bitcast f32 us
+end
+put lxwHasStat 0 1
+end
+end
+if and eq nbm 256 eq nbs 256
+rm = pread fdv vkoIoBuf 0 256 long add dbv get st_doff_start ulong im
+rs = pread fdv vkoRowBuf 0 256 long add dbv get st_doff_start ulong is
+if and eq rm 256 eq rs 256
+for c ulong 128
+bm = or uint get vkoIoBuf mul c 2 shl uint get vkoIoBuf add mul c 2 1 8
+bs = or uint get vkoRowBuf mul c 2 shl uint get vkoRowBuf add mul c 2 1 8
+put lxwStatMean c bitcast f32 shl bm 16
+put lxwStatStd c bitcast f32 shl bs 16
+end
+put lxwHasStat 0 1
+end
+end
+end
+end
+
 fn lxw_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong wantAud ulong to bool
 put lxwOom 0 0
 put spvoHasInit 0 0
-if gt get wioInitLen 0 0
+put ltxCondToks 0 0
+hasInit = gt get wioInitLen 0 0
+if hasInit
 if not spvo_load_init wioInitPath get wioInitLen 0
 ret false
 end
 end
 if eq get lxwGpuInit 0 0
-if not vk_init 1073741824 14327742464 2147483648 33554432
+if not vk_init 2952790016 14327742464 2147483648 33554432
 put lxwOom 0 1
 ret false
 end
@@ -146,16 +190,17 @@ ntok = get lxwLastNtok 0
 needPrompt = or eq ntok 0 ne prH get lxwLastPrH 0
 needUncond = and gt get wioReqCfg 0 1.01f32 or needPrompt eq get lxwHasUncond 0 0
 if or needPrompt needUncond
+put l2vEncLoaded 0 0
 if not gguf_open wioLlmPath get wioLlmLen 0
 ret false
 end
 if needPrompt
 ntok = gt_encode_prompt 1 0 100
-if gt ntok 63
-ntok = ulong 63
+if gt ntok 255
+ntok = ulong 255
 end
 sh = ntok
-while gt sh 0 bound 64
+while gt sh 0 bound 256
 put wioToks sh get wioToks sub sh 1
 sh = sub sh 1
 end
@@ -181,11 +226,11 @@ if not g4_project_video_ctx ntok
 gguf_close
 ret false
 end
-if not dm_download_chunk VK_BUF_WORK LTX_W_VCTX mul ntok 4096
+if not dm_download_f32 VK_BUF_WORK LTX_W_VCTX mul ntok 4096
 gguf_close
 ret false
 end
-for d ulong mul ntok 4096 bound 262144
+for d ulong mul ntok 4096 bound 1048576
 put lxwCtx d get dmF32Buf d
 end
 put lxwHasUncond 0 0
@@ -220,10 +265,10 @@ end
 gguf_close
 end
 
-note Stage 2: LTX-2.5-22B Video Embeddings Connector + Full-VRAM Resident Dual-Stream DiT
+note Stage 2: LTX-2.5-22B Video Embeddings Connector + Lazy VAE Encoder (I2V) + Full-VRAM Resident Dual-Stream DiT
 Tv = mul tLat mul hLat wLat
-if gt Tv 1024
-Tv = ulong 1024
+if gt Tv 3072
+Tv = ulong 3072
 end
 Ta = ulong 16
 if eq wantAud 0
@@ -235,6 +280,7 @@ if not gguf_open wioDiffPath get wioDiffLen 0
 ret false
 end
 if needPrompt
+put l2vEncLoaded 0 0
 if not dm_upload_f32 VK_BUF_WORK LTX_W_VCTX lxwCtx mul ntok 4096
 gguf_close
 ret false
@@ -260,15 +306,67 @@ ret false
 end
 gguf_close
 end
-if not needPrompt
+
+note Optional True Latent-Space I2V: encode --init PNG via LTX-2.5 3D Video VAE Encoder in VK_BUF_LORA scratch!
+initToks = ulong 0
+initNel = ulong 0
+if hasInit
+if or eq get l2vEncLoaded 0 0 eq get lxwHasStat 0 0
+if not st_open wioVaePath get wioVaeLen 0
+ret false
+end
+lxw_read_vae_stats
+if not l2v_load_enc_weights
+st_close
+ret false
+end
+st_close
+end
+encH0 = mul hLat 8
+encW0 = mul wLat 8
+outW0 = mul wLat 32
+outH0 = mul hLat 32
+if not spvo_patchify_init outW0 outH0
+ret false
+end
+if not dm_upload_f32 VK_BUF_WORK L2V_W_A spvoPatch mul mul encH0 encW0 48
+ret false
+end
+if not l2v_encode 1 encH0 encW0
+ret false
+end
+initToks = mul hLat wLat
+initNel = mul initToks 128
+if not dm_download_f32 VK_BUF_WORK L2V_W_B initNel
+ret false
+end
+for i ulong initNel bound 65536
+put lxwInitLat i get dmF32Buf i
+end
+if ne get lxwHasStat 0 0
+for i ulong initNel bound 65536
+cc = rem i 128
+sd = get lxwStatStd cc
+if gt sd 0.00001f32
+put lxwInitLat i div sub get lxwInitLat i get lxwStatMean cc sd
+end
+end
+end
+put ltxCondToks 0 initToks
+end
+
 connBytes2 = mul Tctx 16384
 vk_stage_write 0 lxwConnBytes 0 connBytes2
 if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 connBytes2
 ret false
 end
-end
 if not ltx_upload_rope3d tLat hLat wLat fps LTX_W_COS LTX_W_SIN
 ret false
+end
+if gt initToks 0
+if or not dm_upload_sin_t LTX_W_TSIN 0.0f32 not ltx_project_vtime_zero
+ret false
+end
 end
 
 if eq seed 0
@@ -276,8 +374,13 @@ seed = ulong 42
 end
 put wioRng 0 xor seed 0x9e3779b97f4a7c15
 latNel = mul mul tLat mul hLat wLat 128
-for i ulong latNel bound 262144
+for i ulong latNel bound 524288
 put lxwLat i wio_randn
+end
+if gt initNel 0
+for i ulong initNel bound 65536
+put lxwLat i get lxwInitLat i
+end
 end
 for i ulong 32768
 put lxwALat i wio_randn
@@ -354,10 +457,10 @@ if not ltx_dit_bf16_proj LTX_TOP_APOUT_W LTX_TOP_APOUT_B LTX_W_AX LTX_W_ARAW
 ret false
 end
 end
-if not dm_download_chunk VK_BUF_WORK LTX_W_RAW mul Tv 128
+if not dm_download_f32 VK_BUF_WORK LTX_W_RAW mul Tv 128
 ret false
 end
-for li ulong latNel bound 262144
+for li ulong latNel bound 524288
 put lxwVc li get dmF32Buf li
 end
 if gt Ta 0
@@ -390,10 +493,10 @@ end
 if not ltx_final_proj_out Tv
 ret false
 end
-if not dm_download_chunk VK_BUF_WORK LTX_W_RAW mul Tv 128
+if not dm_download_f32 VK_BUF_WORK LTX_W_RAW mul Tv 128
 ret false
 end
-for li ulong latNel bound 262144
+for li ulong latNel bound 524288
 put lxwVu li get dmF32Buf li
 end
 vk_stage_write 0 lxwConnBytes 0 16384
@@ -401,13 +504,17 @@ if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 16384
 ret false
 end
 end
-for i ulong latNel bound 262144
+for i ulong latNel bound 524288
+if ge i initNel
 v = get lxwVc i
 if gt cfg 1.01f32
 u = get lxwVu i
 v = add u mul cfg sub v u
 end
 put lxwLat i sub get lxwLat i mul dt v
+else
+put lxwLat i get lxwInitLat i
+end
 end
 if gt Ta 0
 for ai ulong mul Ta 128 bound 4096
@@ -429,46 +536,11 @@ if not l2v_load_weights
 st_close
 ret false
 end
-put lxwHasStat 0 0
-im = st_find lxwStatM len lxwStatM
-is = st_find lxwStatS len lxwStatS
-if and ge im 0 ge is 0
-fdv = get stFd 0
-dbv = get stDataBase 0
-nbm = sub get st_doff_end ulong im get st_doff_start ulong im
-nbs = sub get st_doff_end ulong is get st_doff_start ulong is
-if and eq nbm 512 eq nbs 512
-rm = pread fdv vkoIoBuf 0 512 long add dbv get st_doff_start ulong im
-rs = pread fdv vkoRowBuf 0 512 long add dbv get st_doff_start ulong is
-if and eq rm 512 eq rs 512
-for c ulong 128
-o = mul c 4
-um = or or uint get vkoIoBuf o shl uint get vkoIoBuf add o 1 8 or shl uint get vkoIoBuf add o 2 16 shl uint get vkoIoBuf add o 3 24
-us = or or uint get vkoRowBuf o shl uint get vkoRowBuf add o 1 8 or shl uint get vkoRowBuf add o 2 16 shl uint get vkoRowBuf add o 3 24
-put lxwStatMean c bitcast f32 um
-put lxwStatStd c bitcast f32 us
-end
-put lxwHasStat 0 1
-end
-end
-if and eq nbm 256 eq nbs 256
-rm = pread fdv vkoIoBuf 0 256 long add dbv get st_doff_start ulong im
-rs = pread fdv vkoRowBuf 0 256 long add dbv get st_doff_start ulong is
-if and eq rm 256 eq rs 256
-for c ulong 128
-bm = or uint get vkoIoBuf mul c 2 shl uint get vkoIoBuf add mul c 2 1 8
-bs = or uint get vkoRowBuf mul c 2 shl uint get vkoRowBuf add mul c 2 1 8
-put lxwStatMean c bitcast f32 shl bm 16
-put lxwStatStd c bitcast f32 shl bs 16
-end
-put lxwHasStat 0 1
-end
-end
-end
+lxw_read_vae_stats
 st_close
 end
 if ne get lxwHasStat 0 0
-for i ulong latNel bound 262144
+for i ulong latNel bound 524288
 cc = rem i 128
 put lxwLat i add mul get lxwLat i get lxwStatStd cc get lxwStatMean cc
 end
@@ -490,13 +562,6 @@ frameNel = mul mul decH decW 48
 flags = ulong 0
 if ne wantAud 0
 flags = ulong 1
-end
-if gt get wioInitLen 0 0
-if not spvo_load_init wioInitPath get wioInitLen 0
-ret false
-end
-else
-put spvoHasInit 0 0
 end
 if not spvo_begin_stream wioOutPath get wioOutLen 0 outW outH fps tOut flags
 ret false
