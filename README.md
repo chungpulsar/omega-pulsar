@@ -17,8 +17,8 @@ OmegaPulsar 1.0  : Pure-Omega Static ELFs ──▶ Linux Kernel (/dev/nvidia*, 
 ```bash
 $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 ./omegapulsar-drm:        not a dynamic executable   # 521 KB · 0 socket syscalls
-./bin/omega-flux3-worker: not a dynamic executable   # 560 KB · 0.94s warm 512² FLUX.3
-./bin/omega-ltx25-worker: not a dynamic executable   # 533 KB · 3.41s warm 22B video+audio
+./bin/omega-flux3-worker: not a dynamic executable   # 560 KB · 0.73s warm 512² FLUX.3
+./bin/omega-ltx25-worker: not a dynamic executable   # 533 KB · 2.33s warm 22B video (4.57s +BigVGAN audio)
 ```
 
 ![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI with Pro Options & 5-Metric Live GPU Monitor](docs/ui-options.png)
@@ -35,8 +35,8 @@ Silicon-verified on a single stock `NVIDIA GeForce RTX 4090` (`24 GB`, Linux x86
 |---|---:|---:|
 | **`BF16 → FP32` Tensor-Core GEMM (`4096³`)** | **`143.24 TFLOPs`** (`0 ULP`) | **`86.7%`** of `165.2 TFLOPs` `BF16→FP32` peak |
 | **VRAM Copy (`256 MiB`)** | **`908.5 GB/s`** (`295 µs`) | **`90.1%`** of `1,008 GB/s` GDDR6X peak |
-| **`flux3-klein` `512²` / `1024²` (warm)** | **`0.94 s`** / **`2.99 s`** | **`24.1×`** faster vs `0.8.0` (`22.61 s`) |
-| **`ltx25-22b` 22B Video + Audio (warm / cold)** | **`3.41 s`** / **`10.75 s`** | **`50.5×`** faster vs `0.8.0` (`172.19 s`) |
+| **`flux3-klein` `512²` / `1024²` (warm)** | **`0.73 s`** / **`2.47 s`** | **`31.0×`** faster vs `0.8.0` (`22.61 s`) |
+| **`ltx25-22b` 22B Video (warm / +BigVGAN audio)** | **`2.33 s`** / **`4.57 s`** | **`73.9×`** faster vs `0.8.0` (`172.19 s`) |
 | **Energy per Image (`flux3-klein` `512²`)** | **`0.257 kJ`** (`66°C` max) | **`16×`** less energy vs `0.8.0` (`4.11 kJ`) |
 | **UI Idle Overhead / Total Footprint** | **`0.0%` GPU · `0 MiB` VRAM · `1.6 MB`** | `~12 GB` (Python/PyTorch/CUDA/FFmpeg) |
 
@@ -102,7 +102,7 @@ Layout: `models/{diffusion,llm,vae,ltx2.5,lora}` for local weights, plus `.tsv` 
 | Preset | Local Weights | Preset Defaults | RTX 4090 Max | Status |
 |---|---|---|---|---|
 | `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q8_0.gguf`, `flux2-vae.safetensors` | `512x512`, `16 steps`, `cfg 1.0`, `euler` | `2048x2048` | **`VISUALLY_VERIFIED`** |
-| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q6_K.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `512x512`, `8 steps`, `cfg 1.0`, `24 fps` | `832x512`, `49 frames` | **`VISUALLY_VERIFIED`** |
+| `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q6_K.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `512x512`, `8 steps`, `cfg 1.0`, `24 fps` | `1024x640` HD, `256 frames` | **`VISUALLY_VERIFIED`** |
 
 ## Samples
 

@@ -364,11 +364,40 @@ Following the 7 pure compute/compiler steps, Step 8 eliminated the remaining PCI
 
 ---
 
+### 7.7 Step 9: Post-`1.0.0` Pure-Win Kernel Fusions (`#7`, `#16–#20`), Longer HD Clips (`#24–#25`) & Full Quality Audit (`Q1–Q7`) (`2abfac6 → df8b510`)
+
+Following `1.0.0`, four clean-commit RTX 4090 cycles (`2abfac6`, `a8e9384`, `9dcbe06`, `29fa308` — each backed by an immutable `9/9 PASS` `dirty=0` receipt in `evidence/`) closed every quality gap (`Q1–Q7` `7/7 DONE`) and landed the highest-ROI pure-win performance fusions:
+
+1. **Zero-Risk `0 ULP` Host/Sync & Temporal-Tiled 3D VAE (`2abfac6`, receipt `gpu-gate-2abfac6.c75cee268e41.tsv` — `9/9` bit-for-bit identical SHA-256 vs `ca47f33`):**
+   - **`#16`:** Replaced per-token/per-row synchronous DMAs in `flux3_worker.om` (`fw_upload_flux3_rope` `2,112–8,256× → 2×`, row-by-row VAE `vk_download` `512–1,024× → 1×`, batched prompt/txt/latent staging).
+   - **`#17`:** Raised QMD batch flush cap `64`/`128` → `2048` across `flux3_vk.om`, `vk_ops.om`, `qwen3_vk.om`, and `vk_diff_rt.om`; pre-resolved all 43 FLUX.3 block tensor indices into `f3BlkTi`; replaced bit-by-bit `png_crc32` with a 256-entry LUT and hoisted Adler32 `rem 65521` per 64 KiB block.
+   - **`#18`:** Precomputed the exact 3-phase 16-tap Hann-windowed sinc table (`l2aPolyTab`, 48 taps) for BigVGAN-v2's `16→24 kHz` resampler (eliminating `~2.1M` software `f64` trig calls) and expanded `l2aPcm`/`l2aMel` to `10.9 s`.
+   - **`#24`:** Added temporal-tiled 3D Video VAE decoding (`chunkT <= 5`, stride `3`, 8-frame cross-fade) in `ltx25_worker.om` and shrunk `L2V_W_A/B/R/TMP` (`576 → 464 MiB`), cutting `ltx25` `WORK` VRAM from `2,816 → 2,144 MiB` (**`-672 MiB` net VRAM saved**).
+2. **Full Quality Audit `Q1–Q7` (`a8e9384` + `9dcbe06`, receipts `gpu-gate-a8e9384.*` & `gpu-gate-9dcbe06.*`, `7/7 VISUALLY_VERIFIED`):**
+   - **`Q1` + `Q2` + `Q3` (`flux3-klein`):** Raised Qwen3-VL prompt cap `128 → 512` tokens (`48 MiB` `F3_W_TXT`, batched layer downloads, closing `<|im_end|>` preserved); loaded all `151,387` `tokenizer.ggml.merges` into a 512K exact BPE merge-rank hash table (`qb_bpe_word`); added `--sampler dpmpp_2m` (1× DiT/step variable-step Adams-Bashforth 2 reusing `fwV1`) and deterministic `±0.5` LSB TPDF dithering before `F32 → u8` rounding.
+   - **`Q4` + `Q5` + `Q6/#25` + `Q7` (`ltx25-22b`):** Wired `wioNeg` through `worker_io.om` + `gt_encode_buf`, routed negative/uncond embeddings through both 8-block video & audio connectors (`1024` tokens) with dual-stream CFG; added 2-stage `1024×640` HD refine (Catmull-Rom 2× spatial latent upsample + 3-step distilled refine `0.421875 → 0.0`, `288 MiB` `L2V_W_IM` eliminating warm HD→SD state bleed); added autoregressive latent-space I2V chaining up to `max_frames=256` (`10.67 s` @ 24 fps) with concatenated BigVGAN-v2 audio and pre-clamp `F32` temporal-tile blending (`lxwTailF32`).
+3. **Kernel Fusions `#7`, `#19`, `#20` (`29fa308`, receipt `gpu-gate-29fa308.d6eac6eb5803.tsv`):**
+   - **`#7`:** Added `emit_dit_qknorm_rope128` (4→1 dispatches/block = `-114` dispatches/step) and `emit_dit_res_gate_add` (2→1 = `-38` dispatches/step) across all 38 FLUX.3 blocks.
+   - **`#19`:** Added `emit_gguf_q6_k_gemm_bias` (`buf 17 = bias_va`, zero extra push constants or K-loop registers) + `vko_disp_wt_bias`, eliminating `~4,224+` separate `ltx_add_dit_bias` dispatches per 8-step LTX-2.5 clip.
+   - **`#20`:** Added GPU `emit_g4_save_layer_t` performing RMSNorm + direct `[49,3840] → [3840,49]` transposed scatter into `LTX_W_HIST`, removing `49×2×T` sync DMAs and the full CPU transpose.
+
+| Metric (Stock RTX 4090, `sm_89`, `dirty=0`) | `1.0.0` (`ca47f33`) | **Step 9 (`29fa308` / `df8b510`)** | Improvement |
+|---|---:|---:|---|
+| **`flux3-klein` `512²` 4-step (warm)** | `1,002 ms` | **`689 – 732 ms`** | **`1.37–1.45×` faster** *(+512-tok exact BPE & TPDF)* |
+| **`flux3-klein` `1024²` 4-step (warm)** | `3,061 ms` | **`2,467 ms`** | **`1.24×` faster** (`-594 ms`) |
+| **`ltx25-22b` `512×320` 9f warm (video)** | `3,324 ms` | **`2,326 ms`** | **`1.43×` faster** (`-1.00 s`) |
+| **`ltx25-22b` `512×320` 9f warm (+ BigVGAN audio)** | `5,010 ms` | **`4,573 ms`** | **`-437 ms`** |
+| **`ltx25-22b` `512×320` 9f warm (new prompt)** | `7,116 ms` | **`6,791 ms`** | **`-325 ms`** |
+| **`ltx25-22b` Max Resolution & Clip Length** | `832×512` · `49f` (`2.0 s`) | **`1024×640` HD · `256f` (`10.67 s`)** | **`1.5×` res · `5.2×` length · `-672 MiB` VRAM** |
+| **`ltx25-22b` `145f` (`6.04 s`) chained + audio** | Blocked (`49f` cap) | **`34.0 s` cold (`24.1 s` warm)** | **`VISUALLY_VERIFIED` · `spv2mp4 --verify PASS`** |
+
+---
+
 ## 8. Master Optimization Status (`#1–#25`) & Remaining System Bottlenecks
 
-With Steps 1–8 landed on `main`, both **`flux3-klein` (`3.02s` cold / `1.00s` warm)** and **`ltx25-22b` (`10.62s` cold / `3.32–7.12s` warm; `14.07–15.75s` cold with `BigVGAN-v2` audio)** are compute- or host-orchestration-bound rather than PCIe-re-stream-bound:
-- On **`flux3 512²` warm (`1.00s`)**, `Q8_0` + `AttnHd128` + `Flux2 VAE` GPU compute takes `~350 ms` total, leaving per-op GPFIFO sync + elementwise passes (`~170 ms/step`), per-token/per-row sync DMAs (`fw_upload_flux3_rope`, VAE row download, CPU Euler updates), and bit-by-bit CPU PNG CRC32/DEFLATE write (`~40 ms`).
-- On **`ltx25-22b` cold (`10.62–15.75s`)** / warm new-prompt (`7.12s`), remaining time is dominated by `Gemma-4 12B` (`~3.8s`) single-pass streaming + CPU attention/norm/transpose (`g4_host_attn`, `g4_save_layer`, `g4_project_video_ctx`), per-op GPFIFO sync + separate bias dispatches across 48 DiT blocks (`2.85s` for 8 steps), and `BigVGAN-v2` CPU `16→24 kHz` sinc resampling (`~2.1M` `f64` trig calls).
+With Steps 1–9 landed on `main`, **`flux3-klein` (`2.93s` cold / `0.69–0.73s` warm `512²`, `2.47s` warm `1024²`)** and **`ltx25-22b` (`13.71s` cold / `2.33s` warm video / `4.57s` warm video+BigVGAN audio / `6.79s` warm new-prompt; up to `1024×640` HD & `256f`)** have cleared all host/sync, bias-dispatch, and quality (`Q1–Q7`) bottlenecks. Remaining gains are concentrated in:
+- **`flux3` warm (`0.69–0.73s`):** Load-time `QKV`/`MLP_in` weight concatenation (`#7`), relaxing `DEPENDENT_QMD0` full L1/L2 flushes (`#21`), repacked `Q8_0` `LDG.E.128` (`#22`), and Ada uniform datapath (`#12`).
+- **`ltx25-22b` new-prompt (`6.79s`):** Moving Gemma-4's remaining CPU attention (`g4_host_attn`, `#20`) to GPU and overlapping Copy (`0xC7B5`) + Compute (`0xC9C0`) during Gemma-4 streaming (`#8`).
 
 | Rank | Optimization | Layer | Status & Verified Impact (or Remaining Target) |
 |---:|---|---|---|
