@@ -1,6 +1,6 @@
 # OmegaPulsar
 
-[chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar) · **MIT Open Source** · **Ω** Built in [Omega `2.1.4`](https://omegese.com/) ([`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton))
+[chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar) · [GitHub Sponsors](https://github.com/sponsors/chungpulsar) · **MIT Open Source** · **Ω** Built in [Omega `2.1.4`](https://omegese.com/) ([`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton))
 
 ### **0 Python. 0 PyTorch. 0 C/C++. 0 Rust. 0 CUDA. 0 Vulkan. 0 libc. 0 ffmpeg.**
 
