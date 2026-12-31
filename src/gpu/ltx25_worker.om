@@ -29,7 +29,8 @@ global lxwDistill8 f32 9
 global lxwWavLen  ulong 1
 global lxwCtx     f32 1048576
 global lxwACtx    f32 524288
-global lxwUncond  f32 4096
+global lxwNegCtx  f32 1048576
+global lxwNegACtx f32 524288
 global lxwLat     f32 524288
 global lxwVc      f32 524288
 global lxwVu      f32 524288
@@ -37,19 +38,25 @@ global lxwInitLat f32 65536
 global lxwALat    f32 65536
 global lxwALatVae f32 65536
 global lxwAVel    f32 65536
+global lxwAVelU   f32 65536
 global lxwDec     f32 1572864
 global lxwRgb     uchar 1572864
 global lxwTileLat f32 327680
-global lxwTailRgb uchar 12582912
-global lxwConnBytes  uchar 16777216
-global lxwAConnBytes uchar 8388608
-global lxwGpuInit   ulong 1
-global lxwTokLoaded ulong 1
-global lxwLastPrH   ulong 1
-global lxwLastNtok  ulong 1
-global lxwLastTctx  ulong 1
-global lxwHasUncond ulong 1
-global lxwHasStat   ulong 1
+global lxwTailF32 f32 12582912
+global lxwConnBytes     uchar 16777216
+global lxwAConnBytes    uchar 8388608
+global lxwNegConnBytes  uchar 16777216
+global lxwNegAConnBytes uchar 8388608
+global lxwGpuInit    ulong 1
+global lxwTokLoaded  ulong 1
+global lxwLastPrH    ulong 1
+global lxwLastNtok   ulong 1
+global lxwLastTctx   ulong 1
+global lxwLastNegH   ulong 1
+global lxwLastNegNtok ulong 1
+global lxwLastNegTctx ulong 1
+global lxwHasUncond  ulong 1
+global lxwHasStat    ulong 1
 
 fn lxw_make_wav_path to void
 ol = get wioOutLen 0
@@ -107,7 +114,7 @@ end
 end
 end
 
-fn lxw_download_frame fr ulong decH ulong decW ulong outW ulong frameNel ulong to bool
+fn lxw_download_f32 fr ulong frameNel ulong to bool
 fOff = mul mul fr frameNel 4
 done2 = ulong 0
 while lt done2 frameNel bound 16
@@ -123,6 +130,10 @@ put lxwDec add done2 k get dmF32Buf k
 end
 done2 = add done2 ch
 end
+ret true
+end
+
+fn lxw_unpatchify_rgb decH ulong decW ulong outW ulong to void
 for y ulong decH bound 256
 for x ulong decW bound 256
 base = mul add mul y decW x 48
@@ -137,6 +148,13 @@ end
 end
 end
 end
+end
+
+fn lxw_download_frame fr ulong decH ulong decW ulong outW ulong frameNel ulong to bool
+if not lxw_download_f32 fr frameNel
+ret false
+end
+lxw_unpatchify_rgb decH decW outW
 ret true
 end
 
@@ -226,7 +244,12 @@ wio_dbg lxwDbgWts
 prH = gt_fnv64 wioPrompt 0 get wioPromptLen 0
 ntok = get lxwLastNtok 0
 needPrompt = or eq ntok 0 ne prH get lxwLastPrH 0
-needUncond = and gt get wioReqCfg 0 1.01f32 or needPrompt eq get lxwHasUncond 0 0
+negH = ulong 1
+if gt get wioNegLen 0 0
+negH = gt_fnv64 wioNeg 0 get wioNegLen 0
+end
+unTok = get lxwLastNegNtok 0
+needUncond = and gt get wioReqCfg 0 1.01f32 or eq get lxwHasUncond 0 0 or eq unTok 0 ne negH get lxwLastNegH 0
 if or needPrompt needUncond
 put l2vEncLoaded 0 0
 put l2aLoaded 0 0
@@ -283,42 +306,66 @@ end
 for d ulong mul ntok 2048 bound 524288
 put lxwACtx d get dmF32Buf d
 end
-put lxwHasUncond 0 0
 end
 if needUncond
+if gt get wioNegLen 0 0
+unTok = gt_encode_buf wioNeg get wioNegLen 0 1 0 100
+if gt unTok 255
+unTok = ulong 255
+end
+sh = unTok
+while gt sh 0 bound 256
+put wioToks sh get wioToks sub sh 1
+sh = sub sh 1
+end
 put wioToks 0 2
-if or not g4_embed_tokens wioToks 1 not g4_save_layer 0 1
+unTok = add unTok 1
+else
+put wioToks 0 2
+unTok = ulong 1
+end
+if or not g4_embed_tokens wioToks unTok not g4_save_layer 0 unTok
 gguf_close
 ret false
 end
 c0 = ulong 0
 while lt c0 48 bound 6
-if not g4_forward_chunk c0 8 1
+if not g4_forward_chunk c0 8 unTok
 gguf_close
 ret false
 end
 c0 = add c0 8
 end
-if not g4_project_video_ctx 1
+if not g4_project_video_ctx unTok
 gguf_close
 ret false
 end
-if not dm_download_chunk VK_BUF_WORK LTX_W_VCTX 4096
+if not dm_download_f32 VK_BUF_WORK LTX_W_VCTX mul unTok 4096
 gguf_close
 ret false
 end
-for d ulong 4096
-put lxwUncond d get dmF32Buf d
+for d ulong mul unTok 4096 bound 1048576
+put lxwNegCtx d get dmF32Buf d
 end
-put lxwHasUncond 0 1
+if not g4_project_audio_ctx unTok
+gguf_close
+ret false
+end
+if not dm_download_f32 VK_BUF_WORK LTX_W_ACTX mul unTok 2048
+gguf_close
+ret false
+end
+for d ulong mul unTok 2048 bound 524288
+put lxwNegACtx d get dmF32Buf d
+end
 end
 gguf_close
 end
 
 note Stage 2: LTX-2.5-22B Video+Audio Embeddings Connectors + Lazy VAE Encoder (I2V) + Full-VRAM Resident Dual-Stream DiT
 Tv = mul tLat mul hLat wLat
-if gt Tv 3072
-Tv = ulong 3072
+if gt Tv 4096
+Tv = ulong 4096
 end
 vFramesEst = add mul sub tLat 1 8 1
 Ta = div add mul vFramesEst 25 sub fps 1 fps
@@ -332,7 +379,8 @@ if eq wantAud 0
 Ta = ulong 0
 end
 Tctx = get lxwLastTctx 0
-if or needPrompt eq get ltxDitLoaded 0 0
+Tuctx = get lxwLastNegTctx 0
+if or needPrompt or needUncond eq get ltxDitLoaded 0 0
 if not gguf_open wioDiffPath get wioDiffLen 0
 ret false
 end
@@ -372,6 +420,44 @@ ign_amc = mapread vk_stage_map 0 lxwAConnBytes 0 aconnBytes
 put lxwLastPrH 0 prH
 put lxwLastNtok 0 ntok
 put lxwLastTctx 0 Tctx
+end
+if needUncond
+put l2vEncLoaded 0 0
+put l2aLoaded 0 0
+if not dm_upload_f32 VK_BUF_WORK LTX_W_VCTX lxwNegCtx mul unTok 4096
+gguf_close
+ret false
+end
+Tuctx = ltx_run_video_connector unTok
+if eq Tuctx 0
+gguf_close
+ret false
+end
+uconnBytes = mul Tuctx 16384
+if not vk_stage_copy_from_buf 0 VK_BUF_WORK LTX_W_VCTX uconnBytes
+gguf_close
+ret false
+end
+ign_umc = mapread vk_stage_map 0 lxwNegConnBytes 0 uconnBytes
+if not dm_upload_f32 VK_BUF_WORK LTX_W_ACTX lxwNegACtx mul unTok 2048
+gguf_close
+ret false
+end
+Tuactx = ltx_run_audio_connector unTok
+if eq Tuactx 0
+gguf_close
+ret false
+end
+uaconnBytes = mul Tuactx 8192
+if not vk_stage_copy_from_buf 0 VK_BUF_WORK LTX_W_ACTX uaconnBytes
+gguf_close
+ret false
+end
+ign_uamc = mapread vk_stage_map 0 lxwNegAConnBytes 0 uaconnBytes
+put lxwLastNegH 0 negH
+put lxwLastNegNtok 0 unTok
+put lxwLastNegTctx 0 Tuctx
+put lxwHasUncond 0 1
 end
 if not ltx_ensure_dit_loaded
 gguf_close
@@ -554,8 +640,20 @@ put lxwAVel ai get dmF32Buf ai
 end
 end
 if gt cfg 1.01f32
-if not dm_upload_f32 VK_BUF_WORK LTX_W_VCTX lxwUncond 4096
+uconnB2 = mul Tuctx 16384
+vk_stage_write 0 lxwNegConnBytes 0 uconnB2
+if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 uconnB2
 ret false
+end
+if gt Ta 0
+uaconnB2 = mul Tuctx 8192
+vk_stage_write 0 lxwNegAConnBytes 0 uaconnB2
+if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_ACTX 0 uaconnB2
+ret false
+end
+if not dm_upload_f32 VK_BUF_WORK LTX_W_ARAW lxwALat mul Ta 128
+ret false
+end
 end
 if not dm_upload_f32 VK_BUF_WORK LTX_W_RAW lxwLat mul Tv 128
 ret false
@@ -569,11 +667,24 @@ end
 if not ltx_add_keyframe_pos hLat wLat
 ret false
 end
-if not ltx_forward_all Tv 0 1
+if gt Ta 0
+put vkoLinDims 0 Ta
+put vkoLinDims 1 128
+put vkoLinDims 2 2048
+if not ltx_dit_bf16_proj LTX_TOP_APIN_W LTX_TOP_APIN_B LTX_W_ARAW LTX_W_AX
+ret false
+end
+end
+if not ltx_forward_all Tv Ta Tuctx
 ret false
 end
 if not ltx_final_proj_out Tv
 ret false
+end
+if gt Ta 0
+if not ltx_final_audio_proj_out Ta
+ret false
+end
 end
 if not dm_download_f32 VK_BUF_WORK LTX_W_RAW mul Tv 128
 ret false
@@ -581,9 +692,25 @@ end
 for li ulong latNel bound 524288
 put lxwVu li get dmF32Buf li
 end
-vk_stage_write 0 lxwConnBytes 0 16384
-if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 16384
+if gt Ta 0
+aLatNelU = mul Ta 128
+if not dm_download_f32 VK_BUF_WORK LTX_W_ARAW aLatNelU
 ret false
+end
+for ai ulong aLatNelU bound 65536
+put lxwAVelU ai get dmF32Buf ai
+end
+end
+vk_stage_write 0 lxwConnBytes 0 connBytes2
+if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_VCTX 0 connBytes2
+ret false
+end
+if gt Ta 0
+aconnB2r = mul Tctx 8192
+vk_stage_write 0 lxwAConnBytes 0 aconnB2r
+if not vk_stage_copy_to_buf VK_BUF_WORK LTX_W_ACTX 0 aconnB2r
+ret false
+end
 end
 end
 for i ulong latNel bound 524288
@@ -601,7 +728,12 @@ end
 if gt Ta 0
 aLatNel2 = mul Ta 128
 for ai ulong aLatNel2 bound 65536
-put lxwALat ai sub get lxwALat ai mul dt get lxwAVel ai
+av = get lxwAVel ai
+if gt cfg 1.01f32
+au = get lxwAVelU ai
+av = add au mul cfg sub av au
+end
+put lxwALat ai sub get lxwALat ai mul dt av
 end
 end
 st = add st 1
@@ -709,29 +841,28 @@ outFr = add outFr 1
 fr = add fr 1
 end
 for k ulong 8
-if not lxw_download_frame add emitEnd k decH decW outW frameNel
+if not lxw_download_f32 add emitEnd k frameNel
 ign_t4 = spvo_finish_stream
 ret false
 end
-tBase = mul k frameRgbBytes
-for bi ulong frameRgbBytes bound 1572864
-put lxwTailRgb add tBase bi get lxwRgb bi
+tBase = mul k frameNel
+for bi ulong frameNel bound 1572864
+put lxwTailF32 add tBase bi get lxwDec bi
 end
 end
 else
 for k ulong 8
-if not lxw_download_frame add 1 k decH decW outW frameNel
+if not lxw_download_f32 add 1 k frameNel
 ign_t5 = spvo_finish_stream
 ret false
 end
-tBase = mul k frameRgbBytes
-w1 = add mul k 2 1
-w0 = sub 16 w1
-for bi ulong frameRgbBytes bound 1572864
-p0 = ulong get lxwTailRgb add tBase bi
-p1 = ulong get lxwRgb bi
-put lxwRgb bi uchar shr add add mul w0 p0 mul w1 p1 8 4
+tBase = mul k frameNel
+w1 = div add mul f32 k 2.0f32 1.0f32 16.0f32
+w0 = sub 1.0f32 w1
+for bi ulong frameNel bound 1572864
+put lxwDec bi add mul w0 get lxwTailF32 add tBase bi mul w1 get lxwDec bi
 end
+lxw_unpatchify_rgb decH decW outW
 if not spvo_add_frame outFr lxwRgb
 ign_t6 = spvo_finish_stream
 ret false
@@ -759,13 +890,13 @@ if isLast
 break
 end
 for k ulong 8
-if not lxw_download_frame add emitEnd k decH decW outW frameNel
+if not lxw_download_f32 add emitEnd k frameNel
 ign_t9 = spvo_finish_stream
 ret false
 end
-tBase = mul k frameRgbBytes
-for bi ulong frameRgbBytes bound 1572864
-put lxwTailRgb add tBase bi get lxwRgb bi
+tBase = mul k frameNel
+for bi ulong frameNel bound 1572864
+put lxwTailF32 add tBase bi get lxwDec bi
 end
 end
 end

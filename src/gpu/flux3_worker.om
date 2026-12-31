@@ -53,8 +53,8 @@ global fwLatMask  f32 16384
 global fwTileBuf  f32 262144
 global fwV1       f32 2097152
 global fwVPos     f32 2097152
-global fwPosTxt   f32 2621440
-global fwNegTxt   f32 2621440
+global fwPosTxt   f32 10485760
+global fwNegTxt   f32 10485760
 global fwHeun     ulong 1
 global fwRgbAcc   f32 12582912
 global fwWgtAcc   f32 4194304
@@ -398,16 +398,15 @@ ret v
 end
 
 fn fw_encode_qwen3_one buf view uchar * blen ulong embIdx ulong dstId ulong to ulong
-stg = add get vkState 14 16384
 T = qb_encode_flux3 buf blen
-if gt T 128
-T = ulong 128
+if gt T 512
+T = ulong 512
 end
 if eq T 0
 ret 0
 end
 vk_stage_batch_reset
-for ti ulong T bound 128
+for ti ulong T bound 512
 if not qw_embed_token embIdx get qbOutToks ti
 vk_stage_batch_reset
 ret 0
@@ -421,7 +420,7 @@ ret 0
 end
 end
 ln5m = fw_ln64 f64 5000000.0
-for ti ulong T bound 128
+for ti ulong T bound 512
 for k ulong 64
 freq = fw_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
 ang = mul f64 ti freq
@@ -432,7 +431,7 @@ vk_stage_batch_reset
 ret 0
 end
 end
-for ti ulong T bound 128
+for ti ulong T bound 512
 for k ulong 64
 freq = fw_exp64 div mul neg ln5m mul f64 2.0 f64 k f64 128.0
 ang = mul f64 ti freq
@@ -451,11 +450,11 @@ ret 0
 end
 txtN = mul T 20480
 if eq dstId 0
-for i ulong txtN bound 2621440
+for i ulong txtN bound 10485760
 put fwPosTxt i get qwFlux3Out i
 end
 else
-for i ulong txtN bound 2621440
+for i ulong txtN bound 10485760
 put fwNegTxt i get qwFlux3Out i
 end
 end
@@ -466,7 +465,7 @@ fn fw_upload_txt srcId ulong nTxt ulong to bool
 txtN = mul nTxt 20480
 vk_stage_batch_reset
 tDone = ulong 0
-while lt tDone txtN bound 512
+while lt tDone txtN bound 2048
 ch = sub txtN tDone
 if gt ch 8192
 ch = ulong 8192
@@ -1227,6 +1226,14 @@ b0 = bitcast f32 vk_r32 add 16384 mul add li 2 4
 rf = mul mul add r0 1.0f32 0.5f32 255.0f32
 gf = mul mul add g0 1.0f32 0.5f32 255.0f32
 bf = mul mul add b0 1.0f32 0.5f32 255.0f32
+note Deterministic subtle TPDF dithering (+/-0.5 LSB) to eliminate 8-bit dark-gradient banding
+dh = xor mul add xx 1 73856093 mul add y 1 19349663
+dh = mul xor dh shr dh 13 1274126177
+d0 = sub add f32 and dh 255 f32 and shr dh 8 255 255.0f32
+dtp = mul d0 0.0019607843f32
+rf = add rf dtp
+gf = add gf dtp
+bf = add bf dtp
 if lt rf 0.0f32
 rf = 0.0f32
 end
@@ -1377,6 +1384,14 @@ b0 = div get fwRgbAcc add gp3 2 wt
 rf = mul mul add r0 1.0f32 0.5f32 255.0f32
 gf = mul mul add g0 1.0f32 0.5f32 255.0f32
 bf = mul mul add b0 1.0f32 0.5f32 255.0f32
+note Deterministic subtle TPDF dithering (+/-0.5 LSB) to eliminate 8-bit dark-gradient banding
+dh = xor mul add xx 1 73856093 mul add y 1 19349663
+dh = mul xor dh shr dh 13 1274126177
+d0 = sub add f32 and dh 255 f32 and shr dh 8 255 255.0f32
+dtp = mul d0 0.0019607843f32
+rf = add rf dtp
+gf = add gf dtp
+bf = add bf dtp
 if lt rf 0.0f32
 rf = 0.0f32
 end
