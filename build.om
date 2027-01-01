@@ -3,7 +3,7 @@ om2
 
 note omegapulsar/build.om: 100% Pure-Omega zero-make build & test coordinator (Omega 2.1.0+).
 note Bootstrap once:  omc --out build < build.om
-note Usage:           ./build [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|flux3-worker|ltx25-worker|gpu-workers|omav-tool|tools|test|clean]
+note Usage:           ./build [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|flux3-worker|ltx25-worker|gpu-workers|model-programs|omav-tool|tools|test|clean]
 
 const O_RDONLY int 0
 const O_WRONLY int 1
@@ -223,7 +223,22 @@ text t_m_bld "BUILD "
 text t_m_ok "OK\n"
 text t_m_fail "FAIL\n"
 text t_m_noomc "build: cannot find omc (set OMC=/path/to/omc)\n"
-text t_m_usage "Usage: ./build [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|flux3-worker|ltx25-worker|gpu-workers|omav-tool|tools|test|release|clean]\n"
+note Programs for MiniMax H3, ANIMA, MOSS-Image and the face and body refiners. Every name is followed by a space
+text t_mp_rt "src/gpu/vk_slot.om src/gpu/nvrm_ctx.om src/gpu/sm89_enc.om src/gpu/spv_sm89_cc.om src/gpu/qmd_v3.om src/gpu/vk_host.om src/gpu/spv_asm.om "
+text t_mp_core "src/img/02_deflate.om src/img/03_png.om src/gpu/spv_diff_a.om src/gpu/spv_dit.om src/gpu/h3_spv.om src/gpu/spv_wide.om src/gpu/attn_i8.om src/gpu/amaf_spv.om src/gpu/sol_spv.om src/gpu/h3_block.om src/gpu/h3_file.om src/gpu/amaf_file.om src/gpu/lora_spv.om src/gpu/h3_lora.om src/gpu/refmod_math.om src/gpu/h3_cond.om src/gpu/h3_dit.om src/gpu/h3_steps.om src/gpu/qv_spv.om src/gpu/qwen_tok.om src/gpu/vae_spv.om src/gpu/venc_spv.om src/gpu/venc_mm.om src/gpu/vision_spv.om src/gpu/h3_run.om "
+text t_mp_h3 "src/img/02_deflate.om src/img/03_png.om src/img/08_sha256.om src/img/09_wav.om src/img/10_mp4_av.om src/img/10b_h264_enc.om src/img/10c_aac_enc.om src/gpu/spv_diff_a.om src/gpu/spv_dit.om src/gpu/h3_spv.om src/gpu/spv_wide.om src/gpu/attn_i8.om src/gpu/amaf_spv.om src/gpu/sol_spv.om src/gpu/h3_block.om src/gpu/h3_file.om src/gpu/amaf_file.om src/gpu/lora_spv.om src/gpu/h3_lora.om src/gpu/refmod_math.om src/gpu/h3_cond.om src/gpu/h3_dit.om src/gpu/h3_guide.om src/gpu/h3_steps.om src/gpu/qv_spv.om src/gpu/qwen3vl.om src/gpu/qwen_tok.om src/gpu/vae_spv.om src/gpu/h3_vae.om src/gpu/h3_avae.om src/gpu/h3_clip.om src/gpu/venc_spv.om src/gpu/venc_mm.om src/gpu/h3_venc.om src/gpu/vision_spv.om src/gpu/h3_vision.om src/gpu/aenc_spv.om src/gpu/h3_aenc.om src/gpu/h3_wav.om src/gpu/h3_run.om src/gpu/h3_dit_main.om src/gpu/h3_refs.om src/gpu/refmod_make.om "
+text t_mp_anima "src/gpu/anima_spv.om src/gpu/t5_tok.om src/gpu/anima.om src/gpu/anima_net.om src/gpu/anima_vae.om src/gpu/pic_main.om src/gpu/anima_main.om "
+text t_mp_moss "src/gpu/anima_spv.om src/gpu/t5_tok.om src/gpu/anima.om src/gpu/anima_net.om src/gpu/anima_vae.om src/gpu/pic_main.om src/gpu/moss_spv.om src/gpu/moss_net.om src/gpu/moss_text.om src/gpu/moss_vae.om src/gpu/moss_main.om "
+text t_mp_refine "src/gpu/nn_spv.om src/gpu/nn.om src/gpu/refine_track.om src/gpu/refine_image.om src/gpu/refine_main.om src/gpu/refine_views.om "
+text t_mp_none " "
+text t_out_h3 "bin/omega-h3-dit"
+text t_out_anima "bin/omega-anima"
+text t_out_moss "bin/omega-moss"
+text t_out_refine "bin/omega-refine"
+text t_cmd_models "model-programs"
+text t_mp_test "sh tests/model_programs.sh"
+
+text t_m_usage "Usage: ./build [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|flux3-worker|ltx25-worker|gpu-workers|model-programs|omav-tool|tools|test|release|clean]\n"
 text t_m_clean "CLEAN OK\n"
 text t_m_tpass "PURE_OMEGA_TEST PASS\n"
 
@@ -432,7 +447,11 @@ ret 0
 end
 
 fn tmp_append path view uchar * to int
-ifd = fopen path 0 len path O_RDONLY 0
+ret tmp_append_at path 0 len path
+end
+
+fn tmp_append_at path view uchar * from ulong n_path ulong to int
+ifd = fopen path from n_path O_RDONLY 0
 if lt ifd 0
 ret -1
 end
@@ -458,6 +477,20 @@ p = add p ulong w
 end
 end
 z2 = fclose int ifd
+ret 0
+end
+
+note Adds the files whose names stand in list, each followed by a space
+fn tmp_append_list list view uchar * to int
+from = ulong 0
+for i ulong len list bound 8192
+if eq get list i 32
+if lt tmp_append_at list from sub i from 0
+ret -1
+end
+from = add i 1
+end
+end
 ret 0
 end
 
@@ -1307,6 +1340,48 @@ put_s 1 t_m_ok
 ret 0
 end
 
+fn build_model_program dst view uchar * core view uchar * extra view uchar * to int
+ensure_bin
+put_s 1 t_m_bld
+put_s 1 dst
+put_s 1 t_sp
+if lt tmp_begin 0
+put_s 2 t_m_fail
+ret -1
+end
+if lt tmp_append_list t_mp_rt 0
+ret -1
+end
+if lt tmp_append_skip2 t_i_01 0
+ret -1
+end
+if lt tmp_append_list core 0
+ret -1
+end
+if lt tmp_append_list extra 0
+ret -1
+end
+if ne tmp_compile dst 0
+put_s 2 t_m_fail
+ret -1
+end
+put_s 1 t_m_ok
+ret 0
+end
+
+fn build_model_programs to int
+if lt build_model_program t_out_h3 t_mp_h3 t_mp_none 0
+ret -1
+end
+if lt build_model_program t_out_anima t_mp_core t_mp_anima 0
+ret -1
+end
+if lt build_model_program t_out_moss t_mp_core t_mp_moss 0
+ret -1
+end
+ret build_model_program t_out_refine t_mp_core t_mp_refine
+end
+
 fn build_embedded app view uchar * dst view uchar * to int
 ensure_bin
 put_s 1 t_m_bld
@@ -2086,6 +2161,18 @@ ret -1
 end
 end
 
+note 8. H3, ANIMA, MOSS and refiner programs: they build, and their tests notice every mutant
+if lt build_model_programs 0
+ret -1
+end
+av_reset
+av_push_t t_sh
+av_push_t t_sh_c
+av_push_t t_mp_test
+if ne spawn_cmd -1 -1 0
+ret -1
+end
+
 put_s 1 t_m_tpass
 ret 0
 end
@@ -2188,6 +2275,12 @@ if lt build_f3_worker 0
 ret 1
 end
 if lt build_lx_worker 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_models 1
+if lt build_model_programs 0
 ret 1
 end
 ret 0
