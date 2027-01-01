@@ -15,6 +15,8 @@ Starting from a clean two-model studio (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K
 
 ### Headline Verified Progression (RTX 4090, Clean Commits `dirty=0`)
 
+![OmegaPulsar Step 0 to Step 10 Optimization Progression on Stock RTX 4090](bench-progression.svg)
+
 | Metric | Stage 1: NVIDIA Vulkan ICD (`eafab26`) | Stage 2: Untuned Static `sm_89` (`0.8.0`) | Stage 3: Tuned FP32 `sm_89` (`d1b7aaf` / `S0`) | Step 4: FP32 4×4 Peak (`e886a6a`) | **Step 7: TC GEMM + FA2 + TC VAE (`20b4dad`)** | **Total Speedup vs ICD / `0.8.0`** |
 |---|---:|---:|---:|---:|---:|---:|
 | **`flux3-klein` `512²` 4-step (warm, `n=3`)** | — | `22.61s` *(P1)* | `6.851 ± 0.039s` | `3.476s` | **`1.016 ± 0.013s`** (`220 ms/st`, `137 ms` VAE) | **`22.25×` vs `0.8.0`** (`6.74×` vs S0) |
