@@ -168,6 +168,13 @@ V
     cat tests/h3_stage_test.om
   } > "$D/a.om"
   check H3_STAGE_TEST "$D/a.om"
+
+  {
+    echo "target x86linux"
+    for f in vk_slot nvrm_ctx sm89_enc spv_sm89_cc spv_asm h3_spv; do cat "$G/$f.om"; done
+    cat tests/sm89_scratch_test.om
+  } > "$D/a.om"
+  check SM89_SCRATCH_TEST "$D/a.om"
 else
   if [ -z "$GPU_RT" ]; then
     GPU_RT="$D/rt.om"
