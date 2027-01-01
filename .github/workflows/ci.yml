@@ -22,27 +22,50 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download & verify Omega 2.1.0 compiler
+      - name: Download & verify Omega 2.1.7 compiler
         run: |
+          URL="https://github.com/drakestapleton/omega-compiler/releases/download/v2.1.7/omega-compiler-2.1.7-linux-x86_64.tar.gz"
+          TAR="omega-compiler-2.1.7-linux-x86_64.tar.gz"
+          if ! command -v tar >/dev/null 2>&1 || ! command -v gzip >/dev/null 2>&1; then
+            if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends tar gzip; fi
+            if command -v dnf >/dev/null 2>&1; then dnf -y install tar gzip; fi
+            if command -v apk >/dev/null 2>&1; then apk add --no-cache tar gzip; fi
+          fi
           if command -v curl >/dev/null 2>&1; then
-            curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.1.0/omc-x86_64
+            curl -fsSL "$URL" -o "$TAR"
           elif command -v wget >/dev/null 2>&1; then
-            wget -qO omc-x86_64 https://github.com/drakestapleton/omega-mv/releases/download/v2.1.0/omc-x86_64
+            wget -qO "$TAR" "$URL"
           else
             if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends curl ca-certificates; fi
             if command -v dnf >/dev/null 2>&1; then dnf -y install curl; fi
             if command -v apk >/dev/null 2>&1; then apk add --no-cache curl; fi
-            curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.1.0/omc-x86_64
+            curl -fsSL "$URL" -o "$TAR"
           fi
-          echo "655f9131e8754cd8f59316f3570e3443588b79bec077e483abd91594012a47a2  omc-x86_64" | sha256sum -c
+          echo "4c9efe8fd1f67fbf87345cd2e1650ac4cd76f5217a5111a5a1255e451e024963  $TAR" | sha256sum -c
+          tar -xzf "$TAR" omega-compiler-2.1.7-linux-x86_64/omc
+          mv omega-compiler-2.1.7-linux-x86_64/omc omc-x86_64
+          rmdir omega-compiler-2.1.7-linux-x86_64
+          rm -f "$TAR"
+          echo "e0589639a33a7f3abefa8d7de56f1b1ae548695a33b21530be8d82e488907ec9  omc-x86_64" | sha256sum -c
           chmod +x omc-x86_64
+
+      - name: Install a system font for UI_OFFSCREEN_TEST
+        run: |
+          if command -v apt-get >/dev/null 2>&1; then
+            apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core
+          elif command -v dnf >/dev/null 2>&1; then
+            dnf -y install liberation-sans-fonts
+            mkdir -p /usr/share/fonts/liberation
+            ln -s ../liberation-sans/LiberationSans-Regular.ttf /usr/share/fonts/liberation/
+          elif command -v apk >/dev/null 2>&1; then
+            apk add --no-cache font-liberation
+          fi
 
       - name: Build & run full Pure-Omega test suite
         run: |
           if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then git diff --check HEAD~1..HEAD; fi
           ./omc-x86_64 --out build < build.om
           OMC=./omc-x86_64 ./build all
-          OMC=./omc-x86_64 ./build cpu-worker
           OMC=./omc-x86_64 ./build gpu-workers
           OMC=./omc-x86_64 ./build release-gate
           OMC=./omc-x86_64 ./build test

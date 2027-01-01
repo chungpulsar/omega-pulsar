@@ -1,10 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/logo-light.svg">
-  <img alt="omegapulsar" src="docs/banner-dark.svg" width="640">
-</picture>
+<img alt="omegapulsar" src="docs/banner-dark.svg" width="100%">
 
 <br/>
 
