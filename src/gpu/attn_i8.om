@@ -1,0 +1,662 @@
+note Attention for heads of 128 in 8 bits: 64 rows of Q, or of K and V, are a tile, and every tile of every head is an image
+note of the shared memory that the product works from.
+note Composes after: spv_asm.om, h3_spv.om, spv_wide.om.
+
+note Image of a tile of K and V, in words: K [64 rows, 128 bytes] as two halves [64, 64 bytes], V turned over [128, 64 rows],
+note then for every row the scale of K, which is no number for a row that does not count, and the factor that makes
+note weights of V's row
+const AI_V ulong 2048
+const AI_KS ulong 4096
+const AI_R ulong 4160
+const AI_TOP ulong 4288
+const AI_KV_WORDS ulong 4352
+note The same of Q: the two halves and the scales
+const AI_Q_WORDS ulong 2112
+
+note Place in an image of word j of row r, whose 16 words are in 4 groups: they are turned by bits 1 and 2 of the row
+note so that a fragment load meets every bank once
+fn ai_place r uint group uint word uint to uint
+  ret hv_iadd hv_iadd hv_shl r 4 hv_shl hv_2 198 6 group hv_and hv_shr r 1 3 2 word
+end
+
+fn ai_prmt a uint b uint sel uint to uint
+  i = hv_id
+  spv_prmt i a b sel
+  ret i
+end
+
+note The low bytes of 4 words in one
+fn ai_bytes a uint b uint c uint d uint to uint
+  ret ai_prmt ai_prmt a b hv_k 0x0040 ai_prmt c d hv_k 0x0040 hv_k 0x5410
+end
+
+fn ai_round x uint scale uint to uint
+  i = hv_id
+  spv_magic_fma i x scale
+  ret hv_asu i
+end
+
+const AI_IS_Q uint 0
+const AI_IS_K uint 1
+const AI_IS_V uint 2
+
+note The 128 numbers of a row into x
+fn ai_load kind uint base uint x edit uint * to void
+  w = new uint 16 0
+  for g ulong 8 bound 8
+    if and ne kind AI_IS_Q ge g 4
+      break
+    end
+    b = base
+    if gt g 0
+      b = hv_iadd base hv_k mul uint g 16
+    end
+    hv_load_run 15 b 16 w 0
+    for j ulong 16 bound 16
+      if eq kind AI_IS_Q
+        put x add mul g 16 j hv_asf get w j
+      else
+        o = add mul g 32 mul j 2
+        put x o hv_lo get w j
+        put x add o 1 hv_hi get w j
+      end
+    end
+  end
+end
+
+note =========================================================================
+note Makes the images, of Q from FP32 [rows, heads, 128], of K and V from BF16 [rows, heads, 64 words]
+note Push constants: pc[0]=offX, pc[1]=offImages, pc[2]=words of an image, pc[3]=heads, pc[4]=first row that counts,
+note   pc[5]=end of the rows, pc[6]=factor for the scales of Q and K (f32)
+note LocalSize(64, 1, 1), dispatch gx = tiles, gy = heads
+note =========================================================================
+fn emit_ai_pack kind uint to ulong
+  shw = uint 0
+  if eq kind AI_IS_V
+    shw = 2064
+  end
+  hv_begin 64 shw
+  for i uint 128 bound 128
+    if gt i 1
+      hv_const 6 mul i 16
+    end
+  end
+  hv_const 6 0x0040
+  hv_const 6 0x5410
+  hv_const 6 2048
+  hv_const 6 2049
+  hv_const 6 4096
+  hv_const 6 4160
+  hv_const 6 4224
+  hv_const 6 4288
+  tiny = hv_id
+  spv_i3 43 8 tiny 0x0da24260
+  full = hv_id
+  spv_i3 43 8 full 0x42fe0000
+  c255 = hv_id
+  spv_i3 43 8 c255 0x437f0000
+  none = hv_id
+  spv_i3 43 8 none 0x7fc00000
+  back = hv_id
+  note 1 / (255 * 127)
+  spv_i3 43 8 back 0x380184da
+  hv_main
+  gv = uint 0
+  if eq kind AI_IS_V
+    gv = hv_var
+  end
+  tid = hv_builtin 33 0
+  tile = hv_builtin 34 0
+  head = hv_builtin 34 1
+  row = hv_iadd hv_shl tile 6 tid
+  ok = hv_2 167 9 hv_2 174 9 row hv_pc 4 hv_lt row hv_pc 5
+  wide = uint 7
+  if ne kind AI_IS_Q
+    wide = 6
+  end
+  note A row that does not count is a copy of the nearest that does, so that it cannot be the largest of its tile
+  near = hv_sel_u hv_lt row hv_pc 4 hv_pc 4 row
+  last = hv_isub hv_pc 5 28
+  near = hv_sel_u hv_lt near last near last
+  from = hv_iadd hv_pc 0 hv_shl hv_iadd hv_imul near hv_pc 3 head wide
+  img = hv_iadd hv_pc 1 hv_imul hv_iadd hv_imul tile hv_pc 3 head hv_pc 2
+  x = new uint 128 0
+  ai_load kind from x
+  top = tiny
+  low = tiny
+  for j ulong 128 bound 128
+    top = hv_fmax top get x j
+    low = hv_fmax low hv_1 127 8 get x j
+  end
+  top = hv_fmax top low
+  inv = hv_2 136 8 full top
+  w = new uint 32 0
+  for j ulong 32 bound 32
+    a = mul j 4
+    put w j ai_bytes ai_round get x a inv ai_round get x add a 1 inv ai_round get x add a 2 inv ai_round get x add a 3 inv
+  end
+  if eq kind AI_IS_V
+    ai_turn img w hv_sel ok top 31 c255 back gv
+    ret hv_finish
+  end
+  for j uint 32 bound 32
+    at_w = hv_iadd img ai_place tid hv_k and shr j 2 3 hv_k and j 3
+    if ge j 16
+      at_w = hv_iadd at_w hv_k 1024
+    end
+    hv_store at_w get w ulong j
+  end
+  scale = hv_fmul hv_fmul top hv_2 136 8 32 full hv_asf hv_pc 6
+  if eq kind AI_IS_Q
+    hv_store hv_iadd hv_iadd img hv_k 2048 tid hv_asu scale
+  else
+    hv_store hv_iadd hv_iadd img hv_k 4096 tid hv_asu hv_sel ok scale none
+  end
+  ret hv_finish
+end
+
+note V turned over, by way of shared memory. Byte 16 h + 4 l + b of 32 is that of row 8 (2 h + b / 2) + 2 l + b % 2, as the
+note scores of a tile lie in the registers that become the weights
+fn ai_turn img uint w view uint * top uint c255 uint back uint gv uint to void
+  tid = hv_builtin 33 0
+  at_r = hv_shl tid 5
+  for j uint 32 bound 32
+    hv_sm_put hv_iadd at_r hv_k j hv_asf get w ulong j
+  end
+  high = hv_reduce true top tid 2 2048
+  has = hv_2 171 9 hv_asu high 27
+  ratio = hv_sel has hv_2 136 8 hv_fmul top c255 high 31
+  hv_store hv_iadd hv_iadd img hv_k 4160 tid hv_asu ratio
+  one = hv_if hv_2 170 9 tid 27
+  hv_store hv_iadd img hv_k 4288 hv_asu hv_fmul high back
+  hv_endif one
+  sel = hv_iadd hv_k 0x0040 hv_imul hv_and tid 3 hv_k 17
+  word = hv_shr tid 2
+  b = new uint 4 0
+  hv_set gv 27
+  top_l = hv_loop gv hv_k 16
+  g = hv_get gv
+  group = hv_shr g 2
+  rest = hv_and g 3
+  from = hv_iadd hv_iadd word hv_shl group 9 hv_shl rest 6
+  for n uint 2 bound 2
+    for c uint 4 bound 4
+      key = add mul shr c 1 8 and c 1
+      put b ulong c hv_asu hv_sm_get hv_iadd from hv_k add mul key 32 mul n 16
+    end
+    r = tid
+    if eq n 1
+      r = hv_iadd tid hv_k 64
+    end
+    v = ai_prmt ai_prmt get b 0 get b 1 sel ai_prmt get b 2 get b 3 sel hv_k 0x5410
+    hv_store hv_iadd hv_iadd img hv_k 2048 ai_place r group rest v
+  end
+  hv_next gv top_l
+end
+
+note =========================================================================
+note O_f32[rows, heads, 128] = softmax(Q K^T) V from the images. Every warp has 16 rows of queries, and takes a tile of 64
+note keys at a time. The weights of a row are measured against the largest of these 64, in 255 steps, so small ones count
+note too; the first tile's largest sets the unit for the sums.
+note Push constants: pc[0]=images of Q, pc[1]=images of K and V, pc[2]=offO, pc[3]=heads, pc[4]=tiles of K, pc[5]=rows,
+note   pc[6]=tiles of Q
+note pairs: tiles of queries a workgroup has (1 or 2). LocalSize(128 pairs, 1, 1), dispatch gx = tiles of Q / pairs, gy = heads
+note =========================================================================
+global aiQ uint 2
+global aiE uint 32
+global aiPairs uint 1
+global aiFloor uint 1
+global aiRoom uint 1
+note Of the sparse form: whether it is made, and what the scores of a mean get added
+global aiSparse uint 1
+global aiNone uint 1
+
+fn emit_attn_i8 pairs uint to ulong
+  put aiSparse 0 0
+  ret ai_emit pairs
+end
+
+note The same for pairs, which take only the tiles on their list (of emit_sa_route), and then
+note the means of the others: images of these, 64 a tile, follow those of K and V. A mean counts as 64 keys
+note Push constants: pc[7]=pairs of tiles, pc[8]=lists, pc[9]=words of a list
+fn emit_attn_i8_sparse to ulong
+  put aiSparse 0 1
+  n = ai_emit 2
+  put aiSparse 0 0
+  ret n
+end
+
+fn ai_emit pairs uint to ulong
+  hv_begin mul pairs 128 0
+  spv_i3 23 41 8 4
+  spv_i3 23 42 6 4
+  spv_i3 32 43 7 41
+  spv_i3 32 40 4 6
+  len_id = hv_id
+  spv_i3 43 6 len_id add 4352 mul pairs 2816
+  arr_id = hv_id
+  spv_i3 28 arr_id 6 len_id
+  ptr_id = hv_id
+  spv_i3 32 ptr_id 4 arr_id
+  sm = hv_id
+  spv_i3 59 ptr_id sm 4
+  put wmVar 0 sm
+  put aiPairs 0 pairs
+  for i uint 20 bound 20
+    hv_const 6 mul add i 4 8
+    hv_const 6 add mul add i 4 8 1
+  end
+  hv_const 6 127
+  for i uint 16 bound 16
+    hv_const 6 mul i 256
+  end
+  hv_const 6 384
+  hv_const 6 640
+  hv_const 6 896
+  hv_const 6 2112
+  hv_const 6 4096
+  hv_const 6 4160
+  hv_const 6 4224
+  hv_const 6 4288
+  hv_const 6 4352
+  hv_const 6 5376
+  for i uint 6 bound 6
+    hv_const 6 add add 4352 mul pairs 2048 mul mul pairs 128 i
+  end
+  hv_const 6 0x0040
+  hv_const 6 0x5410
+  note Less than every score, and the score of a row that does not count
+  floor = hv_id
+  spv_i3 43 8 floor 0xc61c4000
+  put aiFloor 0 floor
+  note The unit is 2^100 times the largest weight of the first tile: later ones can be 2^227 times larger than that one
+  room = hv_id
+  spv_i3 43 8 room 0x42c80000
+  put aiRoom 0 room
+  if ne get aiSparse 0 0
+    hv_const 6 0x7fc00000
+    hv_const 6 63
+    put aiNone 0 hv_id
+    spv_i3 43 8 get aiNone 0 0x40c00000
+  end
+  hv_main
+  out_q = get hvNext 0
+  for i uint 16 bound 16
+    spv_i3 59 43 hv_id 7
+  end
+  sums = get hvNext 0
+  for i uint 8 bound 8
+    spv_i3 59 43 hv_id 7
+  end
+  acc = get hvNext 0
+  for i uint 4 bound 4
+    spv_i3 59 43 hv_id 7
+  end
+  bv = hv_var
+  for i uint 16 bound 16
+    spv_quad_zero hv_id add out_q i
+  end
+  ai_body pairs out_q sums bv
+  ret hv_finish
+end
+
+note What a thread keeps in shared memory from tile to tile, for its two rows: the scales of Q, the units, the sums.
+note Registers would do, but with more than 128 of them only one workgroup fits a core
+const AI_OWN_SCALE uint 0
+const AI_OWN_UNIT uint 2
+const AI_OWN_SUM uint 4
+
+fn ai_own k uint h uint to uint
+  pairs = get aiPairs 0
+  ret wm_ptr wm_add hv_builtin 33 0 add add 4352 mul pairs 2048 mul mul pairs 128 add k h
+end
+
+fn ai_own_get k uint h uint to uint
+  ret hv_asf hv_1 61 6 ai_own k h
+end
+
+fn ai_own_set k uint h uint v uint to void
+  spv_i2 62 ai_own k h hv_asu v
+end
+
+fn ai_body pairs uint out_q uint sums uint bv uint to void
+  acc = add sums 8
+  tid = hv_builtin 33 0
+  lane = hv_and tid 31
+  warp = hv_shr tid 5
+  rec = new uint 2 0
+  q_tile = hv_builtin 34 0
+  side = uint 27
+  if eq pairs 2
+    side = hv_shr tid 7
+    q_tile = hv_iadd hv_shl q_tile 1 side
+    q_last = hv_isub hv_pc 6 28
+    q_tile = hv_sel_u hv_lt q_tile q_last q_tile q_last
+  end
+  heads = hv_pc 3
+  head = hv_builtin 34 1
+  q_img = hv_iadd hv_pc 0 hv_imul hv_iadd hv_imul q_tile heads head hv_k 2112
+  me = tid
+  if eq pairs 2
+    me = hv_and tid 127
+  end
+  note The queries stay in shared memory
+  arr = new uint 32 0
+  for i uint 4 bound 4
+    hv_load_run 15 hv_iadd hv_iadd q_img hv_shl me 2 hv_k mul i 512 4 arr mul ulong i 4
+  end
+  q_sm = hv_k 4352
+  if eq pairs 2
+    q_sm = hv_iadd q_sm hv_shl side 11
+  end
+  for i uint 4 bound 4
+    ai_sts hv_iadd hv_iadd q_sm hv_shl me 2 hv_k mul i 512 arr mul ulong i 4
+  end
+  r0 = hv_iadd hv_shl hv_and warp 3 4 hv_shr lane 2
+  for h uint 2 bound 2
+    ai_own_set AI_OWN_SCALE h hv_asf hv_load 15 hv_iadd hv_iadd q_img hv_k 2048 wm_add r0 mul h 8 false
+    ai_own_set AI_OWN_SUM h 31
+  end
+  ra = hv_iadd hv_shl hv_and warp 3 4 hv_and lane 15
+  put aiQ 0 hv_iadd q_sm ai_place ra hv_shr lane 4 27
+  rb = hv_iadd hv_and lane 7 hv_shl hv_shr lane 4 3
+  pb = ai_place rb hv_and hv_shr lane 3 1 27
+  stop = uint 0
+  if ne get aiSparse 0 0
+    note It ends at a constant and starts where the list says, which leaves a register free
+    hv_set bv hv_isub hv_k 1024 ai_turns
+    stop = hv_k 1024
+  else
+    hv_set bv 27
+    stop = hv_pc 4
+  end
+  top = hv_loop bv stop
+  note Addresses are made again for every tile, which costs less than the registers
+  k_tile = hv_get bv
+  counts = uint 0
+  if ne get aiSparse 0 0
+    k_tile = ai_listed bv
+    counts = ai_counts bv
+  end
+  k_img = hv_iadd hv_pc 1 hv_imul hv_iadd hv_imul k_tile hv_pc 3 hv_builtin 34 1 hv_k 4352
+  ai_fetch pairs k_img arr counts
+  w4 = new uint 8 0
+  ai_scores out_q pb lane bv w4
+  ai_apply out_q acc pb w4
+  hv_next bv top
+  ai_store pairs out_q r0
+end
+
+note Word offset of the list of this pair of tiles of queries
+fn ai_list to uint
+  ret hv_iadd hv_pc 8 hv_imul hv_iadd hv_imul hv_builtin 34 1 hv_pc 7 hv_builtin 34 0 hv_pc 9
+end
+
+note Tiles to take in all: those of the list, and the means
+fn ai_turns to uint
+  ret hv_iadd hv_load 15 ai_list false hv_shr hv_iadd hv_pc 4 hv_k 63 6
+end
+
+fn ai_turn_at bv uint to uint
+  ret hv_isub hv_get bv hv_isub hv_k 1024 ai_turns
+end
+
+note The tile to take in turn bv: from the list, and after its end the means
+fn ai_listed bv uint to uint
+  list = ai_list
+  n = hv_load 15 list false
+  i = ai_turn_at bv
+  exact = hv_lt i n
+  t = hv_load 15 hv_iadd hv_iadd list hv_k 17 hv_sel_u exact i 27 false
+  ret hv_sel_u exact t hv_iadd hv_pc 4 hv_isub i n
+end
+
+note A bit for each of the 4 scales that a thread fetches: all, but of means only those of tiles that are not on the list
+fn ai_counts bv uint to uint
+  tid = hv_builtin 33 0
+  list = ai_list
+  i = ai_turn_at bv
+  n = hv_load 15 list false
+  exact = hv_lt i n
+  at_m = hv_iadd hv_shl hv_isub i n 1 hv_and hv_shr tid 3 1
+  bits = hv_load 15 hv_iadd hv_iadd list 28 hv_sel_u exact 27 at_m false
+  bits = hv_2 194 6 bits hv_shl hv_and tid 7 2
+  few = hv_2 167 9 hv_lt tid hv_k 16 hv_2 174 9 i n
+  ret hv_sel_u few bits hv_k 15
+end
+
+fn ai_sts at_w uint a view uint * n ulong to void
+  spv_sts128_wg hv_id wm_ptr at_w get a n get a add n 1 get a add n 2 get a add n 3
+end
+
+fn ai_float at_w uint to uint
+  ret hv_asf hv_1 61 6 wm_ptr at_w
+end
+
+note The next image of K and V takes the place of the last one
+fn ai_fetch pairs uint img uint arr edit uint * counts uint to void
+  tid = hv_builtin 33 0
+  quarter = hv_shl tid 2
+  n = div uint 8 pairs
+  step = mul pairs 512
+  for i uint n bound 8
+    hv_load_run 15 hv_iadd hv_iadd img quarter hv_k mul i step 4 arr mul ulong i 4
+  end
+  spv_wg_barrier
+  for i uint n bound 8
+    ai_sts hv_iadd quarter hv_k mul i step arr mul ulong i 4
+  end
+  few = hv_if hv_lt tid hv_k 64
+  hv_load_run 15 hv_iadd hv_iadd img hv_k 4096 quarter 4 arr 0
+  if ne counts 0
+    for j ulong 4 bound 4
+      put arr j hv_sel_u hv_2 171 9 hv_and counts shl 1 uint j 27 get arr j hv_k 0x7fc00000
+    end
+  end
+  ai_sts hv_iadd hv_k 4096 quarter arr 0
+  hv_endif few
+  spv_wg_barrier
+end
+
+note A tile with a weight over the unit, which is rare, gets the rows a new one: what there is so far is scaled to it
+fn ai_rescale out_q uint high view uint * more view uint * bias uint to void
+  rare = hv_if hv_2 170 9 hv_shr hv_asu hv_fmax get more 0 get more 1 31 27
+  f = new uint 2 0
+  for h ulong 2 bound 2
+    was = ai_own_get AI_OWN_UNIT uint h
+    m = get high h
+    if ne bias 0
+      m = hv_fadd m bias
+    end
+    unit = hv_sel hv_2 170 9 hv_shr hv_asu get more h 31 27 hv_fadd m get aiRoom 0 was
+    e = hv_id
+    spv_exp2 e hv_fsub was unit
+    put f h e
+    ai_own_set AI_OWN_UNIT uint h unit
+    ai_own_set AI_OWN_SUM uint h hv_fmul e ai_own_get AI_OWN_SUM uint h
+  end
+  for i uint 16 bound 16
+    spv_quad_scale2 hv_id add out_q i get f 0 get f 1
+  end
+  hv_endif rare
+end
+
+note Products of all 16 x 64 pairs, from those the weights, and of them the fragments of the next product: p gets these two
+note and the factors of the two rows
+fn ai_scores out_q uint pb uint lane uint bv uint p edit uint * to void
+  sums = add out_q 16
+  ai_products sums pb
+  col = hv_iadd hv_k 4096 hv_shl hv_and lane 3 1
+  s = new uint 32 0
+  qs = new uint 2 0
+  for h ulong 2 bound 2
+    put qs h ai_own_get AI_OWN_SCALE uint h
+  end
+  for f uint 8 bound 8
+    for c uint 2 bound 2
+      ks = ai_float wm_add col add mul f 8 c
+      for h uint 2 bound 2
+        x = hv_id
+        spv_magic_get x add sums f add mul h 2 c
+        put s ulong add mul h 16 add mul f 2 c hv_fmax hv_fmul hv_fmul x ks get qs ulong h get aiFloor 0
+      end
+    end
+  end
+  turn = hv_get bv
+  bias = uint 0
+  if ne get aiSparse 0 0
+    turn = ai_turn_at bv
+    bias = hv_sel hv_lt turn hv_load 15 ai_list false 31 get aiNone 0
+  end
+  first = hv_2 170 9 turn 27
+  vmax = ai_float hv_k 4288
+  high = new uint 2 0
+  more = new uint 2 0
+  for h ulong 2 bound 2
+    m = get s mul h 16
+    for j ulong 16 bound 16
+      if gt j 0
+        m = hv_fmax m get s add mul h 16 j
+      end
+    end
+    m = hv_fmax m hv_shfl_f m 1
+    m = hv_fmax m hv_shfl_f m 2
+    put high h m
+    note The same for all keys of the tile, so it only counts here
+    if ne bias 0
+      m = hv_fadd m bias
+    end
+    unit = hv_sel first hv_fadd m get aiRoom 0 ai_own_get AI_OWN_UNIT uint h
+    ai_own_set AI_OWN_UNIT uint h unit
+    put more h hv_fsub m unit
+  end
+  ai_rescale out_q high more bias
+  for h ulong 2 bound 2
+    m = get high h
+    if ne bias 0
+      m = hv_fadd m bias
+    end
+    e = hv_id
+    spv_exp2 e hv_fsub m ai_own_get AI_OWN_UNIT uint h
+    put aiE h e
+    put p add 2 h hv_fmul e vmax
+  end
+  ai_weights s high col p
+end
+
+fn ai_products sums uint pb uint to void
+  for i uint 8 bound 8
+    spv_quad_magic hv_id add sums i
+  end
+  qx = hv_2 198 6 get aiQ 0 hv_k 8
+  px = hv_2 198 6 pb hv_k 8
+  for z uint 4 bound 4
+    far = mul shr z 1 1024
+    qa = get aiQ 0
+    ka = pb
+    if eq and z 1 1
+      qa = qx
+      ka = px
+    end
+    fa = hv_id
+    spv_ldsm_m88_4 42 fa wm_ptr wm_add qa far
+    for i uint 4 bound 4
+      fb = hv_id
+      spv_ldsm_m88_4 42 fb wm_ptr wm_add ka add far mul i 256
+      spv_imma_16832 hv_id add sums mul i 2 fa fb 0 1
+      again = uint 1
+      if eq i 3
+        again = 0
+      end
+      spv_imma_16832 hv_id add sums add mul i 2 1 fa fb 1 again
+    end
+  end
+end
+
+fn ai_weights s view uint * high view uint * col uint p edit uint * to void
+  b = new uint 32 0
+  for h ulong 2 bound 2
+    sum = uint 31
+    for j ulong 16 bound 16
+      e = hv_id
+      spv_exp2 e hv_fsub get s add mul h 16 j get high h
+      o = add mul uint div j 2 8 uint rem j 2
+      sum = hv_fadd sum e
+      put b add mul h 16 j ai_round e ai_float wm_add col add 64 o
+    end
+    ai_own_set AI_OWN_SUM uint h hv_fadd hv_fmul sum get aiE h ai_own_get AI_OWN_SUM uint h
+  end
+  w = new uint 8 0
+  for u ulong 8 bound 8
+    note Row u % 2 of the two, and 16 keys
+    j = add mul rem u 2 16 mul div u 2 4
+    put w u ai_bytes get b j get b add j 1 get b add j 2 get b add j 3
+  end
+  for u ulong 2 bound 2
+    q = hv_id
+    spv_quad_of q get w mul u 4 get w add mul u 4 1 get w add mul u 4 2 get w add mul u 4 3
+    put p u q
+  end
+end
+
+note Adds the weights times V to the 128 columns
+fn ai_apply out_q uint acc uint pb uint p view uint * to void
+  px = hv_2 198 6 pb hv_k 8
+  for i uint 4 bound 4
+    for k uint 4 bound 4
+      spv_quad_magic hv_id add acc k
+    end
+    for u uint 2 bound 2
+      va = pb
+      if eq u 1
+        va = px
+      end
+      for j uint 2 bound 2
+        fb = hv_id
+        spv_ldsm_m88_4 42 fb wm_ptr wm_add va add 2048 mul add mul i 2 j 256
+        spv_imma_u8 hv_id add acc mul j 2 get p ulong u fb 0 1
+        spv_imma_u8 hv_id add acc add mul j 2 1 get p ulong u fb 1 sub 1 j
+      end
+    end
+    for k uint 4 bound 4
+      spv_magic_add hv_id add out_q add mul i 4 k add acc k get p 2 get p 3
+    end
+  end
+end
+
+fn ai_store pairs uint out_q uint r0 uint to void
+  tid = hv_builtin 33 0
+  lane = hv_and tid 31
+  qt = hv_builtin 34 0
+  if eq pairs 2
+    qt = hv_iadd hv_shl qt 1 hv_shr tid 7
+  end
+  row = hv_iadd hv_shl qt 6 r0
+  col = hv_shl hv_and lane 3 1
+  inv = new uint 2 0
+  for h ulong 2 bound 2
+    l = ai_own_get AI_OWN_SUM uint h
+    l = hv_fadd l hv_shfl_f l 1
+    l = hv_fadd l hv_shfl_f l 2
+    put inv h hv_2 136 8 32 l
+  end
+  quad = new uint 16 0
+  for f ulong 16 bound 16
+    q = hv_id
+    spv_i3 61 41 q add out_q uint f
+    put quad f q
+  end
+  for h uint 2 bound 2
+    r = wm_add row mul h 8
+    in_h = hv_if hv_lt r hv_pc 5
+    dst = hv_iadd hv_iadd hv_pc 2 hv_shl hv_iadd hv_imul r hv_pc 3 hv_builtin 34 1 7 col
+    for f ulong 16 bound 16
+      for c uint 2 bound 2
+        x = hv_id
+        spv_i4 81 8 x get quad f add mul h 2 c
+        hv_store wm_add dst add mul uint f 8 c hv_asu hv_fmul x get inv ulong h
+      end
+    end
+    hv_endif in_h
+  end
+end

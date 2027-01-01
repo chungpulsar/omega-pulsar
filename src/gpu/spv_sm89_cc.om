@@ -905,8 +905,13 @@ fn ada_try_unroll4_dot idx ulong icnt ulong to bool
   end
 
   note Find body end (OpBranch cont_lbl) and validate latch
+  note A longer body is not such a loop
   b_end = add idx 8
-  while lt b_end icnt bound 256
+  b_stop = add idx 264
+  if gt b_stop icnt
+    b_stop = icnt
+  end
+  while lt b_end b_stop bound 256
     pb = get scInstOff b_end
     if eq and get scW pb 65535 249
       if eq get scW add pb 1 cont_lbl
@@ -916,7 +921,7 @@ fn ada_try_unroll4_dot idx ulong icnt ulong to bool
     end
     b_end = add b_end 1
   end
-  if ge add b_end 4 icnt
+  if or eq b_end b_stop ge add b_end 4 icnt
     ret false
   end
   pl1 = get scInstOff add b_end 1
@@ -1557,6 +1562,9 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         if and eq op 12 and ge get scW add pos 4 203 le get scW add pos 4 212
           put scHasHmma 0 1
         end
+        if and eq op 12 and ge get scW add pos 4 214 le get scW add pos 4 217
+          put scHasHmma 0 1
+        end
         if and eq op 12 eq get scW add pos 4 213
           put scBufUsed 0 1
           put scBufUsed 1 1
@@ -1647,7 +1655,7 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             else
               if and gt add oa ob 0 lt add oa ob 65536
                 j = af_bb
-                while lt j idx bound 256
+                while lt j idx bound 4096
                   pj = get scInstOff j
                   if eq and get scW pj 65535 128
                     prid = get scW add pj 2
@@ -2122,11 +2130,19 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         if lt rid 2048
           put scDefIdx rid uint idx
         end
-        if eq ext_c 210
+        if or eq ext_c 210 eq ext_c 220
           sc_touch_var get scW add p 5 62 idx
         end
-        if or and ge ext_c 206 le ext_c 209 eq ext_c 211
+        if or or and ge ext_c 206 le ext_c 209 eq ext_c 211 and ge ext_c 214 le ext_c 217
           sc_touch_var get scW add p 5 61 idx
+        end
+        if and ge ext_c 222 le ext_c 231
+          if ne ext_c 227
+            sc_touch_var get scW add p 5 61 idx
+          end
+          if eq ext_c 222
+            sc_touch_var get scW add p 6 61 idx
+          end
         end
         if ge wc 6
           for ak ulong sub wc 5 bound 8
@@ -3633,20 +3649,40 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             end
             sc_ldsm rq_l ar_l boff_l cnt_l tr_l
           end
-          if and ge ext 206 le ext 209
+          if or or and ge ext 206 le ext 209 and ge ext 214 le ext 217 and ge ext 228 le ext 231
+            int8 = uint 0
+            hop = ext
+            if ge ext 214
+              int8 = uint 1
+              hop = sub ext 8
+            end
+            if ge ext 228
+              int8 = uint 2
+              hop = sub ext 22
+            end
             s1 = get scW add p 6
             s2 = get scW add p 7
             rd_h = sc_ensure_var_reg s0
             ra_h = get scReg ulong s1
             rb_h = get scReg ulong s2
-            bh_h = and sub ext 206 1
+            bh_h = and sub hop 206 1
             ru_h = uint 0
-            if le ext 207
+            if le hop 207
               ru_h = uint 1
             end
-            sc_hmma_16816 rd_h ra_h add rb_h mul bh_h 2 ru_h
+            sc_mma rd_h ra_h add rb_h mul bh_h 2 ru_h int8
             sc_kill_op s1 idx
             sc_kill_op s2 idx
+          end
+          if or eq ext 218 eq ext 219
+            ra_v = sc_get_reg s0 2
+            sc_kill_op s0 idx
+            rd_v = sc_direct_store_reg rid idx icnt
+            if eq ext 218
+              sc_ballot rd_v ra_v
+            else
+              sc_popc rd_v ra_v
+            end
           end
           if eq ext 210
             rd_z = sc_ensure_var_reg s0
@@ -3666,6 +3702,57 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             sc_fmul add rd_sc 3 add rd_sc 3 rsc1
             sc_kill_op s1 idx
             sc_kill_op s2 idx
+          end
+          if eq ext 220
+            rd_i = sc_ensure_var_reg s0
+            for qk uint 4
+              sc_mov_imm add rd_i qk 0x4b400000
+            end
+          end
+          if eq ext 221
+            put scLastSAddrId 0 0
+            put scLastSAddrReg 0 255
+            rq_w = sc_alloc_quad rid
+            for qk uint 4
+              wid = get scW add add p 5 ulong qk
+              rw_w = sc_get_reg wid 2
+              sc_mov_reg add rq_w qk rw_w
+              sc_kill_op wid idx
+            end
+          end
+          if eq ext 222
+            s1 = get scW add p 6
+            c0_m = get scW add p 7
+            c1_m = get scW add p 8
+            rd_m = sc_ensure_var_reg s0
+            rs_m = sc_ensure_var_reg s1
+            for qk uint 4
+              sc_fadd_imm add 2 qk add rs_m qk 0xcb400000
+            end
+            rc0_m = sc_get_reg c0_m 6
+            rc1_m = sc_get_reg c1_m 7
+            sc_ffma rd_m 2 rc0_m rd_m 0
+            sc_ffma add rd_m 1 3 rc0_m add rd_m 1 0
+            sc_ffma add rd_m 2 4 rc1_m add rd_m 2 0
+            sc_ffma add rd_m 3 5 rc1_m add rd_m 3 0
+            sc_kill_op s1 idx
+            sc_kill_op c0_m idx
+            sc_kill_op c1_m idx
+          end
+          if and ge ext 223 le ext 226
+            rs_g = sc_ensure_var_reg s0
+            sc_kill_op s0 idx
+            rd_g = sc_direct_store_reg rid idx icnt
+            sc_fadd_imm rd_g add rs_g sub ext 223 0xcb400000
+          end
+          if eq ext 227
+            s1 = get scW add p 6
+            ra_f = sc_get_reg s0 2
+            rb_f = sc_get_reg s1 3
+            sc_kill_op s0 idx
+            sc_kill_op s1 idx
+            rd_f = sc_direct_store_reg rid idx icnt
+            sc_ffma_imm rd_f ra_f rb_f 0x4b400000
           end
           if eq ext 212
             put scLastSAddrId 0 0

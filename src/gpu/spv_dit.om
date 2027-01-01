@@ -344,18 +344,44 @@ note   pc[4]=T, pc[5]=Nkv (0 => causal limit=t+1), pc[6]=Hq, pc[7]=Hkv, pc[8]=sc
 note LocalSize(128, 1, 1), dispatch gx=(T+63)/64, gy=Hq
 note =========================================================================
 
+note Whether the kernel being emitted is the one for heads of 64
+global fa2Half uint 1
+note Whether K and V of heads of 128 are BF16 [rows, heads, 64 words]. Reading them takes longer than the sums on FP32
+global fa2Pack uint 1
+
+note 4 words from idx on (a multiple of 4) to the ids id0+4, +6, +8 and +10; uses [id0..id0+10]
+fn fa2_load_quad id0 uint idx uint to void
+spv_i4 128 6 id0 idx 28
+spv_i4 128 6 add id0 1 idx 30
+spv_i4 128 6 add id0 2 idx 50
+spv_load_u32_a16 15 add id0 3 add id0 4 idx
+spv_load_u32     15 add id0 5 add id0 6 id0
+spv_load_u32     15 add id0 7 add id0 8 add id0 1
+spv_load_u32     15 add id0 9 add id0 10 add id0 2
+end
+
 note Cooperatively load Bc=32 x D=128 f32 rows from WORK[head_col_id + safe_k*dkv_id]
 note into XOR-swizzled BF16 shKV (%69) in 2 overlapped 4x-LDG.E.128 batches (uses [id0..id0+175])
 fn emit_fa2_load_kv32 id0 uint k0_id uint head_col_id uint dkv_id uint tot_kv_id uint shw_id uint to void
 spv_i4 194 6 id0 shw_id 53
 spv_i4 128 6 add id0 1 k0_id id0
-for bat uint 2
+half = ne get fa2Half 0 0
+packed = or half ne get fa2Pack 0 0
+bats = uint 2
+if half
+bats = 1
+end
+for bat uint bats bound 2
 for sub_h uint 2
 h = add mul bat 2 sub_h
 b = add add add id0 2 mul bat 88 mul sub_h 36
 rk = add id0 1
 if eq h 1
-spv_i4 128 6 b add id0 1 55
+step = uint 55
+if half
+step = 29
+end
+spv_i4 128 6 b add id0 1 step
 rk = b
 end
 if eq h 2
@@ -370,6 +396,10 @@ spv_i4 176 9 add b 1 rk tot_kv_id
 spv_i5 169 6 add b 2 add b 1 rk 27
 spv_i4 132 6 add b 3 add b 2 dkv_id
 spv_i4 128 6 add b 4 head_col_id add b 3
+if packed
+fa2_load_quad add b 5 add b 4
+continue
+end
 spv_i4 128 6 add b 5 add b 4 28
 spv_i4 128 6 add b 6 add b 4 30
 spv_i4 128 6 add b 7 add b 4 50
@@ -392,7 +422,11 @@ b = add add add id0 2 mul bat 88 mul sub_h 36
 s = add add add id0 74 mul bat 88 mul sub_h 7
 sh_idx = shw_id
 if eq h 1
-spv_i4 128 6 add s 6 shw_id 61
+step = uint 61
+if half
+step = 62
+end
+spv_i4 128 6 add s 6 shw_id step
 sh_idx = add s 6
 end
 if eq h 2
@@ -402,6 +436,11 @@ end
 if eq h 3
 spv_i4 128 6 add s 6 shw_id 63
 sh_idx = add s 6
+end
+if packed
+spv_i4 65 40 add s 4 69 sh_idx
+spv_sts128_wg add s 5 add s 4 add b 9 add b 11 add b 13 add b 15
+continue
 end
 spv_pack_bf16x2 s add b 14 add b 17
 spv_pack_bf16x2 add s 1 add b 20 add b 23
@@ -453,6 +492,9 @@ spv_hmma_16816 add b 16 87 add b 12 add b 13 1 1
 spv_ldsm_m88_4 42 add b 17 add b 10
 spv_hmma_16816 add b 18 88 add b 12 add b 14 0 1
 spv_hmma_16816 add b 19 89 add b 12 add b 14 1 0
+if ne get fa2Half 0 0
+continue
+end
 spv_ldsm_m88_4 42 add b 20 add b 9
 spv_ldsm_m88_4 42 add b 21 add b 11
 spv_hmma_16816 add b 22 86 add b 20 add b 17 0 1
@@ -485,6 +527,7 @@ spv_i4 65 40 add b 4 69 vx
 spv_i4 65 40 add b 5 69 add b 1
 spv_i4 65 40 add b 6 69 add b 2
 spv_i4 65 40 add b 7 69 add b 3
+half = ne get fa2Half 0 0
 ru_end = uint 1
 if eq d0 3
 ru_end = uint 0
@@ -494,10 +537,19 @@ acc_hi = add uint 78 mul d0 2
 spv_ldsm_mt88_4 42 add b 8 add b 4
 spv_ldsm_mt88_4 42 add b 9 add b 5
 spv_hmma_16816 add b 10 acc_lo p0_id add b 8 0 1
-spv_hmma_16816 add b 11 add acc_lo 1 p0_id add b 8 1 1
+ru_lo = uint 1
+if half
+ru_lo = ru_end
+end
+spv_hmma_16816 add b 11 add acc_lo 1 p0_id add b 8 1 ru_lo
+if not half
 spv_ldsm_mt88_4 42 add b 12 add b 6
+end
 spv_hmma_16816 add b 13 acc_lo p1_id add b 9 0 1
-spv_hmma_16816 add b 14 add acc_lo 1 p1_id add b 9 1 1
+spv_hmma_16816 add b 14 add acc_lo 1 p1_id add b 9 1 ru_lo
+if half
+continue
+end
 spv_ldsm_mt88_4 42 add b 15 add b 7
 spv_hmma_16816 add b 16 acc_hi p0_id add b 12 0 1
 spv_hmma_16816 add b 17 add acc_hi 1 p0_id add b 12 1 ru_end
@@ -506,8 +558,235 @@ spv_hmma_16816 add b 19 add acc_hi 1 p1_id add b 15 1 ru_end
 end
 end
 
+note The same for heads of 64, with Q, K and V in BF16 (pc[0..2] in u32 words) and O in FP32 as before
+fn emit_dit_attn_hd64 to ulong
+put fa2Half 0 1
+n = emit_fa2_kernel
+put fa2Half 0 0
+ret n
+end
+
 fn emit_dit_attn_hd128 to ulong
+put fa2Half 0 0
+ret emit_fa2_kernel
+end
+
+note =========================================================================
+note AttnHd128 with K and V in BF16 (emit_dit_attn_hd128_bf), and the same where every tile of 64 queries attends to the tiles of keys on its list, and to the means of all others
+note Push constants: 0..8 as above, with Nkv = C0 + means and Hkv = Hq; pc[9]=offLists, pc[10]=words of a list,
+note   pc[11]=first valid row, pc[12]=C0, the row of the first mean, pc[13]=log of the rows of a mean / scale, pc[14]=tiles
+note Every tile has parts (1, 2 or 4) means
+note Lists are as emit_sa_route of sol_spv.om writes them
+note =========================================================================
+global fa2Sparse uint 1
+global saNext uint 1
+global saParts uint 1
+
+fn emit_dit_attn_hd128_bf to ulong
+put fa2Half 0 0
+put fa2Pack 0 1
+n = emit_fa2_kernel
+put fa2Pack 0 0
+ret n
+end
+
+fn emit_dit_attn_sparse parts uint to ulong
+put fa2Pack 0 1
+put saParts 0 parts
+put fa2Half 0 0
+put fa2Sparse 0 1
+n = emit_fa2_kernel
+put fa2Sparse 0 0
+put fa2Pack 0 0
+ret n
+end
+
+fn sa_id to uint
+i = get saNext 0
+put saNext 0 add i 1
+ret i
+end
+
+fn sa_2 op uint ty uint a uint b uint to uint
+i = sa_id
+spv_i4 op ty i a b
+ret i
+end
+
+fn sa_sel c uint a uint b uint to uint
+fa = sa_id
+spv_i3 124 8 fa a
+fb = sa_id
+spv_i3 124 8 fb b
+x = sa_id
+spv_i5 169 6 x c fa fb
+i = sa_id
+spv_i3 124 6 i x
+ret i
+end
+
+fn sa_pc k uint to uint
+p = sa_id
+i = sa_id
+spv_load_pc p i k
+ret i
+end
+
+fn sa_load idx uint to uint
+p = sa_id
+i = sa_id
+spv_load_u32 15 p i idx
+ret i
+end
+
+global saBase uint 1
+global saCount uint 1
+global saWord uint 1
+global saBias uint 1
+
+note End of the loop over blocks of 32 rows: twice the tiles on the list, then the means
+fn sa_limit to uint
+list = sa_2 128 6 sa_2 132 6 135 sa_pc 2024 133
+b = sa_2 128 6 sa_pc 96 sa_2 132 6 list sa_pc 2021
+put saBase 0 b
+n = sa_2 196 6 sa_load b 28
+put saCount 0 n
+t = sa_pc 2024
+if eq get saParts 0 2
+t = sa_2 196 6 t 28
+end
+if eq get saParts 0 4
+t = sa_2 196 6 t 30
+end
+m = sa_2 194 6 sa_2 128 6 t 57 52
+ret sa_2 196 6 sa_2 128 6 n m 52
+end
+
+note Bits of block c of the means, from those of the tiles at word b on
+fn sa_means b uint c uint to uint
+if eq get saParts 0 1
+ret sa_load sa_2 128 6 b c
+end
+if eq get saParts 0 2
+x = sa_load sa_2 128 6 b sa_2 194 6 c 28
+x = sa_2 194 6 x sa_2 196 6 sa_2 199 6 c 28 51
+x = sa_2 199 6 x 2027
+x = sa_2 199 6 sa_2 197 6 x sa_2 196 6 x 55 2028
+x = sa_2 199 6 sa_2 197 6 x sa_2 196 6 x 51 2029
+x = sa_2 199 6 sa_2 197 6 x sa_2 196 6 x 30 2030
+x = sa_2 199 6 sa_2 197 6 x sa_2 196 6 x 28 2031
+ret sa_2 197 6 x sa_2 196 6 x 28
+end
+x = sa_load sa_2 128 6 b sa_2 194 6 c 30
+x = sa_2 194 6 x sa_2 196 6 sa_2 199 6 c 50 50
+x = sa_2 199 6 x 2032
+x = sa_2 199 6 sa_2 197 6 x sa_2 196 6 x 2033 2034
+x = sa_2 199 6 sa_2 197 6 x sa_2 196 6 x 53 2035
+x = sa_2 199 6 sa_2 197 6 x sa_2 196 6 x 50 2036
+ret sa_2 132 6 x 56
+end
+
+note First row of the block at loop position at. Sets the mask of its rows that count, and the bias of their scores
+fn sa_block pos uint to uint
+n = get saCount 0
+b = get saBase 0
+s = sa_2 194 6 pos 52
+ex = sa_2 176 9 s n
+tile = sa_load sa_2 128 6 sa_2 128 6 b 97 sa_2 194 6 s 28
+kx = sa_2 128 6 sa_2 196 6 tile 53 sa_2 196 6 sa_2 199 6 s 28 52
+c = sa_sel ex 27 sa_2 130 6 s n
+kr = sa_sel ex kx sa_2 128 6 sa_pc 2022 sa_2 196 6 c 52
+stop = uint 145
+start = sa_pc 2025
+note Rows before stop, and from start on
+some = sa_2 130 6 sa_2 196 6 28 sa_2 130 6 stop kx 28
+w = sa_sel sa_2 174 9 stop sa_2 128 6 kx 58 2026 sa_sel sa_2 176 9 kx stop some 27
+miss = sa_2 130 6 start kx
+late = sa_sel sa_2 174 9 miss 58 27 sa_2 196 6 2026 miss
+late = sa_sel sa_2 174 9 kx start 2026 late
+put saWord 0 sa_sel ex sa_2 199 6 w late sa_means sa_2 128 6 b 28 c
+bias = sa_id
+fb = sa_id
+spv_i3 124 8 fb sa_pc 2023
+spv_i5 169 8 bias ex 31 fb
+put saBias 0 bias
+ret kr
+end
+
+note Adds the bias to the scores in columns 0, 1, 8, 9, ... of each thread, and takes out the rows that do not count
+fn sa_mask to void
+tid = sa_id
+spv_i4 65 24 tid 33 27
+t = sa_id
+spv_i3 61 6 t tid
+col = sa_2 196 6 sa_2 199 6 t 50 28
+for c uint 8
+o = col
+if gt c 0
+k = add mul shr c 1 8 and c 1
+id = uint 28
+if eq k 8
+id = 55
+end
+if eq k 9
+id = 96
+end
+if eq k 16
+id = 29
+end
+if eq k 17
+id = 97
+end
+if eq k 24
+id = 98
+end
+if eq k 25
+id = 99
+end
+o = sa_2 128 6 col id
+end
+on = sa_2 171 9 sa_2 199 6 sa_2 194 6 get saWord 0 o 28 27
+for q uint 2
+v = add add 104 c mul q 8
+x = sa_id
+spv_i3 61 8 x v
+y = sa_id
+spv_i4 129 8 y x get saBias 0
+z = sa_id
+spv_i5 169 8 z on y 67
+spv_i2 62 v z
+end
+end
+end
+
+fn emit_fa2_kernel to ulong
+half = ne get fa2Half 0 0
+sparse = ne get fa2Sparse 0 0
+note log2 of the dimensions, and of the rows that a pass of the query loads (ids of the constants)
+dims = uint 54
+rows = uint 50
+passes = uint 55
+rmask = uint 56
+dims_in = uint 54
+colw = uint 50
+dims_kv = uint 54
+if half
+dims_in = 52
+dims_kv = 52
+colw = 30
+dims = 53
+rows = 51
+passes = 51
+rmask = 54
+end
+if ne get fa2Pack 0 0
+dims_kv = 53
+end
+if sparse
+spv_preamble 2040 128 1 1
+else
 spv_preamble 1540 128 1 1
+end
 spv_i3 32 40 4 6
 spv_i3 23 41 8 4
 spv_i3 23 42 6 4
@@ -544,6 +823,28 @@ spv_i3 43 6 97 17
 spv_i3 43 6 98 24
 spv_i3 43 6 99 25
 spv_i3 43 6 100 1023
+if half
+spv_i3 43 6 101 10
+end
+if sparse
+put saNext 0 1550
+spv_i3 43 6 2021 10
+spv_i3 43 6 2022 12
+spv_i3 43 6 2023 13
+spv_i3 43 6 2024 14
+spv_i3 43 6 2025 11
+spv_i3 43 6 2026 0xffffffff
+spv_i3 43 6 2027 0xffff
+spv_i3 43 6 2028 0xff00ff
+spv_i3 43 6 2029 0xf0f0f0f
+spv_i3 43 6 2030 0x33333333
+spv_i3 43 6 2031 0x55555555
+spv_i3 43 6 2032 0xff
+spv_i3 43 6 2033 12
+spv_i3 43 6 2034 0xf000f
+spv_i3 43 6 2035 0x3030303
+spv_i3 43 6 2036 0x11111111
+end
 
 spv_i4 54 2 4 0 3
 spv_i1 248 5
@@ -585,28 +886,42 @@ spv_i3 124 8 154 153
 spv_i4 133 8 155 154 65
 spv_i4 134 6 156 149 151
 spv_i4 134 6 157 135 156
-spv_i4 196 6 158 149 54
-spv_i4 196 6 159 151 54
+spv_i4 196 6 158 149 dims_in
+spv_i4 196 6 159 151 dims_kv
 
 note qHead=%161, kHead=%164, vHead=%165, t0=%166
-spv_i4 196 6 160 135 54
+spv_i4 196 6 160 135 dims_in
 spv_i4 128 6 161 137 160
-spv_i4 196 6 163 157 54
+spv_i4 196 6 163 157 dims_kv
 spv_i4 128 6 164 139 163
 spv_i4 128 6 165 141 163
 spv_i4 196 6 166 133 53
 
 note Writer geometry: w_rsub=%167 (tid>>4), w_c16=%168 (tid&15), w_col8=%169, shW=%173, q/k/vHeadCol=%174..%176
-spv_i4 194 6 167 131 51
-spv_i4 199 6 168 131 56
-spv_i4 196 6 169 168 50
+wshift = uint 51
+if half
+wshift = 50
+end
+spv_i4 194 6 167 131 wshift
+spv_i4 199 6 168 131 rmask
+spv_i4 196 6 169 168 colw
+if half
+spv_i4 199 6 102 167 54
+spv_i4 198 6 170 168 102
+else
 spv_i4 198 6 170 168 167
+end
 spv_i4 196 6 171 167 53
 spv_i4 196 6 172 170 30
 spv_i4 128 6 173 171 172
 spv_i4 128 6 174 161 169
-spv_i4 128 6 175 164 169
-spv_i4 128 6 176 165 169
+kv_col = uint 169
+if ne get fa2Pack 0 0
+spv_i4 196 6 103 168 30
+kv_col = 103
+end
+spv_i4 128 6 175 164 kv_col
+spv_i4 128 6 176 165 kv_col
 
 note Warp/lane reader geometry: shQ_0=%193, shK_0=%203 (shV_0 = shQ_0 & 1023 on demand)
 spv_i4 194 6 177 131 52
@@ -658,17 +973,20 @@ spv_i3 246 316 314 0
 spv_i1 249 261
 spv_i1 248 261
 spv_i3 61 6 262 95
-spv_i4 176 9 263 262 55
+spv_i4 176 9 263 262 passes
 spv_i3 250 263 264 316
 
 spv_i1 248 264
-spv_i4 196 6 265 262 50
+spv_i4 196 6 265 262 rows
 spv_i4 128 6 266 166 265
 spv_i4 128 6 267 266 167
 spv_i4 176 9 268 267 145
 spv_i5 169 6 269 268 267 27
 spv_i4 132 6 270 269 158
 spv_i4 128 6 271 174 270
+if half
+fa2_load_quad 272 271
+else
 spv_i4 128 6 272 271 28
 spv_i4 128 6 273 271 30
 spv_i4 128 6 274 271 50
@@ -684,14 +1002,24 @@ spv_load_f32_a16 15 291 292 293 275
 spv_load_f32     15 294 295 296 276
 spv_load_f32     15 297 298 299 277
 spv_load_f32     15 300 301 302 278
-spv_i4 196 6 303 262 96
+end
+shp = uint 96
+if half
+shp = 101
+end
+spv_i4 196 6 303 262 shp
 spv_i4 128 6 304 173 303
+if half
+spv_i4 65 40 309 68 304
+spv_sts128_wg 310 309 276 278 280 282
+else
 spv_pack_bf16x2 305 281 284
 spv_pack_bf16x2 306 287 290
 spv_pack_bf16x2 307 293 296
 spv_pack_bf16x2 308 299 302
 spv_i4 65 40 309 68 304
 spv_sts128_wg 310 309 305 306 307 308
+end
 spv_i1 249 314
 
 spv_i1 248 314
@@ -703,6 +1031,10 @@ spv_i1 248 316
 spv_wg_barrier
 
 note Main KV block loop: k0 = 0 .. cta_lim-1 step 32
+k_end = uint 209
+if sparse
+k_end = sa_limit
+end
 spv_i2 62 94 27
 spv_i1 249 320
 spv_i1 248 320
@@ -710,12 +1042,16 @@ spv_i3 246 1118 1115 0
 spv_i1 249 321
 spv_i1 248 321
 spv_i3 61 6 322 94
-spv_i4 176 9 323 322 209
+spv_i4 176 9 323 322 k_end
 spv_i3 250 323 324 1118
 
 spv_i1 248 324
 note 1) Stage K_j [32, 128] into shKV + BAR.SYNC
-emit_fa2_load_kv32 329 322 175 159 205 173
+k_row = uint 322
+if sparse
+k_row = sa_block 322
+end
+emit_fa2_load_kv32 329 k_row 175 159 205 173
 spv_wg_barrier
 
 note 2) S[16, 32] = Q * K_j^T
@@ -737,6 +1073,9 @@ spv_i2 62 add uint 113 mul q 2 add e0 3
 end
 
 note Fast-path uniform skip: mask only when (k0 + 32) > full_lim!
+if sparse
+sa_mask
+else
 spv_i4 128 6 630 322 58
 spv_i4 174 9 631 630 213
 spv_i2 247 700 0
@@ -789,6 +1128,7 @@ spv_i3 61 8 add b0 3 sv1
 spv_i4 176 9 add b0 4 col_id 1526
 spv_i5 169 8 add b0 5 add b0 4 add b0 3 67
 spv_i2 62 sv1 add b0 5
+end
 end
 spv_i1 249 700
 
@@ -897,7 +1237,7 @@ spv_pack_ra_hi 789 790 813 814
 spv_wg_barrier
 
 note 5) Stage V_j [32, 128] into shKV + BAR.SYNC
-emit_fa2_load_kv32 850 322 176 159 205 173
+emit_fa2_load_kv32 850 k_row 176 159 205 173
 spv_wg_barrier
 
 note 6) O += P * V_j via LDSM.16.MT88.4 + HMMA.16816 + BAR.SYNC
@@ -933,8 +1273,8 @@ spv_i3 61 6 1445 1444
 spv_load_pc 1446 1447 50
 spv_load_pc 1448 1449 51
 spv_load_pc 1450 1451 53
-spv_i4 196 6 1452 1451 54
-spv_i4 196 6 1453 1445 54
+spv_i4 196 6 1452 1451 dims
+spv_i4 196 6 1453 1445 dims
 spv_i4 128 6 1454 1447 1453
 spv_i4 194 6 1455 1441 52
 spv_i4 199 6 1456 1441 57
@@ -961,6 +1301,9 @@ spv_i1 248 lbl_t
 spv_i4 132 6 add lbl_t 2 row_id 1452
 spv_i4 128 6 add lbl_t 3 1156 add lbl_t 2
 for d16 uint 8
+if and half ge d16 4
+break
+end
 sb = add add lbl_t 4 mul d16 17
 bd = add lbl_t 3
 if gt d16 0

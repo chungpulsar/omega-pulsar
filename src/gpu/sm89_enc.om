@@ -480,6 +480,22 @@ fn sc_fadd dst uint s0 uint s1 uint neg1 uint to void
   sc_mark_write dst 5
 end
 
+note dst = s0 + the FP32 number with bits imm
+fn sc_fadd_imm dst uint s0 uint imm uint to void
+  sc_wait_dep s0 255 255 dst 0
+  wt = sc_need_wt s0 255 255 dst
+  sc_emit or or 0x7421 shl dst 16 shl s0 24 imm 0 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
+note dst = s0 * s1 + the FP32 number with bits imm
+fn sc_ffma_imm dst uint s0 uint s1 uint imm uint to void
+  sc_wait_dep s0 s1 255 dst 0
+  wt = sc_need_wt s0 s1 255 dst
+  sc_emit or or 0x7423 shl dst 16 shl s0 24 imm and s1 255 sc_sched 1 7 7 wt
+  sc_mark_write dst 5
+end
+
 fn sc_fmul dst uint s0 uint s1 uint to void
   sc_wait_dep s0 s1 255 dst 0
   wt = sc_need_wt s0 s1 255 dst
@@ -513,6 +529,26 @@ fn sc_mufu dst uint s1 uint subop uint to void
   end
   rb = sc_next_rd_bar
   sc_emit or 0x7308 shl dst 16 s1 shl subop 10 sc_sched 1 wb rb wt
+  sc_mark_write dst 1
+  sc_set_wr_bar dst wb
+  sc_set_rd_bar s1 rb
+end
+
+note Bit i of dst = register c of lane i is not 0 (over the 32 lanes of the warp)
+fn sc_ballot dst uint c uint to void
+  sc_isetp c 255 5 0
+  sc_wait_dep 255 255 255 dst 1
+  wt = sc_need_wt 255 255 255 dst
+  sc_emit or 0x7806 shl dst 16 0 0x000e0100 sc_sched 1 7 7 wt
+  sc_mark_write dst 6
+end
+
+fn sc_popc dst uint s1 uint to void
+  sc_wait_dep s1 255 255 dst 0
+  wt = sc_need_wt s1 255 255 dst
+  wb = sc_next_wr_bar
+  rb = sc_next_rd_bar
+  sc_emit or 0x7309 shl dst 16 s1 0 sc_sched 1 wb rb wt
   sc_mark_write dst 1
   sc_set_wr_bar dst wb
   sc_set_rd_bar s1 rb
@@ -721,7 +757,8 @@ fn sc_ldsm dst uint addr uint off uint cnt uint trans uint to void
   sc_set_rd_bar addr rb
 end
 
-fn sc_hmma_16816 rd uint ra uint rb uint reuse_a uint to void
+note HMMA.16816.F32.BF16, or IMMA.16832.S8.S8 when int8 is 1: same registers, same latency
+fn sc_mma rd uint ra uint rb uint reuse_a uint int8 uint to void
   for k uint 4
     rk = add rd k
     if eq rk get scLastSAddrReg 0
@@ -738,9 +775,19 @@ fn sc_hmma_16816 rd uint ra uint rb uint reuse_a uint to void
   for k uint 4
     wt = or wt sc_need_wt add ra k 255 255 add rd k
   end
-  w0 = or or 0x723c shl rd 16 shl ra 24
+  op = uint 0x723c
+  kind = uint 0x00041800
+  if eq int8 1
+    op = uint 0x7237
+    kind = uint 0x00405c00
+  end
+  if eq int8 2
+    op = uint 0x7237
+    kind = uint 0x00404c00
+  end
+  w0 = or or op shl rd 16 shl ra 24
   w1 = and rb 255
-  w2 = or 0x00041800 and rd 255
+  w2 = or kind and rd 255
   w3 = or sc_sched 1 7 7 wt shl reuse_a 26
   sc_emit w0 w1 w2 w3
   cyc = get scCyc 0

@@ -1,0 +1,643 @@
+note Sparse attention (sol_spv.om and emit_dit_attn_sparse) against the same sums on the CPU, with made-up numbers.
+note Composes after: the GPU runtime, spv_diff_a.om, spv_i8.om, spv_dit.om, h3_spv.om, sol_spv.om.
+
+note Rows in front that do not count, rows that do, tiles and the first row of the means. The means of parts follow those of the tiles
+const ST_PAD ulong 23
+const ST_END ulong 695
+const ST_TILES ulong 11
+const ST_C0 ulong 704
+const ST_ROWS ulong 759
+const ST_HEADS ulong 2
+const ST_FIRST ulong 2
+note Places in WORK, in words
+const ST_Q ulong 1024
+const ST_K ulong 262144
+const ST_PART0 ulong 715
+const ST_V ulong 524288
+const ST_O ulong 786432
+const ST_L ulong 1048576
+const ST_WORDS ulong 32
+note Q, K, V and the result, one after the other
+const ST_N ulong 194304
+const ST_IK ulong 194304
+const ST_IV ulong 388608
+const ST_IO ulong 582912
+global stX f32 777216
+global stParts ulong 1
+global stL uint 704
+global stFar ulong 1
+global stSum f32 128
+global stTot f32 1
+global stTop f32 1
+global stBuf uchar 65536
+text stOk "PURE_OMEGA_VK_SOL PASS\n"
+
+fn st_rand i ulong to ulong
+  x = and mul add i 12345 2654435761 0xffffffff
+  x = xor x shr x 15
+  x = and mul x 2246822519 0xffffffff
+  ret xor x shr x 13
+end
+
+fn st_abs x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+fn st_exp2 x f32 to f32
+  if lt x -60.0f32
+    ret 0.0f32
+  end
+  n = ulong 0
+  y = x
+  while lt y 0.0f32 bound 128
+    y = add y 1.0f32
+    n = add n 1
+  end
+  m = ulong 0
+  while ge y 1.0f32 bound 128
+    y = sub y 1.0f32
+    m = add m 1
+  end
+  z = mul y 0.6931471805599453f32
+  s = 1.0f32
+  t = 1.0f32
+  for i ulong 12 bound 12
+    t = div mul t z f32 add i 1
+    s = add s t
+  end
+  for i ulong n bound 128
+    s = mul s 0.5f32
+  end
+  for i ulong m bound 128
+    s = mul s 2.0f32
+  end
+  ret s
+end
+
+fn st_at row ulong head ulong d ulong to ulong
+  ret add mul add mul row ST_HEADS head 128 d
+end
+
+fn st_send dst ulong x ulong n ulong to void
+  for p ulong div add n 16383 16384 bound 64
+    a = mul p 16384
+    m = sub n a
+    if gt m 16384
+      m = 16384
+    end
+    for i ulong m bound 16384
+      v = bitcast uint get stX add x add a i
+      for b ulong 4 bound 4
+        put stBuf add mul i 4 b uchar and shr v uint mul b 8 255
+      end
+    end
+    if not vk_stage_batch_append_buf stBuf 0 VK_BUF_WORK mul add dst a 4 mul m 4
+      exit 2
+    end
+    if not vk_stage_batch_flush
+      exit 2
+    end
+  end
+end
+
+fn st_pc i ulong v ulong to void
+  vk_w32 add 3072 mul i 4 uint v
+end
+
+fn st_run pipe ulong gx ulong to void
+  ign = vk_cmd_begin
+  vk_cmd_dispatch pipe 3072 64 gx ST_HEADS 1
+  if not vk_cmd_submit_wait
+    exit 3
+  end
+end
+
+note The same to and from BF16, which cuts numbers off: afterwards the CPU has what the GPU has
+fn st_send_bf dst ulong x ulong n ulong to void
+  for p ulong div add n 32767 32768 bound 64
+    a = mul p 32768
+    m = sub n a
+    if gt m 32768
+      m = 32768
+    end
+    for i ulong m bound 32768
+      v = shl shr bitcast uint get stX add x add a i 16 16
+      put stX add x add a i bitcast f32 v
+      put stBuf mul i 2 uchar and shr v 16 255
+      put stBuf add mul i 2 1 uchar shr v 24
+    end
+    if not vk_stage_batch_append_buf stBuf 0 VK_BUF_WORK add mul dst 4 mul a 2 mul m 2
+      exit 2
+    end
+    if not vk_stage_batch_flush
+      exit 2
+    end
+  end
+end
+
+fn st_get_bf x ulong src ulong n ulong to void
+  for p ulong div add n 16383 16384 bound 64
+    a = mul p 16384
+    m = sub n a
+    if gt m 16384
+      m = 16384
+    end
+    if not vk_download add ADA_IO_TAG 16384 VK_BUF_WORK add mul src 4 mul a 2 mul m 2
+      exit 4
+    end
+    for i ulong m bound 16384
+      w = vk_r32 add 16384 mul div i 2 4
+      if eq rem i 2 0
+        w = shl w 16
+      end
+      put stX add x add a i bitcast f32 and w 0xffff0000
+    end
+  end
+end
+
+fn st_get x ulong src ulong n ulong to void
+  for p ulong div add n 8191 8192 bound 64
+    a = mul p 8192
+    m = sub n a
+    if gt m 8192
+      m = 8192
+    end
+    if not vk_download add ADA_IO_TAG 16384 VK_BUF_WORK mul add src a 4 mul m 4
+      exit 4
+    end
+    for i ulong m bound 8192
+      put stX add x add a i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+  end
+end
+
+note Rows that do not count hold numbers that would be seen in every result
+fn st_fill x ulong seed ulong size f32 to void
+  for r ulong ST_ROWS bound 759
+    for h ulong ST_HEADS bound 2
+      for d ulong 128 bound 128
+        i = st_at r h d
+        v = 50.0f32
+        if and ge r ST_PAD lt r ST_END
+          t = div r 64
+          side = div f32 sub long rem st_rand add mul add mul t 2 h 128 d 2001 1000 1000.0f32
+          noise = div f32 sub long rem st_rand add seed i 2001 1000 1000.0f32
+          v = add mul size side mul 0.5f32 noise
+        end
+        put stX add x i v
+      end
+    end
+  end
+end
+
+fn st_means pipe ulong x ulong off ulong bf bool to void
+  if bf
+    st_send_bf off x mul ST_C0 256
+  else
+    st_send off x mul ST_C0 256
+  end
+  st_pc 0 off
+  st_pc 1 ST_HEADS
+  st_pc 2 ST_PAD
+  st_pc 3 ST_END
+  st_pc 4 ST_C0
+  st_pc 5 ST_PART0
+  st_run pipe ST_TILES
+  tol = 0.0001f32
+  if bf
+    st_get_bf x off ST_N
+    tol = 0.003f32
+  else
+    st_get x off ST_N
+  end
+  st_mean x ST_C0 ST_TILES 64 tol
+  st_mean x ST_PART0 mul ST_TILES get stParts 0 div 64 get stParts 0 tol
+end
+
+note Whether count means of size rows each are right, from row base on
+fn st_mean x ulong base ulong count ulong size ulong tol f32 to void
+  for t ulong count bound 44
+    for h ulong ST_HEADS bound 2
+      for d ulong 128 bound 128
+        s = 0.0f32
+        n = 0.0f32
+        for i ulong size bound 64
+          r = add mul t size i
+          if and ge r ST_PAD lt r ST_END
+            s = add s get stX add x st_at r h d
+            n = add n 1.0f32
+          end
+        end
+        if and gt n 0.0f32 gt st_abs sub get stX add x st_at add base t h d div s n tol
+          exit 10
+        end
+      end
+    end
+  end
+end
+
+note For emit_sa_route true: the share of the tile of keys among the 4 parts of the queries' tile
+global stMass uint 1
+fn st_share h ulong q ulong k ulong to f32
+  out_s = 0.0f32
+  for p ulong 4 bound 4
+    for pass ulong 2 bound 2
+      if eq pass 0
+        put stTop 0 -100000.0f32
+      else
+        put stTot 0 0.0f32
+      end
+      for t ulong sub ST_TILES 1 bound 11
+        for j ulong 4 bound 4
+          if ge t ST_FIRST
+            s = st_dot add add ST_PART0 mul q 4 p add add ST_PART0 mul t 4 j h
+            if eq pass 0
+              if gt s get stTop 0
+                put stTop 0 s
+              end
+            else
+              put stTot 0 add get stTot 0 st_exp2 sub s get stTop 0
+            end
+          end
+        end
+      end
+    end
+    for j ulong 4 bound 4
+      s = st_dot add add ST_PART0 mul q 4 p add add ST_PART0 mul k 4 j h
+      out_s = add out_s div st_exp2 sub s get stTop 0 get stTot 0
+    end
+  end
+  ret out_s
+end
+
+note Whether lists are for two tiles of queries, by the mean of both
+global stTwo uint 1
+
+fn st_lists to ulong
+  if ne get stTwo 0 0
+    ret div add ST_TILES 1 2
+  end
+  ret ST_TILES
+end
+
+fn st_dot qrow ulong krow ulong h ulong to f32
+  s = 0.0f32
+  for d ulong 128 bound 128
+    s = add s mul get stX st_at qrow h d get stX add ST_IK st_at krow h d
+  end
+  ret mul s 0.127517f32
+end
+
+note Score of a tile of keys, as a power of 2
+fn st_score h ulong q ulong k ulong to f32
+  if ne get stMass 0 0
+    ret st_share h q k
+  end
+  if ne get stTwo 0 0
+    a = mul q 2
+    b = add a 1
+    if ge b ST_TILES
+      b = a
+    end
+    ret mul 0.5f32 add st_dot add ST_C0 a add ST_C0 k h st_dot add ST_C0 b add ST_C0 k h
+  end
+  s = 0.0f32
+  for d ulong 128 bound 128
+    s = add s mul get stX st_at add ST_C0 q h d get stX add ST_IK st_at add ST_C0 k h d
+  end
+  ret mul s 0.127517f32
+end
+
+fn st_listed l ulong t ulong to bool
+  n = ulong get stL l
+  for i ulong n bound 11
+    if eq ulong get stL add add l 17 i t
+      ret true
+    end
+  end
+  ret false
+end
+
+fn st_always q ulong k ulong far ulong to bool
+  if ne get stTwo 0 0
+    ret or st_near mul q 2 k far st_near add mul q 2 1 k far
+  end
+  ret st_near q k far
+end
+
+fn st_near q ulong k ulong far ulong to bool
+  if or lt q ST_FIRST or lt k ST_FIRST or eq k q eq k sub ST_TILES 1
+    ret true
+  end
+  if eq far 0
+    ret false
+  end
+  for c ulong 3 bound 3
+    b = add q mul c far
+    if and ge add k add far 1 b le add k far add b 1
+      ret true
+    end
+  end
+  ret false
+end
+
+note Lists with the given share, deviations, least, most and distance of the neighbours
+fn st_route pipe ulong share f32 devs f32 least f32 most f32 far ulong to void
+  st_pc 0 ST_Q
+  st_pc 1 ST_K
+  st_pc 2 ST_C0
+  st_pc 3 ST_HEADS
+  st_pc 4 ST_TILES
+  st_pc 5 ST_FIRST
+  st_pc 6 ST_L
+  st_pc 7 ST_WORDS
+  st_pc 8 ulong bitcast uint share
+  st_pc 9 ulong bitcast uint devs
+  st_pc 10 ulong bitcast uint least
+  st_pc 11 ulong bitcast uint most
+  st_pc 12 0x3e0293ef
+  st_pc 13 far
+  st_run pipe st_lists
+  if not vk_download add ADA_IO_TAG 16384 VK_BUF_WORK mul ST_L 4 2816
+    exit 4
+  end
+  for i ulong 704 bound 704
+    put stL i vk_r32 add 16384 mul i 4
+  end
+  for h ulong ST_HEADS bound 2
+    for q ulong st_lists bound 11
+      st_check h q share devs least most
+      st_form h q far
+    end
+  end
+end
+
+note The list is in order, without repeats, and the mask has all others; those always on it are
+fn st_form h ulong q ulong far ulong to void
+  l = mul add mul h st_lists q ST_WORDS
+  n = ulong get stL l
+  if gt n ST_TILES
+    exit 11
+  end
+  for i ulong n bound 11
+    if ge ulong get stL add add l 17 i ST_TILES
+      exit 12
+    end
+    if gt i 0
+      if le get stL add add l 17 i get stL add add l 16 i
+        exit 13
+      end
+    end
+  end
+  for k ulong ST_TILES bound 11
+    bit = and shr get stL add l 1 uint k 1
+    if eq st_listed l k eq bit 1
+      exit 14
+    end
+    if and st_always q k far not st_listed l k
+      exit 15
+    end
+  end
+  if ne shr get stL add l 1 uint ST_TILES 0
+    exit 16
+  end
+end
+
+fn st_weight s f32 top f32 to f32
+  if ne get stMass 0 0
+    ret s
+  end
+  ret st_exp2 mul 0.5f32 sub s top
+end
+
+note Whether the tiles listed for their score are those that the numbers ask for
+fn st_check h ulong q ulong share f32 devs f32 least f32 most f32 to void
+  if lt q ST_FIRST
+    ret
+  end
+  x = new f32 11 0.0f32
+  l = mul add mul h st_lists q ST_WORDS
+  top = -100000.0f32
+  s1 = 0.0f32
+  s2 = 0.0f32
+  n = 0.0f32
+  for k ulong sub ST_TILES 1 bound 11
+    if ge k ST_FIRST
+      s = st_score h q k
+      put x k s
+      s1 = add s1 s
+      s2 = add s2 mul s s
+      n = add n 1.0f32
+      if gt s top
+        top = s
+      end
+    end
+  end
+  mu = div s1 n
+  var = sub div s2 n mul mu mu
+  all = 0.0f32
+  for k ulong sub ST_TILES 1 bound 11
+    if ge k ST_FIRST
+      all = add all st_weight get x k top
+    end
+  end
+  note Tiles from the highest score down; whether one more is due after the c highest ones
+  c = 0.0f32
+  m = 0.0f32
+  prev = 100000.0f32
+  for step ulong sub sub ST_TILES ST_FIRST 1 bound 11
+    best = -100000.0f32
+    who = ulong 0
+    for k ulong sub ST_TILES 1 bound 11
+      if and ge k ST_FIRST and lt get x k prev gt get x k best
+        best = get x k
+        who = k
+      end
+    end
+    over = sub best mu
+    above = and gt over 0.0f32 ge mul over over mul mul devs devs var
+    due = or lt c least and lt c most or lt m mul share all above
+    if due
+      if not st_listed l who
+        exit 17
+      end
+    else
+      if and st_listed l who not st_always q who get stFar 0
+        exit 18
+      end
+    end
+    if not due
+      ret
+    end
+    c = add c 1.0f32
+    m = add m st_weight best top
+    prev = best
+  end
+end
+
+
+note Takes the key and value of a row into the sums of a query, with a bias on its score
+fn st_take qrow ulong krow ulong h ulong bias f32 pass ulong to void
+  s = bias
+  a = st_at qrow h 0
+  b = st_at krow h 0
+  p = 0.0f32
+  for d ulong 128 bound 128
+    p = add p mul get stX add a d get stX add ST_IK add b d
+  end
+  s = add s mul p 0.127517f32
+  if eq pass 0
+    if gt s get stTop 0
+      put stTop 0 s
+    end
+    ret
+  end
+  w = st_exp2 sub s get stTop 0
+  if gt w 0.0f32
+    put stTot 0 add get stTot 0 w
+    for d ulong 128 bound 128
+      put stSum d add get stSum d mul w get stX add ST_IV add b d
+    end
+  end
+end
+
+fn st_attend pipe ulong bias f32 to void
+  st_pc 0 ST_Q
+  st_pc 1 ST_K
+  st_pc 2 ST_V
+  st_pc 3 ST_O
+  st_pc 4 ST_END
+  st_pc 5 add ST_PART0 mul ST_TILES get stParts 0
+  st_pc 6 ST_HEADS
+  st_pc 7 ST_HEADS
+  st_pc 8 0x3db504f3
+  st_pc 9 ST_L
+  st_pc 10 ST_WORDS
+  st_pc 11 ST_PAD
+  st_pc 12 ST_PART0
+  note The bias is in powers of 2; over 1.4427 / sqrt(128)
+  st_pc 13 ulong bitcast uint mul bias 7.84207f32
+  st_pc 14 ST_TILES
+  st_run pipe ST_TILES
+  st_same bias
+end
+
+note All rows attended to by all, without tiles
+fn st_dense pipe ulong to void
+  st_pc 0 add ST_Q mul ST_PAD 256
+  st_pc 1 add ST_K mul ST_PAD 128
+  st_pc 2 add ST_V mul ST_PAD 128
+  st_pc 3 add ST_O mul ST_PAD 256
+  st_pc 4 sub ST_END ST_PAD
+  st_pc 5 sub ST_END ST_PAD
+  st_pc 6 ST_HEADS
+  st_pc 7 ST_HEADS
+  st_pc 8 0x3db504f3
+  st_run pipe ST_TILES
+  for l ulong 22 bound 22
+    put stL mul l ST_WORDS uint ST_TILES
+    for t ulong ST_TILES bound 11
+      put stL add add mul l ST_WORDS 17 t uint t
+    end
+  end
+  st_same 0.0f32
+end
+
+note Whether the result is that of the lists
+fn st_same bias f32 to void
+  st_get ST_IO ST_O mul ST_END 256
+  row = add ST_PAD 0
+  while lt row ST_END bound 128
+    for h ulong ST_HEADS bound 2
+      l = mul add mul h ST_TILES div row 64 ST_WORDS
+      put stTop 0 -100000.0f32
+      put stTot 0 0.0f32
+      for d ulong 128 bound 128
+        put stSum d 0.0f32
+      end
+      for pass ulong 2 bound 2
+        for k ulong ST_TILES bound 11
+          if st_listed l k
+            for i ulong 64 bound 64
+              r = add mul k 64 i
+              if and ge r ST_PAD lt r ST_END
+                st_take row r h 0.0f32 pass
+              end
+            end
+          else
+            for i ulong get stParts 0 bound 4
+              st_take row add add ST_PART0 mul k get stParts 0 i h bias pass
+            end
+          end
+        end
+      end
+      for d ulong 128 bound 128
+        if gt st_abs sub get stX add ST_IO st_at row h d div get stSum d get stTot 0 0.03f32
+          exit 20
+        end
+      end
+    end
+    row = add row 13
+  end
+end
+
+fn main to int
+  if not vk_init 8388608 65536 65536 4194304
+    ret 1
+  end
+  route = vk_create_pipeline SPV_BASE emit_sa_route false
+  shares = vk_create_pipeline SPV_BASE emit_sa_route true
+  if or eq route 0 eq shares 0
+    ret 5
+  end
+  bias = 6.0f32
+  for k ulong 3 bound 3
+    put stParts 0 shl ulong 1 uint k
+    mean = vk_create_pipeline SPV_BASE emit_sa_mean uint get stParts 0 false
+    mean_bf = vk_create_pipeline SPV_BASE emit_sa_mean uint get stParts 0 true
+    attend = vk_create_pipeline SPV_BASE emit_dit_attn_sparse uint get stParts 0
+    if or eq mean 0 or eq mean_bf 0 eq attend 0
+      ret 5
+    end
+    st_fill 0 1000000 0.3f32
+    st_fill ST_IK 2000000 0.3f32
+    st_fill ST_IV 3000000 0.5f32
+    st_means mean 0 ST_Q false
+    st_means mean_bf ST_IK ST_K true
+    st_means mean_bf ST_IV ST_V true
+    note Spark, Spark 2, Sol with neighbours, and Sol 2
+    put stFar 0 0
+    st_route route 0.0f32 100000.0f32 3.0f32 3.0f32 0
+    put stFar 0 0
+    st_route route 0.9f32 100000.0f32 1.0f32 4.0f32 0
+    st_attend attend bias
+    put stFar 0 3
+    st_route route 0.9f32 1.0f32 1.0f32 5.0f32 3
+    st_attend attend bias
+    put stFar 0 0
+    st_route route 0.0f32 0.5f32 0.0f32 100.0f32 0
+    st_attend attend bias
+    bias = sub bias 1.0f32
+  end
+  put stTwo 0 1
+  pairs = vk_create_pipeline SPV_BASE emit_sa_route_two
+  st_route pairs 0.9f32 100000.0f32 1.0f32 4.0f32 0
+  put stFar 0 3
+  st_route pairs 0.9f32 1.0f32 1.0f32 5.0f32 3
+  put stFar 0 0
+  st_route pairs 0.0f32 0.5f32 0.0f32 100.0f32 0
+  note Only those that are always on the list
+  st_route pairs 0.0f32 100000.0f32 0.0f32 0.0f32 0
+  put stTwo 0 0
+  st_dense vk_create_pipeline SPV_BASE emit_dit_attn_hd128_bf
+  note With the 4 parts of the last round
+  put stMass 0 1
+  st_route shares 0.8f32 100000.0f32 1.0f32 9.0f32 0
+  st_attend vk_create_pipeline SPV_BASE emit_dit_attn_sparse 4 4.0f32
+  st_route shares 0.97f32 100000.0f32 2.0f32 9.0f32 0
+  ign = write 1 stOk 0 len stOk
+  ret 0
+end
