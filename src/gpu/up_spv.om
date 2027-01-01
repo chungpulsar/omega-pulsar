@@ -1,0 +1,218 @@
+note Kernels of MiniMax H3's latent upscaler that the others do not have already.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, h3_spv.om.
+note Offsets in push constants are in u32 words. WORK is binding 15, WT binding 16. Pictures are [T, H, W, C].
+
+note A number of 16 bits in the low half of h as FP32: BF16 if pc[6] is 1, else FP16
+fn uv_half h uint to uint
+  x = hv_fmul hv_asf hv_shl hv_and h 32767 13 hv_asf hv_k 0x77800000
+  small = hv_or hv_asu x hv_shl hv_shr h 15 31
+  ret hv_asf hv_sel_u hv_lt 27 hv_pc 6 hv_shl h 16 small
+end
+
+note =========================================================================
+note The weight [o, c, tap] of 16 bits in WT to BF16 [o, tap, c], of more columns: c & pc[7] is the one that it comes from, and
+note from Cin on they are zeros
+note Push constants: pc[0]=offS, pc[1]=offD, pc[2]=taps, pc[3]=C (even), pc[4]=words of D, pc[5]=Cin (even), pc[6]=1 for BF16,
+note   pc[7]=mask. LocalSize(256, 1, 1), dispatch gx = (words + 255) / 256
+note =========================================================================
+fn emit_up_turn to ulong
+  hv_begin 256 0
+  hv_const 6 65535
+  hv_const 6 32767
+  hv_const 6 0x77800000
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 4
+  half = hv_shr hv_pc 3 1
+  a = hv_2 134 6 i half
+  c = hv_2 199 6 hv_shl hv_isub i hv_imul a half 1 hv_pc 7
+  o = hv_2 134 6 a hv_pc 2
+  k = hv_isub a hv_imul o hv_pc 2
+  there = hv_lt c hv_pc 5
+  s = hv_iadd hv_imul hv_iadd hv_imul o hv_pc 5 c hv_pc 2 k
+  s = hv_sel_u there s 27
+  v = new uint 2 0
+  for j uint 2 bound 2
+    p = s
+    if gt j 0
+      p = hv_iadd s hv_pc 2
+    end
+    w = hv_load 16 hv_iadd hv_pc 0 hv_shr p 1 false
+    put v ulong j uv_half hv_and hv_2 194 6 w hv_shl hv_and p 1 4 65535
+  end
+  spv_store_u32 16 hv_id hv_iadd hv_pc 1 i hv_sel_u there hv_pack get v 0 get v 1 27
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note D_bf16 = silu((X - mean) / deviation * w + b), with zeros around it: [T + 2e, H + 2e, W + 2e, C]
+note Push constants: pc[0]=offX (FP32), pc[1]=offM (mean and 1 / deviation of 32 groups), pc[2]=offW (WT), pc[3]=offB (WT),
+note   pc[4]=offD, pc[5]=T, pc[6]=H, pc[7]=W, pc[8]=C (a multiple of 256), pc[9]=e. LocalSize(256, 1, 1),
+note dispatch gx = ((W + 2e) * C / 8 + 255) / 256, gy = H + 2e, gz = T + 2e
+note =========================================================================
+fn emit_up_norm to ulong
+  hv_begin 256 0
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  e = hv_pc 9
+  e2 = hv_shl e 1
+  each = hv_shr hv_pc 8 3
+  across = hv_iadd hv_pc 7 e2
+  xp = hv_2 134 6 i each
+  c8 = hv_isub i hv_imul xp each
+  c = hv_shl c8 3
+  on = hv_if hv_lt xp across
+  note In front of the picture these numbers wrap around and are too large as well
+  t = hv_isub hv_builtin 34 2 e
+  y = hv_isub hv_builtin 34 1 e
+  x = hv_isub xp e
+  there = hv_2 167 9 hv_2 167 9 hv_lt t hv_pc 5 hv_lt y hv_pc 6 hv_lt x hv_pc 7
+  src = hv_imul hv_iadd hv_imul hv_iadd hv_imul t hv_pc 6 y hv_pc 7 x hv_pc 8
+  src = hv_iadd hv_sel_u there src 27 c
+  m = hv_iadd hv_pc 1 hv_shl hv_2 134 6 c hv_shr hv_pc 8 5 1
+  mean = hv_asf hv_load 15 m false
+  inv = hv_asf hv_load 15 hv_iadd m 28 false
+  q = new uint 8 0
+  w = new uint 8 0
+  b = new uint 8 0
+  hv_load_run 15 hv_iadd hv_pc 0 src 8 q 0
+  hv_load_run 16 hv_iadd hv_pc 2 c 8 w 0
+  hv_load_run 16 hv_iadd hv_pc 3 c 8 b 0
+  dst = hv_iadd hv_imul hv_iadd hv_imul hv_builtin 34 2 hv_iadd hv_pc 6 e2 hv_builtin 34 1 across xp
+  dst = hv_iadd hv_pc 4 hv_shl hv_iadd hv_imul dst each c8 2
+  for j ulong 8 bound 8
+    v = hv_fmul hv_fsub hv_asf get q j mean inv
+    v = hv_fadd hv_fmul v hv_asf get w j hv_asf get b j
+    g = hv_id
+    spv_glsl1 g 27 hv_fsub 31 v
+    put q j hv_2 136 8 v hv_fadd 32 g
+  end
+  for j uint 4 bound 4
+    a = dst
+    if gt j 0
+      a = hv_iadd dst hv_k j
+    end
+    k = ulong mul j 2
+    hv_store a hv_sel_u there hv_pack get q k get q add k 1 27
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note Each column over 5 frames: Y_bf16[t, p, c] = b[c] + sum_k X_bf16[t + k - 2, p, c] * W_f32[k, c], with zeros beyond the ends
+note Push constants: pc[0]=offX, pc[1]=offW (WT), pc[2]=offB (WT), pc[3]=offY, pc[4]=T, pc[5]=words of a frame, pc[6]=C / 8
+note LocalSize(256, 1, 1), dispatch gx = (words of a frame / 4 + 255) / 256, gy = T
+note =========================================================================
+fn emit_up_time to ulong
+  hv_begin 256 0
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  t = hv_builtin 34 1
+  frame = hv_pc 5
+  at_f = hv_shl i 2
+  on = hv_if hv_lt at_f frame
+  c = hv_shl hv_isub i hv_imul hv_2 134 6 i hv_pc 6 hv_pc 6 3
+  s = new uint 8 0
+  w = new uint 8 0
+  q = new uint 4 0
+  hv_load_run 16 hv_iadd hv_pc 2 c 8 s 0
+  for j ulong 8 bound 8
+    put s j hv_asf get s j
+  end
+  all = hv_shl hv_pc 6 3
+  for k uint 5 bound 5
+    f = hv_isub hv_iadd t hv_k k 30
+    note Frames before the first wrap around
+    there = hv_lt f hv_pc 4
+    hv_load_run 15 hv_iadd hv_pc 0 hv_iadd hv_imul hv_sel_u there f 27 frame at_f 4 q 0
+    from = hv_iadd hv_pc 1 c
+    if gt k 0
+      from = hv_iadd from hv_imul hv_k k all
+    end
+    hv_load_run 16 from 8 w 0
+    for j ulong 4 bound 4
+      v = hv_sel_u there get q j 27
+      a = mul j 2
+      put s a hv_fadd get s a hv_fmul hv_lo v hv_asf get w a
+      a = add a 1
+      put s a hv_fadd get s a hv_fmul hv_hi v hv_asf get w a
+    end
+  end
+  o = hv_iadd hv_pc 3 hv_iadd hv_imul t frame at_f
+  for j uint 4 bound 4
+    a = o
+    if gt j 0
+      a = hv_iadd o hv_k j
+    end
+    k = ulong mul j 2
+    hv_store a hv_pack get s k get s add k 1
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+note Place (p + 0.5) * step - 0.5 of n, not before the first: got is the number before it, the one after it, and the share of that
+fn uv_between p uint step uint n uint got edit uint * to void
+  half = hv_asf hv_k 0x3f000000
+  f = hv_fmax 31 hv_fsub hv_fmul hv_fadd hv_1 112 8 p half step half
+  note The nearest whole number, or the one before it
+  a = hv_and hv_asu hv_fadd f hv_asf hv_k 0x4b000000 0x7fffff
+  a = hv_sel_u hv_fge f hv_1 112 8 a a hv_isub a 28
+  last = hv_isub n 28
+  put got 2 hv_fsub f hv_1 112 8 a
+  a = hv_sel_u hv_lt a last a last
+  put got 0 a
+  put got 1 hv_sel_u hv_lt a last hv_iadd a 28 last
+end
+
+note =========================================================================
+note Frames in another size, by the two nearest lines and columns: Y_f32 [T, H2, W2, C] of X_f32 [T, H, W, C]
+note Push constants: pc[0]=offX, pc[1]=offY, pc[2]=H, pc[3]=W, pc[4]=H2, pc[5]=W2, pc[6]=C / 8, pc[7]=H / H2 and pc[8]=W / W2
+note   (FP32). LocalSize(256, 1, 1), dispatch gx = (W2 * C / 8 + 255) / 256, gy = H2, gz = T
+note =========================================================================
+fn emit_up_resize to ulong
+  hv_begin 256 0
+  hv_const 6 0x3f000000
+  hv_const 6 0x4b000000
+  hv_const 6 0x7fffff
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  each = hv_pc 6
+  x = hv_2 134 6 i each
+  c8 = hv_isub i hv_imul x each
+  on = hv_if hv_lt x hv_pc 5
+  y = hv_builtin 34 1
+  t = hv_builtin 34 2
+  ya = new uint 3 0
+  xa = new uint 3 0
+  uv_between y hv_asf hv_pc 7 hv_pc 2 ya
+  uv_between x hv_asf hv_pc 8 hv_pc 3 xa
+  from = hv_imul t hv_pc 2
+  s = new uint 8 0
+  q = new uint 32 0
+  v = new uint 2 0
+  for k ulong 4 bound 4
+    row = hv_imul hv_iadd from get ya shr k 1 hv_pc 3
+    p = hv_iadd hv_imul hv_iadd row get xa and k 1 each c8
+    hv_load_run 15 hv_iadd hv_pc 0 hv_shl p 3 8 q mul k 8
+  end
+  o = hv_iadd hv_imul hv_iadd hv_imul hv_iadd hv_imul t hv_pc 4 y hv_pc 5 x each c8
+  o = hv_iadd hv_pc 1 hv_shl o 3
+  for j ulong 8 bound 8
+    for k ulong 2 bound 2
+      a = hv_asf get q add mul k 16 j
+      b = hv_asf get q add add mul k 16 8 j
+      put v k hv_fadd a hv_fmul hv_fsub b a get xa 2
+    end
+    r = hv_fadd get v 0 hv_fmul hv_fsub get v 1 get v 0 get ya 2
+    a = o
+    if gt j 0
+      a = hv_iadd o hv_k uint j
+    end
+    hv_store a hv_asu r
+  end
+  hv_endif on
+  ret hv_finish
+end

@@ -1,0 +1,424 @@
+note The kernels of the latent upscaler (up_spv.om) and the colours for RTX (vae_spv.om) against the same sums on the CPU, with
+note made-up numbers.
+note Composes after: the GPU runtime, spv_diff_a.om, spv_dit.om, h3_spv.om, vae_spv.om, up_spv.om.
+
+note Places in words
+const PT_X ulong 1024
+const PT_Y ulong 400000
+const PT_M ulong 800000
+const PT_WW ulong 4096
+const PT_WB ulong 100000
+const PT_WD ulong 200000
+const PT_MOST ulong 65536
+global ptX uint 65536
+global ptW uint 65536
+global ptB uint 65536
+global ptM uint 65536
+global ptBuf uchar 65536
+text ptOk "PURE_OMEGA_VK_UPSCALE PASS\n"
+
+fn pt_rand i ulong to f32
+  x = and mul add i 12345 2654435761 0xffffffff
+  x = xor x shr x 15
+  x = and mul x 2246822519 0xffffffff
+  x = xor x shr x 13
+  ret div f32 sub long rem x 101 50 64.0f32
+end
+
+fn pt_pc i ulong v ulong to void
+  vk_w32 add 3072 mul i 4 uint v
+end
+
+fn pt_pcf i ulong v f32 to void
+  vk_w32 add 3072 mul i 4 bitcast uint v
+end
+
+fn pt_word which ulong i ulong to uint
+  if eq which 0
+    ret get ptX i
+  end
+  if eq which 1
+    ret get ptW i
+  end
+  if eq which 2
+    ret get ptB i
+  end
+  ret get ptM i
+end
+
+note n words of an array to word dst of a buffer
+fn pt_send which ulong buf ulong dst ulong n ulong to void
+  for p ulong div add n 4095 4096 bound 16
+    a = mul p 4096
+    m = sub n a
+    if gt m 4096
+      m = 4096
+    end
+    for i ulong m bound 4096
+      v = pt_word which add a i
+      for b ulong 4 bound 4
+        put ptBuf add mul i 4 b uchar and shr v uint mul b 8 255
+      end
+    end
+    if or not vk_stage_batch_append_buf ptBuf 0 buf mul add dst a 4 mul m 4 not vk_stage_batch_flush
+      exit 2
+    end
+  end
+end
+
+note n words from word src of a buffer to ptX
+fn pt_back buf ulong src ulong n ulong to void
+  for p ulong div add n 4095 4096 bound 16
+    a = mul p 4096
+    m = sub n a
+    if gt m 4096
+      m = 4096
+    end
+    if not vk_download add ADA_IO_TAG 16384 buf mul add src a 4 mul m 4
+      exit 4
+    end
+    for i ulong m bound 4096
+      put ptX add a i vk_r32 add 16384 mul i 4
+    end
+  end
+end
+
+fn pt_run bytes ulong gx ulong gy ulong gz ulong to void
+  pipe = vk_create_pipeline SPV_BASE bytes
+  ign = vk_cmd_begin
+  vk_cmd_dispatch pipe 3072 64 gx gy gz
+  if not vk_cmd_submit_wait
+    exit 3
+  end
+end
+
+fn pt_near a f32 b f32 limit f32 code int to void
+  e = sub a b
+  if lt e 0.0f32
+    e = neg e
+  end
+  if not lt e limit
+    exit code
+  end
+end
+
+fn pt_f i ulong to f32
+  ret bitcast f32 get ptX i
+end
+
+note Number i of BF16 in ptX
+fn pt_bf i ulong to f32
+  w = get ptX div i 2
+  ret bitcast f32 shl shr w uint mul rem i 2 16 16
+end
+
+fn pt_floor v f32 to long
+  i = long v
+  if lt v 0.0f32
+    i = sub i 1
+  end
+  ret i
+end
+
+note A frame size from 4 x 6 to 7 x 9, two frames of 16 columns
+fn pt_resize to void
+  n = ulong 768
+  for i ulong n bound 65536
+    put ptX i bitcast uint pt_rand i
+  end
+  pt_send 0 VK_BUF_WORK PT_X n
+  pt_pc 0 PT_X
+  pt_pc 1 PT_Y
+  pt_pc 2 4
+  pt_pc 3 6
+  pt_pc 4 7
+  pt_pc 5 9
+  pt_pc 6 2
+  pt_pcf 7 div 4.0f32 7.0f32
+  pt_pcf 8 div 6.0f32 9.0f32
+  pt_run emit_up_resize 1 7 2
+  pt_back VK_BUF_WORK PT_Y 2016
+  for i ulong 2016 bound 65536
+    c = rem i 16
+    x = rem div i 16 9
+    y = rem div i 144 7
+    t = div i 1008
+    fy = pt_place y div 4.0f32 7.0f32
+    fx = pt_place x div 6.0f32 9.0f32
+    s = f32 0.0
+    for k ulong 4 bound 4
+      yy = add ulong fy shr k 1
+      xx = add ulong fx and k 1
+      wy = sub fy f32 ulong fy
+      wx = sub fx f32 ulong fx
+      if eq shr k 1 0
+        wy = sub 1.0f32 wy
+      end
+      if eq and k 1 0
+        wx = sub 1.0f32 wx
+      end
+      if gt yy 3
+        yy = 3
+      end
+      if gt xx 5
+        xx = 5
+      end
+      s = add s mul mul wy wx pt_rand add mul add mul add mul t 4 yy 6 xx 16 c
+    end
+    pt_near pt_f i s 0.00001f32 10
+  end
+end
+
+fn pt_place i ulong step f32 to f32
+  v = sub mul add f32 i 0.5f32 step 0.5f32
+  if lt v 0.0f32
+    ret 0.0f32
+  end
+  ret v
+end
+
+note 16 bits of a number that both forms have
+fn pt_half v f32 bf bool to uint
+  b = bitcast uint v
+  if bf
+    ret shr b 16
+  end
+  if eq and b 0x7fffffff 0
+    ret 0
+  end
+  ret or shl shr b 31 15 and sub shr and b 0x7fffffff 13 uint 0x1c000 0x7fff
+end
+
+note A weight of 6 outputs, 10 columns and 9 taps, for 16 columns: the last 6 are zeros for BF16, and 8 come twice for FP16
+fn pt_turn bf bool code int to void
+  for i ulong 300 bound 300
+    put ptW i or pt_half pt_rand mul i 2 bf shl pt_half pt_rand add mul i 2 1 bf 16
+  end
+  pt_send 1 VK_BUF_WT PT_WW 300
+  pt_pc 0 PT_WW
+  pt_pc 1 PT_WD
+  pt_pc 2 9
+  pt_pc 3 16
+  pt_pc 4 432
+  pt_pc 5 10
+  pt_pc 6 0
+  pt_pc 7 7
+  if bf
+    pt_pc 6 1
+    pt_pc 7 15
+  end
+  pt_run emit_up_turn 2 1 1
+  pt_back VK_BUF_WT PT_WD 432
+  for i ulong 864 bound 864
+    c = rem i 16
+    if not bf
+      c = rem i 8
+    end
+    k = rem div i 16 9
+    o = div i 144
+    v = f32 0.0
+    if lt c 10
+      v = pt_rand add mul add mul o 10 c 9 k
+    end
+    pt_near pt_bf i v 0.004f32 code
+  end
+end
+
+note Two frames of 3 x 2 with 256 columns, and an edge of 1
+fn pt_norm to void
+  n = ulong 3072
+  for i ulong n bound 65536
+    put ptX i bitcast uint mul 4.0f32 pt_rand i
+  end
+  for i ulong 32 bound 32
+    put ptM mul i 2 bitcast uint pt_rand add 7000 i
+    put ptM add mul i 2 1 bitcast uint add 1.0f32 pt_rand add 8000 i
+  end
+  for i ulong 256 bound 256
+    put ptW i bitcast uint pt_rand add 9000 i
+    put ptB i bitcast uint pt_rand add 9500 i
+  end
+  pt_send 0 VK_BUF_WORK PT_X n
+  pt_send 3 VK_BUF_WORK PT_M 64
+  pt_send 1 VK_BUF_WT PT_WW 256
+  pt_send 2 VK_BUF_WT PT_WB 256
+  pt_pc 0 PT_X
+  pt_pc 1 PT_M
+  pt_pc 2 PT_WW
+  pt_pc 3 PT_WB
+  pt_pc 4 PT_Y
+  pt_pc 5 2
+  pt_pc 6 3
+  pt_pc 7 2
+  pt_pc 8 256
+  pt_pc 9 1
+  pt_run emit_up_norm 1 5 4
+  all = ulong 20480
+  pt_back VK_BUF_WORK PT_Y div all 2
+  for i ulong all bound 65536
+    c = rem i 256
+    x = rem div i 256 4
+    y = rem div i 1024 5
+    t = div i 5120
+    v = f32 0.0
+    inside = and and ge x 1 le x 2 and ge y 1 le y 3
+    if and inside and ge t 1 le t 2
+      o = add mul add mul add mul sub t 1 3 sub y 1 2 sub x 1 256 c
+      g = div c 8
+      u = mul sub mul 4.0f32 pt_rand o bitcast f32 get ptM mul g 2 bitcast f32 get ptM add mul g 2 1
+      u = add mul u bitcast f32 get ptW c bitcast f32 get ptB c
+      v = mul u pt_half_wave u
+    end
+    pt_near pt_bf i v 0.03f32 30
+  end
+end
+
+note 1 / (1 + exp(-u)), by the series of exp(-u / 64), 64 times multiplied
+fn pt_half_wave u f32 to f32
+  x = div neg f64 u 64.0f64
+  e = f64 1.0
+  term = f64 1.0
+  for k ulong 12 bound 12
+    term = div mul term x f64 add k 1
+    e = add e term
+  end
+  for k ulong 6 bound 6
+    e = mul e e
+  end
+  ret f32 div 1.0f64 add 1.0f64 e
+end
+
+note 4 frames of 3 places with 16 columns
+fn pt_time to void
+  for i ulong 96 bound 96
+    put ptX i or shr bitcast uint pt_rand mul i 2 16 shl shr bitcast uint pt_rand add mul i 2 1 16 16
+  end
+  for i ulong 80 bound 80
+    put ptW i bitcast uint pt_rand add 5000 i
+  end
+  for i ulong 16 bound 16
+    put ptB i bitcast uint pt_rand add 6000 i
+  end
+  pt_send 0 VK_BUF_WORK PT_X 96
+  pt_send 1 VK_BUF_WT PT_WW 80
+  pt_send 2 VK_BUF_WT PT_WB 16
+  pt_pc 0 PT_X
+  pt_pc 1 PT_WW
+  pt_pc 2 PT_WB
+  pt_pc 3 PT_Y
+  pt_pc 4 4
+  pt_pc 5 24
+  pt_pc 6 2
+  pt_run emit_up_time 1 4 1
+  pt_back VK_BUF_WORK PT_Y 96
+  for i ulong 192 bound 192
+    c = rem i 16
+    p = rem i 48
+    t = div i 48
+    v = pt_rand add 6000 c
+    for k ulong 5 bound 5
+      f = add t k
+      if and ge f 2 lt f 6
+        v = add v mul pt_rand add mul sub f 2 48 p pt_rand add 5000 add mul k 16 c
+      end
+    end
+    pt_near pt_bf i v 0.02f32 40
+  end
+end
+
+fn pt_level v f32 to ulong
+  if lt v 0.0f32
+    ret 0
+  end
+  if gt v 1.0f32
+    ret 255
+  end
+  ret ulong add mul v 255.0f32 0.5f32
+end
+
+fn pt_byte i ulong to ulong
+  ret ulong and shr get ptX div i 4 uint mul rem i 4 8 255
+end
+
+fn pt_close a ulong b ulong code int to void
+  if or gt a add b 1 gt b add a 1
+    exit code
+  end
+end
+
+note A frame of 16 x 4: to pixels of 4 bytes, and from there to planes
+fn pt_colours to void
+  for i ulong 192 bound 192
+    put ptX i bitcast uint mul 2.5f32 pt_rand i
+  end
+  pt_send 0 VK_BUF_WORK PT_X 192
+  pt_pc 0 PT_X
+  pt_pc 1 PT_X
+  pt_pcf 2 1.0f32
+  pt_pc 3 PT_Y
+  pt_pc 4 16
+  pt_pc 5 4
+  pt_run emit_vv_rgba 1 1 1
+  pt_back VK_BUF_WORK PT_Y 64
+  rgb = new ulong 192 0
+  for i ulong 64 bound 64
+    for k ulong 3 bound 3
+      v = mul 2.5f32 pt_rand add mul k 64 i
+      if eq k 0
+        v = add mul v 0.229f32 0.485f32
+      end
+      if eq k 1
+        v = add mul v 0.224f32 0.456f32
+      end
+      if eq k 2
+        v = add mul v 0.225f32 0.406f32
+      end
+      b = pt_byte add mul i 4 k
+      put rgb add mul i 3 k b
+      pt_close b pt_level v 50
+    end
+    pt_close pt_byte add mul i 4 3 255 51
+  end
+  pt_pc 0 PT_Y
+  pt_pc 3 PT_M
+  pt_run emit_vv_yuv4 1 1 1
+  pt_back VK_BUF_WORK PT_M 24
+  for i ulong 64 bound 64
+    o = mul i 3
+    y = add 16.5f32 pt_mix 46.5594f32 156.6288f32 15.8118f32 f32 get rgb o f32 get rgb add o 1 f32 get rgb add o 2
+    pt_close pt_byte i ulong y 52
+  end
+  for i ulong 16 bound 16
+    r = ulong 0
+    g = ulong 0
+    b2 = ulong 0
+    for k ulong 4 bound 4
+      o = mul 3 add mul add mul div i 8 2 shr k 1 16 add mul rem i 8 2 and k 1
+      r = add r get rgb o
+      g = add g get rgb add o 1
+      b2 = add b2 get rgb add o 2
+    end
+    u = add 128.5f32 pt_mix -25.6642f32 -86.3358f32 112.0f32 div f32 r 4.0f32 div f32 g 4.0f32 div f32 b2 4.0f32
+    v2 = add 128.5f32 pt_mix 112.0f32 -101.7303f32 -10.2697f32 div f32 r 4.0f32 div f32 g 4.0f32 div f32 b2 4.0f32
+    pt_close pt_byte add 64 i ulong u 53
+    pt_close pt_byte add 80 i ulong v2 54
+  end
+end
+
+fn pt_mix a f32 b f32 c f32 r f32 g f32 b2 f32 to f32
+  ret div add add mul a r mul b g mul c b2 255.0f32
+end
+
+fn main to int
+  if not vk_init 16777216 16777216 1048576 16777216
+    exit 1
+  end
+  pt_resize
+  pt_turn true 20
+  pt_turn false 21
+  pt_norm
+  pt_time
+  pt_colours
+  ign = write 1 ptOk 0 len ptOk
+  ret 0
+end

@@ -175,6 +175,7 @@ else
   kernels VK_SOL_TEST vk_sol_test spv_diff_a spv_dit h3_spv sol_spv
   kernels VK_H3_TEST vk_h3_test spv_diff_a h3_spv amaf_spv
   kernels VK_QV_TEST vk_qv_test spv_diff_a h3_spv qv_spv
+  kernels VK_UPSCALE_TEST vk_up_test spv_diff_a spv_dit h3_spv vae_spv up_spv
   kernels VK_VAE_TEST vk_vae_test spv_diff_a spv_dit h3_spv spv_wide vae_spv
 
   # Every way in which AmaFloat's two kinds of files pack a tensor
