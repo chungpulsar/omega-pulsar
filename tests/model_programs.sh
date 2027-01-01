@@ -175,6 +175,13 @@ V
     cat tests/sm89_scratch_test.om
   } > "$D/a.om"
   check SM89_SCRATCH_TEST "$D/a.om"
+
+  {
+    head2
+    for f in 01_io 08_sha256 09_wav 10_mp4_av 10b_h264_enc 10c_aac_enc; do cat "src/img/$f.om"; done | grep -v -x -e "target x86linux" -e om2
+    cat tests/mp4_track_test.om
+  } > "$D/a.om"
+  check MP4_TRACK_TEST "$D/a.om"
 else
   if [ -z "$GPU_RT" ]; then
     GPU_RT="$D/rt.om"

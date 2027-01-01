@@ -1,0 +1,52 @@
+note A sound track is as long as what its edit plays: without the 1024 samples that only start the encoder.
+note Composes after: src/img/{01_io,08_sha256,09_wav,10_mp4_av,10b_h264_enc,10c_aac_enc}.om.
+
+text mtOk "PURE_OMEGA_MP4_TRACK PASS\n"
+
+fn mt_be32 o ulong to ulong
+  v = ulong 0
+  for i ulong 4 bound 4
+    v = or shl v 8 ulong get mp4_moov add o i
+  end
+  ret v
+end
+
+note Where the box with this name starts
+fn mt_box name ulong to ulong
+  for i ulong sub get mp4_moov_n 0 8 bound 65536
+    if eq mt_be32 add i 4 name
+      ret i
+    end
+  end
+  exit 1
+end
+
+fn main to int
+  for k ulong 2 bound 2
+    mp4_reset
+    frames = add 2 mul k 76
+    put mp4_a_nf 0 frames
+    for i ulong frames bound 128
+      put mp4_a_sz i 100
+      put mp4_a_off i mul i 100
+    end
+    aac_mp4_build_atrak 24 48000 0 0
+    note 1000 parts of a frame are 2 samples here
+    want = div mul sub frames 1 1024 2
+    if ne mt_be32 add mt_box 0x656c7374 16 want
+      exit 2
+    end
+    if ne mt_be32 add mt_box 0x656c7374 20 1024
+      exit 3
+    end
+    if ne mt_be32 add mt_box 0x746b6864 28 want
+      exit 4
+    end
+    note The samples themselves are all there
+    if ne mt_be32 add mt_box 0x6d646864 24 mul frames 1024
+      exit 5
+    end
+  end
+  ign = write 1 mtOk 0 len mtOk
+  ret 0
+end
