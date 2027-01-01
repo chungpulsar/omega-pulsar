@@ -1,13 +1,26 @@
-# OmegaPulsar
+<div align="center">
 
-[chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar) · [GitHub Sponsors](https://github.com/sponsors/chungpulsar) · **MIT Open Source** · **Ω** Built in [Omega `2.1.7`](https://omegese.com/) ([`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton))
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/logo-light.svg">
+  <img alt="omegapulsar" src="docs/logo-dark.svg" width="420">
+</picture>
+
+<br/>
 
 ### **0 Python. 0 PyTorch. 0 C/C++. 0 Rust. 0 CUDA. 0 Vulkan. 0 libc. 0 ffmpeg.**
 
-> **A local AI image & 22B video/audio studio in `1.6 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.**
+*A local AI image & 22B video/audio studio in `1.6 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.*
+
+[chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar) · [GitHub Sponsors](https://github.com/sponsors/chungpulsar) · **MIT Open Source** · **Ω** Built in [Omega `2.1.7`](https://omegese.com/) ([`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton))
+
+<br/>
 
 [![▶ Watch OmegaPulsar 1.0.0 Live Demo (recorded in 100% Pure Omega H.264 + AAC-LC)](docs/ui-main.png)](https://chungpulsar.com/img/x-launch.mp4)
+
 *▶ Click to watch the [OmegaPulsar 1.0.0 Live Demo (`x-launch.mp4`)](https://chungpulsar.com/img/x-launch.mp4) — captured end-to-end by `./omegapulsar-rec` (`630 KB` static Pure-Omega H.264 + AAC-LC recorder).*
+
+</div>
 
 ```text
 Typical AI Stack : Browser → Electron → Python → PyTorch → CUDA → cuDNN → Vulkan → FFmpeg   (~12 GB)
