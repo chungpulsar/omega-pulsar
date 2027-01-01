@@ -36,10 +36,26 @@ Blocks that do not fit on the GPU wait in main memory and are streamed.
 | `--cfg=strength --negative="<prompt>"` | Guidance away from a second prompt |
 | `--preview=file.ppm` | A small picture after every step |
 | `--memory=GiB` | The most main memory that the network's blocks may take. The others are read from the file again in every step. Without it, 1 to 2 GiB of what is free stay free. Not with LoRAs |
+| `--spectral=on\|late[:least]` | The first steps work on a smaller picture, because noise hides its detail anyway |
+| `--upscale=file[:x2\|:WxH]` | The MiniMax H3 latent upscaler. Also for finished latents |
+| `--upscale-steps=n`, `--upscale-refine=n@share` | The last n steps come after the upscaler, or n more do, from that share of noise on |
+| `--window=frames[:overlap]` | Long clips: every step runs on overlapping parts. `"a \|\| b"` gives each part of the clip its own prompt |
+| `--keep-references=off\|on\|auto` | Computes the references in the first two steps only. Needs dense attention, no `--cfg` and no windows |
+| `--rtx=x2\|WxH[:low\|medium\|high\|ultra]` | RTX Video Super Resolution on the frames right before the MP4. See below |
 
 The sparse choices differ in how they pick tiles of 64 tokens. Spark picks the same number for every head. Spark 2
 picks few for a head that looks at few places and more for one that looks at many. Sol and Sol 2 pick by how far a
 tile's score is above the mean. Tiles that are not picked still count, as means.
+
+### Size and length
+
+- Give the upscaler some steps to follow it, such as `--upscale-steps=3` of 8. On its own it leaves specks of colour and blurred fur.
+- `--spectral` keeps at least three steps, or a quarter of them, at full size. Keyframes shrink with the picture. It does not
+  go together with `--init`, `--extend`, `--window` or the upscaler.
+- In a prompt in parts, each part has to describe the whole scene.
+- `--rtx` calls NVIDIA's Video Effects library, which is not part of this repository. The runtime here has no access to
+  libraries, so on Linux the option ends with an error. A runtime that has it provides `vk_outer` in place of the one in
+  `vk_host.om`.
 
 ### RefMods
 
