@@ -44,8 +44,9 @@ const F3_M_FINAL ulong 0xdd040000
 const F3_M_EIMG0 ulong 0xdd050000
 const F3_M_SIMG0 ulong 0xdd060000
 
-global f3Pipes ulong 15
+global f3Pipes ulong 19
 global f3TensorOff ulong 1024
+global f3TensorScaleOff ulong 1024
 global f3TensorArena ulong 1024
 global f3TensorType uint 1024
 global f3QkvPacked uchar 48
@@ -220,7 +221,11 @@ put f3Pipes 11 vk_create_pipeline SPV_BASE emit_k9_res_add
 put f3Pipes 12 vk_create_pipeline SPV_BASE emit_dit_qknorm_rope128
 put f3Pipes 13 vk_create_pipeline SPV_BASE emit_dit_res_gate_add
 put f3Pipes 14 vk_create_pipeline SPV_BASE emit_dit_qkv_norm_rope128
-for i ulong 15
+put f3Pipes 15 vk_create_pipeline SPV_BASE emit_gguf_q8_0_split_gemm_buf 16
+put f3Pipes 16 vk_create_pipeline SPV_BASE emit_gguf_q8_0_split_gemm_buf 17
+put f3Pipes 17 vk_create_pipeline SPV_BASE emit_q8_repack_buf 16
+put f3Pipes 18 vk_create_pipeline SPV_BASE emit_q8_repack_buf 17
+for i ulong 19
 if eq get f3Pipes i 0
 ret false
 end
@@ -234,6 +239,26 @@ end
 
 note Load all 359 FLUX.3 Klein tensors into WT0 (3.5 GiB) + WT1 (3.5 GiB).
 note 1D BF16 norm scales (128 elems) are unpacked to F32 in WT0 so RMSNorm reads them directly!
+fn f3_repack_q8 ar ulong baseOff ulong nBlkTot ulong to bool
+nPairs = div nBlkTot 2
+offS_u32 = mul nPairs 16
+totBytes = mul nPairs 68
+pid = ulong 17
+if eq ar VK_BUF_LORA
+pid = ulong 18
+end
+vk_w32 3072 uint shr baseOff 2
+vk_w32 3076 uint nPairs
+vk_w32 3080 uint offS_u32
+if not f3_disp pid 3 div add nPairs 255 256 1 1
+ret false
+end
+if not f3_flush
+ret false
+end
+ret ada_dma_copy add get vkBufH ar baseOff get vkBufH VK_BUF_WORK totBytes
+end
+
 fn f3_load_weights to bool
 fd = get ggFd 0
 nt = get ggTensorCount 0
@@ -242,6 +267,7 @@ put f3WtPos0 0 33554432
 put f3WtPos1 0 0
 for i ulong 1024
 put f3SkipLoad i 0
+put f3TensorScaleOff i 0
 end
 for i ulong 48
 put f3QkvPacked i 0
@@ -390,7 +416,47 @@ end
 end
 ti = add ti 1
 end
-ret vk_stage_batch_flush
+if not vk_stage_batch_flush
+ret false
+end
+note On-GPU Q8_0 split repack (#22): separate 32B aligned quants & 2B fp16 scales at 908 GB/s (~12 ms total)!
+for rbi ulong 43 bound 43
+if ne get f3QkvPacked rbi 0
+rbb = mul rbi 8
+rtq = get f3BlkTi rbb
+rtk = get f3BlkTi add rbb 1
+rtv = get f3BlkTi add rbb 2
+nBlk1 = mul div F3_DIM 32 F3_DIM
+rp = get f3TensorOff rtq
+rar = get f3TensorArena rtq
+if not f3_repack_q8 rar rp mul nBlk1 3
+ret false
+end
+qBytes1 = mul nBlk1 32
+sBytes1 = mul nBlk1 2
+sBase = add rp mul qBytes1 3
+put f3TensorOff rtq rp
+put f3TensorOff rtk add rp qBytes1
+put f3TensorOff rtv add rp mul qBytes1 2
+put f3TensorScaleOff rtq sBase
+put f3TensorScaleOff rtk add sBase sBytes1
+put f3TensorScaleOff rtv add sBase mul sBytes1 2
+end
+end
+for rti ulong nt bound 1024
+if and eq get f3SkipLoad rti 0 eq get f3TensorType rti GGML_TYPE_Q8_0
+nBlkTot = mul div get ggD0 rti 32 get ggD1 rti
+if and gt nBlkTot 0 eq and nBlkTot 1 0
+rp2 = get f3TensorOff rti
+rar2 = get f3TensorArena rti
+if not f3_repack_q8 rar2 rp2 nBlkTot
+ret false
+end
+put f3TensorScaleOff rti add rp2 mul nBlkTot 32
+end
+end
+end
+ret true
 end
 
 fn f3_clear_lora to void
@@ -583,6 +649,23 @@ N = get ggD1 ti
 ok = false
 if eq gty GGML_TYPE_Q8_0
 nBlk = div K 32
+sOff = get f3TensorScaleOff ti
+if ne sOff 0
+vk_w32 3072 uint M
+vk_w32 3076 uint N
+vk_w32 3080 uint nBlk
+vk_w32 3084 uint shr offA 2
+vk_w32 3088 uint shr get f3TensorOff ti 2
+vk_w32 3092 uint shr offC 2
+vk_w32 3096 uint shr sOff 2
+gx = div add N 63 64
+gy = div add M 63 64
+pid = ulong 15
+if eq ar VK_BUF_LORA
+pid = ulong 16
+end
+ok = f3_disp pid 7 gx gy 1
+else
 vk_w32 3072 uint M
 vk_w32 3076 uint N
 vk_w32 3080 uint nBlk
@@ -596,6 +679,7 @@ if eq ar VK_BUF_LORA
 pid = ulong 1
 end
 ok = f3_disp pid 6 gx gy 1
+end
 else
 if eq gty GGML_TYPE_BF16
 npairs = div mul M K 2
@@ -751,6 +835,23 @@ t_kn = get f3BlkTi add bb 7
 
 note 2+3+4. Fused QKV GEMM (1x XMOD read, N=9216) + Fused QKV-Split-RMSNorm-RoPE128 (#7: 2 dispatches replace 7!)
 if and ne get f3QkvPacked slotBase 0 and eq get f3LoraRank t_q 0 and eq get f3LoraRank t_k 0 eq get f3LoraRank t_v 0
+qkvSOff = get f3TensorScaleOff t_q
+if ne qkvSOff 0
+vk_w32 3072 uint T
+vk_w32 3076 uint mul F3_DIM 3
+vk_w32 3080 uint div F3_DIM 32
+vk_w32 3084 uint shr F3_W_XMOD 2
+vk_w32 3088 uint shr get f3TensorOff t_q 2
+vk_w32 3092 uint shr F3_W_MLP1 2
+vk_w32 3096 uint shr qkvSOff 2
+qkvPid = ulong 15
+if eq get f3TensorArena t_q VK_BUF_LORA
+qkvPid = ulong 16
+end
+if not f3_disp qkvPid 7 div add mul F3_DIM 3 63 64 div add T 63 64 1
+ret false
+end
+else
 vk_w32 3072 uint T
 vk_w32 3076 uint mul F3_DIM 3
 vk_w32 3080 uint div F3_DIM 32
@@ -763,6 +864,7 @@ qkvPid = ulong 1
 end
 if not f3_disp qkvPid 6 div add mul F3_DIM 3 63 64 div add T 63 64 1
 ret false
+end
 end
 vk_w32 3072 uint shr F3_W_MLP1 2
 vk_w32 3076 uint shr F3_W_Q 2

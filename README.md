@@ -18,7 +18,7 @@ OmegaPulsar 1.0  : Pure-Omega Static ELFs ──▶ Linux Kernel (/dev/nvidia*, 
 $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 ./omegapulsar-drm:        not a dynamic executable   # 521 KB · 0 socket syscalls
 ./bin/omega-flux3-worker: not a dynamic executable   # 560 KB · 0.66s warm 512² FLUX.3
-./bin/omega-ltx25-worker: not a dynamic executable   # 533 KB · 2.25s warm 22B video (4.57s +BigVGAN audio)
+./bin/omega-ltx25-worker: not a dynamic executable   # 533 KB · 2.21s warm 22B video (4.57s +BigVGAN audio)
 ```
 
 ![OmegaPulsar 1.0.0 — Lunar Bokeh Studio UI with Pro Options & 5-Metric Live GPU Monitor](docs/ui-options.png)
@@ -35,8 +35,8 @@ Silicon-verified on a single stock `NVIDIA GeForce RTX 4090` (`24 GB`, Linux x86
 |---|---:|---:|
 | **`BF16 → FP32` Tensor-Core GEMM (`4096³`)** | **`143.24 TFLOPs`** (`0 ULP`) | **`86.7%`** of `165.2 TFLOPs` `BF16→FP32` peak |
 | **VRAM Copy (`256 MiB`)** | **`908.5 GB/s`** (`295 µs`) | **`90.1%`** of `1,008 GB/s` GDDR6X peak |
-| **`flux3-klein` `512²` / `1024²` (warm / `--daemon`)** | **`0.66 s`** / **`2.47 s`** | **`34.3×`** faster vs `0.8.0` (`22.61 s`) |
-| **`ltx25-22b` 22B Video (warm / +BigVGAN audio / new prompt)** | **`2.25 s`** / **`4.57 s`** / **`4.75 s`** | **`76.5×`** faster vs `0.8.0` (`172.19 s`) |
+| **`flux3-klein` `512²` / `1024²` (warm / `--daemon`)** | **`0.66 s`** / **`2.45 s`** | **`34.3×`** faster vs `0.8.0` (`22.61 s`) |
+| **`ltx25-22b` 22B Video (warm / +BigVGAN audio / new prompt)** | **`2.21 s`** / **`4.57 s`** / **`4.75 s`** | **`77.9×`** faster vs `0.8.0` (`172.19 s`) |
 | **Energy per Image (`flux3-klein` `512²`)** | **`0.257 kJ`** (`66°C` max) | **`16×`** less energy vs `0.8.0` (`4.11 kJ`) |
 | **UI Idle Overhead / Total Footprint** | **`0.0%` GPU · `0 MiB` VRAM · `1.6 MB`** | `~12 GB` (Python/PyTorch/CUDA/FFmpeg) |
 
