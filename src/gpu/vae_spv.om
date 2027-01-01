@@ -348,8 +348,31 @@ fn emit_vv_place to ulong
   ret hv_finish
 end
 
+note Not 0 while emit_vv_yuv is made for pixels of 4 bytes instead of planes
+global vvPacked uint 1
+
+note 8 pixels of 4 bytes from o on, to 0..1
+fn vv_unpack c edit uint * o uint to void
+  w = new uint 8 0
+  hv_load_run 15 hv_iadd hv_pc 0 o 8 w 0
+  for j ulong 8 bound 8
+    for k ulong 3 bound 3
+      b = get w j
+      if gt k 0
+        b = hv_shr b mul uint k 8
+      end
+      v = hv_fsub hv_asf hv_or hv_and b 255 hv_k 0x4b000000 get vvPacked 0
+      put c add mul k 8 j hv_fmul v add get vvPacked 0 1
+    end
+  end
+end
+
 note 8 pixels from o on, mixed and brought to 0..1: c[colour * 8 + pixel]. ids: the constants of emit_vv_yuv
 fn vv_colours c edit uint * ids view uint * o uint px uint to void
+  if ne get vvPacked 0 0
+    vv_unpack c o
+    ret
+  end
   aq = new uint 8 0
   bq = new uint 8 0
   a = hv_asf hv_pc 2
@@ -396,8 +419,28 @@ note Push constants: pc[0]=offA, pc[1]=offB, pc[2]=a bits, pc[3]=offOut, pc[4]=W
 note LocalSize(32, 1, 1), dispatch gx = (W * H / 16 + 31) / 32
 note =========================================================================
 fn emit_vv_yuv to ulong
+  put vvPacked 0 0
+  ret vv_yuv
+end
+
+note The same from pixels of 4 bytes, red, green, blue and one that does not matter, at pc[0]
+fn emit_vv_yuv4 to ulong
+  put vvPacked 0 1
+  n = vv_yuv
+  put vvPacked 0 0
+  ret n
+end
+
+fn vv_yuv to ulong
   hv_begin 32 0
   hv_const 6 255
+  if ne get vvPacked 0 0
+    hv_const 6 0x4b000000
+    b = hv_id
+    put vvPacked 0 b
+    spv_i3 43 8 b 0x4b000000
+    spv_i3 43 8 hv_id 0x3b808081
+  end
   ids = new uint 20 0
   for i ulong 20 bound 20
     put ids i hv_id
@@ -492,6 +535,48 @@ fn emit_vv_rgb to ulong
       end
     end
     hv_store hv_iadd o hv_k w word
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note The same mixed frame as 4 bytes a pixel: red, green, blue, 255. A thread does 8 pixels
+note Push constants: as above. LocalSize(32, 1, 1), dispatch gx = (W * H / 8 + 31) / 32
+note =========================================================================
+fn emit_vv_rgba to ulong
+  hv_begin 32 0
+  hv_const 6 255
+  hv_const 6 0xff000000
+  ids = new uint 8 0
+  for i ulong 8 bound 8
+    put ids i hv_id
+  end
+  spv_i3 43 8 get ids 0 0x3e6a7efa
+  spv_i3 43 8 get ids 1 0x3e656042
+  spv_i3 43 8 get ids 2 0x3e666666
+  spv_i3 43 8 get ids 3 0x3ef851ec
+  spv_i3 43 8 get ids 4 0x3ee978d5
+  spv_i3 43 8 get ids 5 0x3ecfdf3b
+  spv_i3 43 8 get ids 6 0x437f0000
+  spv_i3 43 8 get ids 7 0x4b400000
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 5 hv_builtin 33 0
+  px = hv_imul hv_pc 4 hv_pc 5
+  on = hv_if hv_lt i hv_shr px 3
+  c = new uint 24 0
+  vv_colours c ids hv_shl i 3 px
+  o = hv_iadd hv_pc 3 hv_shl i 3
+  for j ulong 8 bound 8
+    word = hv_k 0xff000000
+    for k ulong 3 bound 3
+      v = hv_and hv_asu hv_fadd hv_fmul get c add mul k 8 j get ids 6 get ids 7 255
+      if gt k 0
+        v = hv_shl v mul uint k 8
+      end
+      word = hv_or word v
+    end
+    hv_store hv_iadd o hv_k uint j word
   end
   hv_endif on
   ret hv_finish

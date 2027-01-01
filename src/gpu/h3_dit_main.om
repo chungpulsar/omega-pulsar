@@ -18,8 +18,20 @@ note ones of it, with their sound; join puts both together. --preview=file.ppm: 
 note --memory=GiB: the most main memory that the network's blocks may take. The others are read again in each step. Without
 note it, 1 to 2 GiB of what is free stay free.
 note --cfg=strength and --negative=prompt: guidance away from the second prompt.
+note --upscale=file[:x2|:WxH]: a network for H3's latents makes the picture larger after all steps; --upscale-steps=n: before
+note the last n steps, which give it detail; --upscale-refine=n@share: after all steps, and then n more that change that share.
+note omega-h3-dit --upscale=file <latents> <latents> does it to latents that are there.
+note --spectral=on, or late[:least]: early steps, where noise hides all detail, with a smaller picture.
+note --window=frames[:overlap]: a long clip in parts that overlap, and then a prompt can be one for each part: a || b.
+note --keep-references=off, on or auto: what the clip sees of references is made in the first steps only.
+note --rtx=x2 or WxH[:low|medium|high|ultra] and --rtx-dir=folder: RTX Video Super Resolution for the frames of the MP4.
 note With 1 frame it makes a picture: no sound, and a PNG in place of the clip (the sound decoder can be -).
 note Composes after h3_dit.om, qv_spv.om, qwen3vl.om, qwen_tok.om, h3_clip.om.
+
+text nxDirO "--rtx-dir="
+global nxDirN ulong 1
+text hxE33 "--rtx needs x1.1 to x4 or a size, a multiple of 8 by an even number and at most 4 times the clip's and 4096, and can have a quality after that: low, medium, high or ultra, such as x2:ultra. It is for clips, not for pictures or latents"
+text hxE34 "cannot use RTX Video Super Resolution: it needs NVIDIA's Video Effects library, whose folder --rtx-dir= tells, and an RTX GPU"
 
 text hwText "text"
 text hwTags "tags"
@@ -27,7 +39,7 @@ text hwNv "noise_video"
 text hwNa "noise_audio"
 text hwSig "sigmas"
 text hwShape "shape"
-text hwUsage "usage: [--attention=dense|spark|spark2|sol|sol2] [--forecast=off|balanced|fast] [--lora=file[:strength]] [--shift=video[/audio]] [--sampler=name] [--knots=1,...,0] [--init=latents [--denoise=0..1] [--mask=picture] [--hold-sound]] [--extend=latents[@frames]] [--preview=file.ppm] [--memory=GiB] [--cfg=strength --negative=prompt] go before the other arguments, as do [--refmod=file[:strength]] [--keyframe=file@frame|last]\n       omega-h3-dit <checkpoint> <encoder> <merges.txt> <prompt> <WxH> <frames> <steps> <seed> <latents>\n       omega-h3-dit <checkpoint> <encoder> <merges.txt> <prompt> <WxH> <frames> <steps> <seed> <picture decoder> <sound decoder> <mp4> [raw]\n       omega-h3-dit <picture decoder> <sound decoder> <latents> <mp4> [raw]\n       omega-h3-dit <checkpoint> <request> <latents>\n"
+text hwUsage "usage: [--attention=dense|spark|spark2|sol|sol2] [--forecast=off|balanced|fast] [--lora=file[:strength]] [--shift=video[/audio]] [--sampler=name] [--knots=1,...,0] [--upscale=file[:x2|:WxH] [--upscale-steps=n | --upscale-refine=n@share]] [--spectral=on] [--window=frames[:overlap]] [--keep-references=off|on|auto] [--rtx=x2|WxH[:quality]] [--rtx-dir=folder] [--init=latents [--denoise=0..1] [--mask=picture] [--hold-sound]] [--extend=latents[@frames]] [--preview=file.ppm] [--memory=GiB] [--cfg=strength --negative=prompt] go before the other arguments, as do [--refmod=file[:strength]] [--keyframe=file@frame|last]\n       omega-h3-dit <checkpoint> <encoder> <merges.txt> <prompt> <WxH> <frames> <steps> <seed> <latents>\n       omega-h3-dit <checkpoint> <encoder> <merges.txt> <prompt> <WxH> <frames> <steps> <seed> <picture decoder> <sound decoder> <mp4> [raw]\n       omega-h3-dit <picture decoder> <sound decoder> <latents> <mp4> [raw]\n       omega-h3-dit <checkpoint> <request> <latents>\n"
 text hwAttn "--attention="
 text hwDense "dense"
 text hwFore "--forecast="
@@ -118,6 +130,70 @@ global hwOff ulong 5
 const HW_STATE_TXT ulong 134217728
 const HW_IO ulong 167772160
 
+note ---- A picture that changes its size on the way (h3_stage.om) ----
+text hxUp "--upscale="
+text hxLast "--upscale-steps="
+text hxMore "--upscale-refine="
+text hxE28 "--upscale needs a readable upscaler for latents of MiniMax H3, and a larger size: file, file:x1.5 or file:1280x704"
+text hxE29 "--upscale-steps needs fewer steps than there are, --upscale-refine a number of steps and how much changes, such as 3@0.4, and neither goes together with the other or with --mask, --hold-sound or --extend"
+text hxDone "upscaled "
+text hxBy "x"
+text hxMid " "
+
+const hwE_UP ulong 7
+const hwE_UPS ulong 8
+const hwE_SPEC ulong 9
+const hwE_WIN ulong 10
+const hwE_LONG ulong 11
+const hwE_RTX ulong 12
+text nxOpt "--rtx="
+text nxQ1 "low"
+text nxQ2 "medium"
+text nxQ3 "high"
+text nxQ4 "ultra"
+text hxSpec "--spectral="
+text hjOpt "--keep-references="
+text hjOn "on"
+text hjOff "off"
+text hjAuto "auto"
+text hxE30 "--spectral needs how much detail may come late, above 0 up to 0.5, and the smallest size, from 0.25 to below 1: on, 0.1 or 0.1:0.5. It starts from noise, so it does not go together with --init, --extend, --upscale-steps, --upscale-refine or --window"
+text hyOpt "--window="
+text hyE31 "--window needs the frames of a part and of the overlap, 22 to 2000 and fewer than half of that, such as 73:22, and does not go together with --keyframe, --extend, or --spectral. A prompt in parts (a || b) needs --window, no more than 16 parts, and words in each of them"
+text hyE32 "the clip is too long or too large to make in one go: --window=73:22 makes it in parts"
+note Steps at the larger size: the last ones of all, or more of them after the others, and how much these change
+global hxLastN ulong 1
+global hxMoreN ulong 1
+global hxMoreBy f64 1
+note Sizes that the picture goes through: how many, the step that each starts at, and its latents' height and width
+const HX_MOST ulong 8
+global hxStages ulong 1
+global hxNow ulong 1
+global hxAt ulong 9
+global hxTall ulong 8
+global hxWide ulong 8
+note Whether the change is by frequencies and not by a network; how much may come late, and the smallest size
+global hxBands uint 1
+global hxLate f64 1
+global hxLeast f64 1
+note For the layouts: words of the longest prompt, and room for half a block
+global hxWords ulong 1
+global hxHalf ulong 1
+note Argument with the checkpoint, which is opened again after the upscaler
+global hxCheck ulong 1
+note Parts of a long clip: latent frames and sound frames of one, those that it shares with the next, and how many prompts
+global hyWin ulong 1
+global hyWinA ulong 1
+global hyOver ulong 1
+global hyParts ulong 1
+
+note Argument with the upscaler, and the letters of its name that are the file's
+global hxArg ulong 1
+global hxCut ulong 1
+note The factor, or the size in latents if it is given
+global hxTimes f64 1
+global hxH ulong 1
+global hxW ulong 1
+
 note Finds a tensor of the request; its first dims dimensions go to hwDim and its place to hwOff slot
 fn hw_find name view uchar * dims ulong slot ulong to bool
   hf_name name 0 hdNone
@@ -172,7 +248,7 @@ fn hw_rows src ulong to_rows bool to void
     r = div i ww
     y = rem r hh
     r = div r hh
-    row = ulong get hdOrder add mul rem r frames per add mul div y 2 div ww 2 div x 2
+    row = hw_place add mul rem r frames per add mul div y 2 div ww 2 div x 2
     o = add mul row 96 add mul div r frames 4 add mul rem y 2 2 rem x 2
     hw_move add src mul i 4 add HW_STATE mul o 4 to_rows
   end
@@ -217,7 +293,6 @@ fn hw_evaluate k ulong n ulong s f64 to bool
 end
 
 fn hw_network k ulong n ulong s f64 to bool
-  m = get hdIo 0
   note The first fifth of the steps decides what is in the picture, and is always dense
   put h3Now 0 0
   if and ne get h3Attn 0 H3A_DENSE ge k div add get hwSteps 0 4 5
@@ -227,10 +302,24 @@ fn hw_network k ulong n ulong s f64 to bool
   t = f32 div f64 sub get hwSteps 0 k f64 get hwSteps 0
   t4 = mul mul t t mul t t
   put h3Devs 0 sub 1.35f32 mul 0.75f32 t4
-  if not hd_times s
-    ret false
+  if gt get hyWin 0 0
+    ret and hd_times s hy_network n
   end
-  if not vk_queue_copy add get vkBufH VK_BUF_WORK get hdBuf HB_X add mapaddr m HW_STATE mul n 4 0
+  if eq get hgCount 0 1
+    if not hj_step k get hwSince 0 get hwSteps 0
+      ret false
+    end
+  end
+  if gt get hxStages 0 1
+    ret hx_network n s
+  end
+  ret and hd_times s hw_pass n HW_STATE
+end
+
+note The velocities, at the start of hdIo, of the n numbers at byte offset src
+fn hw_pass n ulong src ulong to bool
+  m = get hdIo 0
+  if not vk_queue_copy add get vkBufH VK_BUF_WORK get hdBuf HB_X add mapaddr m src mul n 4 0
     ret false
   end
   if not hd_forward
@@ -329,6 +418,9 @@ fn hw_frames n ulong to bool
   ret true
 end
 
+note End of the prompt in its text, or 0
+global hwUpto ulong 1
+
 note The prompt, after the names of references and keyframes and what the text encoder sees of them
 fn hw_tokens s view uchar * from ulong to bool
   put hwTxt 0 0
@@ -354,6 +446,7 @@ fn hw_tokens s view uchar * from ulong to bool
     end
   end
   put qtFrom 0 from
+  put qtUpto 0 get hwUpto 0
   ret hw_words s
 end
 
@@ -459,7 +552,7 @@ fn hw_note_text t0 long to void
 end
 
 note Text states of the prompts
-global hwStates long 2
+global hwStates long 18
 note Argument with the negative prompt, 0 if there is none
 global hwNegArg ulong 1
 
@@ -506,42 +599,68 @@ fn hw_refine p ulong to bool
   ret and hd_send get hdBuf HB_X n hd_text
 end
 
-note The prompt, or with guidance both, to where the network finds them. Loads its weights too
+note Whether the rows of the prompts are kept in main memory: there are several, or they are needed again
+fn hw_keeps to bool
+  ret or or gt get hgCount 0 1 gt get hyParts 0 1 gt get hxStages 0 1
+end
+
+note Whether there is a prompt p
+fn hw_has p ulong to bool
+  if lt p 2
+    ret lt p get hgCount 0
+  end
+  ret le p get hyParts 0
+end
+
+note The prompts to where the network finds them. Loads its weights too
 fn hw_prompt stays ulong to bool
-  count = get hgCount 0
-  for i ulong count bound 2
-    p = sub sub count 1 i
+  for i ulong HG_MOST bound 18
+    p = sub sub HG_MOST 1 i
+    if not hw_has p
+      continue
+    end
     hg_sizes p
     ok = hw_refine p
-    if gt count 1
+    if hw_keeps
       ok = and ok hg_keep true
     end
     if not ok
       ret false
     end
   end
-  if not hd_load stays
-    ret false
+  ret and hd_load stays hw_scene
+end
+
+note Everything that depends on the picture's size, for all prompts. The first one is in use afterwards
+fn hw_scene to bool
+  many = or gt get hgCount 0 1 gt get hyParts 0 1
+  whole_t = get hwT 0
+  whole_a = get hwA 0
+  if gt get hyWin 0 0
+    put hwT 0 get hyWin 0
+    put hwA 0 get hyWinA 0
   end
-  for i ulong count bound 2
-    p = sub sub count 1 i
+  ok = true
+  for i ulong HG_MOST bound 18
+    p = sub sub HG_MOST 1 i
+    if or not ok not hw_has p
+      continue
+    end
     hg_sizes p
     put hwTxt 0 get hgWords p
-    ok = true
-    if gt count 1
+    if hw_keeps
       ok = hg_keep false
     end
     ok = and ok hd_positions get hwT 0 get hwH 0 get hwW 0
     ok = and ok hw_conds
     ok = and ok hw_text_rows true
-    if gt count 1
+    if many
       ok = and ok hg_move true
     end
-    if not ok
-      ret false
-    end
   end
-  ret true
+  put hwT 0 whole_t
+  put hwA 0 whole_a
+  ret ok
 end
 
 note k rows from row a of hdIo on
@@ -578,6 +697,11 @@ fn hw_conds to bool
     kind = get hkRec add r 6
     size = lr_bytes kind
     all = mul n cols
+    shrink = false
+    if and ne get hkRec add r 7 0 eq cols 96
+      shrink = ne all hx_key_size c
+      all = hx_key_size c
+    end
     note In the file from byte 32 MiB on, then the noise, then the rows
     if or gt mul all 4 16777216 not hw_read get hkFd c get hkRec add r 5 33554432 mul all size
       ret false
@@ -587,6 +711,12 @@ fn hw_conds to bool
     end
     if not hw_weaken c all size
       ret false
+    end
+    if shrink
+      if not hw_shrink c all
+        ret false
+      end
+      all = mul n cols
     end
     now = lr_bytes get hkRec add r 6
     for i ulong all bound 4194304
@@ -610,6 +740,40 @@ fn hw_conds to bool
 end
 
 global hwWide long 1
+
+global hwSmall long 2
+
+note The tensor of keyframe c, all numbers, at the size of this stage: it is FP32 then
+fn hw_shrink c ulong all ulong to bool
+  r = mul c HC_REC
+  kind = get hkRec add r 6
+  io = get hdIo 0
+  if eq get hwSmall 0 0
+    put hwSmall 0 mapnew -1 0 16777216 3 34
+    put hwSmall 1 mapnew -1 0 16777216 3 34
+  end
+  m = get hwSmall 0
+  to1 = get hwSmall 1
+  if or le m 0 le to1 0
+    ret false
+  end
+  size = lr_bytes kind
+  for i ulong all bound 4194304
+    v = uint 0
+    if eq size 4
+      v = uint mapget io add 33554432 mul i 4 4
+    else
+      v = and shr uint mapget io add 33554432 mul div i 2 4 4 uint mul rem i 2 16 65535
+    end
+    i1 = mapset m mul i 4 4 ulong bitcast uint hk_number v kind
+  end
+  hx_key_bands c m to1
+  for i ulong mul hk_rows c 96 bound 4194304
+    i2 = mapset io add 33554432 mul i 4 4 mapget to1 mul i 4 4
+  end
+  put hkRec add r 6 ulong LO_F32
+  ret true
+end
 
 note The tensor of reference c as strong as it is meant to be: it is FP32 then
 fn hw_weaken c ulong all ulong size ulong to bool
@@ -761,6 +925,17 @@ fn hw_clip pictures view uchar * sound view uchar * path view uchar * to int
   if or not vd_pipes not vd_load
     ret hw_fail hwE16
   end
+  if gt get nxGood 0 0
+    ok = true
+    if gt get nxDirN 0 0
+      ok = nx_from argview get nxDirN 0
+    else
+      ok = nx_open nxDirO 0 0
+    end
+    if not ok
+      ret hw_fail hxE34
+    end
+  end
   hw_add hwLoad
   hw_num hw_lap t0
   hw_add hwMs
@@ -770,7 +945,13 @@ fn hw_clip pictures view uchar * sound view uchar * path view uchar * to int
   if not hc_video 0 frames
     ret hw_fail hwE16
   end
-  if lt aac_mp4_finalize_write path len path mul get hwW 0 16 mul get hwH 0 16 HC_FPS AAC_SR 0
+  w = mul get hwW 0 16
+  h = mul get hwH 0 16
+  if ne get nxW 0 0
+    w = get nxW 0
+    h = get nxH 0
+  end
+  if lt aac_mp4_finalize_write path len path w h HC_FPS AAC_SR 0
     ret hw_fail hwE17
   end
   hw_add hwClip
@@ -831,6 +1012,9 @@ fn hw_clip_work to ulong
     ret a
   end
   b = ad_layout get hwA 0
+  if gt get nxGood 0 0
+    a = nx_layout a
+  end
   if gt b a
     ret b
   end
@@ -1006,6 +1190,11 @@ fn hw_decode o ulong to int
   if not hw_open_latents argview add 3 o
     ret hw_fail hwE14
   end
+  if gt get nxGood 0 0
+    if or eq get hwT 0 1 not nx_size mul get hwW 0 16 mul get hwH 0 16
+      ret hw_fail hxE33
+    end
+  end
   if not vk_init hw_clip_work VD_WT 1048576 134217728
     ret hw_fail hwE3
   end
@@ -1164,7 +1353,7 @@ fn hw_options to ulong
   put hdShift 0 12.0f64
   put hdShift 1 3.0f64
   put hwDenoise 0 1.0f64
-  while lt add n 1 ulong argcnt bound 32
+  while lt add n 1 ulong argcnt bound 64
     i = add n 1
     known = false
     if hw_starts argview i hwLora
@@ -1238,6 +1427,59 @@ fn hw_options to ulong
       known = true
       if not hw_memory argview i
         put hwWrong 0 hwE_MEM
+      end
+    end
+    if hw_starts argview i hxUp
+      known = true
+      if not hx_upscale argview i i
+        put hwWrong 0 hwE_UP
+      end
+    end
+    if hw_starts argview i hxLast
+      known = true
+      put hxLastN 0 hw_tail argview i len hxLast
+      if or eq get hxLastN 0 0 gt get hxLastN 0 126
+        put hwWrong 0 hwE_UPS
+      end
+    end
+    if hw_starts argview i hxMore
+      known = true
+      if not hx_refine argview i
+        put hwWrong 0 hwE_UPS
+      end
+    end
+    if hw_is argview i hjOpt hjOn
+      put hjMode 0 1
+      known = true
+    end
+    if hw_is argview i hjOpt hjOff
+      put hjMode 0 0
+      known = true
+    end
+    if hw_is argview i hjOpt hjAuto
+      put hjMode 0 2
+      known = true
+    end
+    if hw_starts argview i hxSpec
+      known = true
+      if not hx_spectral argview i
+        put hwWrong 0 hwE_SPEC
+      end
+    end
+    if hw_starts argview i nxOpt
+      known = true
+      if not nx_option argview i
+        put hwWrong 0 hwE_RTX
+      end
+    end
+    if hw_starts argview i nxDirO
+      known = true
+      put nxDirN 0 i
+    end
+    if hw_starts argview i hyOpt
+      known = true
+      if not hy_option argview i
+        put hwWrong 0 hwE_WIN
       end
     end
     if hw_starts argview i hwNeg
@@ -1325,6 +1567,26 @@ fn main to int
   if eq get hwWrong 0 hwE_COND
     ret hw_fail hwE21
   end
+  if eq get hwWrong 0 hwE_UP
+    ret hw_fail hxE28
+  end
+  if eq get hwWrong 0 hwE_UPS
+    ret hw_fail hxE29
+  end
+  if eq get hwWrong 0 hwE_SPEC
+    ret hw_fail hxE30
+  end
+  if eq get hwWrong 0 hwE_WIN
+    ret hw_fail hyE31
+  end
+  if gt get nxGood 0 0
+    if or eq get hwWrong 0 hwE_RTX and ne n_arg 12 ne n_arg 5
+      ret hw_fail hxE33
+    end
+  end
+  if and eq n_arg 3 gt get hxArg 0 0
+    ret hx_files o
+  end
   clip = eq n_arg 12
   prompt = or clip eq n_arg 10
   guided = gt get hgScale 0 1.0f32
@@ -1375,10 +1637,12 @@ fn main to int
       end
       put hgWords 1 get hwTxt 0
     end
-    if not hw_tokens argview add 4 o 0
+    if not hy_prompts argview add 4 o
+      if gt get hyParts 0 1
+        ret hw_fail hyE31
+      end
       ret hw_fail hwE11
     end
-    put hgWords 0 get hwTxt 0
   else
     if not hw_open_request argview add 2 o
       ret hw_fail hwE1
@@ -1392,17 +1656,34 @@ fn main to int
   if and ne get hwInitArg 0 0 not prompt
     ret hw_fail hwE23
   end
-  txt = get hwTxt 0
-  video = div mul mul get hwT 0 get hwH 0 get hwW 0 4
-  audio = mul get hwA 0 2
-  nv = mul video 96
-  na = mul audio 32
-  if gt get hgWords 1 txt
-    txt = get hgWords 1
+  why = hx_check prompt
+  if ne why 0
+    if eq why hwE_UP
+      ret hw_fail hxE28
+    end
+    if eq why hwE_UPS
+      ret hw_fail hxE29
+    end
+    if eq why hwE_SPEC
+      ret hw_fail hxE30
+    end
+    if eq why hwE_RTX
+      ret hw_fail hxE33
+    end
+    if eq why hwE_LONG
+      ret hw_fail hyE32
+    end
+    ret hw_fail hyE31
   end
-  put hdWords 0 txt
+  txt = get hwTxt 0
+  for p ulong HG_MOST bound 18
+    if gt get hgWords p txt
+      txt = get hgWords p
+    end
+  end
+  put hxWords 0 txt
   cond = hk_all_rows
-  if or gt cond 30000 or gt txt 3000 or lt steps 1 or gt steps 127 gt mul add nv na 4 HW_STATE
+  if or gt cond 30000 or gt txt 3000 or lt steps 1 gt steps 127
     ret hw_fail hwE12
   end
 
@@ -1427,8 +1708,10 @@ fn main to int
   if gt get lrCount 0 0
     half = H3W_BIG
   end
-  need = hd_layout add txt cond audio video half
-  hd_order get hwT 0 div get hwH 0 2 div get hwW 0 2
+  put hxHalf 0 half
+  need = hx_sizes
+  nv = mul mul mul 24 get hwT 0 get hwH 0 get hwW 0
+  na = mul get hwA 0 64
   if prompt
     least = qv_layout txt
     if lt need least
@@ -1477,7 +1760,8 @@ fn main to int
       end
       hw_first_state nv add nv na
     end
-    if not hw_encode argview add 2 o 0
+    hx_first nv
+    if not hy_encode argview add 4 o argview add 2 o
       ret hw_fail hwE13
     end
     if guided
@@ -1525,10 +1809,21 @@ fn main to int
   hw_num hw_lap t1
   hw_add hwMs
   hw_print
-  if not and hw_denoise nv na hd_unload
+  put hxCheck 0 add 1 o
+  if not and hx_denoise nv na hd_unload
     ret hw_fail hwE8
   end
   hw_rows 0 false
+  if and gt get hxArg 0 0 eq get hxStages 0 1
+    if not and hx_size get hwH 0 get hwW 0 vk_resize up_layout get hwT 0 get hxH 0 get hxW 0 UP_WT
+      ret hw_fail hwE3
+    end
+    r = hx_larger
+    if ne r 0
+      ret r
+    end
+  end
+  nv = mul mul mul 24 get hwT 0 get hwH 0 get hwW 0
   if clip
     if not vk_resize hw_clip_work VD_WT
       ret hw_fail hwE3
@@ -1565,41 +1860,54 @@ fn hw_room need ulong to ulong
   ret n
 end
 
-fn hw_denoise nv ulong na ulong to bool
-  steps = get hwSteps 0
+note Room for what the samplers remember of a clip of n numbers
+fn hw_rooms n ulong to bool
   if ne get hsKind 0 HS_EULER
-    h = mapnew -1 0 mul add nv na 16 3 34
+    h = mapnew -1 0 mul n 16 3 34
     if le h 0
       ret false
     end
     put hwEst 0 h
   end
   if ne get hwCast 0 HWF_OFF
-    h = mapnew -1 0 mul add nv na 8 3 34
+    h = mapnew -1 0 mul n 8 3 34
     if le h 0
       ret false
     end
     put hwPast 0 h
   end
-  for k ulong steps bound 128
+  ret true
+end
+
+note Steps that are made before these, and altogether
+global hwBefore ulong 1
+global hwAll ulong 1
+
+note The steps from first to before stop
+fn hw_denoise first ulong stop ulong nv ulong na ulong to bool
+  for i ulong sub stop first bound 128
+    k = add first i
     t1 = monons
     if not hw_step k nv na
       ret false
     end
     hw_add hwProg
-    hw_num add k 1
+    hw_num add add get hwBefore 0 k 1
     hw_add hwComma
-    hw_num steps
+    hw_num get hwAll 0
     hw_add hwComma
     hw_num hw_lap t1
     hw_add hwMs
     hw_print
   end
+  ret true
+end
+
+fn hw_note_forecast to void
   if ne get hwLeft 0 0
     hw_add hwLeftT
     hw_num get hwLeft 0
     hw_add hwStepsT
     hw_print
   end
-  ret true
 end

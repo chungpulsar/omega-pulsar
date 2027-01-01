@@ -1,0 +1,582 @@
+note MiniMax H3's latent upscaler: a clip's latents to latents of a larger picture, at least as many frames at a time as the
+note GPU has room for. 24 blocks of convolutions over 3 frames, lines and columns with 12 over time between them, half of
+note them before the change of size and half after it.
+note Composes after: h3_block.om (h3_pc), h3_file.om, h3_lora.om (lr_kind), h3_cond.om (hk_number), h3_dit.om (hdIo, hdRaw),
+note h3_steps.om, venc_spv.om, venc_mm.om, up_spv.om.
+
+text upIn "in_blocks."
+text upOut "out_blocks."
+text upN1 ".in_layers.0"
+text upC1 ".in_layers.2"
+text upN2 ".out_norm"
+text upC2 ".out_layers.2"
+text upEmb ".emb_layers.1"
+text upTn ".norm"
+text upTd ".dwconv"
+text upTp ".pwconv"
+text upFirst "conv_in"
+text upLastN "norm_out"
+text upLast "conv_out"
+text upE0 "embed.0"
+text upE2 "embed.2"
+text upBias ".bias"
+text upWeight ".weight"
+
+const UP_C ulong 512
+const UP_BLOCKS ulong 36
+note Bytes of the weights, which fit the room for a block of the large network, and where they are put as they are in the file
+const UP_RAW ulong 690000000
+const UP_WT ulong 704643072
+note Places of the weights: 8 for each block (a weight and a bias of the norms and convolutions in turn), then those of
+note conv_in, norm_out and conv_out
+const UP_FIRST ulong 288
+const UP_NOUT ulong 290
+const UP_LAST ulong 292
+global upOff ulong 294
+global upTop ulong 1
+note A small tensor, and what the network makes of the factor of the sizes
+global upNum f32 65536
+global upEmbed f32 64
+global upHalf f32 64
+
+const UPP_TURN ulong 0
+const UPP_NORM ulong 1
+const UPP_TIME ulong 2
+const UPP_RESIZE ulong 3
+const UPP_SUMS ulong 4
+const UPP_STATS ulong 5
+const UPP_MM ulong 6
+const UPP_PLUS ulong 7
+global upPipe ulong 8
+
+note Places in WORK: two buffers that hold 512 numbers a pixel, the copy with edges, and the sums for the norms
+global upA ulong 1
+global upB ulong 1
+global upPad ulong 1
+global upSums ulong 1
+note Frames and size that the network works on
+global upT ulong 1
+global upH ulong 1
+global upW ulong 1
+
+note What the latents are brought to before the network, and back after it: mean and deviation of each number in billionths
+text upMean "+0858090341-0960659146+1066164017-0509032547-0272758186-1367541432-0255325496-0269075543-0537684083-0046409730+0665737033+0196901277-0546060801-0403534204-0236830249+0259284526-0301339447+0211341992-1120684862+0358193338-0042251438+0260482997+0228640929+0705603182"
+text upDev "+1222377419+1276726365+1683177471+1754945517+1563621640+2194143534+0965313792+1056988597+0841948926+0772995293+1895593762+0946841836+0799680948+0449889004+0719739974+0693629324+2961095095+2769419909+3049618483+2108805418+3276226282+3162735701+2281681299+2612784386"
+
+fn up_stat s view uchar * i ulong to f32
+  v = ulong 0
+  for k ulong 10 bound 10
+    v = add mul v 10 ulong sub get s add add mul i 11 k 1 48
+  end
+  r = f32 div f64 v 1000000000.0f64
+  if eq get s mul i 11 45
+    ret neg r
+  end
+  ret r
+end
+
+note Bytes of WORK to bring t latent frames to h x w
+fn up_layout t ulong h ulong w ulong to ulong
+  n = mul mul mul t h w 2048
+  put upA 0 0
+  put upB 0 n
+  put upPad 0 mul n 2
+  put upSums 0 add mul n 2 mul mul mul add t 2 add h 2 add w 2 1024
+  ret add get upSums 0 add mul mul t h 256 256
+end
+
+fn up_make i ulong bytes ulong to bool
+  p = vk_create_pipeline SPV_BASE bytes
+  put upPipe i p
+  ret ne p 0
+end
+
+fn up_pipes to bool
+  ok = up_make UPP_TURN emit_up_turn
+  ok = and ok up_make UPP_NORM emit_up_norm
+  ok = and ok up_make UPP_TIME emit_up_time
+  ok = and ok up_make UPP_RESIZE emit_up_resize
+  ok = and ok up_make UPP_SUMS emit_ve_sums
+  ok = and ok up_make UPP_STATS emit_ve_stats
+  ok = and ok up_make UPP_MM emit_ve_mm false
+  ret and ok up_make UPP_PLUS emit_ve_mm true
+end
+
+fn up_run pipe ulong gx ulong gy ulong gz ulong to void
+  vk_cmd_dispatch get upPipe pipe 3072 64 gx gy gz
+end
+
+note The name of part post of block b of 36, or with b = 36 post itself
+fn up_name b ulong post view uchar * bias bool to void
+  put hfPatLen 0 0
+  if lt b UP_BLOCKS
+    if lt b 18
+      hf_add upIn
+    else
+      hf_add upOut
+    end
+    hf_add_num rem b 18
+  end
+  hf_add post
+  if bias
+    hf_add upBias
+  else
+    hf_add upWeight
+  end
+  n = get hfPatLen 0
+  for k ulong n bound 160
+    put hfName k get hfPat k
+  end
+  put hfNameLen 0 n
+end
+
+note Kind of the named tensor's numbers; hfOff and hfSize say where it is
+fn up_locate to uint
+  hf_wrap hfKQ lrQuote
+  if not hf_find
+    ret 9
+  end
+  kind = lr_kind
+  if not hf_locate hfKQ hfKObj
+    ret 9
+  end
+  ret kind
+end
+
+note The named tensor of n numbers to upNum
+fn up_small n ulong to bool
+  kind = up_locate
+  if eq kind 9
+    ret false
+  end
+  size = lr_bytes ulong kind
+  if or gt n 65536 ne get hfSize 0 mul n size
+    ret false
+  end
+  per = div 32768 size
+  for p ulong div add n sub per 1 per bound 16
+    a = mul p per
+    k = sub n a
+    if gt k per
+      k = per
+    end
+    want = mul k size
+    if ne pread get hfFd 0 hdRaw 0 want long add get hfOff 0 mul a size long want
+      ret false
+    end
+    for i ulong k bound 16384
+      v = uint 0
+      for j ulong size bound 4
+        v = or v shl uint get hdRaw add mul i size j mul uint j 8
+      end
+      put upNum add a i hk_number v ulong kind
+    end
+  end
+  ret true
+end
+
+note Room for so many bytes, whose offset goes to slot
+fn up_take slot ulong n ulong to bool
+  a = get upTop 0
+  put upOff slot a
+  put upTop 0 mul div add add a n 255 256 256
+  ret le get upTop 0 UP_RAW
+end
+
+note n numbers of upNum to WT
+fn up_send slot ulong n ulong to bool
+  if not up_take slot mul n 4
+    ret false
+  end
+  for i ulong n bound 65536
+    ign = mapset get hdIo 0 mul i 4 4 ulong bitcast uint get upNum i
+  end
+  if not vk_queue_copy add get vkBufH VK_BUF_WT get upOff slot mapaddr get hdIo 0 mul n 4 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+note Columns that the convolution in slot takes, and gives
+fn up_width slot ulong first ulong to ulong
+  if eq slot UP_FIRST
+    ret first
+  end
+  ret UP_C
+end
+
+fn up_wide_out slot ulong to ulong
+  if eq slot UP_LAST
+    ret 24
+  end
+  ret UP_C
+end
+
+note The weight of a convolution, and its bias. Those of few columns get a second set: the first takes the numbers rounded to
+note BF16, and the second what that leaves out
+fn up_conv b ulong post view uchar * slot ulong taps ulong to bool
+  cin = up_width slot 24
+  cout = up_wide_out slot
+  up_name b post false
+  kind = up_locate
+  if or and ne kind LO_BF16 ne kind LO_F16 ne get hfSize 0 mul mul mul cin cout taps 2
+    ret false
+  end
+  if not hf_plain UP_RAW
+    ret false
+  end
+  c = cin
+  mask = ulong 0xffffffff
+  if lt cin 32
+    c = 64
+    mask = 31
+  end
+  words = div mul mul c cout taps 2
+  if not up_take slot mul words 4
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div UP_RAW 4
+  h3_pc 1 div get upOff slot 4
+  h3_pc 2 taps
+  h3_pc 3 c
+  h3_pc 4 words
+  h3_pc 5 cin
+  h3_pc 6 0
+  if eq kind LO_BF16
+    h3_pc 6 1
+  end
+  h3_pc 7 mask
+  up_run UPP_TURN div add words 255 256 1 1
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  up_name b post true
+  ret and up_small cout up_send add slot 1 cout
+end
+
+note A norm's factors and sums. The size's own are in upNum from 1024 on, if it has any
+fn up_norm_load b ulong post view uchar * slot ulong sized bool to bool
+  up_name b post false
+  ok = up_small UP_C
+  if sized
+    for i ulong UP_C bound 512
+      put upNum i mul get upNum i add 1.0f32 get upNum add 2048 i
+    end
+  end
+  ok = and ok up_send slot UP_C
+  up_name b post true
+  ok = and ok up_small UP_C
+  if sized
+    for i ulong UP_C bound 512
+      put upNum i add mul get upNum i add 1.0f32 get upNum add 2048 i get upNum add 2560 i
+    end
+  end
+  ret and ok up_send add slot 1 UP_C
+end
+
+fn up_silu x f32 to f32
+  ret div x add 1.0f32 f32 hs_exp neg f64 x
+end
+
+note upNum from 2048 on: what the size adds to the norm of block b
+fn up_sized b ulong to bool
+  up_name b upEmb true
+  if not up_small 1024
+    ret false
+  end
+  for i ulong 1024 bound 1024
+    put upNum add 2048 i get upNum i
+  end
+  up_name b upEmb false
+  note The weight goes in two halves, so that what is there stays
+  kept = new f32 1024 0.0f32
+  for i ulong 1024 bound 1024
+    put kept i get upNum add 2048 i
+  end
+  if not up_small 65536
+    ret false
+  end
+  for o ulong 1024 bound 1024
+    s = get kept o
+    for k ulong 64 bound 64
+      s = add s mul get upNum add mul o 64 k get upHalf k
+    end
+    put kept o s
+  end
+  for i ulong 1024 bound 1024
+    put upNum add 2048 i get kept i
+  end
+  ret true
+end
+
+note Two layers on the factor of the sizes, less 1
+fn up_embed x f32 to bool
+  up_name UP_BLOCKS upE0 false
+  ok = up_small 64
+  for i ulong 64 bound 64
+    put upHalf i mul x get upNum i
+  end
+  up_name UP_BLOCKS upE0 true
+  ok = and ok up_small 64
+  for i ulong 64 bound 64
+    put upHalf i up_silu add get upHalf i get upNum i
+  end
+  up_name UP_BLOCKS upE2 false
+  ok = and ok up_small 4096
+  for o ulong 64 bound 64
+    s = f32 0.0
+    for k ulong 64 bound 64
+      s = add s mul get upNum add mul o 64 k get upHalf k
+    end
+    put upEmbed o s
+  end
+  up_name UP_BLOCKS upE2 true
+  ok = and ok up_small 64
+  for i ulong 64 bound 64
+    put upHalf i up_silu add get upEmbed i get upNum i
+  end
+  ret ok
+end
+
+fn up_time_load b ulong slot ulong to bool
+  ok = up_norm_load b upTn slot false
+  up_name b upTd false
+  ok = and ok up_small 2560
+  turned = new f32 2560 0.0f32
+  for c ulong UP_C bound 512
+    for k ulong 5 bound 5
+      put turned add mul k UP_C c get upNum add mul c 5 k
+    end
+  end
+  for i ulong 2560 bound 2560
+    put upNum i get turned i
+  end
+  ok = and ok up_send add slot 2 2560
+  up_name b upTd true
+  ok = and ok and up_small UP_C up_send add slot 3 UP_C
+  ret and ok up_conv b upTp add slot 4 1
+end
+
+fn up_is_time b ulong to bool
+  ret eq rem rem b 18 3 1
+end
+
+note Loads the weights from the file that is open, for that factor between the sizes. They take the first UP_WT bytes of WT
+fn up_load factor f32 to bool
+  put upTop 0 0
+  ok = up_embed sub factor 1.0f32
+  ok = and ok up_conv UP_BLOCKS upFirst UP_FIRST 27
+  ok = and ok up_norm_load UP_BLOCKS upLastN UP_NOUT false
+  ok = and ok up_conv UP_BLOCKS upLast UP_LAST 27
+  for b ulong UP_BLOCKS bound 36
+    if not ok
+      ret false
+    end
+    s = mul b 8
+    if up_is_time b
+      ok = up_time_load b s
+      continue
+    end
+    ok = up_norm_load b upN1 s false
+    ok = and ok up_conv b upC1 add s 2 27
+    ok = and ok up_sized b
+    ok = and ok up_norm_load b upN2 add s 4 true
+    ok = and ok up_conv b upC2 add s 6 27
+  end
+  ret ok
+end
+
+note Norm over all frames and activation of x, to the copy with e numbers around it
+fn up_norm x ulong slot ulong e ulong to void
+  t = get upT 0
+  h = get upH 0
+  w = get upW 0
+  sums = div get upSums 0 4
+  means = add sums mul mul t h 64
+  h3_pc 0 div x 4
+  h3_pc 1 sums
+  h3_pc 2 h
+  h3_pc 3 w
+  h3_pc 4 UP_C
+  up_run UPP_SUMS h t 1
+  h3_pc 0 sums
+  h3_pc 1 means
+  h3_pc 2 mul t h
+  h3_pc 3 ulong bitcast uint div 1.0f32 f32 mul mul mul t h w 16
+  h3_pc 4 0x3727c5ac
+  up_run UPP_STATS 1 1 1
+  h3_pc 0 div x 4
+  h3_pc 1 means
+  h3_pc 2 div get upOff slot 4
+  h3_pc 3 div get upOff add slot 1 4
+  h3_pc 4 div get upPad 0 4
+  h3_pc 5 t
+  h3_pc 6 h
+  h3_pc 7 w
+  h3_pc 8 UP_C
+  h3_pc 9 e
+  e2 = mul e 2
+  up_run UPP_NORM div add mul add w e2 64 255 256 add h e2 add t e2
+end
+
+note The copy at src, with e numbers around it, through the convolution in slot to y, or on top of it
+fn up_through src ulong slot ulong e ulong y ulong plus bool to void
+  cin = up_width slot 64
+  cout = up_wide_out slot
+  t = get upT 0
+  h = get upH 0
+  w = get upW 0
+  k = add mul e 2 1
+  h3_pc 0 mul h w
+  h3_pc 1 cout
+  h3_pc 2 div mul mul mul k k k cin 2
+  h3_pc 3 w
+  h3_pc 4 div src 4
+  h3_pc 5 div get upOff slot 4
+  h3_pc 6 div y 4
+  h3_pc 7 div get upOff add slot 1 4
+  h3_pc 8 add w mul e 2
+  h3_pc 9 add h mul e 2
+  h3_pc 10 div cin 2
+  h3_pc 11 1
+  h3_pc 12 1
+  h3_pc 13 k
+  pipe = UPP_MM
+  if plus
+    pipe = UPP_PLUS
+  end
+  up_run pipe div add mul h w 127 128 div add cout 127 128 t
+end
+
+note Block b on buffer a; the other one is free
+fn up_block b ulong a ulong free1 ulong to void
+  s = mul b 8
+  pad = get upPad 0
+  if up_is_time b
+    up_norm a s 0
+    frame = mul mul get upH 0 get upW 0 256
+    h3_pc 0 div pad 4
+    h3_pc 1 div get upOff add s 2 4
+    h3_pc 2 div get upOff add s 3 4
+    h3_pc 3 div free1 4
+    h3_pc 4 get upT 0
+    h3_pc 5 frame
+    h3_pc 6 64
+    up_run UPP_TIME div add div frame 4 255 256 get upT 0 1
+    up_through free1 add s 4 0 a true
+    ret
+  end
+  up_norm a s 1
+  up_through pad add s 2 1 free1 false
+  up_norm free1 add s 4 1
+  up_through pad add s 6 1 a true
+end
+
+fn up_bf x f32 to uint
+  u = bitcast uint x
+  ret shr add u add 32767 and shr u 16 1 16
+end
+
+note The latents [24, t, h, w] at the start of hdIo to the copy with edges: columns 0 to 23 rounded to BF16, and 32 to 55 what
+note that leaves out
+fn up_enter t ulong h ulong w ulong to bool
+  m = get hdIo 0
+  rows = mul mul add t 2 add h 2 add w 2
+  n = mul rows 128
+  base = mul mul mul mul 24 t h w 4
+  if gt add base n 167772160
+    ret false
+  end
+  for i ulong div n 8 bound 268435456
+    ign = mapset m add base mul i 8 8 0
+  end
+  for c ulong 24 bound 24
+    mean = up_stat upMean c
+    dev = up_stat upDev c
+    for i ulong mul mul t h w bound 268435456
+      x = div sub bitcast f32 uint mapget m mul add mul mul mul c t h w i 4 4 mean dev
+      a = up_bf x
+      b = up_bf sub x bitcast f32 shl a 16
+      x1 = rem i w
+      q = div i w
+      y1 = rem q h
+      t1 = div q h
+      row = add mul add mul add t1 1 add h 2 add y1 1 add w 2 add x1 1
+      for z ulong 2 bound 2
+        v = a
+        if eq z 1
+          v = b
+        end
+        o = add base mul add add mul row 32 mul z 16 div c 2 4
+        old = mapget m o 4
+        ign = mapset m o 4 or old ulong shl v uint mul rem c 2 16
+      end
+    end
+  end
+  ok = vk_queue_copy add get vkBufH VK_BUF_WORK get upPad 0 add mapaddr m base n 0
+  ret and ok vk_cmd_submit_wait
+end
+
+note Latents [24, t, h, w] at the start of hdIo to [24, t, h2, w2] there
+fn up_clip t ulong h ulong w ulong h2 ulong w2 ulong to bool
+  ign0 = up_layout t h2 w2
+  put upT 0 t
+  put upH 0 h
+  put upW 0 w
+  if not up_enter t h w
+    ret false
+  end
+  a = get upA 0
+  b = get upB 0
+  work = get vkBufH VK_BUF_WORK
+  ign = vk_cmd_begin
+  up_through get upPad 0 UP_FIRST 1 a false
+  for i ulong UP_BLOCKS bound 36
+    if eq i 18
+      h3_pc 0 div a 4
+      h3_pc 1 div b 4
+      h3_pc 2 h
+      h3_pc 3 w
+      h3_pc 4 h2
+      h3_pc 5 w2
+      h3_pc 6 64
+      h3_pc 7 ulong bitcast uint div f32 h f32 h2
+      h3_pc 8 ulong bitcast uint div f32 w f32 w2
+      up_run UPP_RESIZE div add mul w2 64 255 256 h2 t
+      c = a
+      a = b
+      b = c
+      put upH 0 h2
+      put upW 0 w2
+    end
+    up_block i a b
+    if not vk_cmd_submit_wait
+      ret false
+    end
+    ign = vk_cmd_begin
+  end
+  up_norm a UP_NOUT 1
+  up_through get upPad 0 UP_LAST 1 b false
+  n = mul mul t h2 w2
+  m = get hdIo 0
+  from = mul n 96
+  if gt mul from 2 167772160
+    ret false
+  end
+  if not vk_queue_copy add mapaddr m from add work b mul n 96 0
+    ret false
+  end
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  for c ulong 24 bound 24
+    mean = up_stat upMean c
+    dev = up_stat upDev c
+    for i ulong n bound 268435456
+      x = bitcast f32 uint mapget m add from mul add mul i 24 c 4 4
+      i1 = mapset m mul add mul c n i 4 4 ulong bitcast uint add mul x dev mean
+    end
+  end
+  ret true
+end

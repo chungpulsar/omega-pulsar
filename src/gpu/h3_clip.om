@@ -23,6 +23,14 @@ fn hc_frame to ulong
   ret mul mul get vdLH 0 get vdLW 0 384
 end
 
+note The same of a frame of the MP4, which can be larger
+fn hc_out to ulong
+  if ne get nxW 0 0
+    ret div mul mul get nxW 0 get nxH 0 3 2
+  end
+  ret hc_frame
+end
+
 note Windowed sinc: output sample n lies at 2 n / 3, and phase p = 2 n mod 3
 fn hc_filter to void
   pi = 3.141592653589793f64
@@ -156,6 +164,10 @@ note Frame at byte offset from of hcRoom to the encoder
 fn hc_encode_frame from ulong to bool
   w = mul get vdLW 0 16
   h = mul get vdLH 0 16
+  if ne get nxW 0 0
+    w = get nxW 0
+    h = get nxH 0
+  end
   px = mul w h
   e1 = enlarge mp4_y_buf px
   e2 = enlarge mp4_u_buf div px 4
@@ -221,7 +233,7 @@ fn hc_work to_end bool to bool
       c = sub n 1
     end
     room = add sub f mul c 17 mul rem c 2 22
-    if not hc_encode_frame mul room hc_frame
+    if not hc_encode_frame mul room hc_out
       ret false
     end
     if ne get hcRaw 0 0
@@ -246,7 +258,7 @@ end
 note Decodes and encodes all frames. The GPU always has work: while it is busy with a chunk, the frames of the one before
 note are encoded. Signals 6 and 7 tell that a chunk is done
 fn hc_video z ulong frames ulong to bool
-  put hcRoom 0 vk_host_alloc mul hc_frame 44
+  put hcRoom 0 vk_host_alloc mul hc_out 44
   if eq get hcRoom 0 0
     ret false
   end
@@ -285,7 +297,7 @@ fn hc_video z ulong frames ulong to bool
       if ne get hcRaw 0 0
         rgb = add mapaddr get hcRgb 0 mul room mul hc_frame 2
       end
-      ok = and ok vd_frame f add mapaddr get hcRoom 0 mul room hc_frame rgb
+      ok = and ok vd_frame f add mapaddr get hcRoom 0 mul room hc_out rgb
     end
     if not and ok vk_signal add 6 rem c 2 0
       ret false

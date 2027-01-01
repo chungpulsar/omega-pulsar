@@ -1,0 +1,246 @@
+note Clips that change their size on the way, clips in parts, and when references are kept.
+note Composes after: hd_sqrt and hd_trig of h3_dit.om, and the parts of h3_stage.om and h3_keep.om that need no GPU.
+
+text hsOk "PURE_OMEGA_H3_STAGE PASS\n"
+text hsTwo " a fox || it stops|| it runs"
+text hsOne "a | b"
+global hsMap long 4
+
+fn hs_abs x f64 to f64
+  if lt x 0.0f64
+    ret neg x
+  end
+  ret x
+end
+
+fn hs_near a f64 b f64 limit f64 code int to void
+  if not lt hs_abs sub a b limit
+    exit code
+  end
+end
+
+fn hs_at m ulong i ulong to f64
+  ret f64 bitcast f32 uint mapget get hsMap m mul i 4 4
+end
+
+fn hs_sum m ulong n ulong to f64
+  s = f64 0.0
+  for i ulong n bound 65536
+    s = add s mul hs_at m i hs_at m i
+  end
+  ret s
+end
+
+note Small pictures have the same waves as large ones
+fn hs_bands to void
+  put hwT 0 1
+  for i ulong 4 bound 4
+    put hsMap i mapnew -1 0 65536 3 34
+  end
+  note 24 planes of 6 x 10: one of ones, the others a mixture
+  for i ulong 1440 bound 1440
+    v = f32 1.0
+    if ge i 60
+      v = div f32 sub long rem mul i 7919 101 50 25.0f32
+    end
+    ign = mapset get hsMap 0 mul i 4 4 ulong bitcast uint v
+  end
+  hx_bands get hsMap 0 6 10 get hsMap 1 8 16
+  hx_bands get hsMap 1 8 16 get hsMap 2 6 10
+  for i ulong 1440 bound 1440
+    hs_near hs_at 0 i hs_at 2 i 0.00001f64 1
+  end
+  note Nothing is lost or added, and a plain picture stays plain: sqrt(60 / 128) times as strong
+  hs_near hs_sum 0 1440 hs_sum 1 3072 0.01f64 2
+  for i ulong 128 bound 128
+    hs_near hs_at 1 i 0.6846531968814576f64 0.00001f64 3
+  end
+  note Of a picture that is only the finest wave, nothing is left in a smaller one
+  for i ulong 3072 bound 3072
+    v = f64 hd_trig mul 3.141592653589793f64 mul f64 add mul rem i 16 2 1 f64 0.46875 0
+    ign = mapset get hsMap 1 mul i 4 4 ulong bitcast uint f32 v
+  end
+  hx_bands get hsMap 1 8 16 get hsMap 2 6 10
+  hs_near hs_sum 2 1440 0.0f64 0.0001f64 4
+end
+
+note A mixture of picture and noise at the level s, and what becomes of both
+fn hs_levels to void
+  for i ulong 9 bound 9
+    s = div f64 add i 1 10.0f64
+    for j ulong 3 bound 3
+      q = div f64 add j 2 5.0f64
+      c = hx_less q s
+      hs_near div mul c sub 1.0f64 s q sub 1.0f64 mul c s 0.000001f64 5
+      a = hx_back c q s
+      hs_near sub mul a s div c q -1.0f64 0.000001f64 6
+      hs_near add div mul a sub 1.0f64 s q div c q div 1.0f64 q 0.000001f64 7
+    end
+  end
+  note Much noise hides much: the size only grows, from the smallest to the full one
+  put hxLate 0 0.05f64
+  put hxLeast 0 0.5f64
+  hs_near hx_enough 0.99f64 0.5f64 0.000001f64 8
+  hs_near hx_enough 0.3f64 1.0f64 0.000001f64 9
+  was = f64 0.0
+  for i ulong 100 bound 100
+    r = hx_enough sub 1.0f64 div f64 i 100.0f64
+    if lt r was
+      exit 10
+    end
+    was = r
+  end
+end
+
+fn hs_same a ulong b ulong code int to void
+  if ne a b
+    exit code
+  end
+end
+
+note Parts of 17 latent frames that share 7 with the next, in a clip of 42, and one that does not come out even
+fn hs_windows to void
+  put hyWin 0 17
+  put hyOver 0 7
+  put hwT 0 42
+  put hyWinA 0 hy_sound 56
+  put hwA 0 hy_sound 141
+  hs_same hy_count 4 11
+  hs_same hy_start 0 0 12
+  hs_same hy_start 2 20 13
+  hs_same hy_start 3 25 14
+  hs_same add hy_start_sound 3 get hyWinA 0 get hwA 0 15
+  put hwT 0 37
+  hs_same hy_count 3 16
+  hs_same add hy_start 2 17 37 17
+  note The weights of both parts are 1 together where they overlap as planned, and no frame is without one
+  for i ulong 17 bound 17
+    w = hy_weight i 17 7 false false
+    if not gt w 0.0f32
+      exit 18
+    end
+    if ge i 10
+      hs_near f64 add w hy_weight sub i 10 17 7 false true 1.0f64 0.00001f64 19
+    end
+  end
+  hs_near f64 hy_weight 0 17 7 true false 1.0f64 0.00001f64 20
+  hs_near f64 hy_weight 16 17 7 false true 1.0f64 0.00001f64 21
+  hs_near f64 hy_weight 8 17 7 false false 1.0f64 0.00001f64 22
+end
+
+fn hs_prompts to void
+  span = new ulong 2 0
+  if not hy_part hsTwo 0 span
+    exit 23
+  end
+  hs_same get span 1 7 24
+  if not hy_part hsTwo 1 span
+    exit 25
+  end
+  hs_same get span 0 9 26
+  hs_same get span 1 18 27
+  if not hy_part hsTwo 2 span
+    exit 28
+  end
+  hs_same get span 1 len hsTwo 29
+  if hy_part hsTwo 3 span
+    exit 30
+  end
+  if hy_part hsOne 1 span
+    exit 31
+  end
+end
+
+fn hs_mode k ulong since ulong steps ulong want uint code int to void
+  if not hj_step k since steps
+    exit 40
+  end
+  if ne get h3Kept 0 want
+    exit code
+  end
+end
+
+fn hs_references to void
+  put hsRows 0 1000
+  put hdRows 0 3000
+  put hsRoom 0 1099511627776
+  put hjMode 0 0
+  hs_mode 3 0 8 0 41
+  put hjMode 0 1
+  hs_mode 0 0 8 0 42
+  hs_mode 1 0 8 1 43
+  hs_mode 2 0 8 2 44
+  hs_mode 3 0 8 2 45
+  hs_same get hsMoved 0 1 46
+  note After a change of size they are made again, also if the step that should do it was left out
+  hs_mode 5 5 8 0 47
+  hs_mode 6 5 8 1 48
+  hs_mode 7 5 8 2 49
+  hs_same get hsMoved 0 2 50
+  put hjFor 0 0
+  hs_mode 0 0 8 0 51
+  hs_mode 4 0 8 1 52
+  hs_mode 4 0 8 2 53
+  note Not for the last step alone, not for few rows if it is to be worth it, and not without room
+  put hjFor 0 0
+  hs_mode 7 0 8 0 54
+  put hjMode 0 2
+  put hsRows 0 100
+  hs_mode 1 0 8 0 55
+  put hsRows 0 1000
+  hs_mode 1 0 8 1 56
+  put hjFor 0 0
+  put hjSize 0 0
+  put hsRoom 0 1000
+  hs_mode 1 0 8 0 57
+  hs_mode 2 0 8 0 58
+end
+
+note A keyframe shrinks with the picture, comes back to its size, and a plain one keeps its value. References stay
+fn hs_keys to void
+  put hxStages 0 2
+  put hxBands 0 1
+  put hxTall 0 4
+  put hxWide 0 6
+  put hxTall 1 8
+  put hxWide 1 12
+  put hkCount 0 2
+  for c ulong 2 bound 2
+    put hkRec add mul c 8 1 1
+    put hkRec add mul c 8 2 8
+    put hkRec add mul c 8 3 12
+    put hkRec add mul c 8 7 sub 1 c
+  end
+  hx_key_sizes 1
+  hx_key_sizes 0
+  hs_same get hkRec 2 4 60
+  hs_same get hkRec 3 6 61
+  hs_same get hkRec 10 8 62
+  hs_same hx_key_size 0 2304 63
+  for i ulong 2304 bound 2304
+    ign = mapset get hsMap 0 mul i 4 4 ulong bitcast uint 0.5f32
+  end
+  put hwT 0 3
+  hx_key_bands 0 get hsMap 0 get hsMap 1
+  for i ulong 576 bound 576
+    hs_near hs_at 1 i 0.5f64 0.00001f64 64
+  end
+  hs_same get hwT 0 3 65
+  hx_key_sizes 1
+  hs_same get hkRec 2 8 66
+  note An upscaler does without this
+  put hxBands 0 0
+  hx_key_sizes 0
+  hs_same get hkRec 3 12 67
+end
+
+fn main to int
+  hs_bands
+  hs_keys
+  hs_levels
+  hs_windows
+  hs_prompts
+  hs_references
+  ign = write 1 hsOk 0 len hsOk
+  ret 0
+end

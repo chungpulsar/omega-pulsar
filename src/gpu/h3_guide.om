@@ -7,8 +7,12 @@ global hgScale f32 1
 note How many prompts there are, the one in use, and the tokens of each
 global hgCount ulong 1
 global hgNow ulong 1
-global hgWords ulong 2
-global hgMap long 2
+global hgWords ulong 18
+global hgMap long 18
+note Prompt 1 is the negative one; from 2 on they are those of the later parts of a long clip
+const HG_MOST ulong 18
+note Rows of the largest picture that there will be, if it changes its size
+global hgMost ulong 1
 note The velocity with the negative prompt
 global hgOther long 1
 
@@ -31,17 +35,30 @@ fn hg_part map_at ulong gpu ulong n ulong save bool to bool
   ret vk_queue_copy b a n 0
 end
 
+note Main memory for the prompt in use
+fn hg_room_for to bool
+  p = get hgNow 0
+  if ne get hgMap p 0
+    ret true
+  end
+  rows = get hdRows 0
+  if lt rows get hgMost 0
+    rows = get hgMost 0
+  end
+  h = mapnew -1 0 add mul get hdText 0 10752 mul rows 392 3 34
+  if le h 0
+    ret false
+  end
+  put hgMap p h
+  ret true
+end
+
 note Saves what is on the GPU for the prompt in use, or brings it back
 fn hg_move save bool to bool
   rows = get hdRows 0
   txt = mul get hdText 0 10752
-  p = get hgNow 0
-  if eq get hgMap p 0
-    h = mapnew -1 0 add txt mul rows 392 3 34
-    if le h 0
-      ret false
-    end
-    put hgMap p h
+  if not hg_room_for
+    ret false
   end
   ok = hg_part 0 get hdBuf HB_TXT txt save
   ok = and ok hg_part txt get h3Buf H3B_ROPE mul rows 384 save
@@ -52,13 +69,8 @@ end
 
 note The same for the rows of text alone
 fn hg_keep save bool to bool
-  p = get hgNow 0
-  if eq get hgMap p 0
-    h = mapnew -1 0 add mul get hdText 0 10752 mul get hdRows 0 392 3 34
-    if le h 0
-      ret false
-    end
-    put hgMap p h
+  if not hg_room_for
+    ret false
   end
   ok = hg_part 0 get hdBuf HB_TXT mul get hdWords 0 10752 save
   ret and vk_cmd_submit_wait ok

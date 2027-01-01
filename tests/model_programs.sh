@@ -150,6 +150,24 @@ V
     cat $G/h3_steps.om $G/refine_track.om tests/refine_track_test.om
   } > "$D/a.om"
   check REFINE_TRACK_TEST "$D/a.om"
+
+  # Sizes that change on the way, clips in parts, and when references are kept
+  S=$G/h3_stage.om
+  {
+    head2
+    cat tests/h3_stage_stubs.om
+    part $G/h3_dit.om "fn hd_sqrt " "global hdInv32 f32 16"
+    part $S "note Sound frames that f " "note ---- A prompt in parts"
+    part $S "note ---- A prompt in parts" "note The tokens of part i"
+    part $S "note How strong the detail " "fn hx_stage "
+    part $S "fn hx_even " "note Sets hxH "
+    part $S "note What takes n numbers " "note The picture's noise "
+    part $S "note With X = (1 - s) x " "note One evaluation with a "
+    part $S "note How many parts there " "note Number i of the rows of"
+    part $G/h3_keep.om "global hjMode " "note Positions and levels"
+    cat tests/h3_stage_test.om
+  } > "$D/a.om"
+  check H3_STAGE_TEST "$D/a.om"
 else
   if [ -z "$GPU_RT" ]; then
     GPU_RT="$D/rt.om"

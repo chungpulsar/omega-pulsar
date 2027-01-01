@@ -1,0 +1,1233 @@
+note Clips whose picture changes its size on the way: --upscale brings the latents to a larger size with a network that was made
+note for that, after all steps or with some of them still to come.
+note Composes after: h3_dit_main.om, h3_upscale.om.
+
+global hxSound long 1
+global hxA f32 65536
+global hxB f32 65536
+global hxP f32 65536
+global hxQ f32 65536
+global hxFull long 1
+global hxPart long 1
+global hxHeld long 1
+global hySum long 1
+global hyHas f32 4096
+global hyRoom ulong 1
+
+note --upscale=file, file:x1.5 or file:WxH. Names of files can have a colon of their own
+fn hx_upscale s view uchar * i ulong to bool
+  n = len s
+  put hxArg 0 i
+  put hxCut 0 n
+  put hxTimes 0 2.0f64
+  put hxW 0 0
+  cut = ulong 0
+  for k ulong n bound 4096
+    if eq get s k 58
+      cut = k
+    end
+  end
+  if or le cut len hxUp ge add cut 2 n
+    ret true
+  end
+  a = add cut 1
+  if eq get s a 120
+    v = hw_decimal s add a 1 n
+    if eq get hwBad 0 0
+      put hxTimes 0 v
+      put hxCut 0 cut
+      ret and gt v 1.0f64 le v 4.0f64
+    end
+    ret true
+  end
+  put hwAt 0 a
+  w = hw_int s
+  p = get hwAt 0
+  if or ge p n gt w 4096
+    ret true
+  end
+  if ne get s p 120
+    ret true
+  end
+  put hwAt 0 add p 1
+  h = hw_int s
+  if or ne get hwAt 0 n gt h 4096
+    ret true
+  end
+  put hxCut 0 cut
+  put hxW 0 div w 16
+  put hxH 0 div h 16
+  ret and eq or rem w 32 rem h 32 0 and ge w 64 ge h 64
+end
+
+fn hx_even v f64 to ulong
+  ret mul 2 ulong add div v 2.0f64 0.5f64
+end
+
+note Sets hxH and hxW for a clip of latents h x w. They have to be larger
+fn hx_size h ulong w ulong to bool
+  if eq get hxW 0 0
+    put hxH 0 hx_even mul f64 h get hxTimes 0
+    put hxW 0 hx_even mul f64 w get hxTimes 0
+  end
+  hh = get hxH 0
+  ww = get hxW 0
+  ok = and and ge hh h ge ww w gt mul hh ww mul h w
+  ret and ok and le hh 256 le ww 256
+end
+
+note The latents [24, T, H, W] at the start of hdIo to the new size. The GPU has room for it
+fn hx_run to bool
+  t0 = monons
+  h = get hwH 0
+  w = get hwW 0
+  hh = get hxH 0
+  ww = get hxW 0
+  s = get hxArg 0
+  from = len hxUp
+  if not hf_open_part argview s from sub get hxCut 0 from
+    ret false
+  end
+  factor = div add div f32 ww f32 w div f32 hh f32 h 2.0f32
+  kept = mapnew -1 0 mul mul mul mul 96 get hwT 0 h w 1 3 34
+  if le kept 0
+    ret false
+  end
+  n = mul mul mul 24 get hwT 0 h w
+  for i ulong n bound 268435456
+    i1 = mapset kept mul i 4 4 mapget get hdIo 0 mul i 4 4
+  end
+  ok = and up_pipes up_load factor
+  for i ulong n bound 268435456
+    i2 = mapset get hdIo 0 mul i 4 4 mapget kept mul i 4 4
+  end
+  ok = and ok up_clip get hwT 0 h w hh ww
+  put hwH 0 hh
+  put hwW 0 ww
+  hw_add hxDone
+  hw_num mul ww 16
+  hw_add hxBy
+  hw_num mul hh 16
+  hw_add hxMid
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  ret ok
+end
+
+note Latents and sound at the start of hdIo, to the same with a larger picture. Takes the place of what is on the GPU
+fn hx_larger to int
+  nv = mul mul mul 24 get hwT 0 get hwH 0 get hwW 0
+  na = mul get hwA 0 64
+  kept = long 0
+  if gt na 0
+    kept = mapnew -1 0 mul na 4 3 34
+    if le kept 0
+      ret hw_fail hwE3
+    end
+    for i ulong na bound 268435456
+      i1 = mapset kept mul i 4 4 mapget get hdIo 0 mul add nv i 4 4
+    end
+  end
+  if not hx_run
+    ret hw_fail hxE28
+  end
+  nv = mul mul mul 24 get hwT 0 get hwH 0 get hwW 0
+  for i ulong na bound 268435456
+    i2 = mapset get hdIo 0 mul add nv i 4 4 mapget kept mul i 4 4
+  end
+  ret 0
+end
+
+note omega-h3-dit --upscale=... <latents> <latents>
+fn hx_files o ulong to int
+  if not hw_open_latents argview add 1 o
+    ret hw_fail hwE14
+  end
+  fd = get hfFd 0
+  if not hx_size get hwH 0 get hwW 0
+    ret hw_fail hxE28
+  end
+  if not vk_init up_layout get hwT 0 get hxH 0 get hxW 0 UP_WT 1048576 134217728
+    ret hw_fail hwE3
+  end
+  put hdIo 0 vk_host_alloc add HW_IO 1048576
+  put hfRoom 0 vk_host_alloc 134217728
+  if or eq get hdIo 0 0 eq get hfRoom 0 0
+    ret hw_fail hwE3
+  end
+  put hfRoomSize 0 134217728
+  nv = mul mul mul 96 get hwT 0 get hwH 0 get hwW 0
+  ok = hw_read fd get hwOff 0 0 nv
+  if not and ok hw_read fd get hwOff 1 nv mul get hwA 0 256
+    ret hw_fail hwE14
+  end
+  r = hx_larger
+  if ne r 0
+    ret r
+  end
+  ret hx_save argview add 2 o
+end
+
+note The latents at the start of hdIo to a file
+fn hx_save path view uchar * to int
+  nv = mul mul mul 24 get hwT 0 get hwH 0 get hwW 0
+  na = mul get hwA 0 64
+  hw_shapes nv na
+  fo = hw_create path
+  if lt fo 0
+    ret hw_fail hwE9
+  end
+  if not hw_write int fo mul add nv na 4
+    ret hw_fail hwE9
+  end
+  ret 0
+end
+
+note ---- Options ----
+
+note The number after the first from letters, or 0
+fn hw_tail s view uchar * from ulong to ulong
+  put hwAt 0 from
+  v = hw_int s
+  if or ne get hwAt 0 len s ge v 4294967296
+    ret 0
+  end
+  ret v
+end
+
+fn hx_find s view uchar * from ulong c uchar to ulong
+  for i ulong len s bound 4096
+    if lt i from
+      continue
+    end
+    if eq get s i c
+      ret i
+    end
+  end
+  ret len s
+end
+
+note --upscale-refine=steps@share
+fn hx_refine s view uchar * to bool
+  cut = hx_find s 0 64
+  if ge cut len s
+    ret false
+  end
+  n = hw_decimal s len hxMore cut
+  ok = eq get hwBad 0 0
+  d = hw_decimal s add cut 1 len s
+  put hxMoreN 0 ulong n
+  put hxMoreBy 0 d
+  ok = and ok and eq get hwBad 0 0 and ge n 1.0f64 le n 64.0f64
+  ret and ok and gt d 0.0f64 lt d 1.0f64
+end
+
+note --spectral=on, --spectral=late or --spectral=late:least
+fn hx_spectral s view uchar * to bool
+  put hxBands 0 1
+  put hxLate 0 0.05f64
+  put hxLeast 0 0.5f64
+  from = len hxSpec
+  if eq sub len s from 2
+    if and eq get s from 111 eq get s add from 1 110
+      ret true
+    end
+  end
+  cut = hx_find s from 58
+  put hxLate 0 hw_decimal s from cut
+  ok = eq get hwBad 0 0
+  if lt cut len s
+    put hxLeast 0 hw_decimal s add cut 1 len s
+    ok = and ok eq get hwBad 0 0
+  end
+  ok = and ok and gt get hxLate 0 0.0f64 le get hxLate 0 0.5f64
+  ret and ok and ge get hxLeast 0 0.25f64 lt get hxLeast 0 1.0f64
+end
+
+note Latent frames of 5 + 17 k frames, at least so many
+fn hy_latents f ulong to ulong
+  ret add mul div sub add f 16 5 17 5 2
+end
+
+note --window=frames or --window=frames:overlap
+fn hy_option s view uchar * to bool
+  from = len hyOpt
+  cut = hx_find s from 58
+  a = hw_decimal s from cut
+  ok = eq get hwBad 0 0
+  b = f64 22.0
+  if lt cut len s
+    b = hw_decimal s add cut 1 len s
+    ok = and ok eq get hwBad 0 0
+  else
+    if lt a 56.0f64
+      b = 5.0f64
+    end
+  end
+  if or not ok or or lt a 22.0f64 gt a 2000.0f64 or lt b 1.0f64 gt mul b 2.0f64 a
+    ret false
+  end
+  t = hy_latents ulong a
+  put hyWin 0 t
+  put hyWinA 0 hy_sound add mul div t 5 17 5
+  put hyOver 0 hy_latents ulong b
+  ret lt mul get hyOver 0 2 add t 2
+end
+
+note Sound frames that f frames take, as hw_frames has it
+fn hy_sound f ulong to ulong
+  x = mul f 5
+  a = div x 3
+  if eq rem x 3 2
+    a = add a 1
+  end
+  ret a
+end
+
+note ---- A prompt in parts: a || b ----
+
+note Where part i starts and ends; false if there is none
+fn hy_part s view uchar * i ulong span edit ulong * to bool
+  from = ulong 0
+  k = ulong 0
+  p = ulong 0
+  n = len s
+  while le p n bound 1048576
+    stop = eq p n
+    if lt add p 1 n
+      stop = and eq get s p 124 eq get s add p 1 124
+    end
+    if stop
+      if eq k i
+        put span 0 from
+        put span 1 p
+        ret true
+      end
+      k = add k 1
+      p = add p 1
+      from = add p 1
+    end
+    p = add p 1
+  end
+  ret false
+end
+
+note The prompt number that part i has
+fn hy_slot i ulong to ulong
+  if eq i 0
+    ret 0
+  end
+  ret add i 1
+end
+
+note The tokens of part i, without the spaces around it
+fn hy_tokens s view uchar * i ulong to bool
+  span = new ulong 2 0
+  if not hy_part s i span
+    ret false
+  end
+  a = get span 0
+  b = get span 1
+  if gt get hyParts 0 1
+    while lt a b bound 65536
+      if ne get s a 32
+        break
+      end
+      a = add a 1
+    end
+    while lt a b bound 65536
+      if ne get s sub b 1 32
+        break
+      end
+      b = sub b 1
+    end
+  end
+  if and eq a b gt len s 0
+    ret false
+  end
+  put hwUpto 0 b
+  ok = hw_tokens s a
+  put hwUpto 0 0
+  ret ok
+end
+
+note Counts the parts and their tokens; those of the first are there afterwards
+fn hy_prompts s view uchar * to bool
+  span = new ulong 2 0
+  n = ulong 0
+  while hy_part s n span bound 64
+    n = add n 1
+  end
+  put hyParts 0 n
+  if gt n 16
+    ret true
+  end
+  for i ulong n bound 16
+    k = sub sub n 1 i
+    if not hy_tokens s k
+      ret false
+    end
+    put hgWords hy_slot k get hwTxt 0
+  end
+  ret true
+end
+
+note The text states of all parts
+fn hy_encode s view uchar * encoder view uchar * to bool
+  for i ulong get hyParts 0 bound 16
+    if not and hy_tokens s i hw_encode encoder hy_slot i
+      ret false
+    end
+  end
+  ret true
+end
+
+note ---- Sizes ----
+
+note How strong the detail of latents is from a share r of the highest frequency on, where noise has 1: measured on clips of
+note this network
+fn hx_detail r f64 to f64
+  ret sub 0.55f64 mul 0.28f64 r
+end
+
+note The smallest size that is enough at the noise level s: what it leaves out is no more than a share of the noise
+fn hx_enough s f64 to f64
+  r = get hxLeast 0
+  while lt r 0.99f64 bound 64
+    if le mul sub 1.0f64 s hx_detail r mul get hxLate 0 s
+      ret r
+    end
+    r = add r 0.125f64
+  end
+  ret 1.0f64
+end
+
+fn hx_stage from ulong h ulong w ulong to void
+  n = get hxStages 0
+  put hxAt n from
+  put hxTall n h
+  put hxWide n w
+  put hxStages 0 add n 1
+  put hxAt add n 1 get hwSteps 0
+end
+
+note How many of n steps have the full size at least
+fn hx_whole n ulong to ulong
+  a = div add n 3 4
+  if lt a 3
+    ret 3
+  end
+  ret a
+end
+
+note Sizes for every step, from the noise levels
+fn hx_by_noise to void
+  h = get hwH 0
+  w = get hwW 0
+  hw_levels get hwSteps 0
+  for k ulong get hwSteps 0 bound 128
+    r = hx_enough f64 get hwSigma k
+    note The new detail needs some steps to grow: with one or two, edges stay doubled
+    if ge add k hx_whole get hwSteps 0 get hwSteps 0
+      r = 1.0f64
+    end
+    hh = h
+    ww = w
+    if lt r 1.0f64
+      hh = hx_even mul f64 h r
+      ww = hx_even mul f64 w r
+    end
+    n = get hxStages 0
+    if gt n 0
+      if le mul hh ww mul get hxTall sub n 1 get hxWide sub n 1
+        continue
+      end
+    end
+    if lt n HX_MOST
+      hx_stage k hh ww
+    end
+  end
+  put hxBands 0 1
+end
+
+note --rtx=x2, --rtx=WxH, and a quality behind either
+fn nx_option s view uchar * to bool
+  from = len nxOpt
+  cut = hx_find s from 58
+  put nxGood 0 4
+  if lt cut len s
+    put nxGood 0 0
+    a = add cut 1
+    if hx_word s a nxQ1
+      put nxGood 0 1
+    end
+    if hx_word s a nxQ2
+      put nxGood 0 2
+    end
+    if hx_word s a nxQ3
+      put nxGood 0 3
+    end
+    if hx_word s a nxQ4
+      put nxGood 0 4
+    end
+    if eq get nxGood 0 0
+      put nxGood 0 4
+      ret false
+    end
+  end
+  if ge from cut
+    ret false
+  end
+  if eq get s from 120
+    v = hw_decimal s add from 1 cut
+    put nxTimes 0 v
+    ret and eq get hwBad 0 0 and ge v 1.1f64 le v 4.0f64
+  end
+  put hwAt 0 from
+  put nxW 0 hw_int s
+  p = get hwAt 0
+  if ge p cut
+    ret false
+  end
+  if ne get s p 120
+    ret false
+  end
+  put hwAt 0 add p 1
+  put nxH 0 hw_int s
+  ret and eq get hwAt 0 cut and gt get nxW 0 0 gt get nxH 0 0
+end
+
+note Opens the library in the folder that argument s tells
+fn nx_from s view uchar * to bool
+  ret nx_open s len nxDirO sub len s len nxDirO
+end
+
+fn hx_word s view uchar * from ulong w view uchar * to bool
+  if ne sub len s from len w
+    ret false
+  end
+  for i ulong len w bound 16
+    if ne get s add from i get w i
+      ret false
+    end
+  end
+  ret true
+end
+
+note What does not go together, and the sizes that the picture goes through. Returns what is wrong, or 0
+fn hx_check prompt bool to ulong
+  steps = get hwSteps 0
+  staged = or gt get hxLastN 0 0 gt get hxMoreN 0 0
+  given = or or ne get hwInitArg 0 0 ne get hwExtArg 0 0 ne get hdHold 0 0
+  put hxStages 0 0
+  if gt get hyWin 0 0
+    if or not prompt or gt get hdPast 0 0 gt get hkKeys 0 0
+      ret hwE_WIN
+    end
+    if ge get hyWin 0 get hwT 0
+      put hyWin 0 0
+    end
+  end
+  if or gt get hyParts 0 16 and gt get hyParts 0 1 eq get hyWin 0 0
+    ret hwE_WIN
+  end
+  if ne get hxBands 0 0
+    if or or staged given or not prompt or gt get hyWin 0 0 gt get lrHeads 0 0
+      ret hwE_SPEC
+    end
+  end
+  if staged
+    if or or eq get hxArg 0 0 not prompt and gt get hxLastN 0 0 gt get hxMoreN 0 0
+      ret hwE_UPS
+    end
+    if or or ne get hwMaskArg 0 0 ne get hwExtArg 0 0 or ne get hdHold 0 0 gt get lrHeads 0 0
+      ret hwE_UPS
+    end
+    if ge get hxLastN 0 steps
+      ret hwE_UPS
+    end
+  end
+  if gt get hxArg 0 0
+    if not hx_size get hwH 0 get hwW 0
+      ret hwE_UP
+    end
+  end
+  if and ne get hxBands 0 0 and ge steps 1 le steps 126
+    hx_by_noise
+  else
+    hx_stage 0 get hwH 0 get hwW 0
+    if gt get hxLastN 0 0
+      hx_stage sub steps get hxLastN 0 get hxH 0 get hxW 0
+    end
+    if gt get hxMoreN 0 0
+      hx_stage steps get hxH 0 get hxW 0
+    end
+  end
+  if gt get nxGood 0 0
+    i = sub get hxStages 0 1
+    h = get hxTall i
+    w = get hxWide i
+    if gt get hxArg 0 0
+      h = get hxH 0
+      w = get hxW 0
+    end
+    if or eq get hwT 0 1 not nx_size mul w 16 mul h 16
+      ret hwE_RTX
+    end
+  end
+  for i ulong get hxStages 0 bound 8
+    size = mul get hxTall i get hxWide i
+    t = get hwT 0
+    if gt mul add mul mul 24 t size mul 64 get hwA 0 4 HW_STATE
+      ret hwE_LONG
+    end
+    if gt get hyWin 0 0
+      t = get hyWin 0
+    end
+    if gt div mul t size 4 60000
+      ret hwE_LONG
+    end
+  end
+  ret 0
+end
+
+note Places for everything with the picture of stage i. Returns the bytes of WORK
+fn hx_layout i ulong to ulong
+  h = get hxTall i
+  w = get hxWide i
+  put hwH 0 h
+  put hwW 0 w
+  put hxNow 0 i
+  t = get hwT 0
+  a = get hwA 0
+  hx_key_sizes i
+  if gt get hyWin 0 0
+    t = get hyWin 0
+    a = get hyWinA 0
+  end
+  put hdWords 0 get hxWords 0
+  need = hd_layout add get hxWords 0 hk_all_rows mul a 2 div mul mul t h w 4 get hxHalf 0
+  hd_order t div h 2 div w 2
+  ret need
+end
+
+note The most that any stage needs; the first one is set up afterwards
+fn hx_sizes to ulong
+  need = ulong 0
+  n = get hxStages 0
+  put hwFlat 0 0
+  if gt get hyWin 0 0
+    put hwFlat 0 1
+  end
+  for k ulong n bound 8
+    i = sub sub n 1 k
+    more = and gt i 0 gt get hxMoreN 0 0
+    if more
+      put hdHold 0 1
+    end
+    size = hx_layout i
+    if more
+      put hdHold 0 0
+    end
+    if gt get hdRows 0 get hgMost 0
+      put hgMost 0 get hdRows 0
+    end
+    if and gt i 0 eq get hxBands 0 0
+      up = up_layout get hwT 0 get hwH 0 get hwW 0
+      if gt up size
+        size = up
+      end
+    end
+    if gt size need
+      need = size
+    end
+  end
+  ret need
+end
+
+note ---- From one size to the next ----
+
+fn hx_numbers to ulong
+  ret mul mul mul 24 get hwT 0 get hwH 0 get hwW 0
+end
+
+
+note Puts the rows of the sound aside, or back after those of the picture
+fn hx_sound nv ulong na ulong save bool to bool
+  if eq get hxSound 0 0
+    h = mapnew -1 0 mul add na 1 4 3 34
+    if le h 0
+      ret false
+    end
+    put hxSound 0 h
+  end
+  for i ulong na bound 268435456
+    o = add HW_STATE mul add nv i 4
+    if save
+      i1 = mapset get hxSound 0 mul i 4 4 mapget get hdIo 0 o 4
+    else
+      i2 = mapset get hdIo 0 o 4 mapget get hxSound 0 mul i 4 4
+    end
+  end
+  ret true
+end
+
+note The picture at HW_STATE before step k without its noise, as far as the step before could tell
+fn hx_clean k ulong nv ulong to void
+  m = get hdIo 0
+  s = get hwSigma k
+  direct = or eq get hsKind 0 HS_EULER eq get hsKind 0 HS_PIFLOW
+  from = mul mul rem sub k 1 3 add nv mul get hwA 0 64 4
+  for i ulong nv bound 268435456
+    o = mul i 4
+    x = f32 0.0
+    if direct
+      x = add bitcast f32 uint mapget m add HW_STATE o 4 mul s bitcast f32 uint mapget m o 4
+    else
+      x = bitcast f32 uint mapget get hwEst 0 add from o 4
+    end
+    i1 = mapset m add HW_STATE o 4 ulong bitcast uint x
+  end
+end
+
+note What was learned with the picture before does not fit this one
+fn hx_forget k ulong to void
+  put hwSince 0 k
+  put hwPastN 0 0
+  put hwRow 0 0
+  put hwRate 0 0.0f64
+end
+
+note The next size by way of the upscaler, before step k. After the last step all of it is a start for more of them
+fn hx_grow k ulong na ulong to bool
+  nv = hx_numbers
+  more = gt get hxMoreN 0 0
+  ok = hx_sound nv na true
+  if not more
+    hx_clean k nv
+  end
+  hw_rows 0 false
+  ok = and ok hx_run
+  ok = and ok hf_open argview get hxCheck 0
+  if not ok
+    ret false
+  end
+  put hwInit 0 0
+  if more
+    put hdHold 0 1
+    put hwKnots 0 0
+    put hwDenoise 0 get hxMoreBy 0
+    put hwSteps 0 get hxMoreN 0
+    hw_levels get hxMoreN 0
+  end
+  ign = hx_layout add get hxNow 0 1
+  hw_rows 0 true
+  nv = hx_numbers
+  ok = hx_sound nv na false
+  s = f32 1.0
+  if more
+    ok = and ok hx_hold nv add nv na
+    s = get hwSigma 0
+  else
+    s = get hwSigma k
+  end
+  hw_noise 0 nv 500
+  m = get hdIo 0
+  for i ulong nv bound 268435456
+    o = mul i 4
+    c = bitcast f32 uint mapget m add HW_STATE o 4
+    x = add mul s bitcast f32 uint mapget m o 4 mul sub 1.0f32 s c
+    i1 = mapset m add HW_STATE o 4 ulong bitcast uint x
+  end
+  ret and ok hw_scene
+end
+
+note The sound is finished and stays; the picture may change everywhere
+fn hx_hold nv ulong n ulong to bool
+  h = mapnew -1 0 mul n 8 3 34
+  if le h 0
+    ret false
+  end
+  put hwInit 0 h
+  for i ulong n bound 268435456
+    i1 = mapset h mul i 4 4 mapget get hdIo 0 add HW_STATE mul i 4 4
+    v = ulong 0
+    if lt i nv
+      v = 1065353216
+    end
+    i2 = mapset h mul add n i 4 4 v
+  end
+  ret true
+end
+
+note ---- The same by frequencies ----
+
+
+note What takes n numbers of a line to m: their cosine waves, as many as both have
+fn hx_waves n ulong m ulong to_b bool to void
+  least = n
+  if lt m least
+    least = m
+  end
+  pi = 3.141592653589793f64
+  for i ulong m bound 256
+    for j ulong n bound 256
+      put hxP add mul i n j 0.0f32
+    end
+  end
+  for k ulong least bound 256
+    a = div 1.0f64 mul hd_sqrt f64 n hd_sqrt f64 m
+    if gt k 0
+      a = mul a 2.0f64
+    end
+    for i ulong m bound 256
+      u = mul a hd_trig div mul pi f64 mul k add mul i 2 1 f64 mul 2 m 0
+      put hxQ i f32 u
+    end
+    for j ulong n bound 256
+      v = f32 hd_trig div mul pi f64 mul k add mul j 2 1 f64 mul 2 n 0
+      for i ulong m bound 256
+        o = add mul i n j
+        put hxP o add get hxP o mul get hxQ i v
+      end
+    end
+  end
+  for i ulong mul n m bound 65536
+    if to_b
+      put hxB i get hxP i
+    else
+      put hxA i get hxP i
+    end
+  end
+end
+
+note All frames of a map [24 T, h, w] to [24 T, h2, w2] of another one
+fn hx_bands src long h ulong w ulong dst long h2 ulong w2 ulong to void
+  hx_waves h h2 false
+  hx_waves w w2 true
+  for p ulong mul 24 get hwT 0 bound 65536
+    base = mul mul p h w
+    for y ulong h bound 256
+      for x2 ulong w2 bound 256
+        s = f32 0.0
+        for x ulong w bound 256
+          s = add s mul get hxB add mul x2 w x bitcast f32 uint mapget src mul add add base mul y w x 4 4
+        end
+        put hxP add mul y w2 x2 s
+      end
+    end
+    base2 = mul mul p h2 w2
+    for y2 ulong h2 bound 256
+      for x2 ulong w2 bound 256
+        s = f32 0.0
+        for y ulong h bound 256
+          s = add s mul get hxA add mul y2 h y get hxP add mul y w2 x2
+        end
+        i1 = mapset dst mul add add base2 mul y2 w2 x2 4 4 ulong bitcast uint s
+      end
+    end
+  end
+end
+
+note ---- Keyframes of a picture that starts small ----
+note They take part in the same sequence, so they have to be as small: next to a large one the picture gets doubled edges
+
+note Sizes of the keyframes as they are in their files
+global hxKeyH ulong 32
+global hxKeyW ulong 32
+
+note The keyframes' sizes in stage i
+fn hx_key_sizes i ulong to void
+  h = get hxTall i
+  w = get hxWide i
+  for c ulong get hkCount 0 bound 32
+    r = mul c HC_REC
+    if or eq get hkRec add r 7 0 ne get hkRec r HC_PICTURE
+      continue
+    end
+    if eq get hxKeyH c 0
+      put hxKeyH c get hkRec add r 2
+      put hxKeyW c get hkRec add r 3
+    end
+    hh = get hxKeyH c
+    ww = get hxKeyW c
+    if and ne get hxBands 0 0 gt mul hh ww mul h w
+      hh = hx_even div f64 mul hh h f64 hx_full 0
+      ww = hx_even div f64 mul ww w f64 hx_full 1
+    end
+    put hkRec add r 2 hh
+    put hkRec add r 3 ww
+  end
+end
+
+note Numbers of the tensor of c in its file
+fn hx_key_size c ulong to ulong
+  ret mul mul mul 24 get hkRec add mul c HC_REC 1 get hxKeyH c get hxKeyW c
+end
+
+note The tensor of keyframe c, FP32 in src, to dst at the size of this stage. A plain picture stays as it is
+fn hx_key_bands c ulong src long dst long to void
+  r = mul c HC_REC
+  h = get hkRec add r 2
+  w = get hkRec add r 3
+  t = get hwT 0
+  put hwT 0 get hkRec add r 1
+  hx_bands src get hxKeyH c get hxKeyW c dst h w
+  put hwT 0 t
+  g = div f64 mul h w f64 mul get hxKeyH c get hxKeyW c
+  g = div hd_sqrt mul g 1048576.0f64 1024.0f64
+  for i ulong mul mul mul 24 get hkRec add r 1 h w bound 4194304
+    i1 = mapset dst mul i 4 4 ulong bitcast uint mul f32 g bitcast f32 uint mapget dst mul i 4 4
+  end
+end
+
+note The last size
+fn hx_full i ulong to ulong
+  k = sub get hxStages 0 1
+  if eq i 0
+    ret get hxTall k
+  end
+  ret get hxWide k
+end
+
+note The picture's noise at the full size, and at h x w, in maps
+
+fn hx_noise_at h ulong w ulong to bool
+  n = mul mul mul 24 get hwT 0 hx_full 0 hx_full 1
+  if eq get hxFull 0 0
+    a = mapnew -1 0 mul n 4 3 34
+    b = mapnew -1 0 mul n 4 3 34
+    if or le a 0 le b 0
+      ret false
+    end
+    put hxFull 0 a
+    put hxPart 0 b
+  end
+  hw_noise 0 n 0
+  for i ulong n bound 268435456
+    i1 = mapset get hxFull 0 mul i 4 4 mapget get hdIo 0 mul i 4 4
+  end
+  hx_bands get hxFull 0 hx_full 0 hx_full 1 get hxPart 0 h w
+  ret true
+end
+
+note The start of a small picture is that of the full one without its high frequencies
+fn hx_first nv ulong to void
+  if or eq get hxBands 0 0 lt get hxStages 0 2
+    ret
+  end
+  na = mul get hwA 0 64
+  ign = hx_sound nv na true
+  if not hx_noise_at get hwH 0 get hwW 0
+    ret
+  end
+  for i ulong nv bound 268435456
+    i1 = mapset get hdIo 0 mul i 4 4 mapget get hxPart 0 mul i 4 4
+  end
+  hw_rows 0 true
+  ign2 = hx_sound nv na false
+end
+
+note The next size before step k: what there is keeps its frequencies, and the new ones are noise
+fn hx_widen k ulong na ulong to bool
+  nv = hx_numbers
+  h = get hwH 0
+  w = get hwW 0
+  s = get hwSigma k
+  ok = hx_sound nv na true
+  hw_rows 0 false
+  ok = and ok hx_moved nv
+  ign = hx_layout add get hxNow 0 1
+  hh = get hwH 0
+  ww = get hwW 0
+  n2 = hx_numbers
+  small = mapnew -1 0 mul n2 4 3 34
+  if or not ok le small 0
+    ret false
+  end
+  note What the noise has below the old limit, at the new size, to take it away
+  ok = hx_noise_at h w
+  for i ulong nv bound 268435456
+    o = mul i 4
+    x = sub bitcast f32 uint mapget get hxHeld 0 o 4 mul s bitcast f32 uint mapget get hxPart 0 o 4
+    i1 = mapset get hxHeld 0 o 4 ulong bitcast uint x
+  end
+  hx_bands get hxHeld 0 h w small hh ww
+  ok = and ok hx_noise_at hh ww
+  for i ulong n2 bound 268435456
+    o = mul i 4
+    x = add bitcast f32 uint mapget small o 4 mul s bitcast f32 uint mapget get hxPart 0 o 4
+    i2 = mapset get hdIo 0 o 4 ulong bitcast uint x
+  end
+  hw_rows 0 true
+  ok = and ok hx_sound n2 na false
+  ret and ok hw_scene
+end
+
+
+fn hx_moved nv ulong to bool
+  h = mapnew -1 0 mul nv 4 3 34
+  if le h 0
+    ret false
+  end
+  put hxHeld 0 h
+  for i ulong nv bound 268435456
+    i1 = mapset h mul i 4 4 mapget get hdIo 0 mul i 4 4
+  end
+  ret true
+end
+
+note With X = (1 - s) x / q + s n: what X is multiplied with to be a clip at some noise level, which is then that times s
+fn hx_less q f64 s f64 to f64
+  ret div q sub 1.0f64 mul s sub 1.0f64 q
+end
+
+note The velocity x / q - n is this times X, plus c / q times the network's x - n
+fn hx_back c f64 q f64 s f64 to f64
+  ret div sub div c q 1.0f64 s
+end
+
+note One evaluation with a picture that is smaller than it will be. A picture of h x w with the same waves as one of H x W
+note has them q = sqrt(h w / (H W)) times as strong, while noise stays as it is. So for the network the rows are brought to
+note another noise level, and its answer back
+fn hx_network n ulong s f64 to bool
+  i = get hxNow 0
+  q = div f64 mul get hxTall i get hxWide i f64 mul hx_full 0 hx_full 1
+  q = div hd_sqrt mul q 1048576.0f64 1024.0f64
+  if or eq get hxBands 0 0 ge q 0.9999f64
+    put hdLess 0 0.0f64
+    ret and hd_times s hw_pass n HW_STATE
+  end
+  c = hx_less q s
+  m = get hdIo 0
+  put hdLess 0 c
+  ok = hd_times s
+  put hdLess 0 0.0f64
+  g = f32 c
+  nv = hx_numbers
+  for k ulong n bound 268435456
+    o = mul k 4
+    x = bitcast f32 uint mapget m add HW_STATE o 4
+    if lt k nv
+      x = mul x g
+    end
+    i1 = mapset m o 4 ulong bitcast uint x
+  end
+  if not and ok hw_pass n 0
+    ret false
+  end
+  a = f32 hx_back c q s
+  b = f32 div c q
+  for k ulong nv bound 268435456
+    o = mul k 4
+    v = add mul a bitcast f32 uint mapget m add HW_STATE o 4 mul b bitcast f32 uint mapget m o 4
+    i2 = mapset m o 4 ulong bitcast uint v
+  end
+  ret true
+end
+
+note ---- All steps ----
+
+fn hx_denoise nv ulong na ulong to bool
+  steps = get hwSteps 0
+  n = get hxStages 0
+  most = nv
+  for i ulong n bound 8
+    size = mul mul mul 24 get hwT 0 get hxTall i get hxWide i
+    if gt size most
+      most = size
+    end
+  end
+  if not hw_rooms add most na
+    ret false
+  end
+  put hwAll 0 add steps get hxMoreN 0
+  put hwBefore 0 0
+  for i ulong n bound 8
+    k = get hxAt i
+    if gt i 0
+      ok = true
+      if ne get hxBands 0 0
+        ok = hx_widen k na
+      else
+        ok = hx_grow k na
+      end
+      if not ok
+        ret false
+      end
+      if gt get hxMoreN 0 0
+        put hwBefore 0 steps
+        hx_forget 0
+        if not hw_denoise 0 get hxMoreN 0 hx_numbers na
+          ret false
+        end
+        continue
+      end
+      hx_forget k
+    end
+    stop = get hxAt add i 1
+    if gt get hxMoreN 0 0
+      stop = steps
+    end
+    if not hw_denoise k stop hx_numbers na
+      ret false
+    end
+  end
+  hw_note_forecast
+  ret true
+end
+
+note ---- Long clips in parts that overlap ----
+note Every step runs the network on each part, as if it was a clip of its own, and the parts are faded into each other. So all
+note of the clip is made at the same time, while the GPU only needs room for a part.
+
+
+note How many parts there are, the latent frame that part j starts at, and its sound's first frame
+fn hy_count to ulong
+  step = sub get hyWin 0 get hyOver 0
+  ret add 1 div add sub get hwT 0 get hyWin 0 sub step 1 step
+end
+
+fn hy_start j ulong to ulong
+  a = mul j sub get hyWin 0 get hyOver 0
+  last = sub get hwT 0 get hyWin 0
+  if gt a last
+    ret last
+  end
+  ret a
+end
+
+fn hy_start_sound j ulong to ulong
+  a = hy_sound mul div hy_start j 5 17
+  last = sub get hwA 0 get hyWinA 0
+  if gt a last
+    ret last
+  end
+  ret a
+end
+
+note Weight of frame i of n, of which over are shared with the part before and the one after
+fn hy_weight i ulong n ulong over ulong first bool last bool to f32
+  w = f32 1.0
+  if and not first lt i over
+    w = div f32 add i 1 f32 add over 1
+  end
+  back = sub sub n 1 i
+  if and not last lt back over
+    v = div f32 add back 1 f32 add over 1
+    if lt v w
+      w = v
+    end
+  end
+  ret w
+end
+
+note Number i of the rows of part j, and its place among those of the whole clip. got: both, and the frame with 2048 on top for sound
+fn hy_places j ulong i ulong got edit ulong * to void
+  per = div mul get hwH 0 get hwW 0 4
+  nv = mul mul per get hyWin 0 96
+  if lt i nv
+    row = div i 96
+    f = div row per
+    put got 0 add mul ulong get hdOrder row 96 rem i 96
+    put got 1 add mul mul hy_start j per 96 i
+    put got 2 add hy_start j f
+    put got 3 f
+    ret
+  end
+  a = div sub i nv 32
+  t = rem a get hyWinA 0
+  ch = div a get hyWinA 0
+  put got 0 i
+  f2 = add hy_start_sound j t
+  put got 1 add add mul mul per get hwT 0 96 mul add mul ch get hwA 0 f2 32 rem sub i nv 32
+  put got 2 add 600 f2
+  put got 3 t
+end
+
+note The velocities of the whole clip, at the start of hdIo; n numbers
+fn hy_network n ulong to bool
+  m = get hdIo 0
+  if eq get hySum 0 0
+    h = mapnew -1 0 mul n 4 3 34
+    if le h 0
+      ret false
+    end
+    put hySum 0 h
+    put hyRoom 0 n
+  end
+  if gt n get hyRoom 0
+    h = mapnew -1 0 mul n 4 3 34
+    if le h 0
+      ret false
+    end
+    put hySum 0 h
+    put hyRoom 0 n
+  end
+  sum = get hySum 0
+  for i ulong n bound 268435456
+    i1 = mapset sum mul i 4 4 0
+  end
+  for i ulong 4096 bound 4096
+    put hyHas i 0.0f32
+  end
+  parts = hy_count
+  per = div mul get hwH 0 get hwW 0 4
+  nv = mul mul per get hyWin 0 96
+  size = add nv mul get hyWinA 0 64
+  got = new ulong 4 0
+  positive = eq get hgNow 0 0
+  for j ulong parts bound 1024
+    if and positive gt get hyParts 0 1
+      hg_sizes hy_slot div mul j get hyParts 0 parts
+      if not hg_move false
+        ret false
+      end
+    end
+    for i ulong size bound 268435456
+      hy_places j i got
+      i2 = mapset m mul get got 0 4 4 mapget m add HW_STATE mul get got 1 4 4
+    end
+    if not hw_pass size 0
+      ret false
+    end
+    first = eq j 0
+    last = eq add j 1 parts
+    over_a = div mul get hyWinA 0 get hyOver 0 get hyWin 0
+    w = f32 0.0
+    for i ulong size bound 268435456
+      hy_places j i got
+      if lt i nv
+        if eq rem i 96 0
+          w = hy_weight get got 3 get hyWin 0 get hyOver 0 first last
+          if eq rem i mul per 96 0
+            put hyHas get got 2 add get hyHas get got 2 w
+          end
+        end
+      else
+        if eq rem sub i nv 32 0
+          w = hy_weight get got 3 get hyWinA 0 over_a first last
+          if lt sub i nv mul get hyWinA 0 32
+            put hyHas get got 2 add get hyHas get got 2 w
+          end
+        end
+      end
+      o = mul get got 1 4
+      v = add bitcast f32 uint mapget sum o 4 mul w bitcast f32 uint mapget m mul get got 0 4 4
+      i3 = mapset sum o 4 ulong bitcast uint v
+    end
+  end
+  if and positive gt get hyParts 0 1
+    hg_sizes 0
+  end
+  all_v = mul mul per get hwT 0 96
+  for i ulong n bound 268435456
+    f = div i mul per 96
+    if ge i all_v
+      f = add 600 rem div sub i all_v 32 get hwA 0
+    end
+    i4 = mapset m mul i 4 4 ulong bitcast uint div bitcast f32 uint mapget sum mul i 4 4 get hyHas f
+  end
+  ret true
+end

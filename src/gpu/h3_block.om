@@ -154,9 +154,60 @@ fn h3_images first ulong stop ulong means ulong to void
   h3_pc 6 tiles
 end
 
+note Rows that do not change much from step to step: images of their K and V can be kept in main memory (1), and take their
+note place later (2), when the rows themselves are not there any more. Which rows, and where the block's images are
+global h3Kept uint 1
+global h3KeptAt ulong 1
+global h3KeptN ulong 1
+global h3KeptVa ulong 1
+global h3KeptBad uint 1
+
+fn h3_kept_tiles to ulong
+  ret div add get h3KeptN 0 63 64
+end
+
+note Bytes of these images for a block
+fn h3_kept_bytes to ulong
+  ret mul mul mul h3_kept_tiles H3_HEADS AI_KV_WORDS 4
+end
+
+note They follow the images of the rows that are there. Changes the push constants if it makes them
+fn h3_kept tiles ulong to void
+  kv = add div get h3Buf H3B_O 4 mul mul tiles H3_HEADS AI_Q_WORDS
+  to_w = add kv mul mul tiles H3_HEADS AI_KV_WORDS
+  there = add get vkBufH VK_BUF_WORK mul to_w 4
+  ok = true
+  if eq get h3Kept 0 1
+    for i ulong 2 bound 2
+      h3_pc 0 add div get h3Buf add H3B_K i 4 mul get h3KeptAt 0 div H3_INNER 2
+      h3_pc 1 to_w
+      h3_pc 2 AI_KV_WORDS
+      h3_pc 3 H3_HEADS
+      h3_pc 4 0
+      h3_pc 5 get h3KeptN 0
+      h3_pc 6 0x3e0293ee
+      h3_run add add H3P_PACK 1 i h3_kept_tiles H3_HEADS
+    end
+    ok = vk_queue_copy get h3KeptVa 0 there h3_kept_bytes 0
+  else
+    ok = vk_queue_copy there get h3KeptVa 0 h3_kept_bytes 0
+  end
+  if not ok
+    put h3KeptBad 0 1
+  end
+end
+
 note Dense attention from Q, K and V, in the place of Q. The images take the room of H3B_O
 fn h3_attn8 rows ulong to void
+  tiles = div add rows 63 64
+  if eq get h3Kept 0 1
+    h3_kept tiles
+  end
   h3_images 0 rows 0
+  if eq get h3Kept 0 2
+    h3_kept tiles
+    h3_pc 4 add tiles h3_kept_tiles
+  end
   h3_run H3P_ATTN8 div add div add rows 63 64 1 2 H3_HEADS
 end
 

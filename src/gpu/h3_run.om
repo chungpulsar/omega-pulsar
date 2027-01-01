@@ -61,6 +61,18 @@ global hwT ulong 1
 global hwH ulong 1
 global hwW ulong 1
 global hwSteps ulong 1
+note The step after which the picture last changed its size: what was learned before is of no use after it
+global hwSince ulong 1
+note Whether the latents are in the order of frames, lines and columns, and not in that of the network's rows
+global hwFlat uint 1
+
+note Row of the token that is number i by frames, lines and columns
+fn hw_place i ulong to ulong
+  if ne get hwFlat 0 0
+    ret i
+  end
+  ret ulong get hdOrder i
+end
 
 note ---- Forecast: some steps in the middle do without the network ----
 note Every evaluation gives an estimate of the finished clip, x0 = x + sigma v, and from step to step that changes little
@@ -218,7 +230,7 @@ fn hw_correct k ulong nv ulong n ulong to void
   m = get hdIo 0
   h = get hwEst 0
   size = mul n 4
-  have = k
+  have = sub k get hwSince 0
   if gt have 2
     have = 2
   end
@@ -284,7 +296,7 @@ fn hw_look s f32 to void
   for i ulong mul hh ww bound 65536
     y = div i ww
     x = rem i ww
-    row = ulong get hdOrder add from add mul div y 2 div ww 2 div x 2
+    row = hw_place add from add mul div y 2 div ww 2 div x 2
     for c ulong 3 bound 3
       sum = hw_look_sum add 72 c
       for q ulong 24 bound 24
@@ -373,12 +385,12 @@ fn hw_step k ulong nv ulong na ulong to bool
     ret hw_two_stops k nv n
   end
   if eq get hsKind 0 HS_UNIPC
-    if gt k 0
+    if gt k get hwSince 0
       hw_correct k nv n
     end
     hw_keep n
   end
-  have = k
+  have = sub k get hwSince 0
   if gt have 2
     have = 2
   end
