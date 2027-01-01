@@ -1,0 +1,872 @@
+note MiniMax H3: the whole network, from latents and text states to the predicted velocity.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_i8.om, spv_dit.om, h3_spv.om, amaf_spv.om, h3_block.om,
+note h3_file.om.
+note
+note Most weights stay packed in main memory. While one block is computed, the next one is copied to the GPU,
+note where it is unpacked right before its turn. As many blocks as fit stay on the GPU for good.
+
+const HD_BLOCKS ulong 50
+note Byte offsets in the first and last layers
+const HE_VIN ulong 0
+const HE_VINB ulong 1032192
+const HE_AIN ulong 1043200
+const HE_AINB ulong 1387264
+const HE_NORM ulong 1398272
+const HE_ADW ulong 1409024
+const HE_ADB ulong 1581056
+const HE_VOUT ulong 1624064
+const HE_VOUTB ulong 2656256
+const HE_AOUT ulong 2656512
+const HE_AOUTB ulong 3000576
+note WORK beside the block's buffers
+const HB_ROWS ulong 0
+const HB_TXT ulong 1
+const HB_X ulong 2
+const HB_OUT ulong 3
+const HB_FROW ulong 4
+const HB_PACK ulong 5
+global hdBuf ulong 7
+
+global hdText ulong 1
+global hdAudio ulong 1
+global hdVideo ulong 1
+global hdRows ulong 1
+global hdStays ulong 1
+note Per block and matrix the place in the packed copy, per block its size and its mapping. Record 4b+m of
+note hfRecs is about matrix m of block b
+global hdPlace ulong 200
+global hdSize ulong 50
+global hdHost long 50
+note 1 for those that are pinned
+global hdPinned int 50
+global hdStay ulong 50
+global hdHalf ulong 1
+global hdSwap uint 1
+global hdBusy uint 2
+global hdWhere ulong 50
+
+text hdBlk "blocks."
+text hdRef "token_refiner.blocks."
+text hdM0 ".attn.qkv_proj"
+text hdM1 ".attn.out_proj"
+text hdM2 ".mlp.fc1"
+text hdM3 ".mlp.fc2"
+text hdS0 ".attn.qkv_proj.weight_scale"
+text hdS1 ".attn.out_proj.weight_scale"
+text hdS2 ".mlp.fc1.weight_scale"
+text hdS3 ".mlp.fc2.weight_scale"
+text hdN1 ".norm1.weight"
+text hdN2 ".norm2.weight"
+text hdQn ".attn.q_norm.weight"
+text hdKn ".attn.k_norm.weight"
+text hdAw ".adaln_proj.linear"
+text hdAb ".adaln_proj.linear.bias"
+text hdNone ""
+text hdVin "video_patch_proj"
+text hdVinB "video_patch_proj.bias"
+text hdAin "audio_patch_proj"
+text hdAinB "audio_patch_proj.bias"
+text hdCon "condition_proj"
+text hdConB "condition_proj.bias"
+text hdRn "token_refiner.final_norm.weight"
+text hdFn "final_layer.norm.weight"
+text hdFw "final_layer.adaln_proj.linear"
+text hdFb "final_layer.adaln_proj.linear.bias"
+text hdVo "final_layer.video_out"
+text hdVoB "final_layer.video_out.bias"
+text hdAo "final_layer.audio_out"
+text hdAoB "final_layer.audio_out.bias"
+text hdTab "adaln_t_table"
+text hdInv "rope.inv_freq"
+
+fn hd_name_matrix pre view uchar * b ulong m ulong to void
+  if eq m 0
+    hf_name pre b hdM0
+  end
+  if eq m 1
+    hf_name pre b hdM1
+  end
+  if eq m 2
+    hf_name pre b hdM2
+  end
+  if eq m 3
+    hf_name pre b hdM3
+  end
+end
+
+note Where the blocks that stay begin: after the room for LoRAs, if there are any
+fn hd_keep to ulong
+  if gt get lrCount 0 0
+    ret add HD_STAY LR_ROOM
+  end
+  ret HD_STAY
+end
+
+note Byte offset of the output layers that are in use
+global hdHead ulong 1
+
+fn hd_norms pre view uchar * b ulong small ulong to bool
+  hf_name pre b hdN1
+  ok = hf_plain add small H3W_NORM1
+  hf_name pre b hdN2
+  ok = and ok hf_plain add small H3W_NORM2
+  hf_name pre b hdQn
+  ok = and ok hf_plain add small H3W_QN
+  hf_name pre b hdKn
+  ret and ok hf_plain add small H3W_KN
+end
+
+fn hd_one name view uchar * dst ulong plain bool to bool
+  hf_name name 0 hdNone
+  if plain
+    ret hf_plain dst
+  end
+  ret hf_weight dst get hdBuf HB_PACK
+end
+
+note Rows of text alone; hdText counts those of references and keyframes too, which follow them
+global hdWords ulong 1
+
+note Noise levels that differ: of video and audio, and if there are references those of their pictures and sounds
+note Whether the sound is given and stays as it is
+global hdHold ulong 1
+
+note Latent frames and sound frames at the start that are given by the clip before, and stay
+global hdPast ulong 2
+
+fn hd_levels to ulong
+  if or or gt get hkCount 0 0 ne get hdHold 0 0 gt get hdPast 0 0
+    ret 4
+  end
+  ret 2
+end
+
+note Sizes and places for text tokens, audio rows (2 per latent frame) and video rows. Returns the size of WORK
+fn hd_layout txt ulong audio ulong video ulong half ulong to ulong
+  put hdText 0 txt
+  put hdAudio 0 audio
+  put hdVideo 0 video
+  rows = add add txt audio video
+  put hdRows 0 rows
+  h3_tiles add txt audio rows
+  base = h3_layout rows hd_levels
+  put hdBuf HB_ROWS base
+  a = add base 0
+  put hdBuf HB_TXT a
+  a = add a mul div add mul txt 10752 255 256 256
+  put hdBuf HB_X a
+  mat = mul video 384
+  if lt mat mul get hdWords 0 20480
+    mat = mul get hdWords 0 20480
+  end
+  a = add a mul div add add mat mul audio 128 255 256 256
+  put hdBuf HB_OUT a
+  a = add a mul div add add mul video 384 mul audio 128 511 256 256
+  put hdBuf HB_FROW a
+  a = add a mul div add mul rows 4 255 256 256
+  put hdBuf HB_PACK a
+  put hdHalf 0 half
+  ret add a mul half 2
+end
+
+fn hd_pc i ulong b ulong extra ulong to void
+  h3_pc i div add get hdBuf b extra 4
+end
+
+fn hd_select b ulong mat ulong to void
+  put h3Big 0 mat
+  put h3Small 0 add HD_SLOT mul b H3W_SMALL
+  put h3Plain 0 0
+  put h3Bf 0 1
+  if ne get hfRecs mul b 32 0
+    put h3Bf 0 0
+  end
+end
+
+fn hd_linear pipe ulong w ulong bias ulong n ulong k ulong rows ulong to void
+  h3_pc 1 div w 4
+  h3_pc 2 div bias 4
+  h3_pc 4 n
+  h3_pc 5 k
+  if gt rows 0
+    h3_run pipe div add n 63 64 rows
+  end
+end
+
+note Text states (FP32, in HB_X) to the network's width, through the refiner's 2 blocks, to HB_TXT.
+note Runs before hd_load, in the room that its weights take later
+fn hd_text to bool
+  txt = get hdWords 0
+  room = ulong HD_STAY
+  if not hd_one hdCon room false
+    ret false
+  end
+  if not hd_one hdConB add room 55050240 true
+    ret false
+  end
+  hd_pc 0 HB_X 0
+  h3_pcb 3 H3B_H
+  hd_linear H3P_LINB room add room 55050240 H3_HID 5120 txt
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  put h3Big 0 0
+  put h3Small 0 HD_SLOT
+  put h3Bf 0 1
+  put h3Plain 0 1
+  for b ulong 2 bound 2
+    for m ulong 4 bound 4
+      hd_name_matrix hdRef b m
+      if not hf_weight mul hd_matrix_at m 2 get hdBuf HB_PACK
+        ret false
+      end
+    end
+    if not hd_norms hdRef b HD_SLOT
+      ret false
+    end
+    if not lr_block add 50 b 0 HD_SLOT false get hdBuf HB_PACK
+      ret false
+    end
+    h3_block_attn txt
+    h3_block_mlp txt
+    if not vk_cmd_submit_wait
+      ret false
+    end
+  end
+  if not hd_one hdRn HD_SLOT true
+    ret false
+  end
+  put h3Small 0 HD_SLOT
+  h3_pcb 0 H3B_H
+  h3_pc 1 div HD_SLOT 4
+  hd_pc 5 HB_TXT 0
+  h3_pc 7 0x3727c5ac
+  h3_run H3P_BRMS txt 1
+  ret vk_cmd_submit_wait
+end
+
+note Reads the weights: `stays` blocks to the GPU, the others packed into main memory
+fn hd_load stays ulong to bool
+  e = add HD_SLOT HD_SMALLS
+  ok = hd_one hdVin add e HE_VIN false
+  ok = and ok hd_one hdVinB add e HE_VINB true
+  ok = and ok hd_one hdAin add e HE_AIN false
+  ok = and ok hd_one hdAinB add e HE_AINB true
+  ok = and ok hd_one hdFn add e HE_NORM true
+  ok = and ok hd_one hdFw add e HE_ADW false
+  ok = and ok hd_one hdFb add e HE_ADB true
+  ok = and ok hd_one hdVo add e HE_VOUT false
+  ok = and ok hd_one hdVoB add e HE_VOUTB true
+  ok = and ok hd_one hdAo add e HE_AOUT false
+  ok = and ok hd_one hdAoB add e HE_AOUTB true
+  put hdHead 0 add e HE_VOUT
+  ok = and ok lr_load_heads get hdBuf HB_PACK
+  put hdBusy 0 0
+  put hdBusy 1 0
+  if not and ok vk_signals 4
+    ret false
+  end
+  n8 = ulong 0
+  kept = ulong 0
+  for b ulong HD_BLOCKS bound 50
+    if not hd_load_small b
+      ret false
+    end
+    if not hd_plan_block b
+      ret false
+    end
+    stay = false
+    if ne get hfRecs mul b 32 0
+      note Spread over the network, so that copies have time to run
+      n8 = add n8 1
+      stay = gt div mul n8 stays 46 kept
+    end
+    put hdStay b 0
+    if stay
+      put hdStay b add hd_keep mul kept H3W_BIG
+      kept = add kept 1
+    end
+    if not hd_load_block b
+      ret false
+    end
+  end
+  put hdStays 0 kept
+  put hdSwap 0 0
+  ret true
+end
+
+fn hd_load_small b ulong to bool
+  s = add HD_SLOT mul b H3W_SMALL
+  ok = hd_norms hdBlk b s
+  hf_name hdBlk b hdAw
+  ok = and ok hf_weight add s H3W_ADW get hdBuf HB_PACK
+  hf_name hdBlk b hdAb
+  ret and ok hf_plain add s H3W_ADB
+end
+
+fn hd_plan_block b ulong to bool
+  total = ulong 0
+  for m ulong 4 bound 4
+    hd_name_matrix hdBlk b m
+    i = add mul b 4 m
+    if not hf_planned i
+      ret false
+    end
+    put hdPlace i total
+    total = add total mul div add get hfSize 0 255 256 256
+  end
+  put hdSize b total
+  if gt get lrCount 0 0
+    note LoRAs change the weights, which are then kept as they are
+    total = H3W_BIG
+    if eq get hfRecs mul b 32 0
+      total = mul total 2
+    end
+    put hdSize b total
+  end
+  if eq get hfRecs mul b 32 0
+    ret le total mul get hdHalf 0 2
+  end
+  s = add HD_SLOT mul b H3W_SMALL
+  hf_name hdBlk b hdS0
+  ok = hf_plain add s H3W_SQKV
+  hf_name hdBlk b hdS1
+  ok = and ok hf_plain add s H3W_SOUT
+  hf_name hdBlk b hdS2
+  ok = and ok hf_plain add s H3W_SFC1
+  hf_name hdBlk b hdS3
+  ok = and ok hf_plain add s H3W_SFC2
+  ret and ok le total get hdHalf 0
+end
+
+note The same with LoRAs
+fn hd_load_changed b ulong to bool
+  stay = get hdStay b
+  s8 = ne get hfRecs mul b 32 0
+  for m ulong 4 bound 4
+    hd_name_matrix hdBlk b m
+    o = hd_matrix_at m
+    if not s8
+      o = mul o 2
+    end
+    if not hf_weight add stay o get hdBuf HB_PACK
+      ret false
+    end
+  end
+  if not lr_block b stay add HD_SLOT mul b H3W_SMALL s8 get hdBuf HB_PACK
+    ret false
+  end
+  if ne stay 0
+    ret true
+  end
+  host = vk_host_more get hdSize b
+  if eq host 0
+    ret false
+  end
+  put hdHost b host
+  put hdPinned b get vkPinned 0
+  if not vk_queue_copy mapaddr host add get vkBufH VK_BUF_WT 0 get hdSize b 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+fn hd_load_block b ulong to bool
+  if gt get lrCount 0 0
+    ret hd_load_changed b
+  end
+  stay = get hdStay b
+  host = long 0
+  if eq stay 0
+    host = vk_host_more get hdSize b
+    if eq host 0
+      ret false
+    end
+  end
+  put hdHost b host
+  put hdPinned b get vkPinned 0
+  for m ulong 4 bound 4
+    hd_name_matrix hdBlk b m
+    if not hf_locate hfKAmaf hfKObj
+      ret false
+    end
+    place = get hdPlace add mul b 4 m
+    if ne stay 0
+      if not hf_weight add stay hd_matrix_at m get hdBuf HB_PACK
+        ret false
+      end
+    else
+      if not vk_read_file get hfFd 0 get hfOff 0 add mapaddr host place get hfSize 0
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+note Gives the RAM of the blocks back, after the last hd_forward
+fn hd_unload to bool
+  ok = true
+  for b ulong HD_BLOCKS bound 50
+    if ne get hdHost b 0
+      ok = and ok vk_host_free get hdHost b get hdPinned b
+      put hdHost b 0
+    end
+  end
+  ret ok
+end
+
+note Queues the copy of block b, if it is one that is not on the GPU. Signals 0 and 1: a half of the packed
+note room has arrived; 2 and 3: it is free again
+fn hd_fetch b ulong to bool
+  if ne get hdStay b 0
+    ret true
+  end
+  h = ulong get hdSwap 0
+  ok = vk_wait_signal add 2 h 1
+  if eq get hfRecs mul b 32 0
+    note A BF16 block takes both halves
+    ok = and ok vk_wait_signal sub 3 h 1
+    put hdBusy 1 1
+    h = 0
+  end
+  dst = add get vkBufH VK_BUF_WORK add get hdBuf HB_PACK mul h get hdHalf 0
+  ok = and ok vk_queue_copy dst mapaddr get hdHost b get hdSize b 1
+  ok = and ok vk_signal h 1
+  put hdWhere b h
+  put hdBusy h 1
+  put hdSwap 0 uint sub 1 h
+  ret ok
+end
+
+note Whether the room for block b is free: the blocks that used it have been queued
+fn hd_room b ulong to bool
+  if ne get hdStay b 0
+    ret true
+  end
+  h = ulong get hdSwap 0
+  if eq get hfRecs mul b 32 0
+    ret and eq get hdBusy 0 0 eq get hdBusy 1 0
+  end
+  ret eq get hdBusy h 0
+end
+
+fn hd_block b ulong rows ulong to bool
+  ok = true
+  mat = get hdStay b
+  if eq mat 0
+    h = get hdWhere b
+    ok = vk_wait_signal h 0
+    src = add get hdBuf HB_PACK mul h get hdHalf 0
+    bf = eq get hfRecs mul b 32 0
+    if gt get lrCount 0 0
+      ok = and ok vk_queue_copy get vkBufH VK_BUF_WT add get vkBufH VK_BUF_WORK src get hdSize b 0
+    else
+      for m ulong 4 bound 4
+        i = add mul b 4 m
+        dst = hd_matrix_at m
+        if bf
+          dst = mul dst 2
+        end
+        hf_unpack i add src get hdPlace i dst
+      end
+    end
+    ok = and ok vk_signal add 2 h 0
+    put hdBusy h 0
+    if bf
+      ok = and ok vk_signal sub 3 h 0
+      put hdBusy 1 0
+    end
+  end
+  hd_select b mat
+  h3_block_table hd_levels
+  note Measured on this network: most of what Sol 2 changes in the clip comes from blocks 30 to 39, so they stay dense
+  was = get h3Now 0
+  if and eq get h3Attn 0 H3A_SOL2 eq div b 10 3
+    put h3Now 0 0
+  end
+  h3_block_attn rows
+  put h3Now 0 was
+  h3_block_mlp rows
+  ret ok
+end
+
+note ---- Positions, timesteps and sizes, following PackedLayout and _time_embedding of the reference ----
+
+global hdIo long 1
+global hdRaw uchar 32800
+note Row of a token within the video, for its place counted by frames, lines and columns
+global hdOrder uint 65536
+
+note Numbers the tokens of one cube from n on; which = (frame * lines + line) * cols + col, all counted in cubes
+fn hd_cube side ulong which ulong n ulong frames ulong lines ulong cols ulong to ulong
+  f0 = mul div which mul lines cols side
+  y0 = mul rem div which cols lines side
+  x0 = mul rem which cols side
+  m = n
+  for f ulong frames bound 4096
+    if or lt f f0 ge f add f0 side
+      continue
+    end
+    for y ulong lines bound 1024
+      if or lt y y0 ge y add y0 side
+        continue
+      end
+      for x ulong cols bound 1024
+        if and ge x x0 lt x add x0 side
+          put hdOrder add mul add mul f lines y cols x uint m
+          m = add m 1
+        end
+      end
+    end
+  end
+  ret m
+end
+
+note Dense attention takes the tokens as they come. Otherwise 64 rows are a cube of 4 frames, lines and columns, so that
+note the tokens of a tile have much in common
+fn hd_order frames ulong lines ulong cols ulong to void
+  side = ulong 4
+  if eq get h3Attn 0 H3A_DENSE
+    side = 65536
+  end
+  n = ulong 0
+  for a ulong div add frames sub side 1 side bound 4096
+    for b ulong div add lines sub side 1 side bound 1024
+      for c ulong div add cols sub side 1 side bound 1024
+        n = hd_cube side add mul add mul a lines b cols c n frames lines cols
+      end
+    end
+  end
+  put h3Slab 0 div mul mul side lines cols 64
+end
+
+fn hd_f32 i ulong to f32
+  v = uint 0
+  for k ulong 4 bound 4
+    v = or v shl uint get hdRaw add mul i 4 k mul uint k 8
+  end
+  ret bitcast f32 v
+end
+
+note Square root of x >= 1
+fn hd_sqrt x f64 to f64
+  r = x
+  for i ulong 40 bound 40
+    r = mul f64 0.5 add r div x r
+  end
+  ret r
+end
+
+note cos (odd = 0) or sin of x
+fn hd_trig x f64 odd ulong to f64
+  note Places outside of a square frame are negative
+  if lt x f64 0.0
+    v = hd_trig neg x odd
+    if eq odd 1
+      ret neg v
+    end
+    ret v
+  end
+  q = long div x f64 1.5707963267948966
+  r = sub x mul f64 q f64 1.5707963267948966
+  if gt r f64 0.7853981633974483
+    q = add q 1
+    r = sub r f64 1.5707963267948966
+  end
+  quad = rem add ulong q mul odd 3 4
+  r2 = mul r r
+  c = f64 1.0
+  s = r
+  t = f64 1.0
+  for i ulong 8 bound 8
+    n = f64 add mul i 2 1
+    t = neg div mul t r2 mul n add n f64 1.0
+    c = add c t
+    s = add s div mul t r add n f64 2.0
+  end
+  if eq quad 1
+    ret neg s
+  end
+  if eq quad 2
+    ret neg c
+  end
+  if eq quad 3
+    ret s
+  end
+  ret c
+end
+
+global hdInv32 f32 16
+
+fn hd_rope_row row ulong t f64 h f64 w f64 to void
+  rows = get hdRows 0
+  for a ulong 3 bound 3
+    p = f32 t
+    if eq a 1
+      p = f32 h
+    end
+    if eq a 2
+      p = f32 w
+    end
+    for i ulong 16 bound 16
+      x = f64 mul p get hdInv32 i
+      k = add mul a 16 i
+      ign0 = mapset get hdIo 0 mul add mul row 48 k 4 4 ulong bitcast uint f32 hd_trig x 0
+      ign1 = mapset get hdIo 0 mul add mul add rows row 48 k 4 4 ulong bitcast uint f32 hd_trig x 1
+    end
+  end
+end
+
+note Coordinate i of a side of the latent frame, in steps of 2; area is the root of the frame's
+fn hd_axis i ulong side ulong area f64 to f64
+  ratio = div f64 side area
+  n = f64 div side 2
+  ret mul add mul f64 i div ratio n div sub f64 1.0 ratio f64 2.0 f64 32.0
+end
+
+note Sends the first n bytes of hdIo to a byte offset of WORK
+fn hd_send off ulong n ulong to bool
+  if not vk_queue_copy add get vkBufH VK_BUF_WORK off mapaddr get hdIo 0 n 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+note Positions of the rows of references and keyframes, which follow the text. lh, lw: size of the clip's latent frames
+fn hd_cond_positions lh ulong lw ulong to void
+  row = get hdWords 0
+  now = f64 row
+  start = add now hk_all_time
+  for c ulong get hkCount 0 bound 32
+    r = mul c HC_REC
+    t = now
+    if ne get hkRec add r 7 0
+      t = add start mul f64 get hkRec add r 4 f64 1.6666666666666667
+    end
+    n = get hkRec add r 1
+    if eq get hkRec r HC_SOUND
+      hd_sound_rows row n t lh lw
+    else
+      hd_picture_rows row n t get hkRec add r 2 get hkRec add r 3
+    end
+    row = add row hk_rows c
+    now = add now hk_time c
+  end
+end
+
+fn hd_sound_rows row ulong n ulong t f64 lh ulong lw ulong to void
+  area = hd_sqrt f64 mul lh lw
+  for i ulong mul n 2 bound 65536
+    w = hd_axis 0 lw area
+    if ge i n
+      w = hd_axis sub div lw 2 1 lw area
+    end
+    hd_rope_row add row i add t f64 rem i n f64 0.0 w
+  end
+end
+
+fn hd_picture_rows row ulong n ulong t f64 h ulong w ulong to void
+  area = hd_sqrt f64 mul h w
+  k = row
+  for f ulong n bound 4096
+    at_t = add t hk_span f
+    for y ulong div h 2 bound 1024
+      for x ulong div w 2 bound 1024
+        hd_rope_row k at_t hd_axis y h area hd_axis x w area
+        k = add k 1
+      end
+    end
+  end
+end
+
+note Positions and modulation rows of the sequence text, references, audio, video; frames, lh, lw: latent frames and their size
+fn hd_positions frames ulong lh ulong lw ulong to bool
+  hf_name hdInv 0 hdNone
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  if ne pread get hfFd 0 hdRaw 0 32 long get hfOff 0 32
+    ret false
+  end
+  for i ulong 16 bound 16
+    b = or shl uint get hdRaw add mul i 2 1 8 uint get hdRaw mul i 2
+    put hdInv32 i bitcast f32 shl b 16
+  end
+  txt = get hdText 0
+  audio = get hdAudio 0
+  at_t = div audio 2
+  area = hd_sqrt f64 mul lh lw
+  for i ulong get hdWords 0 bound 65536
+    hd_rope_row i f64 i f64 0.0 f64 0.0
+  end
+  hd_cond_positions lh lw
+  now = add f64 get hdWords 0 hk_all_time
+  for i ulong audio bound 65536
+    w = hd_axis 0 lw area
+    if ge i at_t
+      w = hd_axis sub div lw 2 1 lw area
+    end
+    hd_rope_row add txt i add now f64 rem i at_t f64 0.0 w
+  end
+  t = now
+  row = add txt audio
+  k = ulong 0
+  for f ulong frames bound 4096
+    for y ulong div lh 2 bound 1024
+      for x ulong div lw 2 bound 1024
+        hd_rope_row add row ulong get hdOrder k t hd_axis y lh area hd_axis x lw area
+        k = add k 1
+      end
+    end
+    span = f64 4.0
+    if eq rem f 5 0
+      span = f64 1.0
+    end
+    t = add t mul span f64 1.6666666666666667
+  end
+  if not hd_send get h3Buf H3B_ROPE mul get hdRows 0 384
+    ret false
+  end
+  for i ulong get hdRows 0 bound 65536
+    v = ulong 0
+    if lt i txt
+      v = 1
+    else
+      if lt i add txt audio
+        v = 5
+        if or ne get hdHold 0 0 lt rem sub i txt at_t get hdPast 1
+          v = 11
+        end
+      end
+    end
+    ign = mapset get hdIo 0 mul i 4 4 v
+  end
+  for i ulong mul mul get hdPast 0 div lh 2 div lw 2 bound 65536
+    ign = mapset get hdIo 0 mul add add txt audio ulong get hdOrder i 4 4 6
+  end
+  row = get hdWords 0
+  for c ulong get hkCount 0 bound 32
+    note Level 2 as video, or level 3 as audio
+    v = ulong 6
+    if eq get hkRec mul c HC_REC HC_SOUND
+      v = 11
+    end
+    for i ulong hk_rows c bound 65536
+      ign = mapset get hdIo 0 mul add row i 4 4 v
+    end
+    row = add row hk_rows c
+  end
+  if not hd_send get h3Buf H3B_ROW mul get hdRows 0 4
+    ret false
+  end
+  for i ulong sub get hdRows 0 txt bound 65536
+    v = ulong 0
+    if lt i audio
+      v = 1
+    end
+    ign = mapset get hdIo 0 mul i 4 4 v
+  end
+  ret hd_send get hdBuf HB_FROW mul sub get hdRows 0 txt 4
+end
+
+note Shifts of the noise levels for video and audio, set before the first use
+global hdShift f64 2
+
+fn hd_shifted u f64 i ulong to f64
+  v = get hdShift i
+  ret div mul v u add f64 1.0 mul sub v f64 1.0 u
+end
+
+note The audio's noise level where the video's is s
+fn hd_audio_sigma s f64 to f64
+  v = get hdShift 0
+  ret hd_shifted div s sub v mul sub v f64 1.0 s 1
+end
+
+note Places on the time curve for the video (row 0) and the audio (row 1), and of references (2 and 3)
+fn hd_times sigma f64 to bool
+  hf_name hdTab 0 hdNone
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  if ne pread get hfFd 0 hdRaw 0 32800 long get hfOff 0 32800
+    ret false
+  end
+  for m ulong hd_levels bound 4
+    s = sigma
+    if eq rem m 2 1
+      s = hd_audio_sigma sigma
+    end
+    if and eq m 2 gt s 0.001f64
+      s = 0.001f64
+    end
+    if eq m 3
+      s = 0.0f64
+    end
+    p = mul f32 sub f64 1.0 s 1024.0f32
+    i = ulong p
+    if gt i 1023
+      i = 1023
+    end
+    f = sub p f32 i
+    for k ulong 8 bound 8
+      a = hd_f32 add mul i 8 k
+      b = hd_f32 add mul add i 1 8 k
+      ign = mapset get hdIo 0 add mul m 32 mul k 4 4 ulong bitcast uint add a mul f sub b a
+    end
+  end
+  ret hd_send get h3Buf H3B_CURVE mul hd_levels 32
+end
+
+note One evaluation. Latents are in HB_X (video rows of 96, then audio rows of 32, FP32); curve, rows and
+note positions are set. Leaves the velocities in HB_OUT in the same order
+fn hd_forward to bool
+  txt = get hdText 0
+  audio = get hdAudio 0
+  video = get hdVideo 0
+  rows = get hdRows 0
+  e = add HD_SLOT HD_SMALLS
+  h = get h3Buf H3B_H
+  work = get vkBufH VK_BUF_WORK
+  ign = vk_cmd_begin
+  ok = vk_queue_copy add work h add work get hdBuf HB_TXT mul txt 10752 0
+  hd_pc 0 HB_X mul video 384
+  h3_pc 3 div add h mul txt 10752 4
+  hd_linear H3P_LINB add e HE_AIN add e HE_AINB H3_HID 32 audio
+  hd_pc 0 HB_X 0
+  h3_pc 3 div add h mul add txt audio 10752 4
+  hd_linear H3P_LINB add e HE_VIN add e HE_VINB H3_HID 96 video
+  next = ulong 0
+  for b ulong HD_BLOCKS bound 50
+    while lt next HD_BLOCKS bound 64
+      if not hd_room next
+        break
+      end
+      ok = and ok hd_fetch next
+      next = add next 1
+    end
+    ok = and ok hd_block b rows
+  end
+  h3_pcb 0 H3B_CURVE
+  h3_pc 1 div add e HE_ADW 4
+  h3_pc 2 div add e HE_ADB 4
+  h3_pcb 3 H3B_TAB
+  h3_pc 4 H3_TAB
+  h3_run H3P_ADALN 42 2
+  h3_pc 0 div add h mul txt 10752 4
+  h3_pc 1 div add e HE_NORM 4
+  hd_pc 2 HB_FROW 0
+  h3_pcb 3 H3B_TAB
+  h3_pc 4 0
+  h3_pcb 5 H3B_WIDE
+  h3_pc 7 0x3727c5ac
+  h3_run H3P_FMOD add audio video 1
+  h3_pcb 0 H3B_WIDE
+  hd_pc 3 HB_OUT mul video 384
+  hd_linear H3P_LINF add get hdHead 0 sub HE_AOUT HE_VOUT add get hdHead 0 sub HE_AOUTB HE_VOUT 32 H3_HID audio
+  h3_pc 0 div add get h3Buf H3B_WIDE mul audio 21504 4
+  hd_pc 3 HB_OUT 0
+  hd_linear H3P_LINF get hdHead 0 add get hdHead 0 sub HE_VOUTB HE_VOUT 96 H3_HID video
+  ret and vk_cmd_submit_wait ok
+end

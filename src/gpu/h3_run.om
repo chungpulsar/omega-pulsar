@@ -1,0 +1,811 @@
+note What programs that make pictures or clips share: options, messages, noise, the samplers' loop, and PNG files.
+note Composes after: h3_steps.om, h3_lora.om, and 03_png.om. The program has hw_evaluate, which runs its network.
+
+text hwSmp "--sampler="
+text hwS0 "euler"
+text hwS1 "lcm"
+text hwS2 "euler_ancestral"
+text hwS3 "res_multistep"
+text hwS4 "dpmpp_2m"
+text hwS5 "dpmpp_2m_sde"
+text hwS6 "dpmpp_3m_sde"
+text hwS7 "er_sde"
+text hwS8 "res_2s"
+text hwS9 "unipc"
+text hwS10 "piflow"
+text hwErr "error\nmessage "
+text hwNl "\n"
+text hwText0 "text "
+text hwTok " tokens "
+text hwMs " ms\n"
+global hwOut uchar 1024
+global hwOutLen ulong 1
+
+note hdIo holds what is being sent or received, then the latents as rows, then the request's text
+const HW_STATE ulong 67108864
+
+fn hw_fail why view uchar * to int
+  i1 = write 1 hwErr 0 len hwErr
+  i2 = write 1 why 0 len why
+  i3 = write 1 hwNl 0 1
+  ret 1
+end
+
+fn hw_add s view uchar * to void
+  n = get hwOutLen 0
+  for i ulong len s bound 512
+    put hwOut add n i get s i
+  end
+  put hwOutLen 0 add n len s
+end
+
+fn hw_num v ulong to void
+  p = ulong 1
+  while le p div v 10 bound 20
+    p = mul p 10
+  end
+  while gt p 0 bound 21
+    n = get hwOutLen 0
+    put hwOut n uchar add 48 rem div v p 10
+    put hwOutLen 0 add n 1
+    p = div p 10
+  end
+end
+
+fn hw_print to void
+  ign = write 1 hwOut 0 get hwOutLen 0
+  put hwOutLen 0 0
+end
+global hwBuf uchar 1048576
+global hwT ulong 1
+global hwH ulong 1
+global hwW ulong 1
+global hwSteps ulong 1
+
+note ---- Forecast: some steps in the middle do without the network ----
+note Every evaluation gives an estimate of the finished clip, x0 = x + sigma v, and from step to step that changes little
+note and steadily. A step that is left out gets its x0 from the last two evaluations. What was learned from others: that
+note picture and sound are forecast on their own, and that a limit on the change decides which steps can be left out
+const HWF_OFF ulong 0
+const HWF_FAST ulong 2
+global hwCast ulong 1
+note The last two estimates, when they were made, and how many there are
+global hwPast long 1
+global hwPastAt ulong 2
+global hwPastN ulong 1
+note Steps left out in a row, and altogether
+global hwRow ulong 1
+global hwLeft ulong 1
+note Change of the picture's estimate over the last two evaluations per step, as part of its size
+global hwRate f64 1
+
+note Whether step k can do without the network
+fn hw_can_leave k ulong to bool
+  steps = get hwSteps 0
+  if or eq get hwCast 0 HWF_OFF or eq get hsKind 0 HS_RES_2S or lt get hwPastN 0 2 lt steps 7
+    ret false
+  end
+  note The start decides what is in the clip, and the end is its detail
+  first = div add mul steps 1 3 4
+  most = ulong 1
+  limit = f64 0.19
+  if eq get hwCast 0 HWF_FAST
+    limit = f64 0.30
+    if gt steps 12
+      most = 2
+    end
+  end
+  if or lt k first ge k sub steps div add steps 7 8
+    ret false
+  end
+  if ge get hwRow 0 most
+    ret false
+  end
+  gap = sub k get hwPastAt 1
+  ret lt mul get hwRate 0 f64 gap limit
+end
+
+note Keeps the estimate of step k: the newest one is the second
+fn hw_remember k ulong nv ulong n ulong s f64 to void
+  m = get hdIo 0
+  h = get hwPast 0
+  sa = f32 hd_audio_sigma s
+  change = f64 0.0
+  size = f64 0.0
+  for i ulong n bound 268435456
+    g = f32 s
+    if ge i nv
+      g = sa
+    end
+    x = bitcast f32 uint mapget m add HW_STATE mul i 4 4
+    v = bitcast f32 uint mapget m mul i 4 4
+    now = add x mul g v
+    q = add mul n 4 mul i 4
+    old = bitcast f32 uint mapget h q 4
+    i0 = mapset h mul i 4 4 ulong bitcast uint old
+    i1 = mapset h q 4 ulong bitcast uint now
+    if lt i nv
+      d = f64 sub now old
+      change = add change mul d d
+      size = add size mul f64 now f64 now
+    end
+  end
+  put hwPastN 0 add get hwPastN 0 1
+  gap = f64 1.0
+  if gt get hwPastN 0 1
+    gap = f64 sub k get hwPastAt 1
+  end
+  put hwRate 0 div hw_root div change add size f64 0.000001 gap
+  put hwPastAt 0 get hwPastAt 1
+  put hwPastAt 1 k
+end
+
+fn hw_root x f64 to f64
+  ret div sub hd_sqrt add f64 1.0 mul x f64 1000000.0 f64 1.0 f64 1000.0
+end
+
+note The velocity of step k from the last two estimates, to where the network's would be
+fn hw_forecast k ulong nv ulong n ulong s f64 to void
+  m = get hdIo 0
+  h = get hwPast 0
+  t0 = get hwPastAt 0
+  t1 = get hwPastAt 1
+  note Only a part of the way, as the change slows down
+  a = f32 div mul f64 0.5 f64 sub k t1 f64 sub t1 t0
+  sa = f32 hd_audio_sigma s
+  for i ulong n bound 268435456
+    g = f32 s
+    if ge i nv
+      g = sa
+    end
+    x = bitcast f32 uint mapget m add HW_STATE mul i 4 4
+    old = bitcast f32 uint mapget h mul i 4 4
+    now = bitcast f32 uint mapget h add mul n 4 mul i 4 4
+    v = div sub add now mul a sub now old x g
+    ign = mapset m mul i 4 4 ulong bitcast uint v
+  end
+end
+
+note Estimates of the finished clip, 3 of them in turn. UniPC has the clip at the level before in a fourth place
+global hwEst long 1
+note The clip that it starts from, in the order of the network's rows, and after it how much of every number may change
+global hwInit long 1
+
+note Where a given clip may change only in part, so does the estimate of the finished one. With samplers that are weighted
+note sums, what may not change then always is the given clip at the noise level of the step
+fn hw_blend nv ulong n ulong s f64 to void
+  m = get hdIo 0
+  h = get hwInit 0
+  sa = f32 hd_audio_sigma s
+  for i ulong n bound 268435456
+    o = mul i 4
+    a = bitcast f32 uint mapget h add mul n 4 o 4
+    if eq a 1.0f32
+      continue
+    end
+    g = f32 s
+    if ge i nv
+      g = sa
+    end
+    x = bitcast f32 uint mapget m add HW_STATE o 4
+    v = bitcast f32 uint mapget m o 4
+    c = bitcast f32 uint mapget h o 4
+    x0 = add c mul a sub add x mul g v c
+    ign = mapset m o 4 ulong bitcast uint div sub x0 x g
+  end
+end
+
+note The given sound, or the end of the clip before, as it is before every step
+fn hw_hold nv ulong n ulong to void
+  m = get hdIo 0
+  if gt get hdPast 0 0
+    for i ulong n bound 268435456
+      if eq mapget get hwInit 0 mul add n i 4 4 0
+        ign = mapset m add HW_STATE mul i 4 4 mapget get hwInit 0 mul i 4 4
+      end
+    end
+    ret
+  end
+  for i ulong n bound 268435456
+    if ge i nv
+      ign = mapset m add HW_STATE mul i 4 4 mapget get hwInit 0 mul i 4 4
+    end
+  end
+end
+
+note The clip at level k again, now that the estimate there is known
+fn hw_correct k ulong nv ulong n ulong to void
+  m = get hdIo 0
+  h = get hwEst 0
+  size = mul n 4
+  have = k
+  if gt have 2
+    have = 2
+  end
+  hs_correct k have
+  a = mul size rem k 3
+  b = mul size rem add k 2 3
+  c = mul size rem add k 1 3
+  for i ulong n bound 268435456
+    q = ulong 0
+    if ge i nv
+      q = 5
+    end
+    o = mul i 4
+    v = mul get hsC q f64 bitcast f32 uint mapget h add mul size 3 o 4
+    v = add v mul get hsC add q 1 f64 bitcast f32 uint mapget h add a o 4
+    v = add v mul get hsC add q 2 f64 bitcast f32 uint mapget h add b o 4
+    if gt have 1
+      v = add v mul get hsC add q 3 f64 bitcast f32 uint mapget h add c o 4
+    end
+    ign = mapset m add HW_STATE o 4 ulong bitcast uint f32 v
+  end
+end
+
+fn hw_keep n ulong to void
+  for i ulong n bound 268435456
+    o = mul i 4
+    ign = mapset get hwEst 0 add mul n 12 o 4 mapget get hdIo 0 add HW_STATE o 4
+  end
+end
+
+note ---- --preview=file.ppm: what the clip looks like so far, 16 times smaller. A weighted sum of a place's 24 numbers comes
+note close to its colour; the weights fit a clip of this program and its decoded frames best. Hundredths, 32768 is 0
+global hwLookArg ulong 1
+global hwLookPix uchar 196608
+text hwLookSum "305663023129972343583451133960348263418132216350123330329409330143375232108334373331432369335893343733752331363337633443333363338833522368623613436315314623148132291317903213732822335913343933801323183275933057330633333334042325363252932055327563264832448322323185331579321783230632500339013394834438330333287832734327243270732521328633323233467326433270132651474884611544815"
+text hwLookF "--preview="
+text hwLookT "PREVIEW\n"
+text hwLookP "P6\n"
+text hwLookM " "
+text hwLook255 "\n255\n"
+
+fn hw_look_sum i ulong to f32
+  v = ulong 0
+  for k ulong 5 bound 5
+    v = add mul v 10 ulong sub get hwLookSum add mul i 5 k 48
+  end
+  ret mul 0.01f32 sub f32 v 32768.0f32
+end
+
+fn hw_look_open s view uchar * to long
+  from = len hwLookF
+  ret fopen s from sub len s from 577 420
+end
+
+fn hw_look s f32 to void
+  hh = get hwH 0
+  ww = get hwW 0
+  m = get hdIo 0
+  from = mul div get hwT 0 2 div mul hh ww 4
+  if gt mul hh ww 65536
+    ret
+  end
+  for i ulong mul hh ww bound 65536
+    y = div i ww
+    x = rem i ww
+    row = ulong get hdOrder add from add mul div y 2 div ww 2 div x 2
+    for c ulong 3 bound 3
+      sum = hw_look_sum add 72 c
+      for q ulong 24 bound 24
+        o = mul add mul row 96 add mul q 4 add mul rem y 2 2 rem x 2 4
+        x0 = add bitcast f32 uint mapget m add HW_STATE o 4 mul s bitcast f32 uint mapget m o 4
+        sum = add sum mul x0 hw_look_sum add mul q 3 c
+      end
+      if lt sum 0.0f32
+        sum = 0.0f32
+      end
+      if gt sum 255.0f32
+        sum = 255.0f32
+      end
+      put hwLookPix add mul i 3 c uchar uint sum
+    end
+  end
+  a = get hwLookArg 0
+  fd = hw_look_open argview a
+  if lt fd 0
+    ret
+  end
+  hw_add hwLookP
+  hw_num ww
+  hw_add hwLookM
+  hw_num hh
+  hw_add hwLook255
+  i1 = write int fd hwOut 0 get hwOutLen 0
+  put hwOutLen 0 0
+  i2 = write int fd hwLookPix 0 mul mul hh ww 3
+  i3 = fclose int fd
+  hw_add hwLookT
+  hw_print
+end
+
+fn hw_step k ulong nv ulong na ulong to bool
+  m = get hdIo 0
+  n = add nv na
+  s = f64 get hwSigma k
+  e = f64 get hwSigma add k 1
+  if or ne get hdHold 0 0 gt get hdPast 0 0
+    hw_hold nv n
+  end
+  if hw_can_leave k
+    hw_forecast k nv n s
+    put hwRow 0 add get hwRow 0 1
+    put hwLeft 0 add get hwLeft 0 1
+  else
+    if gt get lrHeads 0 0
+      put hdHead 0 add add HD_STAY LR_DOWN mul k LR_HEAD
+    end
+    if not hw_evaluate k n s
+      ret false
+    end
+    put hwRow 0 0
+    if ne get hwCast 0 HWF_OFF
+      hw_remember k nv n s
+    end
+  end
+  if ne get hwInit 0 0
+    hw_blend nv n s
+  end
+  if ne get hwLookArg 0 0
+    hw_look f32 s
+  end
+  if gt get lrHeads 0 0
+    hw_whole_way n
+    ret true
+  end
+  if or eq get hsKind 0 HS_EULER eq get hsKind 0 HS_PIFLOW
+    dv = f32 sub s e
+    da = f32 sub hd_audio_sigma s hd_audio_sigma e
+    for i ulong n bound 268435456
+      d = dv
+      if ge i nv
+        d = da
+      end
+      p = add HW_STATE mul i 4
+      x = bitcast f32 uint mapget m p 4
+      v = bitcast f32 uint mapget m mul i 4 4
+      ign = mapset m p 4 ulong bitcast uint add x mul d v
+    end
+    ret true
+  end
+  hw_estimate rem k 3 nv n s
+  if and eq get hsKind 0 HS_RES_2S gt e 0.0f64
+    ret hw_two_stops k nv n
+  end
+  if eq get hsKind 0 HS_UNIPC
+    if gt k 0
+      hw_correct k nv n
+    end
+    hw_keep n
+  end
+  have = k
+  if gt have 2
+    have = 2
+  end
+  hs_weights k have
+  hw_weighted k nv n
+  ret true
+end
+
+note With these heads the velocity is the whole way to the next noise level
+fn hw_whole_way n ulong to void
+  m = get hdIo 0
+  for i ulong n bound 268435456
+    p = add HW_STATE mul i 4
+    x = bitcast f32 uint mapget m p 4
+    ign = mapset m p 4 ulong bitcast uint add x bitcast f32 uint mapget m mul i 4 4
+  end
+end
+
+note x0 = x + sigma v to place slot
+fn hw_estimate slot ulong nv ulong n ulong s f64 to void
+  m = get hdIo 0
+  h = get hwEst 0
+  from = mul mul slot n 4
+  sa = f32 hd_audio_sigma s
+  for i ulong n bound 268435456
+    g = f32 s
+    if ge i nv
+      g = sa
+    end
+    x = bitcast f32 uint mapget m add HW_STATE mul i 4 4
+    v = bitcast f32 uint mapget m mul i 4 4
+    ign = mapset h add from mul i 4 4 ulong bitcast uint add x mul g v
+  end
+end
+
+note The clip after step k, whose estimate is in place k % 3. New noise takes the place of the velocity
+fn hw_weighted k ulong nv ulong n ulong to void
+  m = get hdIo 0
+  h = get hwEst 0
+  size = mul n 4
+  noise = ne get hsC 4 0.0f64
+  if noise
+    hw_noise 0 n uint add 1000 k
+  end
+  a = mul size rem k 3
+  b = mul size rem add k 2 3
+  c = mul size rem add k 1 3
+  for i ulong n bound 268435456
+    q = ulong 0
+    if ge i nv
+      q = 5
+    end
+    o = mul i 4
+    v = mul get hsC q f64 bitcast f32 uint mapget m add HW_STATE o 4
+    v = add v mul get hsC add q 1 f64 bitcast f32 uint mapget h add a o 4
+    v = add v mul get hsC add q 2 f64 bitcast f32 uint mapget h add b o 4
+    v = add v mul get hsC add q 3 f64 bitcast f32 uint mapget h add c o 4
+    if noise
+      v = add v mul get hsC add q 4 f64 bitcast f32 uint mapget m o 4
+    end
+    ign = mapset m add HW_STATE o 4 ulong bitcast uint f32 v
+  end
+end
+
+note A step with a stop half way, where the network runs once more. The estimate of its start is in place k % 3
+fn hw_two_stops k ulong nv ulong n ulong to bool
+  m = get hdIo 0
+  h = get hwEst 0
+  mid = hs_root mul f64 get hwSigma k f64 get hwSigma add k 1
+  s = f64 get hwSigma k
+  fv = div mid s
+  fa = div hd_audio_sigma mid hd_audio_sigma s
+  kept = mul mul rem add k 1 3 n 4
+  a = mul mul rem k 3 n 4
+  for i ulong n bound 268435456
+    f = fv
+    if ge i nv
+      f = fa
+    end
+    o = mul i 4
+    w = mapget m add HW_STATE o 4
+    i1 = mapset h add kept o 4 w
+    x0 = f64 bitcast f32 uint mapget h add a o 4
+    x = add mul f f64 bitcast f32 uint w mul sub 1.0f64 f x0
+    i2 = mapset m add HW_STATE o 4 ulong bitcast uint f32 x
+  end
+  if not hw_evaluate k n mid
+    ret false
+  end
+  if ne get hwInit 0 0
+    hw_blend nv n mid
+  end
+  hw_estimate rem add k 2 3 nv n mid
+  for i ulong mul n 4 bound 1073741824
+    if ne rem i 4 0
+      continue
+    end
+    i3 = mapset m add HW_STATE i 4 mapget h add kept i 4
+  end
+  hs_middle k mid
+  hw_weighted k nv n
+  ret true
+end
+
+fn hw_create path view uchar * to long
+  ret fopen path 0 len path 577 420
+end
+
+fn hw_lap t0 long to ulong
+  ret div ulong sub monons t0 1000000
+end
+global hwSeed ulong 1
+note Place in the text that hw_int reads
+global hwAt ulong 1
+
+note The number at hwAt, or 4294967296 if there is none or it is larger
+fn hw_int s view uchar * to ulong
+  p = get hwAt 0
+  v = ulong 0
+  none = true
+  while lt p len s bound 64
+    c = get s p
+    if or lt c 48 gt c 57
+      break
+    end
+    none = false
+    if lt v 4294967296
+      v = add mul v 10 ulong sub c 48
+    end
+    p = add p 1
+  end
+  put hwAt 0 p
+  if or none gt v 4294967296
+    ret 4294967296
+  end
+  ret v
+end
+
+note A text that is a number and nothing else
+fn hw_whole s view uchar * to ulong
+  put hwAt 0 0
+  v = hw_int s
+  if ne get hwAt 0 len s
+    ret 4294967296
+  end
+  ret v
+end
+
+note Natural logarithm of x > 0
+fn hw_ln x f64 to f64
+  b = bitcast ulong x
+  e = sub long and shr b 52 2047 1023
+  m = bitcast f64 or and b 4503599627370495 4607182418800017408
+  if gt m 1.4142135623730951f64
+    m = div m 2.0f64
+    e = add e 1
+  end
+  z = div sub m 1.0f64 add m 1.0f64
+  zz = mul z z
+  s = 0.0f64
+  for i ulong 12 bound 12
+    s = add mul s zz div 1.0f64 f64 sub 23 mul i 2
+  end
+  ret add mul mul 2.0f64 z s mul f64 e 0.6931471805599453f64
+end
+
+global hwWord uint 4
+
+note Block i of the Philox 4x32 generator with 10 rounds
+fn hw_philox i ulong stream uint to void
+  a = uint and i 0xffffffff
+  b = uint shr i 32
+  c = stream
+  d = uint 0
+  k0 = uint and get hwSeed 0 0xffffffff
+  k1 = uint shr get hwSeed 0 32
+  for r ulong 10 bound 10
+    p0 = mul 3528531795 ulong a
+    p1 = mul 3449720151 ulong c
+    a = xor xor uint shr p1 32 b k0
+    b = uint and p1 0xffffffff
+    c = xor xor uint shr p0 32 d k1
+    d = uint and p0 0xffffffff
+    k0 = uint and add ulong k0 2654435769 0xffffffff
+    k1 = uint and add ulong k1 3144134277 0xffffffff
+  end
+  put hwWord 0 a
+  put hwWord 1 b
+  put hwWord 2 c
+  put hwWord 3 d
+end
+
+note n (a multiple of 4) normally distributed numbers to byte offset dst of hdIo
+fn hw_noise dst ulong n ulong stream uint to void
+  m = get hdIo 0
+  for i ulong div n 4 bound 16777216
+    hw_philox i stream
+    for j ulong 2 bound 2
+      u = div add f64 shr get hwWord mul j 2 9 0.5f64 8388608.0f64
+      t = mul f64 shr get hwWord add mul j 2 1 8 3.7450702829239286e-7f64
+      r = div hd_sqrt mul mul -2.0f64 hw_ln u 1099511627776.0f64 1048576.0f64
+      o = add dst add mul i 16 mul j 8
+      i1 = mapset m o 4 ulong bitcast uint f32 mul r hd_trig t 0
+      i2 = mapset m add o 4 4 ulong bitcast uint f32 mul r hd_trig t 1
+    end
+  end
+end
+
+note How much of a given clip is made anew: 1 is all
+global hwDenoise f64 1
+note Noise levels that are given, and how many
+global hwKnot f32 128
+global hwKnots ulong 1
+
+note Noise levels from 1 to 0, or the last steps of a schedule that is as much longer as the clip should change less
+fn hw_levels steps ulong to void
+  total = steps
+  d = get hwDenoise 0
+  if and gt d 0.0f64 lt d 1.0f64
+    total = ulong div f64 steps d
+  end
+  whole = f64 total
+  if eq get hsKind 0 HS_PIFLOW
+    whole = sub whole 0.5f64
+  end
+  for i ulong add steps 1 bound 128
+    if gt get hwKnots 0 0
+      put hwSigma i get hwKnot i
+      continue
+    end
+    t = sub 1.0f64 div f64 add sub total steps i whole
+    if eq i steps
+      t = 0.0f64
+    end
+    put hwSigma i f32 hd_shifted t 0
+  end
+end
+
+
+note Writes the pixels in g_rgba, whose size rgba_alloc was told
+fn hw_png path view uchar * to bool
+  crc32_init
+  out_reset
+  for i ulong len path bound 1024
+    put g_path2 i get path i
+  end
+  put g_path2_n 0 len path
+  ret not or lt png_encode 0 lt file_write_all 2 0
+end
+
+note Whether s is a and then b
+fn hw_is s view uchar * a view uchar * b view uchar * to bool
+  n = len a
+  if ne len s add n len b
+    ret false
+  end
+  for i ulong len s bound 64
+    c = uchar 0
+    if lt i n
+      c = get a i
+    else
+      c = get b sub i n
+    end
+    if ne c get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+note Reads the options in front of the other arguments. Returns how many there are
+fn hw_starts s view uchar * a view uchar * to bool
+  if le len s len a
+    ret false
+  end
+  for i ulong len a bound 64
+    if ne get s i get a i
+      ret false
+    end
+  end
+  ret true
+end
+
+note The number in letters from..to, such as -0.75. hwBad is set if there is none
+global hwBad uint 1
+
+fn hw_decimal s view uchar * from ulong to_end ulong to f64
+  v = f64 0.0
+  unit = f64 1.0
+  dot = false
+  n = ulong 0
+  minus = false
+  put hwBad 0 0
+  for i ulong sub to_end from bound 24
+    c = get s add from i
+    if and eq i 0 eq c 45
+      minus = true
+      continue
+    end
+    if and eq c 46 not dot
+      dot = true
+      continue
+    end
+    if or lt c 48 gt c 57
+      put hwBad 0 1
+      ret 0.0f64
+    end
+    n = add n 1
+    v = add mul v 10.0f64 f64 sub c 48
+    if dot
+      unit = mul unit 10.0f64
+    end
+  end
+  if eq n 0
+    put hwBad 0 1
+  end
+  if minus
+    ret neg div v unit
+  end
+  ret div v unit
+end
+
+note --knots=1,0.97,...,0
+text hwKno "--knots="
+fn hw_levels_given s view uchar * to bool
+  n = len s
+  from = len hwKno
+  c = ulong 0
+  last = f64 1.000001
+  while lt from n bound 128
+    upto = from
+    while lt upto n bound 64
+      if eq get s upto 44
+        break
+      end
+      upto = add upto 1
+    end
+    v = hw_decimal s from upto
+    if or ne get hwBad 0 0 or ge v last or ge c 127 lt v 0.0f64
+      ret false
+    end
+    put hwKnot c f32 v
+    last = v
+    c = add c 1
+    from = add upto 1
+  end
+  put hwKnots 0 c
+  ret and ge c 2 eq last 0.0f64
+end
+
+fn hw_sampler s view uchar * to bool
+  k = ulong 99
+  if hw_is s hwSmp hwS0
+    k = HS_EULER
+  end
+  if hw_is s hwSmp hwS1
+    k = HS_LCM
+  end
+  if hw_is s hwSmp hwS2
+    k = HS_EULER_A
+  end
+  if hw_is s hwSmp hwS3
+    k = HS_RES_MULTI
+  end
+  if hw_is s hwSmp hwS4
+    k = HS_DPM2
+  end
+  if hw_is s hwSmp hwS5
+    k = HS_DPM2_SDE
+  end
+  if hw_is s hwSmp hwS6
+    k = HS_DPM3_SDE
+  end
+  if hw_is s hwSmp hwS7
+    k = HS_ER_SDE
+  end
+  if hw_is s hwSmp hwS8
+    k = HS_RES_2S
+  end
+  if hw_is s hwSmp hwS9
+    k = HS_UNIPC
+  end
+  if hw_is s hwSmp hwS10
+    k = HS_PIFLOW
+  end
+  put hsKind 0 k
+  ret ne k 99
+end
+
+fn hw_write fd int n ulong to bool
+  i0 = get hwOutLen 0
+  if ne write fd hwOut 0 i0 long i0
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 4096
+    c = sub n done
+    if gt c 1048576
+      c = 1048576
+    end
+    ign = mapread get hdIo 0 done hwBuf 0 c
+    if ne write fd hwBuf 0 c long c
+      ret false
+    end
+    done = add done c
+  end
+  put hwOutLen 0 0
+  ret true
+end
+
+note Width x height to the size of the latent frames
+fn hw_size s view uchar * to bool
+  put hwAt 0 0
+  w = hw_int s
+  p = get hwAt 0
+  if ge p len s
+    ret false
+  end
+  if ne get s p 120
+    ret false
+  end
+  put hwAt 0 add p 1
+  h = hw_int s
+  if or ne get hwAt 0 len s or lt w 64 or lt h 64 or gt w 4096 gt h 4096
+    ret false
+  end
+  put hwW 0 div w 16
+  put hwH 0 div h 16
+  ret eq or rem w 32 rem h 32 0
+end

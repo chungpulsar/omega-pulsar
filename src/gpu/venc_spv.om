@@ -1,0 +1,290 @@
+note Kernels of MiniMax H3's picture encoder, in FP32: causal 3D convolutions, and group norms of each frame on its own.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, h3_spv.om.
+note Offsets in push constants are in u32 words. WORK is binding 15, WT binding 16. Values are in the order [T, H, W, C]
+
+note Outputs whose weights are loaded at once
+const VE_AHEAD uint 4
+
+note A place along a side of n, mirrored at both ends without repeating the last one; v may be below 0
+fn vk_mirror v uint n uint to uint
+  over = hv_isub hv_shl hv_isub n 28 1 v
+  under = hv_isub 27 v
+  ret hv_sel_u hv_lt v n v hv_sel_u hv_lt v hv_k 2147483647 over under
+end
+
+note =========================================================================
+note Y[t, y, x, o] = bias[o] + sum X[ts t + kt - K + 1, s y + ky - pad, s x + kx - pad, c] * W[o, kt, ky, kx, c]
+note Frames before the first are zero, the sides are mirrored
+note Push constants: pc[0]=offX, pc[1]=offW (WT), pc[2]=offBias (WT), pc[3]=offY, pc[4]=T, pc[5]=H, pc[6]=W,
+note   pc[7]=Cin (a multiple of 4), pc[8]=Cout, pc[9]=K, pc[10]=s, pc[11]=ts, pc[12]=pad, pc[13]=add to Y, pc[14]=W of Y,
+note   pc[15]=H of Y
+note A thread does 8 outputs (Cout is a multiple of 8) of 4 pixels, so that what it reads is used more than once
+note W is in the order that emit_ve_turn leaves: threads beside each other read numbers beside each other
+note LocalSize(256, 1, 1), dispatch gx = (H of Y * ((W of Y + 3) / 4) * (Cout / 8) + 255) / 256, gy = T of Y
+note =========================================================================
+fn emit_ve_conv to ulong
+  hv_begin 256 0
+  hv_const 6 2147483647
+  hv_main
+  s0 = hv_var
+  for i ulong 31 bound 31
+    ign = hv_var
+  end
+  p0 = hv_var
+  for i ulong 15 bound 15
+    ign = hv_var
+  end
+  ot = hv_builtin 34 1
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  outs = hv_shr hv_pc 8 3
+  quad = hv_2 134 6 i outs
+  o = hv_shl hv_isub i hv_imul quad outs 3
+  quads = hv_shr hv_iadd hv_pc 14 hv_k 3 2
+  oy = hv_2 134 6 quad quads
+  ox = hv_shl hv_isub quad hv_imul oy quads 2
+  on = hv_if hv_lt oy hv_pc 15
+  b = new uint 8 0
+  hv_load_run 16 hv_iadd hv_pc 2 o 8 b 0
+  for n ulong 32 bound 32
+    hv_set add s0 uint n get b div n 4
+  end
+  first = hv_iadd hv_pc 1 hv_shr o 1
+  each = hv_shl outs 2
+  for n uint 8 bound 8
+    hv_set add p0 n hv_iadd first hv_imul hv_k n each
+  end
+  ve_frames ot oy ox s0
+  row = hv_imul hv_iadd hv_imul ot hv_pc 15 oy hv_pc 14
+  for x4 uint 4 bound 4
+    x = hv_iadd ox hv_k x4
+    inside = hv_if hv_lt x hv_pc 14
+    y = hv_iadd hv_iadd hv_pc 3 hv_imul hv_iadd row x hv_pc 8 o
+    for n uint 8 bound 8
+      a = y
+      if gt n 0
+        a = hv_iadd y hv_k n
+      end
+      old = hv_sel hv_2 171 9 hv_pc 13 27 hv_asf hv_load 15 a false 31
+      hv_store a hv_asu hv_fadd hv_asf hv_get add add s0 mul n 4 x4 old
+    end
+    hv_endif inside
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+note The taps of all frames and rows. From s0 on there are the variables: 32 sums by output and pixel, the place of
+note each output's weights, the places of the 4 pixels, and the counters kt, ky, kx, c
+fn ve_frames ot uint oy uint ox uint s0 uint to void
+  ktv = add s0 44
+  kyv = add s0 45
+  k = hv_pc 9
+  hv_set ktv 27
+  top = hv_loop ktv k
+  kt = hv_get ktv
+  it = hv_isub hv_iadd hv_iadd hv_imul ot hv_pc 11 kt 28 k
+  there = hv_if hv_lt it hv_pc 4
+  hv_set kyv 27
+  top1 = hv_loop kyv k
+  ky = hv_get kyv
+  iy = vk_mirror hv_isub hv_iadd hv_imul oy hv_pc 10 ky hv_pc 12 hv_pc 5
+  ve_taps hv_iadd hv_imul it hv_pc 5 iy hv_imul hv_imul hv_iadd hv_imul kt k ky k hv_pc 7 ox s0
+  hv_next kyv top1
+  hv_endif there
+  hv_next ktv top
+end
+
+note The taps along x. row: row of X, w: words of a row of weights before these
+fn ve_taps row uint w uint ox uint s0 uint to void
+  kxv = add s0 46
+  cv = add s0 47
+  cin = hv_pc 7
+  base = hv_iadd hv_pc 0 hv_imul hv_imul row hv_pc 6 cin
+  hv_set kxv 27
+  top = hv_loop kxv hv_pc 9
+  kx = hv_get kxv
+  for i uint 4 bound 4
+    x = hv_isub hv_iadd hv_imul hv_iadd ox hv_k i hv_pc 10 kx hv_pc 12
+    hv_set add add s0 40 i hv_iadd base hv_imul vk_mirror x hv_pc 6 cin
+  end
+  wk = hv_iadd w hv_imul kx cin
+  hv_set cv 27
+  top2 = hv_loop cv hv_shr cin 2
+  ve_sum s0 hv_shl hv_get cv 2 wk
+  hv_next cv top2
+  hv_next kxv top
+end
+
+note Columns c to c + 3 of one tap. Loads go out together, so that their waits overlap
+fn ve_sum s0 uint c uint wk uint to void
+  xq = new uint 16 0
+  wq = new uint 32 0
+  for r uint 4 bound 4
+    hv_load_run 15 hv_iadd hv_get add add s0 40 r c 4 xq mul ulong r 4
+  end
+  cw = hv_imul hv_iadd wk c hv_pc 8
+  for h uint 8 bound 8
+    n = h
+    if eq rem h VE_AHEAD 0
+      for m uint VE_AHEAD bound 8
+        hv_load_run 16 hv_iadd hv_get add add add s0 32 n m cw 4 wq mul ulong m 4
+      end
+    end
+    for r uint 4 bound 4
+      v = add add s0 mul n 4 r
+      s = hv_asf hv_get v
+      for j ulong 4 bound 4
+        s = hv_fadd s hv_fmul hv_asf get xq add mul ulong r 4 j hv_asf get wq add mul ulong rem n VE_AHEAD 4 j
+      end
+      hv_set v hv_asu s
+    end
+  end
+end
+
+note =========================================================================
+note The FP16 weight [o, c, tap] in WT to FP32 [tap, c / 4, o % 8, o / 8, c % 4], with zeros from c = Cin on. For the
+note convolutions with few columns
+note Push constants: pc[0]=offS, pc[1]=offD, pc[2]=taps, pc[3]=C, pc[4]=Cin, pc[5]=words of D, pc[6]=Cout / 8
+note LocalSize(256, 1, 1), dispatch gx = (words + 255) / 256
+note =========================================================================
+fn emit_ve_turn to ulong
+  hv_begin 256 0
+  hv_const 6 65535
+  hv_const 6 32767
+  hv_const 6 0x77800000
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 5
+  a = hv_shr i 2
+  b = hv_2 134 6 a hv_pc 6
+  o = hv_iadd hv_shl hv_isub a hv_imul b hv_pc 6 3 hv_and b 7
+  r = hv_shr b 3
+  quads = hv_shr hv_pc 3 2
+  k = hv_2 134 6 r quads
+  c = hv_iadd hv_shl hv_isub r hv_imul k quads 2 hv_and i 3
+  s = hv_iadd hv_imul hv_iadd hv_imul o hv_pc 4 c hv_pc 2 k
+  ok = hv_lt c hv_pc 4
+  w = hv_load 16 hv_iadd hv_pc 0 hv_shr hv_sel_u ok s 27 1 false
+  h = hv_and hv_2 194 6 w hv_shl hv_and s 1 4 65535
+  x = hv_fmul hv_asf hv_shl hv_and h 32767 13 hv_asf hv_k 0x77800000
+  v = hv_or hv_asu x hv_shl hv_shr h 15 31
+  spv_store_u32 16 hv_id hv_iadd hv_pc 1 i hv_sel_u ok v 27
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note Sums of a row of a frame for each of 32 groups of columns: S[t, y, g] = (sum, sum of squares)
+note Push constants: pc[0]=offX, pc[1]=offS, pc[2]=H, pc[3]=W, pc[4]=C (a multiple of 128)
+note LocalSize(32, 1, 1), dispatch gx = H, gy = T
+note =========================================================================
+fn emit_ve_sums to ulong
+  hv_begin 32 0
+  hv_main
+  av = hv_var
+  bv = hv_var
+  xv = hv_var
+  cv = hv_var
+  g = hv_builtin 33 0
+  c = hv_pc 4
+  each = hv_shr c 5
+  row = hv_iadd hv_imul hv_builtin 34 1 hv_pc 2 hv_builtin 34 0
+  base = hv_iadd hv_iadd hv_pc 0 hv_imul hv_imul row hv_pc 3 c hv_imul g each
+  hv_set av 27
+  hv_set bv 27
+  hv_set xv 27
+  top = hv_loop xv hv_pc 3
+  at_x = hv_iadd base hv_imul hv_get xv c
+  hv_set cv 27
+  top2 = hv_loop cv hv_shr each 2
+  q = new uint 4 0
+  hv_load_run 15 hv_iadd at_x hv_shl hv_get cv 2 4 q 0
+  a = hv_asf hv_get av
+  b = hv_asf hv_get bv
+  for j ulong 4 bound 4
+    v = hv_asf get q j
+    a = hv_fadd a v
+    b = hv_fadd b hv_fmul v v
+  end
+  hv_set av hv_asu a
+  hv_set bv hv_asu b
+  hv_next cv top2
+  hv_next xv top
+  o = hv_iadd hv_pc 1 hv_shl hv_iadd hv_shl row 5 g 1
+  hv_store o hv_get av
+  hv_store hv_iadd o 28 hv_get bv
+  ret hv_finish
+end
+
+note =========================================================================
+note Mean and 1 / sqrt(variance + eps) of each group of a frame: M[t, g]
+note Push constants: pc[0]=offS, pc[1]=offM, pc[2]=H, pc[3]=1 / numbers of a group (f32), pc[4]=eps (f32)
+note LocalSize(32, 1, 1), dispatch gx = T
+note =========================================================================
+fn emit_ve_stats to ulong
+  hv_begin 32 0
+  hv_main
+  av = hv_var
+  bv = hv_var
+  yv = hv_var
+  g = hv_builtin 33 0
+  t = hv_builtin 34 0
+  hv_set av 27
+  hv_set bv 27
+  hv_set yv 27
+  top = hv_loop yv hv_pc 2
+  p = hv_iadd hv_pc 0 hv_shl hv_iadd hv_shl hv_iadd hv_imul t hv_pc 2 hv_get yv 5 g 1
+  hv_set av hv_asu hv_fadd hv_asf hv_get av hv_asf hv_load 15 p false
+  hv_set bv hv_asu hv_fadd hv_asf hv_get bv hv_asf hv_load 15 hv_iadd p 28 false
+  hv_next yv top
+  f = hv_asf hv_pc 3
+  mean = hv_fmul hv_asf hv_get av f
+  var = hv_fsub hv_fmul hv_asf hv_get bv f hv_fmul mean mean
+  rt = hv_id
+  spv_glsl1 rt 31 hv_fadd hv_fmax var 31 hv_asf hv_pc 4
+  o = hv_iadd hv_pc 1 hv_shl hv_iadd hv_shl t 5 g 1
+  hv_store o hv_asu mean
+  hv_store hv_iadd o 28 hv_asu hv_2 136 8 32 rt
+  ret hv_finish
+end
+
+note =========================================================================
+note Y = silu((X - mean) / deviation * w + b), with the numbers of emit_ve_stats; without act there is no silu
+note Push constants: pc[0]=offX, pc[1]=offM, pc[2]=offW (WT), pc[3]=offB (WT), pc[4]=offY, pc[5]=words of a frame, pc[6]=C
+note LocalSize(256, 1, 1), dispatch gx = (words of a frame + 1023) / 1024, gy = T
+note =========================================================================
+fn emit_ve_norm act bool to ulong
+  hv_begin 256 0
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 10 hv_shl hv_builtin 33 0 2
+  on = hv_if hv_lt i hv_pc 5
+  t = hv_builtin 34 1
+  c = hv_isub i hv_imul hv_2 134 6 i hv_pc 6 hv_pc 6
+  g = hv_2 134 6 c hv_shr hv_pc 6 5
+  m = hv_iadd hv_pc 1 hv_shl hv_iadd hv_shl t 5 g 1
+  mean = hv_asf hv_load 15 m false
+  inv = hv_asf hv_load 15 hv_iadd m 28 false
+  p = hv_iadd hv_imul t hv_pc 5 i
+  x = new uint 4 0
+  w = new uint 4 0
+  b = new uint 4 0
+  hv_load_run 15 hv_iadd hv_pc 0 p 4 x 0
+  hv_load_run 16 hv_iadd hv_pc 2 c 4 w 0
+  hv_load_run 16 hv_iadd hv_pc 3 c 4 b 0
+  for j ulong 4 bound 4
+    v = hv_fmul hv_fsub hv_asf get x j mean inv
+    v = hv_fadd hv_fmul v hv_asf get w j hv_asf get b j
+    if act
+      e = hv_id
+      spv_glsl1 e 27 hv_fsub 31 v
+      v = hv_2 136 8 v hv_fadd 32 e
+    end
+    o = hv_iadd hv_pc 4 p
+    if gt j 0
+      o = hv_iadd o hv_k uint j
+    end
+    hv_store o hv_asu v
+  end
+  hv_endif on
+  ret hv_finish
+end

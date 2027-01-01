@@ -1,0 +1,362 @@
+note Reads MiniMax H3 checkpoints: safetensors, with or without AmaFloat packing.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, h3_spv.om, amaf_spv.om, h3_block.om.
+
+text hfKOff "data_offsets"
+text hfKQ "\""
+text hfKAmaf "\"amaf::"
+text hfKObj "\":{"
+text hfKEq "\\\""
+text hfKEobj "\\\": {"
+text hfKRows "\\\"rows\\\""
+text hfKSlices "\\\"slices\\\""
+text hfKOffs "\\\"offsets\\\": ["
+text hnQgrid "\\\"grid\\\": "
+text hnQsrc "\\\"src\\\": \\\""
+
+note Whether the file is AmaFloat's own container (amaf_file.om), and the last tensor is in it as it is
+global hnOn uint 1
+global hnPlain uint 1
+note Whether the file has tensors that are packed the other way (amaf::name), and whether the last tensor is
+global hfAmafs uint 1
+global hnPacked uint 1
+global hfHdr uchar 4194304
+global hfLen ulong 1
+global hfFd int 1
+global hfPos ulong 1
+global hfPat uchar 256
+global hfPatLen ulong 1
+global hfOff ulong 1
+global hfSize ulong 1
+note rows, slices and the four section offsets of a packed tensor
+global hfAm ulong 6
+global hfS8 uint 1
+
+fn hf_open path view uchar * to bool
+  ret hf_open_part path 0 len path
+end
+
+note The file whose name is n letters of path
+fn hf_open_part path view uchar * from ulong m ulong to bool
+  fd = fopen path from m 0 0
+  if lt fd 0
+    ret false
+  end
+  put hfFd 0 int fd
+  put hnOn 0 0
+  hb = new uchar 8 0
+  if ne pread int fd hb 0 8 0 8
+    ret false
+  end
+  note AmaFloat's own container has its name in front
+  if and and eq get hb 0 65 eq get hb 1 77 and eq get hb 2 65 eq get hb 3 70
+    ret hn_open int fd
+  end
+  n = ulong 0
+  for i ulong 8 bound 8
+    n = or n shl ulong get hb i mul i 8
+  end
+  if or eq n 0 gt n 4194304
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 4096
+    r = pread int fd hfHdr done sub n done long add 8 done
+    if le r 0
+      ret false
+    end
+    done = add done ulong r
+  end
+  put hfLen 0 n
+  put hfPos 0 0
+  put hfAmafs 0 0
+  if hf_after hfKAmaf
+    put hfAmafs 0 1
+  end
+  put hfPos 0 0
+  ret true
+end
+
+fn hf_add s view uchar * to void
+  n = get hfPatLen 0
+  for i ulong len s bound 256
+    put hfPat add n i get s i
+  end
+  put hfPatLen 0 add n len s
+end
+
+fn hf_add_num v ulong to void
+  n = get hfPatLen 0
+  if ge v 10
+    put hfPat n uchar add 48 div v 10
+    n = add n 1
+  end
+  put hfPat n uchar add 48 rem v 10
+  put hfPatLen 0 add n 1
+end
+
+note Next place at or after p where the pattern stands; the header's length if there is none
+fn hf_seek from ulong to ulong
+  n = get hfLen 0
+  m = get hfPatLen 0
+  c0 = get hfPat 0
+  c1 = get hfPat 1
+  p = from
+  while le add p m n bound 4194304
+    if and eq get hfHdr p c0 eq get hfHdr add p 1 c1
+      same = true
+      for i ulong m bound 256
+        if ne get hfHdr add p i get hfPat i
+          same = false
+          break
+        end
+      end
+      if same
+        ret add p m
+      end
+    end
+    p = add p 1
+  end
+  ret n
+end
+
+note Finds the pattern from the last tensor on, then from the start; hfPos is then right after it
+fn hf_find to bool
+  p = hf_seek get hfPos 0
+  if ge p get hfLen 0
+    p = hf_seek 0
+    if ge p get hfLen 0
+      ret false
+    end
+  end
+  put hfPos 0 p
+  ret true
+end
+
+note Next number in the header
+fn hf_num to ulong
+  p = get hfPos 0
+  n = get hfLen 0
+  while lt p n bound 4096
+    c = get hfHdr p
+    if and ge c 48 le c 57
+      break
+    end
+    p = add p 1
+  end
+  v = ulong 0
+  while lt p n bound 24
+    c = get hfHdr p
+    if or lt c 48 gt c 57
+      break
+    end
+    v = add mul v 10 ulong sub c 48
+    p = add p 1
+  end
+  put hfPos 0 p
+  ret v
+end
+
+fn hf_after key view uchar * to bool
+  put hfPatLen 0 0
+  hf_add key
+  p = hf_seek get hfPos 0
+  put hfPos 0 p
+  ret lt p get hfLen 0
+end
+
+global hfName uchar 160
+global hfNameLen ulong 1
+
+note The tensor meant by the calls below: pre, or pre + i + post
+fn hf_name pre view uchar * i ulong post view uchar * to void
+  put hfPatLen 0 0
+  hf_add pre
+  if gt len post 0
+    hf_add_num i
+    hf_add post
+  end
+  for k ulong get hfPatLen 0 bound 160
+    put hfName k get hfPat k
+  end
+  put hfNameLen 0 get hfPatLen 0
+end
+
+fn hf_wrap pre view uchar * post view uchar * to void
+  put hfPatLen 0 0
+  hf_add pre
+  n = get hfPatLen 0
+  for k ulong get hfNameLen 0 bound 160
+    put hfPat add n k get hfName k
+  end
+  put hfPatLen 0 add n get hfNameLen 0
+  hf_add post
+end
+
+fn hf_locate pre view uchar * post view uchar * to bool
+  if ne get hnOn 0 0
+    ret and eq len pre 1 hn_locate
+  end
+  put hnPacked 0 0
+  named = eq len pre 1
+  note Files with packed tensors have most of them packed
+  if and named ne get hfAmafs 0 0
+    if hn_packed
+      ret true
+    end
+  end
+  hf_wrap pre post
+  if not hf_find
+    ret false
+  end
+  if not hf_after hfKOff
+    ret false
+  end
+  a = hf_num
+  b = hf_num
+  put hfOff 0 add add a 8 get hfLen 0
+  put hfSize 0 sub b a
+  ret true
+end
+
+note Main memory for large tensors on their way to the GPU: a mapping from vk_host_alloc, or 0, and its size
+global hfRoom long 1
+global hfRoomSize ulong 1
+
+fn hf_upload buf ulong dst ulong to bool
+  if and ne get hnOn 0 0 eq get hnPlain 0 0
+    ret hn_upload buf dst
+  end
+  if ne get hnPacked 0 0
+    ret hn_unpack buf dst
+  end
+  ret hf_bring buf dst
+end
+
+note hfSize bytes of the file as they are
+fn hf_bring buf ulong dst ulong to bool
+  n = get hfSize 0
+  if and gt n 1048576 le n get hfRoomSize 0
+    from = mapaddr get hfRoom 0
+    if not vk_read_file get hfFd 0 get hfOff 0 from n
+      ret false
+    end
+    if not vk_queue_copy add get vkBufH buf dst from n 0
+      ret false
+    end
+    ret vk_cmd_submit_wait
+  end
+  ret vk_upload_file_direct get hfFd 0 get hfOff 0 buf dst get hfSize 0
+end
+
+global hfPipe ulong 2
+
+fn hf_pipes to bool
+  put hfPipe 0 vk_create_pipeline SPV_BASE emit_af_s8 15 16
+  put hfPipe 1 vk_create_pipeline SPV_BASE emit_af_bf16 15 16
+  ret and ne get hfPipe 0 0 ne get hfPipe 1 0
+end
+
+note A packed tensor: S8 or not, slices, rows, byte offsets of table, slice offsets, stream and low bytes
+note Record 200 is for hf_weight, the others are for the caller
+const HF_REC ulong 8
+global hfRecs ulong 1608
+
+note Finds the named packed tensor (hfOff, hfSize) and puts what is needed to unpack it in record r
+fn hf_plan r ulong to bool
+  at0 = mul r HF_REC
+  if not hf_locate hfKAmaf hfKObj
+    ret false
+  end
+  hf_wrap hfKEq hfKEobj
+  if not hf_find
+    ret false
+  end
+  if not hf_after hfKRows
+    ret false
+  end
+  put hfRecs add at0 2 hf_num
+  if not hf_after hfKSlices
+    ret false
+  end
+  put hfRecs add at0 1 hf_num
+  if not hf_after hfKOffs
+    ret false
+  end
+  for i ulong 3 bound 3
+    put hfRecs add add at0 3 i hf_num
+  end
+  s8 = eq get hfHdr get hfPos 0 93
+  put hfRecs at0 0
+  put hfRecs add at0 6 0
+  if s8
+    put hfRecs at0 1
+  else
+    put hfRecs add at0 6 hf_num
+  end
+  ret true
+end
+
+note The same for tensors of BF16 or S8 values packed as such: no codes with scales, no FP16 or FP32
+fn hf_planned r ulong to bool
+  if not hf_plan r
+    ret false
+  end
+  if not hf_after hnQsrc
+    ret false
+  end
+  c = get hfHdr get hfPos 0
+  if and ne c 98 ne c 105
+    ret false
+  end
+  ret and hf_after hnQgrid eq get hfHdr get hfPos 0 110
+end
+
+note Unpacks the tensor at byte offset src of WORK to byte offset dst of WT
+fn hf_unpack r ulong src ulong dst ulong to void
+  i = ulong 1
+  if ne get hfRecs mul r HF_REC 0
+    i = 0
+  end
+  hf_unpack_by get hfPipe i r src dst
+end
+
+note The same with a program for other buffers
+fn hf_unpack_by pipe ulong r ulong src ulong dst ulong to void
+  at0 = mul r HF_REC
+  h3_pc 0 div add src get hfRecs add at0 5 4
+  h3_pc 1 div add src get hfRecs add at0 4 4
+  h3_pc 2 div add src get hfRecs add at0 3 4
+  h3_pc 3 div dst 4
+  slices = get hfRecs add at0 1
+  h3_pc 4 slices
+  rows = get hfRecs add at0 2
+  if ne get hfRecs at0 0
+    h3_pc 5 rows
+    vk_cmd_dispatch pipe 3072 64 div add slices 3 4 1 1
+  else
+    h3_pc 5 div rows 4
+    h3_pc 6 div add src get hfRecs add at0 6 4
+    vk_cmd_dispatch pipe 3072 64 slices 1 1
+  end
+end
+
+note Loads a packed tensor to byte offset dst of WT by way of WORK from tmp on
+fn hf_weight dst ulong tmp ulong to bool
+  if not hf_planned 200
+    ret false
+  end
+  if not hf_upload VK_BUF_WORK tmp
+    ret false
+  end
+  ign = vk_cmd_begin
+  hf_unpack 200 tmp dst
+  ret vk_cmd_submit_wait
+end
+
+note Loads a tensor that is stored as it is to byte offset dst of WT
+fn hf_plain dst ulong to bool
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  ret hf_upload VK_BUF_WT dst
+end

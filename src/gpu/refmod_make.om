@@ -1,0 +1,1639 @@
+note omega-h3-dit refmod <latents> <out.safetensors> [options]
+note Makes a RefMod to keep from the latents of encode: names it, leaves out what is not needed, and stores it in fewer bits.
+note Options, in the order in which they work:
+note --name= --describe= --concept= and --tags=<member>:<words> go into the file's description
+note --mask=picture --background=0..1   what is black in the mask is only blurred, with this much of it left. A PPM file may
+note                                    have one frame for each picture or clip
+note --motion                           only what changes from frame to frame
+note --combine=stack|merge|sharpest     all pictures one after the other as one clip; their mean; or of pictures that are much
+note                                    alike the sharpest one only
+note --compress=N                       N places of the latents on the longer side
+note --similar=0..1                     drops frames that differ by less than this share from the one before
+note --repeat=1..10                     a clip more than once
+note --budget=N [--strict]              at most N tokens: drops frames, then shortens sounds, then makes pictures smaller
+note --strength=0..1|name --curve=name|direction,shape,height   kept for when it is used
+note --dtype=f16|bf16|f32               sounds stay FP32
+note Composes after: h3_refs.om, refmod_math.om.
+
+text rwNone ""
+text rwO0 "--name="
+text rwO1 "--describe="
+text rwO2 "--concept="
+text rwO3 "--tags="
+text rwO4 "--mask="
+text rwO5 "--background="
+text rwO6 "--motion"
+text rwO7 "--combine="
+text rwO8 "--compress="
+text rwO9 "--similar="
+text rwO10 "--repeat="
+text rwO11 "--budget="
+text rwO12 "--strict"
+text rwO13 "--strength="
+text rwO14 "--curve="
+text rwO15 "--dtype="
+text rwStack "stack"
+text rwMerge "merge"
+text rwSharp "sharpest"
+text rwF16 "f16"
+text rwB16 "bf16"
+text rwF32 "f32"
+text rwE0 "refmod: an option is not known or out of range"
+text rwE1 "refmod: the latents cannot be read"
+text rwE2 "refmod: the mask cannot be read, or has neither one frame nor one for each picture"
+text rwE3 "refmod: not enough memory"
+text rwE4 "refmod: above the budget"
+text rwE5 "refmod: the file could not be written"
+
+note Of each member: mapping of its FP32 numbers, then frames (2 for a sound), height (1), width, 1 for a sound, 1 if it stays,
+note 1 if it is compressed, and its number in the file it came from
+global rwMap long 32
+const RW_REC ulong 7
+global rwRec ulong 224
+global rwN ulong 1
+note Words about each member, in quotes and with commas
+global rwTag uchar 32768
+global rwTagN ulong 32
+note Arguments of the texts, and the numbers
+global rwArg ulong 8
+global rwVal f64 8
+const RV_BACK ulong 0
+const RV_COMBINE ulong 1
+const RV_COMPRESS ulong 2
+const RV_SIMILAR ulong 3
+const RV_REPEAT ulong 4
+const RV_BUDGET ulong 5
+const RV_DTYPE ulong 6
+const RV_FLAGS ulong 7
+
+fn rw_of c ulong i ulong to ulong
+  ret get rwRec add mul c RW_REC i
+end
+
+fn rw_tell c ulong i ulong v ulong to void
+  put rwRec add mul c RW_REC i v
+end
+
+fn rw_plane c ulong to ulong
+  ret mul rw_of c 1 rw_of c 2
+end
+
+fn rw_channels c ulong to ulong
+  if ne rw_of c 3 0
+    ret 32
+  end
+  ret 24
+end
+
+fn rw_size c ulong to ulong
+  ret mul mul rw_channels c rw_of c 0 rw_plane c
+end
+
+fn rw_room n ulong to long
+  ret mapnew -1 0 mul add n 4 4 3 34
+end
+
+fn rw_picture c ulong to bool
+  ret and ne rw_of c 4 0 eq rw_of c 3 0
+end
+
+fn rw_tokens c ulong to ulong
+  if ne rw_of c 3 0
+    ret mul 2 rw_of c 2
+  end
+  ret mul rw_of c 0 div rw_plane c 4
+end
+
+fn rw_all_tokens to ulong
+  n = ulong 0
+  for c ulong get rwN 0 bound 32
+    if ne rw_of c 4 0
+      n = add n rw_tokens c
+    end
+  end
+  ret n
+end
+
+note ---- Words ----
+
+note One letter into the words of member c. They are in a text in a text, so quotes need more
+fn rw_letter c ulong v uchar to void
+  n = get rwTagN c
+  if lt n 1020
+    put rwTag add mul c 1024 n v
+    put rwTagN c add n 1
+  end
+end
+
+fn rw_quote c ulong to void
+  rw_letter c uchar 92
+  rw_letter c uchar 34
+end
+
+fn rw_word c ulong s view uchar * to void
+  if gt get rwTagN c 0
+    rw_letter c uchar 44
+  end
+  rw_quote c
+  for i ulong len s bound 64
+    rw_letter c get s i
+  end
+end
+
+fn rw_count c ulong v ulong to void
+  if ge v 10
+    rw_count c div v 10
+  end
+  rw_letter c uchar add 48 rem v 10
+end
+
+text rwT0 "compressed "
+text rwT1 "motion_only"
+text rwT2 "masked"
+text rwT3 "stacked "
+text rwT4 "merged "
+text rwT5 "sharpest of "
+text rwT6 "frames kept "
+text rwT7 "repeated "
+text rwT8 "close-up"
+
+note --tags=<member>:<words, with commas>
+fn rw_tags s view uchar * to bool
+  p = len rwO3
+  c = ulong 0
+  while lt p len s bound 8
+    v = get s p
+    if or lt v 48 gt v 57
+      break
+    end
+    c = add mul c 10 ulong sub v 48
+    p = add p 1
+  end
+  if or ge c 32 or ge p len s eq p len rwO3
+    ret false
+  end
+  if ne get s p 58
+    ret false
+  end
+  open_now = false
+  for i ulong sub len s add p 1 bound 1000
+    v = get s add add p 1 i
+    if eq v 44
+      if open_now
+        rw_quote c
+      end
+      open_now = false
+      continue
+    end
+    if and not open_now ne v 32
+      if gt get rwTagN c 0
+        rw_letter c uchar 44
+      end
+      rw_quote c
+      open_now = true
+    end
+    if and open_now and ge v 32 and ne v 34 ne v 92
+      rw_letter c v
+    end
+  end
+  if open_now
+    rw_quote c
+  end
+  ret true
+end
+
+note ---- Reading ----
+
+fn rw_load c ulong to bool
+  r = mul c HC_REC
+  kind = get hkRec add r 6
+  rw_tell c 0 get hkRec add r 1
+  rw_tell c 1 get hkRec add r 2
+  rw_tell c 2 get hkRec add r 3
+  rw_tell c 3 0
+  rw_tell c 4 1
+  rw_tell c 5 0
+  rw_tell c 6 c
+  if eq get hkRec r HC_SOUND
+    rw_tell c 2 get hkRec add r 1
+    rw_tell c 1 1
+    rw_tell c 0 2
+    rw_tell c 3 1
+  end
+  n = rw_size c
+  m = rw_room n
+  if le m 0
+    ret false
+  end
+  put rwMap c m
+  size = lr_bytes kind
+  done = ulong 0
+  while lt done n bound 65536
+    k = sub n done
+    if gt k 262144
+      k = 262144
+    end
+    if ne pread get hkFd c hwBuf 0 mul k size long add get hkRec add r 5 mul done size long mul k size
+      ret false
+    end
+    for i ulong k bound 262144
+      v = uint 0
+      for b ulong size bound 4
+        v = or v shl uint get hwBuf add mul i size b uint mul b 8
+      end
+      rv_set m 0 add done i f64 hk_number v kind
+    end
+    done = add done k
+  end
+  ret true
+end
+
+note ---- Masks ----
+
+fn rw_mask s view uchar * to bool
+  for i ulong sub len s len rwO4 bound 4095
+    put hwBuf i get s add len rwO4 i
+  end
+  if not hr_open hwBuf sub len s len rwO4
+    ret false
+  end
+  there = get hrFrames 0
+  many = ulong 0
+  for c ulong get rwN 0 bound 32
+    if rw_picture c
+      many = add many 1
+    end
+  end
+  if and ne there 1 ne there many
+    ret false
+  end
+  k = ulong 0
+  for c ulong get rwN 0 bound 32
+    if not rw_picture c
+      continue
+    end
+    if or eq k 0 gt there 1
+      if and lt get hrPos 0 1099511627776 not hr_ppm_head
+        ret false
+      end
+    end
+    rw_mask_one c
+    if and gt there 1 lt get hrPos 0 1099511627776
+      put hrPos 0 add get hrPos 0 mul mul get hrSW 0 get hrSH 0 3
+    end
+    k = add k 1
+  end
+  ret true
+end
+
+note Mean of the mask over each place, then mixes what is outside with a blurred copy
+global rwOver f64 65536
+
+fn rw_mask_one c ulong to void
+  h = rw_of c 1
+  w = rw_of c 2
+  for i ulong mul h w bound 65536
+    y0 = div mul div i w get hrSH 0 h
+    y1 = div sub add mul add div i w 1 get hrSH 0 h 1 h
+    x0 = div mul rem i w get hrSW 0 w
+    x1 = div sub add mul add rem i w 1 get hrSW 0 w 1 w
+    s = 0.0f64
+    n = mul sub y1 y0 sub x1 x0
+    for j ulong n bound 65536
+      s = add s f64 hr_pixel add x0 rem j sub x1 x0 add y0 div j sub x1 x0 1
+    end
+    b = get rwVal RV_BACK
+    put rwOver i add b mul sub 1.0f64 b div s mul 255.0f64 f64 n
+  end
+  for p ulong mul 24 rw_of c 0 bound 32768
+    rw_mask_plane c mul mul mul p h w 4
+  end
+  rw_word c rwT2
+  rw_quote c
+end
+
+fn rw_mask_plane c ulong base ulong to void
+  h = rw_of c 1
+  w = rw_of c 2
+  m = get rwMap c
+  rv_pool m base h w rv_eighth h rv_eighth w
+  for i ulong mul h w bound 65536
+    soft = rv_soft rv_between div i w h rv_eighth h rem i w w rv_eighth h rv_eighth w
+    k = get rwOver i
+    rv_set m base i add mul k rv_get m base i mul sub 1.0f64 k soft
+  end
+end
+
+note ---- Motion ----
+
+note Standard deviation of n numbers of m
+fn rw_spread m long n ulong to f64
+  a = 0.0f64
+  b = 0.0f64
+  for i ulong n bound 268435456
+    v = rv_get m 0 i
+    a = add a v
+    b = add b mul v v
+  end
+  a = div a f64 n
+  v2 = sub div b f64 n mul a a
+  if lt v2 0.000000000001f64
+    ret 0.0f64
+  end
+  ret hs_root v2
+end
+
+fn rw_motion c ulong to bool
+  t = rw_of c 0
+  if le t 1
+    ret true
+  end
+  plane = rw_plane c
+  m = get rwMap c
+  n = mul mul 24 sub t 1 plane
+  to_m = rw_room n
+  if le to_m 0
+    ret false
+  end
+  for i ulong n bound 268435456
+    o = add mul div i mul sub t 1 plane mul t plane rem i mul sub t 1 plane
+    rv_set to_m 0 i sub rv_get m 0 add o plane rv_get m 0 o
+  end
+  a = rw_spread m mul mul 24 t plane
+  b = rw_spread to_m n
+  if gt b 0.000001f64
+    for i ulong n bound 268435456
+      rv_set to_m 0 i div mul rv_get to_m 0 i a b
+    end
+  end
+  put rwMap c to_m
+  rw_tell c 0 sub t 1
+  rw_word c rwT1
+  rw_quote c
+  ret true
+end
+
+note ---- Smaller ----
+
+note Equations for one axis: the g numbers whose picture, drawn n wide with straight lines between them, comes nearest to
+note the one that is there. rwInv [g, n] is what the n numbers have to be multiplied with. Both axes: 0 down, 1 across
+global rwEq f64 16384
+global rwInv f64 65536
+
+fn rw_solve way ulong n ulong g ulong to void
+  o = mul way 32768
+  for i ulong mul g g bound 16384
+    put rwEq i 0.0f64
+  end
+  for i ulong mul g n bound 32768
+    put rwInv add o i 0.0f64
+  end
+  for i ulong n bound 256
+    p = rv_between i n g
+    a = ulong p
+    b = add a 1
+    if ge b g
+      b = a
+    end
+    s = sub p f64 a
+    put rwInv add o add mul a n i add get rwInv add o add mul a n i sub 1.0f64 s
+    put rwInv add o add mul b n i add get rwInv add o add mul b n i s
+  end
+  for i ulong mul g g bound 16384
+    v = 0.0f64
+    for j ulong n bound 256
+      v = add v mul get rwInv add o add mul div i g n j get rwInv add o add mul rem i g n j
+    end
+    put rwEq i v
+  end
+  for k ulong g bound 128
+    d = get rwEq add mul k g k
+    for j ulong g bound 128
+      put rwEq add mul k g j div get rwEq add mul k g j d
+    end
+    for j ulong n bound 256
+      put rwInv add o add mul k n j div get rwInv add o add mul k n j d
+    end
+    for i ulong g bound 128
+      if ne i k
+        rw_take_row o i k n g
+      end
+    end
+  end
+end
+
+fn rw_take_row o ulong i ulong k ulong n ulong g ulong to void
+  f = get rwEq add mul i g k
+  if eq f 0.0f64
+    ret
+  end
+  for j ulong g bound 128
+    put rwEq add mul i g j sub get rwEq add mul i g j mul f get rwEq add mul k g j
+  end
+  for j ulong n bound 256
+    put rwInv add o add mul i n j sub get rwInv add o add mul i n j mul f get rwInv add o add mul k n j
+  end
+end
+
+note One axis of the planes of m: [planes, h, w] to [planes, g, w] (down) or [planes, h, g] (across)
+fn rw_axis m long to_m long planes ulong h ulong w ulong g ulong to void
+  for i ulong mul mul planes g w bound 268435456
+    p = div i mul g w
+    y = rem div i w g
+    s = 0.0f64
+    for j ulong h bound 256
+      s = add s mul get rwInv add mul y h j rv_get m 0 add mul add mul p h j w rem i w
+    end
+    rv_set to_m 0 i s
+  end
+end
+
+fn rw_axis_x m long to_m long rows ulong w ulong g ulong to void
+  for i ulong mul rows g bound 268435456
+    s = 0.0f64
+    for j ulong w bound 256
+      s = add s mul get rwInv add 32768 add mul rem i g w j rv_get m 0 add mul div i g w j
+    end
+    rv_set to_m 0 i s
+  end
+end
+
+fn rw_shrink c ulong gh ulong gw ulong to bool
+  h = rw_of c 1
+  w = rw_of c 2
+  planes = mul 24 rw_of c 0
+  if or gt gh 128 gt gw 128
+    ret true
+  end
+  mid = rw_room mul mul planes gh w
+  to_m = rw_room mul mul planes gh gw
+  if or le mid 0 le to_m 0
+    ret false
+  end
+  rw_solve 0 h gh
+  rw_solve 1 w gw
+  rw_axis get rwMap c mid planes h w gh
+  rw_axis_x mid to_m mul planes gh w gw
+  put rwMap c to_m
+  rw_tell c 1 gh
+  rw_tell c 2 gw
+  rw_tell c 5 1
+  rw_word c rwT0
+  rw_count c gh
+  rw_letter c uchar 120
+  rw_count c gw
+  rw_quote c
+  ret true
+end
+
+fn rw_even v f64 most ulong to ulong
+  n = mul 2 ulong add div v 2.0f64 0.5f64
+  if lt n 2
+    n = ulong 2
+  end
+  if gt n most
+    n = most
+  end
+  ret n
+end
+
+note Member c with n places on its longer side
+fn rw_compress c ulong n f64 to bool
+  h = rw_of c 1
+  w = rw_of c 2
+  f = div n f64 h
+  if gt w h
+    f = div n f64 w
+  end
+  if ge f 1.0f64
+    ret true
+  end
+  ret rw_shrink c rw_even mul f f64 h h rw_even mul f f64 w w
+end
+
+note ---- Frames ----
+
+note Keeps the frames of c whose number is in rwKeep
+global rwKeep ulong 4096
+
+fn rw_keep c ulong many ulong to bool
+  t = rw_of c 0
+  plane = rw_plane c
+  m = get rwMap c
+  n = mul mul 24 many plane
+  to_m = rw_room n
+  if le to_m 0
+    ret false
+  end
+  for i ulong n bound 268435456
+    f = rem div i plane many
+    o = add mul add mul div i mul many plane t get rwKeep f plane rem i plane
+    ign = mapset to_m mul i 4 4 mapget m mul o 4 4
+  end
+  put rwMap c to_m
+  rw_tell c 0 many
+  ret true
+end
+
+fn rw_differ c ulong a ulong b ulong to f64
+  m = get rwMap c
+  plane = rw_plane c
+  t = rw_of c 0
+  d = 0.0f64
+  s = 0.000001f64
+  for i ulong mul 24 plane bound 4194304
+    o = mul mul div i plane t plane
+    x = rv_get m 0 add add o mul a plane rem i plane
+    y = rv_get m 0 add add o mul b plane rem i plane
+    d = add d rv_abs sub x y
+    s = add s mul 0.5f64 add rv_abs x rv_abs y
+  end
+  ret div d s
+end
+
+fn rw_similar c ulong least f64 to bool
+  t = rw_of c 0
+  many = ulong 1
+  put rwKeep 0 0
+  for f ulong t bound 4096
+    if eq f 0
+      continue
+    end
+    if ge rw_differ c get rwKeep sub many 1 f least
+      put rwKeep many f
+      many = add many 1
+    end
+  end
+  if eq many t
+    ret true
+  end
+  rw_word c rwT6
+  rw_count c many
+  rw_letter c uchar 47
+  rw_count c t
+  rw_quote c
+  ret rw_keep c many
+end
+
+fn rw_repeat c ulong times ulong to bool
+  t = rw_of c 0
+  if or le t 1 gt mul t times 1000
+    ret le t 1
+  end
+  for f ulong mul t times bound 4096
+    put rwKeep f rem f t
+  end
+  rw_word c rwT7
+  rw_count c times
+  rw_quote c
+  ret rw_keep c mul t times
+end
+
+note ---- More than one picture ----
+
+note How sharp: mean difference between neighbours
+fn rw_sharp c ulong to f64
+  m = get rwMap c
+  h = rw_of c 1
+  w = rw_of c 2
+  a = 0.0f64
+  for i ulong mul mul 24 h w bound 4194304
+    if lt rem i w sub w 1
+      a = add a rv_abs sub rv_get m 0 add i 1 rv_get m 0 i
+    end
+    if lt rem div i w h sub h 1
+      a = add a rv_abs sub rv_get m 0 add i w rv_get m 0 i
+    end
+  end
+  ret div a f64 mul mul 24 h w
+end
+
+note Two pictures as 16 x 16 means of each of their 24 numbers
+global rwSmall f64 12288
+
+fn rw_little c ulong slot ulong to void
+  h = rw_of c 1
+  w = rw_of c 2
+  for p ulong 24 bound 24
+    rv_pool get rwMap c mul mul mul p h w 4 h w 16 16
+    for i ulong 256 bound 256
+      put rwSmall add mul slot 6144 add mul p 256 i get rvPool i
+    end
+  end
+end
+
+note How much alike they are, -1..1, with the second moved by dy, dx
+fn rw_alike dy ulong dx ulong to f64
+  sa = 0.0f64
+  sb = 0.0f64
+  saa = 0.0f64
+  sbb = 0.0f64
+  sab = 0.0f64
+  for i ulong 6144 bound 6144
+    y = add rem div i 16 16 dy
+    x = add rem i 16 dx
+    if or or lt y 1 gt y 16 or lt x 1 gt x 16
+      continue
+    end
+    a = get rwSmall i
+    b = get rwSmall add 6144 add add mul div i 256 256 mul sub y 1 16 sub x 1
+    sa = add sa a
+    sb = add sb b
+    saa = add saa mul a a
+    sbb = add sbb mul b b
+    sab = add sab mul a b
+  end
+  n = f64 mul 24 mul sub 16 rw_off dy sub 16 rw_off dx
+  va = sub saa div mul sa sa n
+  vb = sub sbb div mul sb sb n
+  if or lt va 0.000001f64 lt vb 0.000001f64
+    ret 0.0f64
+  end
+  ret div sub sab div mul sa sb n hs_root mul va vb
+end
+
+fn rw_off d ulong to ulong
+  if eq d 1
+    ret 0
+  end
+  ret 1
+end
+
+fn rw_same_view a ulong b ulong to bool
+  ra = div f64 rw_of a 1 f64 rw_of a 2
+  rb = div f64 rw_of b 1 f64 rw_of b 2
+  if or gt div ra rb 1.5f64 gt div rb ra 1.5f64
+    ret false
+  end
+  rw_little a 0
+  rw_little b 1
+  best = -1.0f64
+  for i ulong 9 bound 9
+    v = rw_alike div i 3 rem i 3
+    if gt v best
+      best = v
+    end
+  end
+  ret ge best 0.78f64
+end
+
+note Of pictures that are much alike only the sharpest stays
+fn rw_sharpest to void
+  n = get rwN 0
+  s = new f64 32 0.0
+  took = new ulong 32 0
+  for c ulong n bound 32
+    put s c 0.0f64
+    put took c 1
+    if and rw_picture c eq rw_of c 0 1
+      put s c rw_sharp c
+    end
+  end
+  for round ulong n bound 32
+    best = 0.0f64
+    k = ulong 99
+    for c ulong n bound 32
+      if gt get s c best
+        best = get s c
+        k = c
+      end
+    end
+    if eq k 99
+      break
+    end
+    put s k 0.0f64
+    for c ulong n bound 32
+      if gt get s c 0.0f64
+        if rw_same_view k c
+          put s c 0.0f64
+          rw_tell c 4 0
+          put took k add get took k 1
+        end
+      end
+    end
+  end
+  for c ulong n bound 32
+    if gt get took c 1
+      rw_word c rwT5
+      rw_count c get took c
+      rw_quote c
+    end
+  end
+end
+
+note Member c at the size of the first picture, with straight lines between its places
+fn rw_fit c ulong h ulong w ulong to bool
+  ch = rw_of c 1
+  cw = rw_of c 2
+  if and eq ch h eq cw w
+    ret true
+  end
+  planes = mul 24 rw_of c 0
+  to_m = rw_room mul mul planes h w
+  if or le to_m 0 gt mul ch cw 16384
+    ret false
+  end
+  for p ulong planes bound 32768
+    rv_pool get rwMap c mul mul mul p ch cw 4 ch cw ch cw
+    for i ulong mul h w bound 65536
+      rv_set to_m mul mul mul p h w 4 i rv_soft rv_between div i w h ch rem i w w ch cw
+    end
+  end
+  put rwMap c to_m
+  rw_tell c 1 h
+  rw_tell c 2 w
+  ret true
+end
+
+note All pictures and clips in the first one: one after the other, or as their mean
+fn rw_combine mean bool to bool
+  first = ulong 99
+  frames = ulong 0
+  most = ulong 0
+  many = ulong 0
+  for c ulong get rwN 0 bound 32
+    if not rw_picture c
+      continue
+    end
+    if eq first 99
+      first = c
+    end
+    if not rw_fit c rw_of first 1 rw_of first 2
+      ret false
+    end
+    frames = add frames rw_of c 0
+    if gt rw_of c 0 most
+      most = rw_of c 0
+    end
+    many = add many 1
+  end
+  if le many 1
+    ret true
+  end
+  if mean
+    frames = most
+  end
+  if gt frames 1000
+    ret false
+  end
+  plane = rw_plane first
+  to_m = rw_room mul mul 24 frames plane
+  if le to_m 0
+    ret false
+  end
+  at_f = ulong 0
+  for c ulong get rwN 0 bound 32
+    if not rw_picture c
+      continue
+    end
+    rw_pour c to_m frames at_f mean many
+    if not mean
+      at_f = add at_f rw_of c 0
+    end
+    if ne c first
+      rw_tell c 4 0
+    end
+  end
+  put rwMap first to_m
+  rw_tell first 0 frames
+  if mean
+    rw_word first rwT4
+  else
+    rw_word first rwT3
+  end
+  rw_count first many
+  rw_quote first
+  ret true
+end
+
+fn rw_pour c ulong to_m long frames ulong at_f ulong mean bool many ulong to void
+  t = rw_of c 0
+  plane = rw_plane c
+  m = get rwMap c
+  n = t
+  if mean
+    n = frames
+  end
+  for i ulong mul mul 24 n plane bound 268435456
+    k = div i mul n plane
+    f = rem div i plane n
+    from = div mul f t n
+    v = rv_get m 0 add mul add mul k t from plane rem i plane
+    o = add mul add add mul k frames at_f f plane rem i plane
+    if mean
+      v = add rv_get to_m 0 o div v f64 many
+    end
+    rv_set to_m 0 o v
+  end
+end
+
+note ---- Budget ----
+
+note The member of a kind that has the most of something: 0 frames of a clip, 1 length of a sound, 2 places of a picture
+fn rw_largest what ulong to ulong
+  best = ulong 0
+  k = ulong 99
+  for c ulong get rwN 0 bound 32
+    if eq rw_of c 4 0
+      continue
+    end
+    v = ulong 0
+    if and eq what 0 and eq rw_of c 3 0 gt rw_of c 0 1
+      v = rw_of c 0
+    end
+    if and eq what 1 and ne rw_of c 3 0 gt rw_of c 2 1
+      v = rw_of c 2
+    end
+    if and eq what 2 and eq rw_of c 3 0 gt rw_plane c 4
+      v = rw_plane c
+    end
+    if gt v best
+      best = v
+      k = c
+    end
+  end
+  ret k
+end
+
+fn rw_less c ulong n ulong to ulong
+  if gt c n
+    ret sub c n
+  end
+  ret 1
+end
+
+note Shortens the sound c to w
+fn rw_cut c ulong w ulong to void
+  m = get rwMap c
+  old = rw_of c 2
+  for i ulong mul 64 w bound 268435456
+    ign = mapset m mul i 4 4 mapget m mul add mul div i w old rem i w 4 4
+  end
+  rw_tell c 2 w
+end
+
+fn rw_afford most ulong to bool
+  for round ulong 256 bound 256
+    all = rw_all_tokens
+    if le all most
+      ret true
+    end
+    over = sub all most
+    c = rw_largest 0
+    if ne c 99
+      t = rw_of c 0
+      n = rw_less t div add over sub div rw_plane c 4 1 div rw_plane c 4
+      for f ulong n bound 4096
+        put rwKeep f 0
+        if gt n 1
+          put rwKeep f ulong add div mul f64 f f64 sub t 1 f64 sub n 1 0.5f64
+        end
+      end
+      if not rw_keep c n
+        ret false
+      end
+      continue
+    end
+    c = rw_largest 1
+    if ne c 99
+      rw_cut c rw_less rw_of c 2 div add over 1 2
+      continue
+    end
+    c = rw_largest 2
+    if eq c 99
+      ret false
+    end
+    h = rw_of c 1
+    w = rw_of c 2
+    f = hs_root div f64 rw_less rw_tokens c over f64 rw_tokens c
+    note Halves at most in one go, so that the others share the burden
+    if lt f 0.7f64
+      f = 0.7f64
+    end
+    gh = mul 2 ulong mul f f64 div h 2
+    gw = mul 2 ulong mul f f64 div w 2
+    if lt gh 2
+      gh = 2
+    end
+    if lt gw 2
+      gw = 2
+    end
+    if not rw_shrink c gh gw
+      ret false
+    end
+  end
+  ret le rw_all_tokens most
+end
+
+note ---- Writing ----
+
+note FP32 to FP16, to the nearest
+fn rw_half v uint to uint
+  sign = and shr v 16 32768
+  a = and v 2147483647
+  if ge a 1199562752
+    ret or sign 31743
+  end
+  if lt a 855638016
+    ret sign
+  end
+  if lt a 947912704
+    note Too small for a full number: in steps of 2^-24
+    x = mul bitcast f32 a 16777216.0f32
+    n = uint x
+    r = sub x f32 n
+    if or gt r 0.5f32 and eq r 0.5f32 eq and n 1 1
+      n = add n 1
+    end
+    ret or sign n
+  end
+  ret or sign rw_nearest sub a 939524096 13
+end
+
+note Without the last n bits, rounded to the nearest, and to an even number from the middle
+fn rw_nearest a uint n uint to uint
+  q = shr a n
+  r = and a sub shl uint 1 n 1
+  middle = shl uint 1 sub n 1
+  if or gt r middle and eq r middle eq and q 1 1
+    q = add q 1
+  end
+  ret q
+end
+
+fn rw_bits c ulong to ulong
+  if or ne rw_of c 3 0 eq get rwVal RV_DTYPE 2.0f64
+    ret 4
+  end
+  ret 2
+end
+
+fn rw_store c ulong at_b ulong to bool
+  n = rw_size c
+  size = rw_bits c
+  m = get rwMap c
+  done = ulong 0
+  while lt done n bound 65536
+    k = sub n done
+    if gt k 262144
+      k = 262144
+    end
+    for i ulong k bound 262144
+      v = uint mapget m mul add done i 4 4
+      if eq size 2
+        if eq get rwVal RV_DTYPE 0.0f64
+          v = rw_half v
+        else
+          v = rw_nearest v 16
+        end
+      end
+      for b ulong size bound 4
+        put hwBuf add mul i size b uchar and shr v uint mul b 8 255
+      end
+    end
+    if ne pwrite get hrFd 0 hwBuf 0 mul k size long add at_b mul done size long mul k size
+      ret false
+    end
+    done = add done k
+  end
+  ret true
+end
+
+note What the text encoder sees of c goes along as it is
+fn rw_seen_size c ulong to ulong
+  s = mul rw_of c 6 4
+  ret mul mul get hkSee add s 1 get hkSee add s 2 81920
+end
+
+fn rw_store_seen c ulong at_b ulong to bool
+  n = rw_seen_size c
+  done = ulong 0
+  while lt done n bound 65536
+    k = sub n done
+    if gt k 1048576
+      k = 1048576
+    end
+    if ne pread get hfFd 0 hwBuf 0 k long add get hkSee mul rw_of c 6 4 done long k
+      ret false
+    end
+    if ne pwrite get hrFd 0 hwBuf 0 k long add at_b done long k
+      ret false
+    end
+    done = add done k
+  end
+  ret true
+end
+
+note The text of argument i from letter from on, in a text in a text
+fn rw_say_arg i ulong from ulong to void
+  if eq i 0
+    ret
+  end
+  rw_say_text argview i from
+end
+
+fn rw_say_text s view uchar * from ulong to void
+  for i ulong sub len s from bound 2000
+    v = get s add from i
+    if or eq v 34 eq v 92
+      for k ulong 3 bound 3
+        rw_say_one uchar 92
+      end
+    end
+    if lt v 32
+      v = 32
+    end
+    rw_say_one v
+  end
+end
+
+fn rw_say_one v uchar to void
+  n = get hrHeadN 0
+  if lt n HR_ROOM
+    put hrHead n v
+  end
+  put hrHeadN 0 add n 1
+end
+
+text rwA0 "{\"__metadata__\":{\"refmod_meta\":\""
+text rwA1 "{\\\"_format_version\\\":5,\\\"family\\\":\\\"h3\\\",\\\"kind\\\":\\\"bundle\\\",\\\"name\\\":\\\""
+text rwA2 "\\\",\\\"concept_type\\\":\\\""
+text rwA3 "\\\",\\\"description\\\":\\\""
+text rwA4 "\\\",\\\"trigger_phrase\\\":\\\""
+text rwA5 "\\\",\\\"members\\\":["
+text rwA6 "{\\\"_format_version\\\":4,\\\"family\\\":\\\"h3\\\",\\\"sample_rate\\\":32000,\\\"name\\\":\\\""
+text rwA7 "\\\",\\\"mode\\\":\\\""
+text rwA8 "\\\",\\\"pool\\\":\\\""
+text rwA9 "\\\",\\\"optimize_steps\\\":0,\\\"tags\\\":["
+text rwA10 "],\\\"kind\\\":\\\""
+text rwA11 ",\\\"refmod_config\\\":{"
+text rwA12 "\\\"retention\\\":"
+text rwA13 "\\\"curve\\\":[\\\""
+text rwA14 "\\\",\\\""
+text rwA15 "\\\","
+text rwA16 "]"
+text rwA17 "}"
+text rwEnc "encode"
+text rwTrain "training"
+text rwGeneric "generic"
+text rwOmega "omega"
+text rwDt0 "\":{\"dtype\":\"F16\",\"shape\":[1,"
+text rwDt1 "\":{\"dtype\":\"BF16\",\"shape\":[1,"
+text rwDt2 "\":{\"dtype\":\"F32\",\"shape\":[1,"
+
+note A number 0..1 with 4 digits behind the point
+fn rw_say_part v f64 to void
+  n = ulong add mul v 10000.0f64 0.5f64
+  hr_say_num div n 10000
+  rw_say_one uchar 46
+  for d ulong 4 bound 4
+    k = ulong 1000
+    for j ulong d bound 4
+      k = div k 10
+    end
+    hr_say_num rem div n k 10
+  end
+end
+
+note rvText has the name of a curve as it was given: direction and shape come back from their numbers
+fn rw_say_way w ulong to void
+  if eq w 0
+    hr_say rvD0
+  end
+  if eq w 1
+    hr_say rvD1
+  end
+  if eq w 2
+    hr_say rvD2
+  end
+  if eq w 3
+    hr_say rvD3
+  end
+  if eq w 4
+    hr_say rvD4
+  end
+end
+
+fn rw_say_shape s ulong to void
+  if eq s 0
+    hr_say rvS0
+  end
+  if eq s 1
+    hr_say rvS1
+  end
+  if eq s 2
+    hr_say rvS2
+  end
+  if eq s 3
+    hr_say rvS3
+  end
+  if eq s 4
+    hr_say rvS4
+  end
+  if eq s 5
+    hr_say rvS5
+  end
+  if eq s 6
+    hr_say rvS6
+  end
+  if eq s 7
+    hr_say rvS7
+  end
+  if eq s 8
+    hr_say rvS8
+  end
+  if eq s 9
+    hr_say rvS9
+  end
+  if eq s 10
+    hr_say rvS10
+  end
+end
+
+fn rw_say_config to void
+  if rv_whole
+    ret
+  end
+  hr_say rwA11
+  hr_say rwA12
+  rw_say_part get rvKeep 0
+  if ne get rvOn 0 0
+    hr_say hrComma
+    hr_say rwA13
+    rw_say_way get rvWay 0
+    hr_say rwA14
+    rw_say_shape get rvShape 0
+    hr_say rwA15
+    rw_say_part get rvHigh 0
+    hr_say rwA16
+  end
+  hr_say rwA17
+end
+
+text rwC0 "identity"
+text rwC1 "voice"
+
+note A sound is not a picture of somebody
+fn rw_say_concept c ulong to void
+  if eq get rwArg 2 0
+    hr_say rwGeneric
+    ret
+  end
+  if and ne rw_of c 3 0 hw_is_after argview get rwArg 2 len rwO2 rwC0
+    hr_say rwC1
+    ret
+  end
+  rw_say_arg get rwArg 2 len rwO2
+end
+
+fn hw_is_after s view uchar * from ulong name view uchar * to bool
+  if ne len s add from len name
+    ret false
+  end
+  for i ulong len name bound 64
+    if ne get s add from i get name i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn rw_say_name to void
+  if eq get rwArg 0 0
+    hr_say rwOmega
+  else
+    rw_say_arg get rwArg 0 len rwO0
+  end
+end
+
+fn rw_say_about to void
+  hr_say rwA3
+  rw_say_arg get rwArg 1 len rwO1
+  hr_say rwA4
+  rw_say_arg get rwArg 1 len rwO1
+end
+
+text rwKinds "imagevideoaudio"
+
+fn rw_say_kind c ulong to void
+  k = ulong 0
+  if gt rw_of c 0 1
+    k = 1
+  end
+  if ne rw_of c 3 0
+    k = 2
+  end
+  for i ulong 5 bound 5
+    rw_say_one get rwKinds add mul k 5 i
+  end
+end
+
+fn rw_say_sizes c ulong by view uchar * to void
+  if eq rw_of c 3 0
+    hr_say_num rw_of c 0
+    hr_say by
+    hr_say_num rw_of c 1
+    hr_say by
+  end
+  hr_say_num rw_of c 2
+end
+
+fn rw_say_member c ulong k ulong many ulong to void
+  hr_say rwA6
+  rw_say_name
+  if gt many 1
+    rw_say_one uchar 45
+    hr_say_num k
+  end
+  hr_say rwA2
+  rw_say_concept c
+  rw_say_about
+  hr_say rwA7
+  if ne rw_of c 5 0
+    hr_say rwTrain
+    hr_say rwA8
+    rw_say_sizes c hrX
+  else
+    hr_say rwEnc
+    hr_say rwA8
+  end
+  hr_say rwA9
+  for i ulong get rwTagN c bound 1024
+    rw_say_one get rwTag add mul c 1024 i
+  end
+  hr_say rwA10
+  rw_say_kind c
+  hr_say hrA4
+  rw_say_kind c
+  hr_say hrA5
+  if eq rw_of c 3 0
+    hr_say_num rw_of c 0
+    hr_say hrA6
+    hr_say_num rw_of c 1
+    hr_say hrA7
+    hr_say_num rw_of c 2
+  else
+    hr_say_num rw_of c 2
+    hr_say hrA6
+    hr_say_num 2
+    hr_say hrA7
+    hr_say_num 32
+  end
+  hr_say hrA8
+  rw_say_sizes c hrX
+  rw_say_one uchar 92
+  rw_say_one uchar 34
+  rw_say_config
+  hr_say rwA17
+end
+
+fn rw_say_tensor c ulong k ulong many ulong at_b ulong to void
+  if eq many 1
+    hr_say hrB3
+  else
+    hr_say hrB2
+    hr_say_num k
+  end
+  size = rw_bits c
+  if eq size 4
+    hr_say rwDt2
+  else
+    if eq get rwVal RV_DTYPE 0.0f64
+      hr_say rwDt0
+    else
+      hr_say rwDt1
+    end
+  end
+  hr_say_num rw_channels c
+  hr_say hrComma
+  if ne rw_of c 3 0
+    hr_say_num 2
+    hr_say hrComma
+  end
+  rw_say_sizes c hrComma
+  hr_say hrB5
+  hr_say_num at_b
+  hr_say hrComma
+  hr_say_num add at_b mul rw_size c size
+  hr_say hrB6
+end
+
+note The entry of hr_say_seen wants its own record
+fn rw_say_seen c ulong k ulong many ulong at_b ulong to void
+  s = mul rw_of c 6 4
+  hr_say hrC0
+  if gt many 1
+    hr_say hrC1
+    hr_say_num k
+  end
+  hr_say hrC2
+  hr_say_num get hkSee add s 1
+  hr_say hrC3
+  hr_say_num get hkSee add s 2
+  hr_say hrC4
+  if ne get hkSee add s 3 0
+    hr_say hrC5
+  end
+  hr_say hrB5
+  hr_say_num at_b
+  hr_say hrComma
+  hr_say_num add at_b rw_seen_size c
+  hr_say hrB6
+end
+
+fn rw_write to bool
+  n = get rwN 0
+  many = ulong 0
+  for c ulong n bound 32
+    many = add many rw_of c 4
+  end
+  put hrHeadN 0 8
+  hr_say rwA0
+  if gt many 1
+    hr_say rwA1
+    rw_say_name
+    hr_say rwA2
+    if eq get rwArg 2 0
+      hr_say rwGeneric
+    else
+      rw_say_arg get rwArg 2 len rwO2
+    end
+    rw_say_about
+    hr_say rwA5
+  end
+  k = ulong 0
+  for c ulong n bound 32
+    if ne rw_of c 4 0
+      if gt k 0
+        hr_say hrComma
+      end
+      rw_say_member c k many
+      k = add k 1
+    end
+  end
+  if gt many 1
+    hr_say hrB0
+  end
+  hr_say hrB1
+  at_b = ulong 0
+  k = 0
+  for c ulong n bound 32
+    if eq rw_of c 4 0
+      continue
+    end
+    rw_say_tensor c k many at_b
+    at_b = add at_b mul rw_size c rw_bits c
+    if gt rw_seen_size c 0
+      rw_say_seen c k many at_b
+      at_b = add at_b rw_seen_size c
+    end
+    k = add k 1
+  end
+  hr_say hrB7
+  while ne rem get hrHeadN 0 8 0 bound 8
+    rw_say_one uchar 32
+  end
+  size = get hrHeadN 0
+  if gt size HR_ROOM
+    ret false
+  end
+  for i ulong 8 bound 8
+    put hrHead i uchar and shr sub size 8 mul i 8 255
+  end
+  if ne pwrite get hrFd 0 hrHead 0 size 0 long size
+    ret false
+  end
+  at_b = size
+  for c ulong n bound 32
+    if eq rw_of c 4 0
+      continue
+    end
+    if not rw_store c at_b
+      ret false
+    end
+    at_b = add at_b mul rw_size c rw_bits c
+    if not rw_store_seen c at_b
+      ret false
+    end
+    at_b = add at_b rw_seen_size c
+  end
+  ret true
+end
+
+note ---- Options ----
+
+fn rw_number i ulong name view uchar * slot ulong low f64 high f64 to bool
+  if not hw_starts argview i name
+    ret false
+  end
+  put hwBad 0 0
+  v = rw_decimal argview i len name
+  put rwVal slot v
+  ret and eq get hwBad 0 0 and ge v low le v high
+end
+
+fn rw_decimal s view uchar * from ulong to f64
+  ret hw_decimal s from len s
+end
+
+fn rw_text i ulong name view uchar * slot ulong to bool
+  if not hw_starts argview i name
+    ret false
+  end
+  put rwArg slot i
+  ret true
+end
+
+fn rw_choice i ulong name view uchar * what view uchar * slot ulong v f64 to bool
+  if not hw_is argview i name what
+    ret false
+  end
+  put rwVal slot v
+  ret true
+end
+
+note What comes after name to rvText
+fn rw_to_text s view uchar * from ulong to void
+  n = sub len s from
+  if gt n 255
+    n = 255
+  end
+  for i ulong n bound 255
+    put rvText i get s add from i
+  end
+  put rvTextN 0 n
+end
+
+fn rw_flag i ulong name view uchar * bit ulong to bool
+  if not hw_is argview i name rwNone
+    ret false
+  end
+  put rwVal RV_FLAGS f64 or ulong get rwVal RV_FLAGS bit
+  ret true
+end
+
+fn rw_option i ulong to bool
+  ok = rw_text i rwO0 0
+  ok = or ok rw_text i rwO1 1
+  ok = or ok rw_text i rwO2 2
+  ok = or ok rw_text i rwO4 4
+  ok = or ok rw_number i rwO5 RV_BACK 0.0f64 1.0f64
+  ok = or ok rw_flag i rwO6 1
+  ok = or ok rw_flag i rwO12 2
+  ok = or ok rw_choice i rwO7 rwStack RV_COMBINE 1.0f64
+  ok = or ok rw_choice i rwO7 rwMerge RV_COMBINE 2.0f64
+  ok = or ok rw_choice i rwO7 rwSharp RV_COMBINE 3.0f64
+  ok = or ok rw_number i rwO8 RV_COMPRESS 2.0f64 128.0f64
+  ok = or ok rw_number i rwO9 RV_SIMILAR 0.0f64 1.0f64
+  ok = or ok rw_number i rwO10 RV_REPEAT 1.0f64 10.0f64
+  ok = or ok rw_number i rwO11 RV_BUDGET 1.0f64 10000000.0f64
+  ok = or ok rw_choice i rwO15 rwF16 RV_DTYPE 0.0f64
+  ok = or ok rw_choice i rwO15 rwB16 RV_DTYPE 1.0f64
+  ok = or ok rw_choice i rwO15 rwF32 RV_DTYPE 2.0f64
+  if ok
+    ret true
+  end
+  if hw_starts argview i rwO3
+    ret rw_tags argview i
+  end
+  if hw_starts argview i rwO13
+    rw_to_text argview i len rwO13
+    ret rv_strength
+  end
+  if hw_starts argview i rwO14
+    rw_to_text argview i len rwO14
+    ret rv_curve
+  end
+  ret false
+end
+
+fn rw_flagged bit ulong to bool
+  ret ne and ulong get rwVal RV_FLAGS bit 0
+end
+
+note All that is done to the members. 0 if it went well, otherwise which message
+fn rw_work to ulong
+  n = get rwN 0
+  if ne get rwArg 4 0
+    if not rw_mask argview get rwArg 4
+      ret 2
+    end
+  end
+  ok = true
+  if rw_flagged 1
+    for c ulong n bound 32
+      if rw_picture c
+        ok = and ok rw_motion c
+      end
+    end
+  end
+  how = get rwVal RV_COMBINE
+  if eq how 3.0f64
+    rw_sharpest
+  else
+    if gt how 0.0f64
+      ok = and ok rw_combine eq how 2.0f64
+    end
+  end
+  for c ulong n bound 32
+    if or not ok not rw_picture c
+      continue
+    end
+    if gt get rwVal RV_COMPRESS 0.0f64
+      ok = rw_compress c get rwVal RV_COMPRESS
+    end
+    if and ok and gt get rwVal RV_SIMILAR 0.0f64 gt rw_of c 0 1
+      ok = rw_similar c get rwVal RV_SIMILAR
+    end
+    if and ok gt get rwVal RV_REPEAT 1.0f64
+      ok = rw_repeat c ulong get rwVal RV_REPEAT
+    end
+  end
+  if not ok
+    ret 3
+  end
+  most = ulong get rwVal RV_BUDGET
+  if or eq most 0 le rw_all_tokens most
+    ret 0
+  end
+  if rw_flagged 2
+    ret 4
+  end
+  if not rw_afford most
+    ret 4
+  end
+  ret 0
+end
+
+text rwDone "refmod "
+text rwParts " parts, "
+text rwTok " tokens, "
+
+fn rw_main to int
+  t0 = monons
+  n = ulong argcnt
+  put rvKeep 0 1.0f64
+  put rvOn 0 0
+  if lt n 4
+    ret hw_fail rwE0
+  end
+  for i ulong sub n 4 bound 60
+    if not rw_option add i 4
+      ret hw_fail rwE0
+    end
+  end
+  note Reading the file would forget the strength that was asked for
+  put hkKeep 62 get rvKeep 0
+  put hkKeep 63 get rvHigh 0
+  put hkCurve 93 get rvOn 0
+  put hkCurve 94 get rvWay 0
+  put hkCurve 95 get rvShape 0
+  if not hf_open argview 2
+    ret hw_fail rwE1
+  end
+  if not hk_refmod 1.0f64
+    ret hw_fail rwE1
+  end
+  many = get hkCount 0
+  if or eq many 0 gt many 31
+    ret hw_fail rwE1
+  end
+  hk_recall 31
+  put rwN 0 many
+  for c ulong many bound 32
+    if not rw_load c
+      ret hw_fail rwE1
+    end
+  end
+  bad = rw_work
+  if eq bad 2
+    ret hw_fail rwE2
+  end
+  if eq bad 3
+    ret hw_fail rwE3
+  end
+  if eq bad 4
+    ret hw_fail rwE4
+  end
+  fo = hw_create argview 3
+  if lt fo 0
+    ret hw_fail rwE5
+  end
+  put hrFd 0 int fo
+  if not rw_write
+    ret hw_fail rwE5
+  end
+  many = 0
+  for c ulong get rwN 0 bound 32
+    many = add many rw_of c 4
+  end
+  hw_add rwDone
+  hw_num many
+  hw_add rwParts
+  hw_num rw_all_tokens
+  hw_add rwTok
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  ret 0
+end

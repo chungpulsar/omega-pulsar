@@ -1,0 +1,622 @@
+note MiniMax H3's picture decoder: latents to frames, a transformer of 36 layers on tiles of 256x256 pixels.
+note Composes after: h3_spv.om, h3_block.om, h3_file.om, h3_dit.om (hdIo, hd_trig, hd_send), vae_spv.om.
+
+text vdBlk "decoder.transformer_blocks."
+text vdQkvW ".attn.to_qkv.weight"
+text vdQkvS ".attn.to_qkv.weight_scale"
+text vdQkvB ".attn.to_qkv.bias"
+text vdOutW ".attn.to_out.weight"
+text vdOutS ".attn.to_out.weight_scale"
+text vdOutB ".attn.to_out.bias"
+text vdW1W ".ff.w1.weight"
+text vdW1S ".ff.w1.weight_scale"
+text vdW1B ".ff.w1.bias"
+text vdW2W ".ff.w2.weight"
+text vdW2S ".ff.w2.weight_scale"
+text vdW2B ".ff.w2.bias"
+text vdN1 ".norm1.weight"
+text vdN2 ".norm2.weight"
+text vdS1 ".scale1"
+text vdS2 ".scale2"
+text vdMean "latents_mean"
+text vdStd "latents_std"
+text vdPqW "post_quant_conv.weight"
+text vdPqB "post_quant_conv.bias"
+text vdEmbW "decoder.x_embedder.weight"
+text vdEmbB "decoder.x_embedder.bias"
+text vdNoW "decoder.norm_out.weight"
+text vdNoB "decoder.norm_out.bias"
+text vdPrW "decoder.proj_out.weight"
+text vdPrB "decoder.proj_out.bias"
+text vdReg "decoder.register_tokens"
+text vdNo ""
+
+const VD_LAYERS ulong 36
+note A layer's weights in WT, in bytes: matrices, then scale and bias of each, then norms and layer scales
+const VD_QKV ulong 0
+const VD_OUT ulong 12582912
+const VD_W1 ulong 16777216
+const VD_W2 ulong 50331648
+const VD_SQKV ulong 67108864
+const VD_BQKV ulong 67133440
+const VD_SOUT ulong 67158016
+const VD_BOUT ulong 67166208
+const VD_SW1 ulong 67174400
+const VD_BW1 ulong 67239936
+const VD_SW2 ulong 67305472
+const VD_BW2 ulong 67313664
+const VD_N1 ulong 67321856
+const VD_N2 ulong 67330048
+const VD_S1 ulong 67338240
+const VD_S2 ulong 67346432
+const VD_LAYER ulong 67354624
+note The rest follows the last layer
+const VD_PQW ulong 2424766464
+const VD_PQB ulong 2424768768
+const VD_EMBW ulong 2424769024
+const VD_EMBB ulong 2424965632
+const VD_NOW ulong 2424973824
+const VD_NOB ulong 2424982016
+const VD_PRW ulong 2424990208
+const VD_PRB ulong 2450156032
+const VD_REG ulong 2450168320
+const VD_WT ulong 2450201088
+
+note Most rows of a tile: 7 latent frames of 16x16 and 5 more tokens
+const VD_ROWS ulong 1797
+note Working buffers in WORK
+const VDB_Z ulong 0
+const VDB_ZQ ulong 1
+const VDB_X ulong 2
+const VDB_CODES ulong 3
+const VDB_SA ulong 4
+const VDB_WIDE ulong 5
+const VDB_Q ulong 6
+const VDB_K ulong 7
+const VDB_V ulong 8
+const VDB_O ulong 9
+const VDB_Y ulong 10
+const VDB_ROPE ulong 11
+const VDB_WY ulong 12
+const VDB_WX ulong 13
+const VDB_CANVAS ulong 14
+const VDB_TAIL ulong 15
+const VDB_YUV ulong 16
+const VDB_RGB ulong 17
+const VDB_END ulong 18
+global vdBuf ulong 20
+
+const VDP_QNORM ulong 0
+const VDP_QF32 ulong 1
+const VDP_QGLU ulong 2
+const VDP_MM ulong 3
+const VDP_HEADS ulong 4
+const VDP_ATTN ulong 5
+const VDP_ADD ulong 6
+const VDP_NORM ulong 7
+const VDP_CONV ulong 8
+const VDP_PLACE ulong 9
+const VDP_YUV ulong 10
+const VDP_RGB ulong 11
+global vdPipe ulong 12
+
+note Host memory for what goes to and from the GPU, a place in hdIo after the latents
+const VD_IO ulong 67108864
+
+global vdFrames ulong 1
+global vdLH ulong 1
+global vdLW ulong 1
+note Tiles of each axis (rows, then columns): number, tokens, starts and overlaps in pixels
+global vdTiles ulong 2
+global vdSide ulong 2
+global vdStart ulong 128
+global vdOver ulong 128
+global vdStat f32 48
+note Frames of the last chunk that the next one is blended with
+global vdTail ulong 1
+
+fn vd_buf i ulong n ulong to void
+  put vdBuf add i 1 mul div add add get vdBuf i n 255 256 256
+end
+
+note Tiles of 256 pixels that overlap by 32 or more, in steps of 16
+fn vd_axis a ulong tokens ulong to void
+  px = mul tokens 16
+  base = mul a 64
+  n = ulong 1
+  put vdStart base 0
+  put vdSide a 16
+  if le px 256
+    put vdTiles a 1
+    put vdSide a tokens
+    ret
+  end
+  while lt add mul n 224 32 px bound 64
+    n = add n 1
+  end
+  put vdTiles a n
+  rest = div sub add mul n 224 32 px 16
+  for i ulong sub n 1 bound 63
+    o = add 32 mul div rest sub n 1 16
+    if lt i rem rest sub n 1
+      o = add o 16
+    end
+    put vdOver add base i o
+    put vdStart add add base i 1 sub add get vdStart add base i 256 o
+  end
+end
+
+note Share of tile i in pixel p of it: rises over the overlap with the tile before and falls as later ones rise
+fn vd_share a ulong i ulong p ulong to f32
+  base = mul a 64
+  at_px = add get vdStart add base i p
+  w = 1.0f32
+  for j ulong get vdTiles a bound 64
+    s = get vdStart add base j
+    if and and ge j i gt j 0 ge at_px s
+      r = 1.0f32
+      o = get vdOver sub add base j 1
+      if lt sub at_px s o
+        r = div f32 sub at_px s f32 o
+      end
+      if eq j i
+        w = mul w r
+      else
+        w = mul w sub 1.0f32 r
+      end
+    end
+  end
+  ret w
+end
+
+note Sets the size of the latents and returns the bytes of WORK that decoding them takes
+fn vd_layout frames ulong lh ulong lw ulong to ulong
+  put vdFrames 0 frames
+  put vdLH 0 lh
+  put vdLW 0 lw
+  vd_axis 0 lh
+  vd_axis 1 lw
+  plane = mul mul lh lw 3072
+  put vdBuf 0 0
+  vd_buf VDB_Z mul VD_ROWS 96
+  vd_buf VDB_ZQ mul VD_ROWS 96
+  vd_buf VDB_X mul VD_ROWS 8192
+  vd_buf VDB_CODES mul VD_ROWS 8192
+  vd_buf VDB_SA mul VD_ROWS 4
+  vd_buf VDB_WIDE mul VD_ROWS 32768
+  vd_buf VDB_Q mul VD_ROWS 4096
+  vd_buf VDB_K mul VD_ROWS 4096
+  vd_buf VDB_V mul VD_ROWS 4096
+  vd_buf VDB_O mul VD_ROWS 8192
+  vd_buf VDB_Y mul VD_ROWS 12288
+  vd_buf VDB_ROPE mul VD_ROWS 192
+  vd_buf VDB_WY mul get vdTiles 0 1024
+  vd_buf VDB_WX mul get vdTiles 1 1024
+  vd_buf VDB_CANVAS mul plane 22
+  vd_buf VDB_TAIL mul plane 5
+  vd_buf VDB_YUV mul mul lh lw 384
+  vd_buf VDB_RGB mul mul lh lw 768
+  ret get vdBuf VDB_END
+end
+
+fn vd_make i ulong bytes ulong to bool
+  p = vk_create_pipeline SPV_BASE bytes
+  put vdPipe i p
+  ret ne p 0
+end
+
+fn vd_pipes to bool
+  ok = vd_make VDP_QNORM emit_h3_quant H3_RMSF 2048 H3_TO_S8
+  ok = and ok vd_make VDP_QF32 emit_h3_quant H3_F32 2048 H3_TO_S8
+  ok = and ok vd_make VDP_QGLU emit_h3_quant H3_SWIGLUB 8192 H3_TO_S8
+  ok = and ok vd_make VDP_MM emit_wide_mm 1
+  ok = and ok vd_make VDP_HEADS emit_vv_heads
+  ok = and ok vd_make VDP_ATTN emit_dit_attn_hd64
+  ok = and ok vd_make VDP_ADD emit_vv_add
+  ok = and ok vd_make VDP_NORM emit_vv_norm
+  ok = and ok vd_make VDP_CONV emit_va_conv
+  ok = and ok vd_make VDP_PLACE emit_vv_place
+  ok = and ok vd_make VDP_YUV emit_vv_yuv
+  ret and ok vd_make VDP_RGB emit_vv_rgb
+end
+
+note Half of hfRoom that the next matrix goes through
+global vdHalf ulong 1
+
+note A matrix of layer i to byte offset dst of WT. One is read from the file while the one before is being copied
+fn vd_big i ulong post view uchar * dst ulong to bool
+  hf_name vdBlk i post
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  n = get hfSize 0
+  k = get vdHalf 0
+  half = div get hfRoomSize 0 2
+  if gt n half
+    ret false
+  end
+  put vdHalf 0 sub 1 k
+  from = add mapaddr get hfRoom 0 mul k half
+  if not vk_reach_signal k
+    ret false
+  end
+  if not vk_read_file get hfFd 0 get hfOff 0 from n
+    ret false
+  end
+  if not vk_queue_copy add get vkBufH VK_BUF_WT dst from n 0
+    ret false
+  end
+  ret vk_signal k 0
+end
+
+note One tensor of layer i, or a tensor of its own if post is empty, to byte offset dst of WT
+fn vd_one pre view uchar * i ulong post view uchar * dst ulong to bool
+  hf_name pre i post
+  ret hf_plain dst
+end
+
+fn vd_half x ulong to f32
+  e = and shr x 10 31
+  m = and x 1023
+  v = mul f32 m 5.9604644775390625e-8f32
+  if ne e 0
+    v = bitcast f32 uint or shl add e 112 23 shl m 13
+  end
+  if ge x 32768
+    ret neg v
+  end
+  ret v
+end
+
+note A small tensor of the file to hdRaw
+fn vd_read name view uchar * n ulong to bool
+  hf_name name 0 vdNo
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  ret eq pread get hfFd 0 hdRaw 0 n long get hfOff 0 long n
+end
+
+fn vd_load_layer l ulong to bool
+  b = mul l VD_LAYER
+  ok = vd_big l vdQkvW add b VD_QKV
+  ok = and ok vd_big l vdOutW add b VD_OUT
+  ok = and ok vd_big l vdW1W add b VD_W1
+  ok = and ok vd_big l vdW2W add b VD_W2
+  ok = and ok vd_one vdBlk l vdQkvS add b VD_SQKV
+  ok = and ok vd_one vdBlk l vdQkvB add b VD_BQKV
+  ok = and ok vd_one vdBlk l vdOutS add b VD_SOUT
+  ok = and ok vd_one vdBlk l vdOutB add b VD_BOUT
+  ok = and ok vd_one vdBlk l vdW1S add b VD_SW1
+  ok = and ok vd_one vdBlk l vdW1B add b VD_BW1
+  ok = and ok vd_one vdBlk l vdW2S add b VD_SW2
+  ok = and ok vd_one vdBlk l vdW2B add b VD_BW2
+  ok = and ok vd_one vdBlk l vdN1 add b VD_N1
+  ok = and ok vd_one vdBlk l vdN2 add b VD_N2
+  ok = and ok vd_one vdBlk l vdS1 add b VD_S1
+  ret and ok vd_one vdBlk l vdS2 add b VD_S2
+end
+
+note Loads the weights, after what is queued, and waits for both; the decoder's file is open. WT has VD_WT bytes, and hfRoom twice the largest matrix (64 MiB)
+fn vd_load to bool
+  if not vk_signals 8
+    ret false
+  end
+  for l ulong VD_LAYERS bound 36
+    if not vd_load_layer l
+      ret false
+    end
+  end
+  note The rest goes through the same room
+  ok = vk_cmd_submit_wait
+  ok = and ok vd_one vdPqB 0 vdNo VD_PQB
+  ok = and ok vd_one vdEmbW 0 vdNo VD_EMBW
+  ok = and ok vd_one vdEmbB 0 vdNo VD_EMBB
+  ok = and ok vd_one vdNoW 0 vdNo VD_NOW
+  ok = and ok vd_one vdNoB 0 vdNo VD_NOB
+  ok = and ok vd_one vdPrW 0 vdNo VD_PRW
+  ok = and ok vd_one vdPrB 0 vdNo VD_PRB
+  ok = and ok vd_one vdReg 0 vdNo VD_REG
+  ok = and ok vd_read vdStd 96
+  for i ulong 24 bound 24
+    put vdStat i hd_f32 i
+  end
+  ok = and ok vd_read vdMean 96
+  for i ulong 24 bound 24
+    put vdStat add 24 i hd_f32 i
+  end
+  note The one matrix that is in FP16
+  ok = and ok vd_read vdPqW 1152
+  for i ulong 576 bound 576
+    x = or ulong get hdRaw mul i 2 shl ulong get hdRaw add mul i 2 1 8
+    ign = mapset get hdIo 0 add VD_IO mul i 4 4 ulong bitcast uint vd_half x
+  end
+  if not ok
+    ret false
+  end
+  if not vk_queue_copy add get vkBufH VK_BUF_WT VD_PQW add mapaddr get hdIo 0 VD_IO 2304 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+note Push constant i = word offset of buffer b
+fn vd_pcb i ulong b ulong to void
+  h3_pc i div get vdBuf b 4
+end
+
+fn vd_run pipe ulong gx ulong gy ulong to void
+  vk_cmd_dispatch get vdPipe pipe 3072 64 gx gy 1
+end
+
+note Queues bytes of hdIo from VD_IO + from on to byte offset dst of WORK
+fn vd_put dst ulong from ulong n ulong to bool
+  ret vk_queue_copy add get vkBufH VK_BUF_WORK dst add mapaddr get hdIo 0 add VD_IO from n 0
+end
+
+note Rotary embedding of a tile of t latent frames at byte offset from of the host memory; the last 5 tokens have none
+fn vd_rope t ulong from ulong to bool
+  h = get vdSide 0
+  w = get vdSide 1
+  n = mul mul t h w
+  rows = add n 5
+  for i ulong rows bound 2048
+    for a ulong 3 bound 3
+      side = t
+      p = div i mul h w
+      if eq a 1
+        side = h
+        p = rem div i w h
+      end
+      if eq a 2
+        side = w
+        p = rem i w
+      end
+      c = sub div f64 add mul p 2 1 f64 side 1.0f64
+      if ge i n
+        c = 0.0f64
+      end
+      low = lt c 0.0f64
+      if low
+        c = neg c
+      end
+      c = mul c 6.283185307179586f64
+      for k ulong 8 bound 8
+        o = add add VD_IO from mul add add mul i 24 mul a 8 k 4
+        s = f32 hd_trig c 1
+        if low
+          s = neg s
+        end
+        i1 = mapset get hdIo 0 o 4 ulong bitcast uint f32 hd_trig c 0
+        i2 = mapset get hdIo 0 add o mul rows 96 4 ulong bitcast uint s
+        c = mul c 0.5623413251903491f64
+      end
+    end
+  end
+  ret vd_put get vdBuf VDB_ROPE from mul rows 192
+end
+
+note C = A * B with the codes made last as A
+fn vd_mm rows ulong n ulong k ulong w ulong scale ulong to void
+  h3_pc 0 rows
+  h3_pc 1 n
+  h3_pc 2 div k 4
+  vd_pcb 4 VDB_CODES
+  h3_pc 5 div w 4
+  vd_pcb 6 VDB_WIDE
+  h3_pc 7 div scale 4
+  vd_pcb 8 VDB_SA
+  vd_run VDP_MM div add rows 127 128 div add n 127 128
+end
+
+fn vd_codes pipe ulong x ulong w ulong rows ulong to void
+  vd_pcb 0 x
+  h3_pc 1 div w 4
+  vd_pcb 5 VDB_CODES
+  vd_pcb 6 VDB_SA
+  h3_pc 7 0x3727c5ac
+  vd_run pipe rows 1
+end
+
+fn vd_add rows ulong bias ulong scale ulong to void
+  vd_pcb 0 VDB_X
+  vd_pcb 1 VDB_WIDE
+  h3_pc 2 div bias 4
+  h3_pc 3 div scale 4
+  vd_run VDP_ADD rows 2
+end
+
+fn vd_layer l ulong rows ulong to void
+  b = mul l VD_LAYER
+  vd_codes VDP_QNORM VDB_X add b VD_N1 rows
+  vd_mm rows 6144 2048 add b VD_QKV add b VD_SQKV
+  vd_pcb 0 VDB_WIDE
+  h3_pc 1 div add b VD_BQKV 4
+  vd_pcb 2 VDB_ROPE
+  h3_pc 3 rows
+  h3_pc 4 32
+  vd_pcb 5 VDB_Q
+  vd_pcb 6 VDB_K
+  vd_pcb 7 VDB_V
+  h3_pc 8 0x3727c5ac
+  vd_run VDP_HEADS rows 32
+  vd_pcb 0 VDB_Q
+  vd_pcb 1 VDB_K
+  vd_pcb 2 VDB_V
+  vd_pcb 3 VDB_O
+  h3_pc 4 rows
+  h3_pc 5 rows
+  h3_pc 6 32
+  h3_pc 7 32
+  h3_pc 8 0x3e000000
+  vd_run VDP_ATTN div add rows 63 64 32
+  vd_codes VDP_QF32 VDB_O 0 rows
+  vd_mm rows 2048 2048 add b VD_OUT add b VD_SOUT
+  vd_add rows add b VD_BOUT add b VD_S1
+  vd_codes VDP_QNORM VDB_X add b VD_N2 rows
+  vd_mm rows 16384 2048 add b VD_W1 add b VD_SW1
+  vd_codes VDP_QGLU VDB_WIDE add b VD_BW1 rows
+  vd_mm rows 2048 8192 add b VD_W2 add b VD_SW2
+  vd_add rows add b VD_BW2 add b VD_S2
+end
+
+note Y = X * W + bias in FP32, k columns to n
+fn vd_linear x ulong y ulong w ulong bias ulong k ulong to void
+  vd_pcb 0 x
+  h3_pc 1 div w 4
+  h3_pc 2 div bias 4
+  vd_pcb 3 y
+  h3_pc 5 k
+  h3_pc 7 1
+  h3_pc 8 1
+  h3_pc 9 0
+  h3_pc 10 0
+  h3_pc 11 1
+end
+
+note The latents of a tile as rows of 24 to byte offset from of the host memory. z: where the latents are in hdIo
+fn vd_gather z ulong first ulong t ulong y0 ulong x0 ulong from ulong to void
+  m = get hdIo 0
+  h = get vdSide 0
+  w = get vdSide 1
+  lw = get vdLW 0
+  frame = mul get vdLH 0 lw
+  o = add VD_IO from
+  for i ulong mul mul t h w bound 2048
+    f = add first div i mul h w
+    if ge f get vdFrames 0
+      f = sub get vdFrames 0 1
+    end
+    p = add mul add y0 rem div i w h lw add x0 rem i w
+    for c ulong 24 bound 24
+      v = bitcast f32 uint mapget m add z mul add mul add mul c get vdFrames 0 f frame p 4 4
+      v = add mul v get vdStat c get vdStat add 24 c
+      ign = mapset m add o mul add mul i 24 c 4 4 ulong bitcast uint v
+    end
+  end
+end
+
+note Runs the network on a tile whose latents are in VDB_Z and leaves the pixels in VDB_Y
+fn vd_tile n ulong to bool
+  rows = add n 5
+  vd_linear VDB_Z VDB_ZQ VD_PQW VD_PQB 24
+  h3_pc 4 n
+  h3_pc 6 24
+  vd_run VDP_CONV div add n 3 4 1
+  vd_linear VDB_ZQ VDB_X VD_EMBW VD_EMBB 24
+  h3_pc 4 n
+  h3_pc 6 2048
+  vd_run VDP_CONV div add n 3 4 32
+  tail = add add get vkBufH VK_BUF_WORK get vdBuf VDB_X mul n 8192
+  ok = vk_queue_copy tail add get vkBufH VK_BUF_WT VD_REG 32768 0
+  ok = and ok vk_queue_zero add tail 32768 8192
+  for l ulong VD_LAYERS bound 36
+    vd_layer l rows
+  end
+  vd_pcb 0 VDB_X
+  h3_pc 1 div VD_NOW 4
+  h3_pc 2 div VD_NOB 4
+  vd_pcb 3 VDB_O
+  h3_pc 4 0x3727c5ac
+  vd_run VDP_NORM n 1
+  vd_linear VDB_O VDB_Y VD_PRW VD_PRB 2048
+  h3_pc 4 n
+  h3_pc 6 3072
+  vd_run VDP_CONV div add n 3 4 48
+  ret ok
+end
+
+note Chunks of 5 latent frames (20 frames) each, which overlap
+fn vd_chunks to ulong
+  n = div add get vdFrames 0 2 5
+  if eq n 0
+    ret 1
+  end
+  ret n
+end
+
+note Tiles of a chunk
+fn vd_count to ulong
+  ret mul get vdTiles 0 get vdTiles 1
+end
+
+note Gets chunk ch ready: after this and all of its tiles, its frames are in VDB_CANVAS
+fn vd_start ch ulong to bool
+  plane = mul mul get vdLH 0 get vdLW 0 3072
+  from = ulong 400000
+  ok = true
+  if eq ch 0
+    for a ulong 2 bound 2
+      for i ulong mul get vdTiles a 256 bound 16384
+        ign = mapset get hdIo 0 add add VD_IO from mul i 4 4 ulong bitcast uint vd_share a div i 256 rem i 256
+      end
+      ok = and ok vd_put get vdBuf add VDB_WY a from mul get vdTiles a 1024
+      from = add from 65536
+    end
+    ok = and ok vd_rope 7 0
+    put vdTail 0 0
+  else
+    tail = add get vkBufH VK_BUF_WORK get vdBuf VDB_CANVAS
+    ok = vk_queue_copy add get vkBufH VK_BUF_WORK get vdBuf VDB_TAIL add tail mul plane 17 mul plane 5 0
+    put vdTail 0 1
+  end
+  ret and ok vk_queue_zero add get vkBufH VK_BUF_WORK get vdBuf VDB_CANVAS mul plane 22
+end
+
+note Host memory of the next tile's latents: one of 4 rooms, whose signals are 2 to 5 (vd_load has 0 and 1)
+global vdRoom ulong 1
+
+note Queues tile i of chunk ch of the latents at byte offset z of hdIo; waits while 4 tiles are queued
+fn vd_part z ulong ch ulong i ulong to bool
+  h = get vdSide 0
+  w = get vdSide 1
+  n = mul mul 7 h w
+  across = get vdTiles 1
+  y = get vdStart div i across
+  x = get vdStart add 64 rem i across
+  room = get vdRoom 0
+  put vdRoom 0 rem add room 1 4
+  if not vk_reach_signal add 2 room
+    ret false
+  end
+  from = add 600000 mul room mul n 96
+  vd_gather z mul ch 5 7 div y 16 div x 16 from
+  ok = vd_put get vdBuf VDB_Z from mul n 96
+  ok = and ok vd_tile n
+  vd_pcb 0 VDB_Y
+  vd_pcb 1 VDB_CANVAS
+  h3_pc 2 w
+  h3_pc 3 h
+  h3_pc 4 mul get vdLW 0 16
+  h3_pc 5 mul get vdLH 0 16
+  h3_pc 6 y
+  h3_pc 7 x
+  h3_pc 8 add div get vdBuf VDB_WY 4 mul div i across 256
+  h3_pc 9 add div get vdBuf VDB_WX 4 mul rem i across 256
+  vd_run VDP_PLACE n 12
+  ret and ok vk_signal add 2 room 0
+end
+
+note Queues frame f of the chunk as YUV 4:2:0 to host_va
+fn vd_frame f ulong host_va ulong rgb_va ulong to bool
+  px = mul mul get vdLH 0 get vdLW 0 256
+  c = add div get vdBuf VDB_CANVAS 4 mul f mul px 3
+  h3_pc 0 c
+  h3_pc 1 c
+  h3_pc 2 0x3f800000
+  if and ne get vdTail 0 0 lt f 5
+    h3_pc 1 add div get vdBuf VDB_TAIL 4 mul f mul px 3
+    h3_pc 2 ulong bitcast uint div f32 f 5.0f32
+  end
+  vd_pcb 3 VDB_YUV
+  h3_pc 4 mul get vdLW 0 16
+  h3_pc 5 mul get vdLH 0 16
+  vd_run VDP_YUV div add div px 16 31 32 1
+  ok = vk_queue_copy host_va add get vkBufH VK_BUF_WORK get vdBuf VDB_YUV div mul px 3 2 0
+  if ne rgb_va 0
+    vd_pcb 3 VDB_RGB
+    vd_run VDP_RGB div add div px 8 31 32 1
+    ok = and ok vk_queue_copy rgb_va add get vkBufH VK_BUF_WORK get vdBuf VDB_RGB mul px 3 0
+  end
+  ret ok
+end

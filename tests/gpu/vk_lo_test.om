@@ -1,0 +1,298 @@
+note LoRAs (lora_spv.om) against the same sums on the CPU, with made-up numbers.
+note Composes after: the GPU runtime, spv_diff_a.om, spv_i8.om, h3_spv.om, spv_wide.om, attn_i8.om, lora_spv.om.
+
+const LT_ROWS ulong 130
+const LT_RANK ulong 20
+note Words of a row of the padded factors
+const LT_HALF ulong 32
+note Places in WORK, in words
+const LT_DOWN ulong 1024
+const LT_UP ulong 320000
+const LT_UPB ulong 330000
+const LT_D ulong 340000
+note Places in WT, in words
+const LT_W ulong 0
+const LT_S ulong 932000
+const LT_DB ulong 940000
+global stBuf uchar 65536
+global ltDown f32 286720
+global ltUp f32 2600
+global ltD f32 1863680
+global ltW f32 1863680
+global ltV f32 256
+text ltOk "PURE_OMEGA_VK_LORA PASS\n"
+
+fn st_rand i ulong to ulong
+  x = and mul add i 12345 2654435761 0xffffffff
+  x = xor x shr x 15
+  x = and mul x 2246822519 0xffffffff
+  ret xor x shr x 13
+end
+
+fn st_pc i ulong v ulong to void
+  vk_w32 add 3072 mul i 4 uint v
+end
+
+fn lt_abs x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+note Small whole numbers over 64, so that every kind of number holds them
+fn lt_rand i ulong to f32
+  ret div f32 sub long rem st_rand i 101 50 64.0f32
+end
+
+fn lt_put at_b ulong v uint n ulong to void
+  for b ulong n bound 4
+    put stBuf add at_b b uchar and shr v uint mul b 8 255
+  end
+end
+
+note Bits of x as a number of a kind
+fn lt_bits x f32 kind uint to uint
+  v = bitcast uint x
+  if eq kind LO_F32
+    ret v
+  end
+  if eq kind LO_BF16
+    ret shr v 16
+  end
+  if eq x 0.0f32
+    ret 0
+  end
+  ret or shl shr v 31 15 and sub shr and v 0x7fffffff 13 uint 0x1c000 0x7fff
+end
+
+fn lt_flush buf ulong dst ulong n ulong to void
+  if or not vk_stage_batch_append_buf stBuf 0 buf dst n not vk_stage_batch_flush
+    exit 2
+  end
+end
+
+fn lt_at is_up bool i ulong to f32
+  if is_up
+    ret get ltUp i
+  end
+  ret get ltDown i
+end
+
+fn lt_send dst ulong is_up bool n ulong kind uint to void
+  size = ulong 2
+  if eq kind LO_F32
+    size = 4
+  end
+  for p ulong div add n 4095 4096 bound 512
+    a = mul p 4096
+    m = sub n a
+    if gt m 4096
+      m = 4096
+    end
+    for i ulong m bound 4096
+      lt_put mul i size lt_bits lt_at is_up add a i kind size
+    end
+    lt_flush VK_BUF_WORK add mul dst 4 mul a size mul m size
+  end
+end
+
+fn lt_run pipe ulong gx ulong gy ulong to void
+  ign = vk_cmd_begin
+  vk_cmd_dispatch pipe 3072 64 gx gy 1
+  if not vk_cmd_submit_wait
+    exit 3
+  end
+end
+
+note The ConvRot basis: y[d] = sum / 2 - x[3 - d] for each of the four digits of the place in a group of 256
+fn lt_rotate from ulong to void
+  for k ulong 4 bound 4
+    st = shl ulong 1 mul k 2
+    for i ulong 256 bound 256
+      if ne rem div i st 4 0
+        continue
+      end
+      s = f32 0.0
+      for d ulong 4 bound 4
+        put ltV d get ltD add from add i mul d st
+        s = add s get ltV d
+      end
+      for d ulong 4 bound 4
+        put ltD add from add i mul d st sub mul s 0.5f32 get ltV sub 3 d
+      end
+    end
+  end
+end
+
+fn lt_case cols ulong kind uint eight bool factor f32 to bool
+  for i ulong mul LT_RANK cols bound 286720
+    put ltDown i lt_rand add 7000000 i
+  end
+  for i ulong mul LT_ROWS LT_RANK bound 2600
+    put ltUp i lt_rand add 9000000 i
+  end
+  lt_send LT_DOWN false mul LT_RANK cols kind
+  lt_send LT_UP true mul LT_ROWS LT_RANK kind
+  n = mul LT_ROWS cols
+  for r ulong LT_ROWS bound 130
+    for c ulong cols bound 14336
+      s = f32 0.0
+      for k ulong LT_RANK bound 20
+        s = add s mul get ltUp add mul r LT_RANK k get ltDown add mul k cols c
+      end
+      put ltD add mul r cols c mul s factor
+    end
+    if eight
+      for g ulong div cols 256 bound 56
+        lt_rotate add mul r cols mul g 256
+      end
+    end
+  end
+  note Weights: codes, each row with its scale, or BF16
+  size = ulong 2
+  if eight
+    size = 1
+  end
+  for p ulong div add n 4095 4096 bound 512
+    a = mul p 4096
+    m = sub n a
+    if gt m 4096
+      m = 4096
+    end
+    for i ulong m bound 4096
+      q = sub long rem st_rand add add a i 50000000 255 127
+      w = div f32 q 64.0f32
+      b = uint and add q 65536 255
+      if eight
+        w = div mul f32 q f32 add 1 rem div add a i cols 5 100.0f32
+      else
+        b = lt_bits w LO_BF16
+      end
+      put ltW add a i w
+      lt_put mul i size b size
+    end
+    lt_flush VK_BUF_WT mul a size mul m size
+  end
+  for r ulong LT_ROWS bound 130
+    lt_put mul r 4 bitcast uint div f32 add 1 rem r 5 100.0f32 4
+  end
+  lt_flush VK_BUF_WT mul LT_S 4 mul LT_ROWS 4
+
+  st_pc 0 LT_DOWN
+  st_pc 1 LT_DB
+  st_pc 2 LT_RANK
+  st_pc 3 LT_HALF
+  vk_w32 3088 bitcast uint factor
+  st_pc 5 cols
+  lt_run vk_create_pipeline SPV_BASE emit_lo_down kind eight div add cols 511 512 LT_HALF
+  st_pc 0 LT_UP
+  st_pc 1 LT_UPB
+  lt_run vk_create_pipeline SPV_BASE emit_lo_up kind false div LT_HALF 32 LT_ROWS
+  st_pc 0 LT_ROWS
+  st_pc 1 cols
+  st_pc 2 LT_HALF
+  st_pc 4 LT_UPB
+  st_pc 5 LT_DB
+  st_pc 6 LT_D
+  lt_run vk_create_pipeline SPV_BASE emit_wide_mm 2 2 div add cols 127 128
+  st_pc 0 LT_W
+  st_pc 1 LT_S
+  st_pc 2 LT_D
+  if eight
+    lt_run vk_create_pipeline SPV_BASE emit_lo_add8 uint cols LT_ROWS 1
+  else
+    st_pc 1 div cols 2
+    lt_run vk_create_pipeline SPV_BASE emit_lo_add16 div add cols 255 256 LT_ROWS
+  end
+  ret lt_same cols eight
+end
+
+note Whether the weights on the GPU are W + D. The product is BF16: it is right to 0.4 %, a BF16 sum to as much again, and a code to half a step more
+fn lt_same cols ulong eight bool to bool
+  got = f32 0.0
+  want = f32 0.0
+  for r ulong LT_ROWS bound 130
+    top = f32 0.0
+    for c ulong cols bound 14336
+      i = add mul r cols c
+      y = lt_abs add get ltW i get ltD i
+      if gt y top
+        top = y
+      end
+    end
+    size = ulong 2
+    s = f32 0.0
+    if eight
+      size = 1
+      if not vk_download add ADA_IO_TAG 16384 VK_BUF_WT mul add LT_S r 4 4
+        exit 4
+      end
+      s = bitcast f32 vk_r32 16384
+      least = div f32 add 1 rem r 5 100.0f32
+      if gt div top 127.0f32 least
+        least = div top 127.0f32
+      end
+      if gt lt_abs sub s least mul top 0.00004f32
+        ret false
+      end
+    end
+    if not vk_download add ADA_IO_TAG 16384 VK_BUF_WT mul mul r cols size mul cols size
+      exit 4
+    end
+    for c ulong cols bound 14336
+      i = add mul r cols c
+      v = f32 0.0
+      limit = mul top 0.008f32
+      if eight
+        b = and shr vk_r32 add 16384 mul div c 4 4 uint mul rem c 4 8 255
+        v = mul f32 sub long rem add b 128 256 128 s
+        limit = add s mul top 0.004f32
+      else
+        v = bitcast f32 shl and shr vk_r32 add 16384 mul div c 2 4 uint mul rem c 2 16 65535 16
+      end
+      e = sub v add get ltW i get ltD i
+      if gt lt_abs e limit
+        ret false
+      end
+      if gt get ltD i 0.0f32
+        got = add got e
+      else
+        got = sub got e
+      end
+      want = add want lt_abs get ltD i
+    end
+  end
+  note What is added is there on the whole, not rounded away
+  ret lt lt_abs got mul want 0.02f32
+end
+
+fn main to int
+  if not vk_init 8388608 8388608 65536 4194304
+    ret 1
+  end
+  if not lt_case 5376 LO_F32 true 0.25f32
+    ret 10
+  end
+  if not lt_case 7168 LO_F16 true 0.25f32
+    ret 11
+  end
+  if not lt_case 5376 LO_BF16 true 0.25f32
+    ret 12
+  end
+  if not lt_case 5376 LO_BF16 false 0.25f32
+    ret 13
+  end
+  if not lt_case 96 LO_F16 false 0.25f32
+    ret 14
+  end
+  if not lt_case 14336 LO_BF16 true 0.25f32
+    ret 15
+  end
+  note Changes far below half a step
+  if not lt_case 5376 LO_BF16 true 0.002f32
+    ret 16
+  end
+  ign = write 1 ltOk 0 len ltOk
+  ret 0
+end

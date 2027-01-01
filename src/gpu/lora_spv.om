@@ -1,0 +1,232 @@
+note Kernels that add LoRAs to the weights of a network: W + up * down, for S8 weights in the ConvRot basis and for BF16.
+note Composes after: spv_asm.om, h3_spv.om, spv_wide.om, attn_i8.om.
+
+note Kinds of numbers in a file
+const LO_BF16 uint 0
+const LO_F16 uint 1
+const LO_F32 uint 2
+
+note Number i of a tensor at word base of WORK, in FP32
+fn lo_number kind uint base uint i uint to uint
+  if eq kind LO_F32
+    ret hv_asf hv_load 15 hv_iadd base i false
+  end
+  w = hv_load 15 hv_iadd base hv_shr i 1 false
+  h = hv_and hv_2 194 6 w hv_shl hv_and i 1 4 65535
+  if eq kind LO_BF16
+    ret hv_asf hv_shl h 16
+  end
+  note The exponent of FP16 is 112 less than that of FP32
+  x = hv_fmul hv_asf hv_shl hv_and h 32767 13 hv_asf hv_k 0x77800000
+  ret hv_asf hv_or hv_asu x hv_shl hv_shr h 15 31
+end
+
+note To the nearest whole number, whose low byte is the code
+fn lo_round x uint to uint
+  ret hv_asu hv_fadd x hv_asf hv_k 0x4b400000
+end
+
+fn lo_numbers to void
+  hv_const 6 65535
+  hv_const 6 32767
+  hv_const 6 0x77800000
+end
+
+note =========================================================================
+note down [rank, cols] to BF16 [cols, width] in WT, turned over, with zeros after the last rank. With rot its rows go
+note to the ConvRot basis first: groups of 256 columns, whose four digits are in the register number and the lane
+note Push constants: pc[0]=offDown (WORK), pc[1]=offOut (WT), pc[2]=rank, pc[3]=words of a row of the output (width / 2),
+note   pc[4]=factor (f32). Writes whole groups, so there has to be room for cols rounded up to 512
+note LocalSize(32, 1, 1), dispatch gx = (cols + 511) / 512, gy = width / 2; pc[5]=cols
+note =========================================================================
+fn emit_lo_down kind uint rot bool to ulong
+  hv_begin 32 0
+  lo_numbers
+  half = hv_id
+  spv_i3 43 8 half 0x3f000000
+  hv_main
+  tid = hv_builtin 33 0
+  first = hv_iadd hv_shl hv_iadd hv_shl hv_builtin 34 0 1 hv_shr tid 4 8 hv_shl hv_and tid 15 4
+  pair = hv_builtin 34 1
+  cols = hv_pc 5
+  v = new uint 32 0
+  for n ulong 2 bound 2
+    r = hv_iadd hv_shl pair 1 hv_k uint n
+    in_r = hv_lt r hv_pc 2
+    row = hv_imul hv_sel_u in_r r 27 cols
+    f = hv_sel in_r hv_asf hv_pc 4 31
+    for j ulong 16 bound 16
+      c = first
+      if gt j 0
+        c = hv_iadd first hv_k uint j
+      end
+      in_c = hv_lt c cols
+      x = lo_number kind hv_pc 0 hv_iadd row hv_sel_u in_c c 27
+      put v add mul n 16 j hv_fmul hv_sel in_c x 31 f
+    end
+    if rot
+      h3_rot_regs v mul n 16 1 half
+      h3_rot_regs v mul n 16 4 half
+      h3_rot_lanes v mul n 16 1 half
+      h3_rot_lanes v mul n 16 4 half
+    end
+  end
+  for j ulong 16 bound 16
+    c = first
+    if gt j 0
+      c = hv_iadd first hv_k uint j
+    end
+    spv_store_u32 16 hv_id hv_iadd hv_iadd hv_pc 1 hv_imul c hv_pc 3 pair hv_pack get v j get v add j 16
+  end
+  ret hv_finish
+end
+
+note =========================================================================
+note up [rows, rank] to BF16 [rows, width], with zeros after the last rank
+note Push constants: pc[0]=offUp (WORK), pc[1]=offOut, pc[2]=rank, pc[3]=width / 2, a multiple of 32
+note to_wt: whether the output is in WT. LocalSize(32, 1, 1), dispatch gx = width / 64, gy = rows
+note =========================================================================
+fn emit_lo_up kind uint to_wt bool to ulong
+  hv_begin 32 0
+  lo_numbers
+  hv_main
+  word = hv_iadd hv_shl hv_builtin 34 0 5 hv_builtin 33 0
+  row = hv_builtin 34 1
+  rank = hv_pc 2
+  v = new uint 2 0
+  for n ulong 2 bound 2
+    r = hv_iadd hv_shl word 1 hv_k uint n
+    in_r = hv_lt r rank
+    x = lo_number kind hv_pc 0 hv_iadd hv_imul row rank hv_sel_u in_r r 27
+    put v n hv_sel in_r x 31
+  end
+  dst = hv_iadd hv_iadd hv_pc 1 hv_imul row hv_pc 3 word
+  w = hv_pack get v 0 get v 1
+  if to_wt
+    spv_store_u32 16 hv_id dst w
+  else
+    hv_store dst w
+  end
+  ret hv_finish
+end
+
+note =========================================================================
+note S8 rows of weights plus BF16 rows of the product. A row keeps its scale unless it has become too large for it.
+note The weights are on the grid of their codes already, so that plain rounding would drop every change below half a step,
+note which is most of what many LoRAs do. So this rounds up as often as the fraction says, and sums stay right
+note Push constants: pc[0]=offCodes (WT), pc[1]=offScales (WT), pc[2]=offD (WORK, BF16 [rows, cols])
+note cols: 5376, 7168 or 14336, one row per workgroup, dispatch gx = rows
+note =========================================================================
+note Number b (0..3) between -1/2 and 1/2 from the random bits h
+fn lo_dither h uint b uint to uint
+  x = h
+  if gt b 0
+    x = hv_shr h mul b 8
+  end
+  ret hv_fadd hv_fmul hv_1 112 8 hv_and x 255 hv_asf hv_k 0x3b800000 hv_asf hv_k 0xbeff0000
+end
+
+fn emit_lo_add8 cols uint to ulong
+  lx = uint 256
+  if eq cols 5376
+    lx = 192
+  end
+  per = div cols mul 4 lx
+  hv_begin lx 32
+  hv_const 6 0x0040
+  hv_const 6 0x5410
+  hv_const 6 255
+  hv_const 6 0x3b800000
+  hv_const 6 0x3f800000
+  hv_const 6 0x4b400000
+  hv_const 6 0xbeff0000
+  hv_const 6 0x9e3779b1
+  hv_const 6 0x85ebca6b
+  hv_const 6 0xc2b2ae35
+  for i uint per bound 14
+    if gt i 0
+      hv_const 6 mul i lx
+      hv_const 6 mul mul i lx 2
+      hv_const 6 add mul mul i lx 2 1
+    end
+  end
+  hv_const 6 div cols 4
+  hv_const 6 div cols 2
+  tiny = hv_id
+  spv_i3 43 8 tiny 0x0da24260
+  full = hv_id
+  spv_i3 43 8 full 0x42fe0000
+  hv_main
+  tid = hv_builtin 33 0
+  row = hv_builtin 34 0
+  at_w = hv_iadd hv_iadd hv_pc 0 hv_imul row hv_k div cols 4 tid
+  at_d = hv_iadd hv_iadd hv_pc 2 hv_imul row hv_k div cols 2 hv_shl tid 1
+  at_s = hv_iadd hv_pc 1 row
+  s = hv_asf hv_load 16 at_s false
+  x = new uint 56 0
+  top = tiny
+  low = tiny
+  for i uint per bound 14
+    w = hv_load 16 wm_add at_w mul i lx false
+    for p uint 2 bound 2
+      d = hv_load 15 wm_add at_d add mul mul i lx 2 p false
+      for h uint 2 bound 2
+        b = add mul p 2 h
+        c = w
+        if lt b 3
+          c = hv_shl w sub 24 mul b 8
+        end
+        c = hv_fmul hv_1 111 8 hv_2 195 6 c hv_k 24 s
+        e = uint 0
+        if eq h 0
+          e = hv_lo d
+        else
+          e = hv_hi d
+        end
+        y = hv_fadd c e
+        put x ulong add mul i 4 b y
+        top = hv_fmax top y
+        low = hv_fmax low hv_1 127 8 y
+      end
+    end
+  end
+  top = hv_reduce true hv_fmax top low tid div lx 32 0
+  to_s = hv_fmax s hv_2 136 8 top full
+  inv = hv_2 136 8 hv_asf hv_k 0x3f800000 to_s
+  seed = hv_imul row hv_k 0x85ebca6b
+  for i uint per bound 14
+    a = ulong mul i 4
+    h = hv_imul hv_iadd wm_add tid mul i lx seed hv_k 0x9e3779b1
+    h = hv_imul hv_2 198 6 h hv_shr h 15 hv_k 0xc2b2ae35
+    h = hv_2 198 6 h hv_shr h 13
+    for b uint 4 bound 4
+      put x add a ulong b hv_fadd hv_fmul get x add a ulong b inv lo_dither h b
+    end
+    w = ai_bytes lo_round get x a lo_round get x add a 1 lo_round get x add a 2 lo_round get x add a 3
+    spv_store_u32 16 hv_id wm_add at_w mul i lx w
+  end
+  one = hv_if hv_2 170 9 tid 27
+  spv_store_u32 16 hv_id at_s hv_asu to_s
+  hv_endif one
+  ret hv_finish
+end
+
+note =========================================================================
+note The same for BF16 weights [rows, cols]
+note Push constants: pc[0]=offW (WT), pc[1]=words of a row, pc[2]=offD (WORK). LocalSize(128, 1, 1),
+note   dispatch gx = (words + 127) / 128, gy = rows
+note =========================================================================
+fn emit_lo_add16 to ulong
+  hv_begin 128 0
+  hv_main
+  word = hv_iadd hv_shl hv_builtin 34 0 7 hv_builtin 33 0
+  words = hv_pc 1
+  in_w = hv_if hv_lt word words
+  o = hv_iadd hv_imul hv_builtin 34 1 words word
+  p = hv_iadd hv_pc 0 o
+  w = hv_load 16 p false
+  d = hv_load 15 hv_iadd hv_pc 2 o false
+  spv_store_u32 16 hv_id p hv_pack hv_fadd hv_lo w hv_lo d hv_fadd hv_hi w hv_hi d
+  hv_endif in_w
+  ret hv_finish
+end

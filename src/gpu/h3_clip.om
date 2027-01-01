@@ -1,0 +1,295 @@
+note Latents of MiniMax H3 to an MP4 with H.264 and AAC.
+note Composes after: src/img/{01_io,08_sha256,09_wav,10_mp4_av,10b_h264_enc,10c_aac_enc}.om, h3_vae.om, h3_avae.om.
+
+const HC_FPS ulong 24
+const HC_QP int 20
+note Bits of a channel in a frame of the sound, which makes 340 kbit/s at most
+const HC_BITS ulong 3600
+note Where hc_sound leaves its samples: after VD_IO, beyond what vd_chunk uses
+const HC_PCM ulong 67108864
+note Taps of the filter from 32 to 48 kHz on each side, and its 3 phases
+const HC_HALF ulong 32
+global hcTap f64 192
+note Mapping for the frames of two chunks
+global hcRoom long 1
+global hcPlane uchar 65536
+note File for the sound and the frames without loss, 0 for none: 2 x 16 bits at 48 kHz, 2000 samples a frame, and then
+note 3 bytes a pixel
+global hcRaw int 1
+note Mapping for the frames of two chunks in that form
+global hcRgb long 1
+
+fn hc_frame to ulong
+  ret mul mul get vdLH 0 get vdLW 0 384
+end
+
+note Windowed sinc: output sample n lies at 2 n / 3, and phase p = 2 n mod 3
+fn hc_filter to void
+  pi = 3.141592653589793f64
+  for p ulong 3 bound 3
+    sum = 0.0f64
+    for i ulong 64 bound 64
+      note Distance from input sample (place - 31 + i) to the place, which is p / 3 after a sample
+      d = sub div f64 p 3.0f64 f64 sub long i 31
+      neg_d = lt d 0.0f64
+      if neg_d
+        d = neg d
+      end
+      v = 1.0f64
+      if gt d 0.000001f64
+        x = mul pi d
+        v = div hd_trig x 1 x
+      end
+      y = div mul pi d f64 HC_HALF
+      if ge d f64 HC_HALF
+        v = 0.0f64
+      end
+      v = mul v add add 0.42f64 mul 0.5f64 hd_trig y 0 mul 0.08f64 hd_trig mul y 2.0f64 0
+      put hcTap add mul p 64 i v
+      sum = add sum v
+    end
+    for i ulong 64 bound 64
+      put hcTap add mul p 64 i div get hcTap add mul p 64 i sum
+    end
+  end
+end
+
+note Samples of channel ch, n of them in FP32 at byte offset from of hdIo, to 48 kHz and 16 bits in wav_pcm
+fn hc_resample from ulong n ulong ch ulong to void
+  m = get hdIo 0
+  for o ulong div mul n 3 2 bound 268435456
+    place = div mul o 2 3
+    p = mul rem mul o 2 3 64
+    s = 0.0f64
+    for i ulong 64 bound 64
+      k = add place i
+      if and ge k 31 lt k add n 31
+        x = f64 bitcast f32 uint mapget m add from mul sub k 31 4 4
+        s = add s mul x get hcTap add p i
+      end
+    end
+    s = mul s 32767.0f64
+    if gt s 32767.0f64
+      s = 32767.0f64
+    end
+    if lt s -32767.0f64
+      s = -32767.0f64
+    end
+    v = uint and ulong add 65536 aac_round_i32 s 65535
+    b = add mul o 4 mul ch 2
+    put wav_pcm b uchar and v 255
+    put wav_pcm add b 1 uchar shr v 8
+  end
+end
+
+note Queues both channels; their samples are one after the other in the host memory once the GPU is done
+fn hc_sound z ulong to bool
+  ok = ad_channel z 0 HC_PCM
+  ret and ok ad_channel z 1 add HC_PCM mul get adSteps 0 3200
+end
+
+note Writes the first n bytes of hcPlane to the file without loss
+fn hc_put n ulong to bool
+  ret eq write get hcRaw 0 hcPlane 0 n long n
+end
+
+note Frame at byte offset from of hcRgb to that file
+fn hc_keep_frame from ulong to bool
+  n = mul hc_frame 2
+  o = ulong 0
+  while lt o n bound 65536
+    k = sub n o
+    if gt k 65536
+      k = 65536
+    end
+    i1 = mapread get hcRgb 0 add from o hcPlane 0 k
+    if not hc_put k
+      ret false
+    end
+    o = add o k
+  end
+  ret true
+end
+
+note Encodes the sound that hc_sound has left, cut or filled up to the length of the frames
+fn hc_encode_sound frames ulong to bool
+  n = mul get adSteps 0 800
+  long_n = div mul n 3 2
+  want = div mul frames AAC_SR HC_FPS
+  most = long_n
+  if gt want most
+    most = want
+  end
+  e = enlarge wav_pcm mul most 4
+  if lt e 0
+    ret false
+  end
+  for i ulong mul most 4 bound 1073741824
+    put wav_pcm i 0
+  end
+  hc_filter
+  from = add VD_IO HC_PCM
+  hc_resample from n 0
+  hc_resample add from mul n 4 n 1
+  put aac_ch_bits 0 HC_BITS
+  if ne get hcRaw 0 0
+    bytes = mul want 4
+    o = ulong 0
+    while lt o bytes bound 1048576
+      n2 = sub bytes o
+      if gt n2 65536
+        n2 = 65536
+      end
+      for k ulong n2 bound 65536
+        put hcPlane k get wav_pcm add o k
+      end
+      if not hc_put n2
+        ret false
+      end
+      o = add o n2
+    end
+  end
+  ret ge aac_push_audio_from_wav_pcm want 0
+end
+
+note Frame at byte offset from of hcRoom to the encoder
+fn hc_encode_frame from ulong to bool
+  w = mul get vdLW 0 16
+  h = mul get vdLH 0 16
+  px = mul w h
+  e1 = enlarge mp4_y_buf px
+  e2 = enlarge mp4_u_buf div px 4
+  e3 = enlarge mp4_v_buf div px 4
+  if or or lt e1 0 lt e2 0 lt e3 0
+    ret false
+  end
+  m = get hcRoom 0
+  for i ulong div add px 65535 65536 bound 1024
+    o = mul i 65536
+    n = sub px o
+    if gt n 65536
+      n = 65536
+    end
+    i1 = mapread m add from o hcPlane 0 n
+    for k ulong n bound 65536
+      put mp4_y_buf add o k get hcPlane k
+    end
+    c = div o 4
+    i2 = mapread m add add from px c hcPlane 0 div n 4
+    i3 = mapread m add add from div mul px 5 4 c hcPlane 32768 div n 4
+    for k ulong div n 4 bound 16384
+      put mp4_u_buf add c k get hcPlane k
+      put mp4_v_buf add c k get hcPlane add 32768 k
+    end
+  end
+  put h264_has_yuv 0 1
+  ret ge h264_push_video_frame_in w h HC_QP 0
+end
+
+note Frames that chunk c of n adds
+fn hc_count c ulong n ulong frames ulong to ulong
+  k = ulong 17
+  if eq add c 1 n
+    k = sub frames mul c 17
+  end
+  ret k
+end
+
+note What there is to encode: the next frame, the frames that are in hcRoom, and all
+global hcNext ulong 1
+global hcReady ulong 1
+global hcFrames ulong 1
+global hcSoundDone uint 1
+
+note Encodes for about 100 ms, or all there is if to_end, so that the GPU does not run out of queued work meanwhile
+fn hc_work to_end bool to bool
+  t0 = monons
+  if eq get hcSoundDone 0 0
+    put hcSoundDone 0 1
+    if not hc_encode_sound get hcFrames 0
+      ret false
+    end
+  end
+  while lt get hcNext 0 get hcReady 0 bound 65536
+    if and not to_end gt sub monons t0 100000000
+      break
+    end
+    f = get hcNext 0
+    c = div f 17
+    n = vd_chunks
+    if ge c n
+      c = sub n 1
+    end
+    room = add sub f mul c 17 mul rem c 2 22
+    if not hc_encode_frame mul room hc_frame
+      ret false
+    end
+    if ne get hcRaw 0 0
+      if not hc_keep_frame mul room mul hc_frame 2
+        ret false
+      end
+    end
+    put hcNext 0 add f 1
+  end
+  ret true
+end
+
+note Waits for chunk c and encodes all of its frames
+fn hc_finish c ulong frames ulong to bool
+  if not vk_reach_signal add 6 rem c 2
+    ret false
+  end
+  put hcReady 0 add mul c 17 hc_count c vd_chunks frames
+  ret hc_work true
+end
+
+note Decodes and encodes all frames. The GPU always has work: while it is busy with a chunk, the frames of the one before
+note are encoded. Signals 6 and 7 tell that a chunk is done
+fn hc_video z ulong frames ulong to bool
+  put hcRoom 0 vk_host_alloc mul hc_frame 44
+  if eq get hcRoom 0 0
+    ret false
+  end
+  if ne get hcRaw 0 0
+    put hcRgb 0 vk_host_alloc mul hc_frame 88
+    if eq get hcRgb 0 0
+      ret false
+    end
+  end
+  put mp4_matrix 0 1
+  put hcNext 0 0
+  put hcReady 0 0
+  put hcFrames 0 frames
+  put hcSoundDone 0 0
+  n = vd_chunks
+  for c ulong n bound 1000
+    ok = vd_start c
+    for i ulong vd_count bound 1024
+      ok = and ok vd_part z c i
+      note With three tiles queued there is time to encode. The chunk before is done once the queue has moved on by four
+      if gt i 1
+        if and gt c 0 gt i 3
+          ok = and ok vk_reach_signal add 6 rem sub c 1 2
+          put hcReady 0 mul c 17
+        end
+        ok = and ok hc_work false
+      end
+    end
+    note The room of this chunk's frames is that of the last but one
+    if gt c 0
+      ok = and ok hc_finish sub c 1 frames
+    end
+    for f ulong hc_count c n frames bound 22
+      room = add f mul rem c 2 22
+      rgb = ulong 0
+      if ne get hcRaw 0 0
+        rgb = add mapaddr get hcRgb 0 mul room mul hc_frame 2
+      end
+      ok = and ok vd_frame f add mapaddr get hcRoom 0 mul room hc_frame rgb
+    end
+    if not and ok vk_signal add 6 rem c 2 0
+      ret false
+    end
+  end
+  ret and hc_finish sub n 1 frames vk_cmd_submit_wait
+end

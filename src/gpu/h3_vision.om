@@ -1,0 +1,413 @@
+note The vision tower of Qwen3-VL 32B: what the text encoder gets to see of a picture. 27 layers over patches of 16 x 16
+note pixels; 4 patches beside each other make a token, which has 4 times 5120 numbers: one in place of its embedding,
+note and three that are added after the first layers of the text encoder.
+note Composes after: h3_file.om, h3_dit.om, vae_spv.om, vision_spv.om, h3_venc.om.
+
+const VT_LAYERS ulong 27
+const VT_HID ulong 1152
+const VT_FFN ulong 4304
+const VT_MERGED ulong 4608
+const VT_OUT ulong 5120
+const VT_PIXELS ulong 1536
+note Most patches of one picture
+const VT_MOST ulong 9216
+
+text vtBlk "visual.blocks."
+text vtN1W ".norm1.weight"
+text vtN1B ".norm1.bias"
+text vtN2W ".norm2.weight"
+text vtN2B ".norm2.bias"
+text vtQW ".attn.qkv.weight"
+text vtQB ".attn.qkv.bias"
+text vtPW ".attn.proj.weight"
+text vtPB ".attn.proj.bias"
+text vtF1W ".mlp.linear_fc1.weight"
+text vtF1B ".mlp.linear_fc1.bias"
+text vtF2W ".mlp.linear_fc2.weight"
+text vtF2B ".mlp.linear_fc2.bias"
+text vtMg "visual.deepstack_merger_list."
+text vtMNW ".norm.weight"
+text vtMNB ".norm.bias"
+text vtM1W ".linear_fc1.weight"
+text vtM1B ".linear_fc1.bias"
+text vtM2W ".linear_fc2.weight"
+text vtM2B ".linear_fc2.bias"
+text vtMain "visual.merger"
+text vtEmbW "visual.patch_embed.proj.weight"
+text vtEmbB "visual.patch_embed.proj.bias"
+text vtPos "visual.pos_embed.weight"
+
+note Places of the weights: of each layer norm1, qkv, proj, norm2, fc1, fc2 (weight and bias); then of 4 mergers norm,
+note fc1, fc2, the main one first; then the patch embedding
+const VT_MERGE0 ulong 324
+const VT_EMB ulong 348
+global vtOff ulong 350
+global vtTop ulong 1
+note The weights follow those of the picture encoder in WT; the ones in BF16 go to the end of that room first
+const VT_RAW ulong 2617245696
+const VT_WT ulong 2684354560
+
+const VTP_WIDEN ulong 0
+const VTP_NORM ulong 1
+const VTP_HEADS ulong 2
+const VTP_JOIN ulong 3
+const VTP_TANH ulong 4
+const VTP_ERF ulong 5
+const VTP_MAT ulong 6
+const VTP_ATTN ulong 7
+global vtPipe ulong 8
+
+const VTB_X ulong 0
+const VTB_A ulong 1
+const VTB_B ulong 2
+const VTB_Q ulong 3
+const VTB_K ulong 4
+const VTB_V ulong 5
+const VTB_O ulong 6
+const VTB_ROPE ulong 7
+const VTB_IN ulong 8
+const VTB_OUT ulong 9
+const VTB_END ulong 10
+global vtBuf ulong 11
+
+fn vt_buf i ulong n ulong to void
+  put vtBuf add i 1 mul div add add get vtBuf i n 255 256 256
+end
+
+note Bytes of WORK for a number of patches
+fn vt_layout n ulong to ulong
+  put vtBuf 0 0
+  vt_buf VTB_X mul n 4608
+  vt_buf VTB_A mul n 18432
+  vt_buf VTB_B mul n 5120
+  for i ulong 4 bound 4
+    vt_buf add VTB_Q i mul n 8192
+  end
+  vt_buf VTB_ROPE mul n 288
+  vt_buf VTB_IN mul n 6144
+  vt_buf VTB_OUT mul n 20480
+  ret get vtBuf VTB_END
+end
+
+fn vt_make i ulong bytes ulong to bool
+  p = vk_create_pipeline SPV_BASE bytes
+  put vtPipe i p
+  ret ne p 0
+end
+
+fn vt_pipes to bool
+  ok = vt_make VTP_WIDEN emit_vt_widen
+  ok = and ok vt_make VTP_NORM emit_vt_norm
+  ok = and ok vt_make VTP_HEADS emit_vt_heads
+  ok = and ok vt_make VTP_JOIN emit_vt_join
+  ok = and ok vt_make VTP_TANH emit_vt_gelu false
+  ok = and ok vt_make VTP_ERF emit_vt_gelu true
+  ok = and ok vt_make VTP_MAT emit_va_conv
+  ret and ok vt_make VTP_ATTN emit_dit_attn_hd128
+end
+
+fn vt_run pipe ulong gx ulong gy ulong to void
+  vk_cmd_dispatch get vtPipe pipe 3072 64 gx gy 1
+end
+
+fn vt_word b ulong to ulong
+  ret div get vtBuf b 4
+end
+
+note ---- Weights ----
+
+note The tensor pre, i, post of n numbers, or of pre and post alone if i is 99, to the next free place
+fn vt_get slot ulong pre view uchar * i ulong post view uchar * n ulong to bool
+  put hfPatLen 0 0
+  hf_add pre
+  if lt i 99
+    hf_add_num i
+  end
+  hf_add post
+  m = get hfPatLen 0
+  for k ulong m bound 160
+    put hfName k get hfPat k
+  end
+  put hfNameLen 0 m
+  if not hf_plain add VE_WT VT_RAW
+    ret false
+  end
+  dst = get vtTop 0
+  put vtOff slot dst
+  put vtTop 0 mul div add add dst mul n 4 255 256 256
+  if or ne get hfSize 0 mul n 2 gt get vtTop 0 add VE_WT VT_RAW
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div add VE_WT VT_RAW 4
+  h3_pc 1 div dst 4
+  h3_pc 2 n
+  vt_run VTP_WIDEN div add n 511 512 1
+  ret vk_cmd_submit_wait
+end
+
+fn vt_load_layer b ulong to bool
+  s = mul b 12
+  ok = vt_get s vtBlk b vtN1W VT_HID
+  ok = and ok vt_get add s 1 vtBlk b vtN1B VT_HID
+  ok = and ok vt_get add s 2 vtBlk b vtQW 3981312
+  ok = and ok vt_get add s 3 vtBlk b vtQB 3456
+  ok = and ok vt_get add s 4 vtBlk b vtPW 1327104
+  ok = and ok vt_get add s 5 vtBlk b vtPB VT_HID
+  ok = and ok vt_get add s 6 vtBlk b vtN2W VT_HID
+  ok = and ok vt_get add s 7 vtBlk b vtN2B VT_HID
+  ok = and ok vt_get add s 8 vtBlk b vtF1W 4958208
+  ok = and ok vt_get add s 9 vtBlk b vtF1B VT_FFN
+  ok = and ok vt_get add s 10 vtBlk b vtF2W 4958208
+  ret and ok vt_get add s 11 vtBlk b vtF2B VT_HID
+end
+
+fn vt_load_merger m ulong to bool
+  s = add VT_MERGE0 mul m 6
+  if eq m 0
+    ok = vt_get s vtMain 99 vtMNW VT_HID
+    ok = and ok vt_get add s 1 vtMain 99 vtMNB VT_HID
+    ok = and ok vt_get add s 2 vtMain 99 vtM1W 21233664
+    ok = and ok vt_get add s 3 vtMain 99 vtM1B VT_MERGED
+    ok = and ok vt_get add s 4 vtMain 99 vtM2W 23592960
+    ret and ok vt_get add s 5 vtMain 99 vtM2B VT_OUT
+  end
+  i = sub m 1
+  ok = vt_get s vtMg i vtMNW VT_MERGED
+  ok = and ok vt_get add s 1 vtMg i vtMNB VT_MERGED
+  ok = and ok vt_get add s 2 vtMg i vtM1W 21233664
+  ok = and ok vt_get add s 3 vtMg i vtM1B VT_MERGED
+  ok = and ok vt_get add s 4 vtMg i vtM2W 23592960
+  ret and ok vt_get add s 5 vtMg i vtM2B VT_OUT
+end
+
+note Position embeddings of a grid of 48 x 48 places, BF16, and where they are in the file
+global vtPosAt ulong 1
+global vtFd int 1
+global vtTable long 1
+
+note Loads the weights; the text encoder's file is open
+fn vt_load to bool
+  put vtTop 0 VE_WT
+  put vtFd 0 get hfFd 0
+  for b ulong VT_LAYERS bound 27
+    if not vt_load_layer b
+      ret false
+    end
+  end
+  for m ulong 4 bound 4
+    if not vt_load_merger m
+      ret false
+    end
+  end
+  ok = vt_get VT_EMB vtEmbW 99 veNo 1769472
+  ok = and ok vt_get add VT_EMB 1 vtEmbB 99 veNo VT_HID
+  hf_name vtPos 0 veNo
+  if not and ok hf_locate hfKQ hfKObj
+    ret false
+  end
+  if ne get hfSize 0 5308416
+    ret false
+  end
+  h = vk_host_alloc 5308416
+  put vtTable 0 h
+  if eq h 0
+    ret false
+  end
+  ret vk_read_file get hfFd 0 get hfOff 0 mapaddr get vtTable 0 5308416
+end
+
+note ---- The network ----
+
+note Y = X * W + bias, or with plus Y += that, for rows of k numbers to n
+fn vt_mat x ulong y ulong slot ulong rows ulong k ulong n ulong to void
+  h3_pc 0 x
+  h3_pc 1 div get vtOff slot 4
+  h3_pc 2 div get vtOff add slot 1 4
+  h3_pc 3 y
+  h3_pc 4 rows
+  h3_pc 5 k
+  h3_pc 6 n
+  h3_pc 7 1
+  h3_pc 8 1
+  h3_pc 9 0
+  h3_pc 10 0
+  if eq y vt_word VTB_X
+    h3_pc 10 1
+  end
+  h3_pc 11 1
+  vt_run VTP_MAT div add rows 3 4 div add n 63 64
+end
+
+fn vt_norm x ulong y ulong slot ulong rows ulong n ulong to void
+  h3_pc 0 x
+  h3_pc 1 div get vtOff slot 4
+  h3_pc 2 div get vtOff add slot 1 4
+  h3_pc 3 y
+  h3_pc 4 n
+  h3_pc 5 ulong bitcast uint div 1.0f32 f32 n
+  h3_pc 6 0x358637bd
+  vt_run VTP_NORM rows 1
+end
+
+fn vt_gelu pipe ulong x ulong n ulong to void
+  h3_pc 0 x
+  h3_pc 1 n
+  vt_run pipe div add n 255 256 1
+end
+
+fn vt_layer b ulong rows ulong to void
+  s = mul b 12
+  x = vt_word VTB_X
+  a = vt_word VTB_A
+  n = vt_word VTB_B
+  vt_norm x n s rows VT_HID
+  vt_mat n a add s 2 rows VT_HID 3456
+  for i ulong 3 bound 3
+    h3_pc 0 add a mul i VT_HID
+    h3_pc 1 vt_word VTB_ROPE
+    h3_pc 2 rows
+    h3_pc 3 vt_word add VTB_Q i
+    h3_pc 4 1
+    if eq i 2
+      h3_pc 4 0
+    end
+    vt_run VTP_HEADS rows 16
+  end
+  h3_pc 0 vt_word VTB_Q
+  h3_pc 1 vt_word VTB_K
+  h3_pc 2 vt_word VTB_V
+  h3_pc 3 vt_word VTB_O
+  h3_pc 4 rows
+  h3_pc 5 rows
+  h3_pc 6 16
+  h3_pc 7 16
+  note 1 / sqrt(72)
+  h3_pc 8 0x3df15bef
+  vt_run VTP_ATTN div add rows 63 64 16
+  h3_pc 0 vt_word VTB_O
+  h3_pc 1 n
+  vt_run VTP_JOIN rows 16
+  vt_mat n x add s 4 rows VT_HID VT_HID
+  vt_norm x n add s 6 rows VT_HID
+  vt_mat n a add s 8 rows VT_HID VT_FFN
+  vt_gelu VTP_TANH a mul rows VT_FFN
+  vt_mat a x add s 10 rows VT_FFN VT_HID
+end
+
+note Merger m to part m of the output
+fn vt_merge m ulong rows ulong to void
+  s = add VT_MERGE0 mul m 6
+  n = vt_word VTB_B
+  a = vt_word VTB_A
+  few = div rows 4
+  if eq m 0
+    vt_norm vt_word VTB_X n s rows VT_HID
+  else
+    vt_norm vt_word VTB_X n s few VT_MERGED
+  end
+  vt_mat n a add s 2 few VT_MERGED VT_MERGED
+  vt_gelu VTP_ERF a mul few VT_MERGED
+  vt_mat a add vt_word VTB_OUT mul mul m few VT_OUT add s 4 few VT_MERGED VT_OUT
+end
+
+note The place of patch p of a picture that is w patches wide: column in the lower half, row in the upper one
+fn vt_place p ulong w ulong to ulong
+  q = div p 4
+  i = rem p 4
+  across = div w 2
+  ret add add mul rem q across 2 rem i 2 shl add mul div q across 2 div i 2 32
+end
+
+fn vt_bf16 i ulong to f32
+  v = uint mapget get vtTable 0 mul div i 2 4 4
+  if eq rem i 2 0
+    v = shl v 16
+  end
+  ret bitcast f32 and v 0xffff0000
+end
+
+note The position embedding of every patch, between those of the nearest 4 places, FP32 to byte offset dst of hdIo
+fn vt_positions h ulong w ulong dst ulong to void
+  for p ulong mul h w bound 16384
+    c = vt_place p w
+    y = div mul f32 shr c 32 47.0f32 f32 sub h 1
+    x = div mul f32 and c 4294967295 47.0f32 f32 sub w 1
+    y0 = ulong y
+    x0 = ulong x
+    dy = sub y f32 y0
+    dx = sub x f32 x0
+    y1 = y0
+    x1 = x0
+    if lt y0 47
+      y1 = add y0 1
+    end
+    if lt x0 47
+      x1 = add x0 1
+    end
+    vt_between add mul y0 48 x0 sub x1 x0 mul sub y1 y0 48 dy dx add dst mul p 4608
+  end
+end
+
+fn vt_between at_first ulong right ulong down ulong dy f32 dx f32 dst ulong to void
+  a = mul at_first VT_HID
+  b = add a mul right VT_HID
+  c = add a mul down VT_HID
+  d = add b mul down VT_HID
+  for i ulong VT_HID bound 1152
+    u = add vt_bf16 add a i mul dx sub vt_bf16 add b i vt_bf16 add a i
+    v = add vt_bf16 add c i mul dx sub vt_bf16 add d i vt_bf16 add c i
+    ign = mapset get hdIo 0 add dst mul i 4 4 ulong bitcast uint add u mul dy sub v u
+  end
+end
+
+note Turns of the patches: 18 speeds for the row, then 18 for the column; cosines, then sines
+fn vt_rope h ulong w ulong to bool
+  n = mul h w
+  f = 1.0f64
+  for j ulong 18 bound 18
+    for p ulong n bound 16384
+      c = vt_place p w
+      vt_turn add mul p 36 j mul n 36 mul f64 shr c 32 f
+      vt_turn add add mul p 36 18 j mul n 36 mul f64 and c 4294967295 f
+    end
+    note 10000^(-1/18)
+    f = mul f 0.599484250318941f64
+  end
+  ret hd_send get vtBuf VTB_ROPE mul n 288
+end
+
+fn vt_turn i ulong n ulong a f64 to void
+  i1 = mapset get hdIo 0 mul i 4 4 ulong bitcast uint f32 hd_trig a 0
+  i2 = mapset get hdIo 0 mul add i n 4 4 ulong bitcast uint f32 hd_trig a 1
+end
+
+note Looks at a picture of h x w patches, whose pixels are at the start of hdIo: for each patch 1536 numbers, 3 colours
+note of 2 frames of 16 x 16. Leaves [4, h w / 4, 5120] in VTB_OUT
+fn vt_look h ulong w ulong to bool
+  n = mul h w
+  if not hd_send get vtBuf VTB_IN mul n 6144
+    ret false
+  end
+  vt_positions h w 0
+  if not hd_send get vtBuf VTB_X mul n 4608
+    ret false
+  end
+  if not vt_rope h w
+    ret false
+  end
+  ign = vk_cmd_begin
+  vt_mat vt_word VTB_IN vt_word VTB_X VT_EMB n VT_PIXELS VT_HID
+  for b ulong VT_LAYERS bound 27
+    vt_layer b n
+    if and eq rem b 8 0 gt b 0
+      vt_merge div b 8 n
+    end
+    if not vk_cmd_submit_wait
+      ret false
+    end
+    ign = vk_cmd_begin
+  end
+  vt_merge 0 n
+  ret vk_cmd_submit_wait
+end
