@@ -21,6 +21,14 @@ global g_rec_sc uint 1
 global g_rec_fps uint 1
 global g_rec_out uchar 1024
 global g_rec_out_n ulong 1
+global g_rec_spv_path uchar 1024
+global g_rec_spv_n ulong 1
+global g_rec_sq_buf uchar *
+global g_rec_sq_len ulong 1
+global g_rec_sq_cap ulong 1
+global g_rec_sq_off ulong *
+global g_rec_sq_flen uint *
+global g_rec_sq_fcap ulong 1
 global g_rec_scr_path uchar 1024
 global g_rec_scr_n ulong 1
 global g_rec_dir uchar 1024
@@ -59,6 +67,7 @@ text t_rec_help_arg "--help"
 text t_rec_help_sarg "-h"
 text t_rec_scr_arg "--script"
 text t_rec_out_arg "--out"
+text t_rec_spv_arg "--spv"
 text t_rec_sz_arg "--size"
 text t_rec_fps_arg "--fps"
 text t_rec_font_arg "--font"
@@ -67,7 +76,7 @@ text t_rec_dir_arg "--dir"
 global g_rec_u32_out uint 1
 
 text t_rec_ver_out "omegapulsar-rec 1.1.0 (pure-omega h264+aac scripted mp4 recorder)\n"
-text t_rec_help_out "Usage: ./omegapulsar-rec [--script <demo.tsv>] [--out <clip.mp4>] [--size WxH] [--fps N] [--dir <dir>] [--font <ttf>]\nCommands: BANNER <text>, EXEC [ms] <cmd>, TERM_CLEAR, THEME <lunar|darkroom|daylight>, MODEL <name>, PROMPT <text>, TYPE <text>, OPEN <path>, AUDIO <wav>, GEN, HOLD <ms>, PLAY <ms>, QUIT\n"
+text t_rec_help_out "Usage: ./omegapulsar-rec [--script <demo.tsv>] [--out <clip.mp4>] [--spv <clip.spv>] [--size WxH] [--fps N] [--dir <dir>] [--font <ttf>]\nCommands: BANNER <text>, EXEC [ms] <cmd>, TERM_CLEAR, THEME <lunar|darkroom|daylight|pulsar>, MODEL <name>, PROMPT <text>, TYPE <text>, OPEN <path>, AUDIO <wav>, GEN, HOLD <ms>, PLAY <ms>, QUIT\n"
 text t_rec_def_out "out/demo.mp4"
 text t_rec_def_ban "1.6 MB Pure Omega  |  0 Python  |  0 PyTorch  |  0 CUDA  |  0 libc  |  0 ffmpeg"
 
@@ -78,6 +87,7 @@ text t_rec_cmd_thm "THEME"
 text t_rec_thm_lun "lunar"
 text t_rec_thm_drk "darkroom"
 text t_rec_thm_day "daylight"
+text t_rec_thm_pul "pulsar"
 text t_rec_cmd_atm "ATMO"
 text t_rec_atm_bok "bokeh"
 text t_rec_atm_neb "nebula"
@@ -529,6 +539,73 @@ end
 if lt h264_push_video_frame_in ulong pw ulong ph H264_DEF_QP 0
 ret -1
 end
+if gt get g_rec_spv_n 0 0
+fi = get g_rec_frames 0
+if ge fi SPV_MAX_FRAMES
+ret -1
+end
+if ge fi get g_rec_sq_fcap 0
+fcap = get g_rec_sq_fcap 0
+if lt fcap 256
+fcap = ulong 256
+end
+while le fcap fi bound 32
+fcap = mul fcap 2
+end
+rc_o = enlarge g_rec_sq_off fcap
+if lt rc_o 0
+ret -1
+end
+rc_f = enlarge g_rec_sq_flen fcap
+if lt rc_f 0
+ret -1
+end
+put g_rec_sq_fcap 0 fcap
+end
+rc_g = enlarge g_rgba mul npix 4
+if lt rc_g 0
+ret -1
+end
+j = ulong 0
+while lt j npix bound 4194304
+o = mul j 4
+put g_rgba o get g_fb add o 2
+put g_rgba add o 1 get g_fb add o 1
+put g_rgba add o 2 get g_fb o
+put g_rgba add o 3 uchar 255
+j = add j 1
+end
+put g_w 0 ulong pw
+put g_h 0 ulong ph
+if lt qoi_encode 0
+ret -1
+end
+qlen = get g_out_len 0
+qoff = get g_rec_sq_len 0
+qneed = add qoff qlen
+if gt qneed get g_rec_sq_cap 0
+qcap = get g_rec_sq_cap 0
+if lt qcap 65536
+qcap = ulong 65536
+end
+while lt qcap qneed bound 64
+qcap = mul qcap 2
+end
+rc_q = enlarge g_rec_sq_buf qcap
+if lt rc_q 0
+ret -1
+end
+put g_rec_sq_cap 0 qcap
+end
+k = ulong 0
+while lt k qlen bound 134217728
+put g_rec_sq_buf add qoff k get g_out k
+k = add k 1
+end
+put g_rec_sq_off fi qoff
+put g_rec_sq_flen fi uint qlen
+put g_rec_sq_len 0 qneed
+end
 put g_rec_frames 0 add get g_rec_frames 0 1
 ret 0
 end
@@ -974,6 +1051,7 @@ end
 k = add k 1
 end
 if eq ok 1
+put g_sd_mode 0 uint get g_sd_pr_kind ulong i
 sd_switch_model i
 ret 0
 end
@@ -1176,8 +1254,12 @@ else
 if eq rec_tok_eq g_rec_scr_buf ao an t_rec_thm_day 1
 ui_set_theme THEME_DAYLIGHT
 else
+if eq rec_tok_eq g_rec_scr_buf ao an t_rec_thm_pul 1
+ui_set_theme THEME_PULSAR
+else
 ign_ect = write 2 t_rec_err_cmd 0 len t_rec_err_cmd
 ret -1
+end
 end
 end
 end
@@ -1389,6 +1471,19 @@ end
 put g_rec_out_n 0 ulong on
 ai = add ai 2
 else
+if eq rec_arg_eq ai t_rec_spv_arg 1
+if ge add ai 1 ac
+ign_eo3s = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
+spn = argread add ai 1 g_rec_spv_path 0 1023
+if le spn 0
+ign_eo4s = write 2 t_rec_err_opt 0 len t_rec_err_opt
+ret 2
+end
+put g_rec_spv_n 0 ulong spn
+ai = add ai 2
+else
 if eq rec_arg_eq ai t_rec_sz_arg 1
 if ge add ai 1 ac
 ign_eo5 = write 2 t_rec_err_opt 0 len t_rec_err_opt
@@ -1463,6 +1558,7 @@ ai = add ai 2
 else
 ign_eo14 = write 2 t_rec_err_opt 0 len t_rec_err_opt
 ret 2
+end
 end
 end
 end
@@ -1560,6 +1656,43 @@ ign_em = write 2 t_rec_err_mp4 0 len t_rec_err_mp4
 sd_stop_worker
 sd_stop_gpu_mon
 ret 1
+end
+
+if and gt get g_rec_spv_n 0 0 gt get g_rec_frames 0 0
+nf_s = uint get g_rec_frames 0
+if lt spv_write_begin pw ph get g_rec_fps 0 1 nf_s 0 0
+ign_em2 = write 2 t_rec_err_mp4 0 len t_rec_err_mp4
+sd_stop_worker
+sd_stop_gpu_mon
+ret 1
+end
+hdr_s = get g_spv_wlen 0
+tot_sq = get g_rec_sq_len 0
+if lt spv_wreserve add hdr_s tot_sq 0
+ign_em3 = write 2 t_rec_err_mp4 0 len t_rec_err_mp4
+sd_stop_worker
+sd_stop_gpu_mon
+ret 1
+end
+k_s = ulong 0
+while lt k_s tot_sq bound 536870912
+put g_spv_wbuf add hdr_s k_s get g_rec_sq_buf k_s
+k_s = add k_s 1
+end
+put g_spv_wlen 0 add hdr_s tot_sq
+i_s = ulong 0
+while lt i_s ulong nf_s bound 65536
+ep_s = add SPV_HDR_SZ mul i_s SPV_FT_ENT
+spv_put_u64 ep_s add hdr_s get g_rec_sq_off i_s
+spv_put_u32 add ep_s 8 ulong get g_rec_sq_flen i_s
+i_s = add i_s 1
+end
+if lt spv_write_file g_rec_spv_path 0 get g_rec_spv_n 0 0
+ign_em4 = write 2 t_rec_err_mp4 0 len t_rec_err_mp4
+sd_stop_worker
+sd_stop_gpu_mon
+ret 1
+end
 end
 
 sd_stop_worker

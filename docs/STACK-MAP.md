@@ -96,7 +96,7 @@ flowchart TD
 
 | Layer | 100% Pure Omega? | Notes |
 |---|---|---|
-| CLI, Wayland UI, WAV audio, `.mp4`/H.264/FLAC/PNG codecs | **Yes (100%)** | Static ELFs, direct Linux syscalls & UNIX sockets, 0 shared libs, 0 external binaries |
+| CLI, Wayland/DRM UI, WAV/ALSA audio, `.mp4`/H.264/AAC-LC/FLAC/PNG/SVG/SPV1 codecs (`bin/om-media`, `src/img/01..14_*.om`) | **Yes (100%)** | Static ELFs, direct Linux syscalls & UNIX sockets, 0 shared libs, 0 FFmpeg, 0 ImageMagick, 0 librsvg |
 | Model loaders, tokenizers, DiT/LLM/VAE logic, SPIR-V kernels | **Yes (100%)** | All `.om` compiled by `omc` |
 | SPIR-V 1.3 → `SM_89` 128-bit SASS compiler (`vk_rt.om`) | **Yes (100%)** | Compiles all ~35 SPIR-V 1.3 kernels directly to RTX 4090 `SM_89` SASS in `~4 ms` (critical-path list scheduling, live-range/buddy-quad regalloc, `BSSY`/`BSYNC`, 6-bar scoreboards, `SHFL.BFLY`, `LDG/LDS/STS.128`, direct `HMMA.16816.F32.BF16` + `LDSM.16.{M88,MT88}.4` Tensor Cores, Tiled FlashAttention-2) |
 | NVRM / UVM / GPFIFO / QMDv3.00 / DMA GPU runtime (`vk_rt.om`) | **Yes (100%)** | Static ELFs talking directly to `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` — zero `libvulkan.so.1`, zero `libGLX_nvidia.so.0`, zero `libnvidia-glcore.so`, zero `libc`, zero `ld-linux` |

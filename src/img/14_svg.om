@@ -1,0 +1,2391 @@
+note SPDX-License-Identifier: MIT
+note omimg 14_svg.om: Clean-room Pure-Omega SVG 1.1 subset rasterizer (zero libc, zero librsvg).
+note Supports: viewBox, <defs> linearGradient/radialGradient/filter, <g transform>, <rect rx>,
+note <circle>, <ellipse>, <line>, <polygon>, <polyline>, <path M/L/H/V/C/Q/A/Z>, and <text>/<tspan>.
+
+
+text t_svg_s0 "white"
+text t_svg_s1 "black"
+text t_svg_s2 "none"
+text t_svg_s3 "url(#"
+text t_svg_s4 "translate"
+text t_svg_s5 "scale"
+text t_svg_s6 "rotate"
+text t_svg_s7 "opacity"
+text t_svg_s8 "fill-opacity"
+text t_svg_s9 "stroke-opacity"
+text t_svg_s10 "filter"
+text t_svg_s11 "fill"
+text t_svg_s12 "stroke"
+text t_svg_s13 "stroke-width"
+text t_svg_s14 "stroke-dasharray"
+text t_svg_s15 "svg"
+text t_svg_s16 "viewBox"
+text t_svg_s17 "width"
+text t_svg_s18 "height"
+text t_svg_s19 "!--"
+text t_svg_s20 "-->"
+text t_svg_s21 "g"
+text t_svg_s22 "linearGradient"
+text t_svg_s23 "radialGradient"
+text t_svg_s24 "text"
+text t_svg_s25 "tspan"
+text t_svg_s26 "id"
+text t_svg_s27 "x1"
+text t_svg_s28 "y1"
+text t_svg_s29 "x2"
+text t_svg_s30 "y2"
+text t_svg_s31 "cx"
+text t_svg_s32 "cy"
+text t_svg_s33 "r"
+text t_svg_s34 "stop"
+text t_svg_s35 "offset"
+text t_svg_s36 "stop-color"
+text t_svg_s37 "stop-opacity"
+text t_svg_s38 "feGaussianBlur"
+text t_svg_s39 "stdDeviation"
+text t_svg_s40 "transform"
+text t_svg_s41 "rect"
+text t_svg_s42 "x"
+text t_svg_s43 "y"
+text t_svg_s44 "rx"
+text t_svg_s45 "ry"
+text t_svg_s46 "circle"
+text t_svg_s47 "ellipse"
+text t_svg_s48 "line"
+text t_svg_s49 "polygon"
+text t_svg_s50 "polyline"
+text t_svg_s51 "points"
+text t_svg_s52 "path"
+text t_svg_s53 "d"
+text t_svg_s54 "font-size"
+text t_svg_s55 "letter-spacing"
+text t_svg_s56 "text-anchor"
+text t_svg_s57 "middle"
+text t_svg_s58 "end"
+const SVG_MAX_GRAD ulong 32
+const SVG_MAX_STOPS ulong 8
+const SVG_MAX_FILT ulong 16
+const SVG_MAX_DEPTH ulong 16
+const SVG_MAX_VERTS ulong 4096
+const SVG_MAX_ID ulong 64
+
+note Transform stack: 6 f64 per level (a, b, c, d, e, f)
+global g_svg_tm f64 96
+global g_svg_td ulong 1
+
+note Gradient table (32 grads x 8 stops)
+global g_svg_gid uchar 2048
+global g_svg_gid_n ulong 32
+global g_svg_gtype uchar 32
+global g_svg_gx1 f64 32
+global g_svg_gy1 f64 32
+global g_svg_gx2 f64 32
+global g_svg_gy2 f64 32
+global g_svg_gns ulong 32
+global g_svg_gsoff f64 256
+global g_svg_gscol uint 256
+global g_svg_gsop f64 256
+global g_svg_gcnt ulong 1
+global g_svg_curg int 1
+
+note Filter table (16 filters: blur stdDeviation)
+global g_svg_fid uchar 1024
+global g_svg_fid_n ulong 16
+global g_svg_fstd f64 16
+global g_svg_fcnt ulong 1
+global g_svg_curf int 1
+
+note Polyline vertex buffers (screen-space coordinates)
+global g_svg_px f64 4096
+global g_svg_py f64 4096
+global g_svg_pn ulong 1
+global g_svg_pclosed uint 1
+
+note Temporary scratch for parsed attribute values & scanline intersections
+global g_svg_val uchar 4096
+global g_svg_val_n ulong 1
+global g_svg_ix f64 256
+global g_svg_num_out f64 1
+global g_svg_num_end ulong 1
+global g_svg_col_out uint 1
+global g_svg_paint_kind uint 1
+global g_svg_paint_col uint 1
+global g_svg_paint_gidx int 1
+global g_svg_dash_a f64 1
+global g_svg_dash_b f64 1
+global g_svg_arc_rx f64 1
+global g_svg_arc_ry f64 1
+global g_svg_arc_phi f64 1
+global g_svg_arc_lf int 1
+global g_svg_arc_sf int 1
+
+note Current element style & bounding box
+global g_svg_bx0 f64 1
+global g_svg_by0 f64 1
+global g_svg_bx1 f64 1
+global g_svg_by1 f64 1
+
+note Text context for <text> and <tspan>
+global g_svg_in_text uint 1
+global g_svg_tx f64 1
+global g_svg_ty f64 1
+global g_svg_tfs f64 1
+global g_svg_tls f64 1
+global g_svg_tanc uint 1
+global g_svg_tpk uint 1
+global g_svg_tpc uint 1
+global g_svg_tpg int 1
+global g_svg_top f64 1
+global g_svg_tbuf uchar 1024
+global g_svg_tbuf_n ulong 1
+global g_svg_tseg_off ulong 16
+global g_svg_tseg_len ulong 16
+global g_svg_tseg_pk uint 16
+global g_svg_tseg_pc uint 16
+global g_svg_tseg_pg int 16
+global g_svg_tseg_cnt ulong 1
+
+note Output canvas size
+global g_svg_ow uint 1
+global g_svg_oh uint 1
+
+fn svg_abs64 x f64 to f64
+if lt x f64 0.0
+ret sub f64 0.0 x
+end
+ret x
+end
+
+fn svg_atan1 x f64 to f64
+note Minimax approx for atan(x) on [-1, 1]
+x2 = mul x x
+ret mul x add f64 0.9998660 mul x2 add f64 -0.3302995 mul x2 add f64 0.1801410 mul x2 add f64 -0.0851330 mul x2 f64 0.0208351
+end
+
+fn svg_atan2 y f64 x f64 to f64
+pi = f64 3.141592653589793
+hp = f64 1.5707963267948966
+ax = svg_abs64 x
+ay = svg_abs64 y
+if and lt ax f64 0.000000000001 lt ay f64 0.000000000001
+ret f64 0.0
+end
+if ge ax ay
+a = svg_atan1 div y x
+if lt x f64 0.0
+if ge y f64 0.0
+ret add a pi
+end
+ret sub a pi
+end
+ret a
+end
+a = svg_atan1 div x y
+if ge y f64 0.0
+ret sub hp a
+end
+ret sub sub f64 0.0 hp a
+end
+
+fn svg_is_ws c uchar to int
+if or eq c 32 or eq c 9 or eq c 10 eq c 13
+ret 1
+end
+ret 0
+end
+
+fn svg_is_sep c uchar to int
+if or eq svg_is_ws c 1 eq c 44
+ret 1
+end
+ret 0
+end
+
+fn svg_in_eq off ulong n ulong s view uchar * to int
+if ne n len s
+ret 0
+end
+i = ulong 0
+while lt i n bound 256
+if ne get g_in add off i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn svg_str_eq a view uchar * off ulong n ulong s view uchar * to int
+if ne n len s
+ret 0
+end
+i = ulong 0
+while lt i n bound 256
+if ne get a add off i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn svg_parse_f64 a view uchar * off ulong endp ulong to int
+p = off
+while and lt p endp eq svg_is_sep get a p 1 bound 256
+p = add p 1
+end
+if ge p endp
+ret 0
+end
+is_neg = int 0
+c0 = get a p
+if eq c0 45
+is_neg = int 1
+p = add p 1
+else
+if eq c0 43
+p = add p 1
+end
+end
+val = f64 0.0
+has_d = int 0
+while lt p endp bound 64
+c = get a p
+if and ge c 48 le c 57
+val = add mul val f64 10.0 f64 ulong sub c 48
+has_d = int 1
+p = add p 1
+else
+break
+end
+end
+if and lt p endp eq get a p 46
+p = add p 1
+fac = f64 0.1
+while lt p endp bound 64
+c = get a p
+if and ge c 48 le c 57
+val = add val mul f64 ulong sub c 48 fac
+fac = mul fac f64 0.1
+has_d = int 1
+p = add p 1
+else
+break
+end
+end
+end
+if eq has_d 0
+ret 0
+end
+if and lt p endp or eq get a p 101 eq get a p 69
+p = add p 1
+eneg = int 0
+if and lt p endp eq get a p 45
+eneg = int 1
+p = add p 1
+else
+if and lt p endp eq get a p 43
+p = add p 1
+end
+end
+ev = int 0
+while lt p endp bound 16
+c = get a p
+if and ge c 48 le c 57
+ev = add mul ev 10 int sub c 48
+p = add p 1
+else
+break
+end
+end
+ei = int 0
+while lt ei ev bound 64
+if ne eneg 0
+val = mul val f64 0.1
+else
+val = mul val f64 10.0
+end
+ei = add ei 1
+end
+end
+if ne is_neg 0
+val = sub f64 0.0 val
+end
+put g_svg_num_out 0 val
+put g_svg_num_end 0 p
+ret 1
+end
+
+fn svg_parse_pct a view uchar * off ulong n ulong to f64
+if eq svg_parse_f64 a off add off n 0
+ret f64 0.0
+end
+v = get g_svg_num_out 0
+ep = get g_svg_num_end 0
+if and lt ep add off n eq get a ep 37
+ret div v f64 100.0
+end
+ret v
+end
+
+fn svg_hex_nibble c uchar to int
+if and ge c 48 le c 57
+ret int sub c 48
+end
+if and ge c 65 le c 70
+ret add 10 int sub c 65
+end
+if and ge c 97 le c 102
+ret add 10 int sub c 97
+end
+ret -1
+end
+
+fn svg_parse_hex_col a view uchar * off ulong n ulong to int
+p = off
+ln = n
+while and gt ln 0 eq svg_is_ws get a p 1 bound 64
+p = add p 1
+ln = sub ln 1
+end
+while and gt ln 0 eq svg_is_ws get a add p sub ln 1 1 bound 64
+ln = sub ln 1
+end
+if eq ln 0
+ret 0
+end
+if eq get a p 35
+p = add p 1
+ln = sub ln 1
+if eq ln 6
+v = uint 0
+i = ulong 0
+while lt i 6 bound 6
+h = svg_hex_nibble get a add p i
+if lt h 0
+ret 0
+end
+v = or shl v 4 uint h
+i = add i 1
+end
+put g_svg_col_out 0 or uint 0xff000000 v
+ret 1
+end
+if eq ln 3
+h0 = svg_hex_nibble get a p
+h1 = svg_hex_nibble get a add p 1
+h2 = svg_hex_nibble get a add p 2
+if or lt h0 0 or lt h1 0 lt h2 0
+ret 0
+end
+r = or shl uint h0 4 uint h0
+g = or shl uint h1 4 uint h1
+b = or shl uint h2 4 uint h2
+put g_svg_col_out 0 or uint 0xff000000 or shl r 16 or shl g 8 b
+ret 1
+end
+ret 0
+end
+if eq svg_str_eq a p ln t_svg_s0 1
+put g_svg_col_out 0 uint 0xffffffff
+ret 1
+end
+if eq svg_str_eq a p ln t_svg_s1 1
+put g_svg_col_out 0 uint 0xff000000
+ret 1
+end
+ret 0
+end
+
+fn svg_find_grad a view uchar * off ulong n ulong to int
+gi = ulong 0
+gc = get g_svg_gcnt 0
+while lt gi gc bound 32
+gn = get g_svg_gid_n gi
+if eq gn n
+ok = int 1
+k = ulong 0
+base = mul gi SVG_MAX_ID
+while lt k n bound 64
+if ne get g_svg_gid add base k get a add off k
+ok = int 0
+break
+end
+k = add k 1
+end
+if ne ok 0
+ret int gi
+end
+end
+gi = add gi 1
+end
+ret -1
+end
+
+fn svg_find_filt a view uchar * off ulong n ulong to int
+fi = ulong 0
+fc = get g_svg_fcnt 0
+while lt fi fc bound 16
+fn_ = get g_svg_fid_n fi
+if eq fn_ n
+ok = int 1
+k = ulong 0
+base = mul fi SVG_MAX_ID
+while lt k n bound 64
+if ne get g_svg_fid add base k get a add off k
+ok = int 0
+break
+end
+k = add k 1
+end
+if ne ok 0
+ret int fi
+end
+end
+fi = add fi 1
+end
+ret -1
+end
+
+note Parse paint: none(0), solid(1), url(#grad)(2)
+fn svg_parse_paint a view uchar * off ulong n ulong to void
+put g_svg_paint_kind 0 0
+put g_svg_paint_col 0 0
+put g_svg_paint_gidx 0 -1
+if eq n 0
+ret
+end
+if eq svg_str_eq a off n t_svg_s2 1
+ret
+end
+if and gt n 6 eq svg_str_eq a off 5 t_svg_s3 1
+id_s = add off 5
+id_e = add off n
+while and gt id_e id_s ne get a sub id_e 1 41 bound 64
+id_e = sub id_e 1
+end
+if gt id_e id_s
+id_e = sub id_e 1
+end
+gi = svg_find_grad a id_s sub id_e id_s
+if ge gi 0
+put g_svg_paint_kind 0 2
+put g_svg_paint_gidx 0 gi
+ret
+end
+end
+if ne svg_parse_hex_col a off n 0
+put g_svg_paint_kind 0 1
+put g_svg_paint_col 0 get g_svg_col_out 0
+end
+end
+
+fn svg_parse_filter_std a view uchar * off ulong n ulong to f64
+if and gt n 6 eq svg_str_eq a off 5 t_svg_s3 1
+id_s = add off 5
+id_e = add off n
+while and gt id_e id_s ne get a sub id_e 1 41 bound 64
+id_e = sub id_e 1
+end
+if gt id_e id_s
+id_e = sub id_e 1
+end
+fi = svg_find_filt a id_s sub id_e id_s
+if ge fi 0
+ret get g_svg_fstd ulong fi
+end
+end
+ret f64 0.0
+end
+
+note Matrix stack operations (2x3 affine: a,b,c,d,e,f)
+fn svg_tm_ident lvl ulong to void
+b = mul lvl 6
+put g_svg_tm b f64 1.0
+put g_svg_tm add b 1 f64 0.0
+put g_svg_tm add b 2 f64 0.0
+put g_svg_tm add b 3 f64 1.0
+put g_svg_tm add b 4 f64 0.0
+put g_svg_tm add b 5 f64 0.0
+end
+
+fn svg_tm_push to void
+d = get g_svg_td 0
+if ge add d 1 SVG_MAX_DEPTH
+ret
+end
+sb = mul d 6
+db = mul add d 1 6
+i = ulong 0
+while lt i 6 bound 6
+put g_svg_tm add db i get g_svg_tm add sb i
+i = add i 1
+end
+put g_svg_td 0 add d 1
+end
+
+fn svg_tm_pop to void
+d = get g_svg_td 0
+if gt d 0
+put g_svg_td 0 sub d 1
+end
+end
+
+fn svg_tm_mul ma f64 mb f64 mc f64 md f64 me f64 mf f64 to void
+b = mul get g_svg_td 0 6
+a0 = get g_svg_tm b
+b0 = get g_svg_tm add b 1
+c0 = get g_svg_tm add b 2
+d0 = get g_svg_tm add b 3
+e0 = get g_svg_tm add b 4
+f0 = get g_svg_tm add b 5
+put g_svg_tm b add mul a0 ma mul c0 mb
+put g_svg_tm add b 1 add mul b0 ma mul d0 mb
+put g_svg_tm add b 2 add mul a0 mc mul c0 md
+put g_svg_tm add b 3 add mul b0 mc mul d0 md
+put g_svg_tm add b 4 add add mul a0 me mul c0 mf e0
+put g_svg_tm add b 5 add add mul b0 me mul d0 mf f0
+end
+
+fn svg_apply_transform a view uchar * off ulong n ulong to void
+p = off
+endp = add off n
+while lt p endp bound 32
+while and lt p endp eq svg_is_sep get a p 1 bound 64
+p = add p 1
+end
+if ge p endp
+break
+end
+ns = p
+while and lt p endp ne get a p 40 bound 64
+p = add p 1
+end
+ne_ = p
+if ge p endp
+break
+end
+p = add p 1
+as_ = p
+while and lt p endp ne get a p 41 bound 128
+p = add p 1
+end
+ae = p
+if lt p endp
+p = add p 1
+end
+
+if eq svg_str_eq a ns sub ne_ ns t_svg_s4 1
+tx = f64 0.0
+ty = f64 0.0
+if ne svg_parse_f64 a as_ ae 0
+tx = get g_svg_num_out 0
+if ne svg_parse_f64 a get g_svg_num_end 0 ae 0
+ty = get g_svg_num_out 0
+end
+end
+svg_tm_mul f64 1.0 f64 0.0 f64 0.0 f64 1.0 tx ty
+else
+if eq svg_str_eq a ns sub ne_ ns t_svg_s5 1
+sx = f64 1.0
+sy = f64 1.0
+if ne svg_parse_f64 a as_ ae 0
+sx = get g_svg_num_out 0
+sy = sx
+if ne svg_parse_f64 a get g_svg_num_end 0 ae 0
+sy = get g_svg_num_out 0
+end
+end
+svg_tm_mul sx f64 0.0 f64 0.0 sy f64 0.0 f64 0.0
+else
+if eq svg_str_eq a ns sub ne_ ns t_svg_s6 1
+deg = f64 0.0
+cx = f64 0.0
+cy = f64 0.0
+if ne svg_parse_f64 a as_ ae 0
+deg = get g_svg_num_out 0
+if ne svg_parse_f64 a get g_svg_num_end 0 ae 0
+cx = get g_svg_num_out 0
+if ne svg_parse_f64 a get g_svg_num_end 0 ae 0
+cy = get g_svg_num_out 0
+end
+end
+end
+rad = mul deg f64 0.017453292519943295
+cs = aac_cos rad
+sn = aac_sin rad
+if or ne cx f64 0.0 ne cy f64 0.0
+svg_tm_mul f64 1.0 f64 0.0 f64 0.0 f64 1.0 cx cy
+svg_tm_mul cs sn sub f64 0.0 sn cs f64 0.0 f64 0.0
+svg_tm_mul f64 1.0 f64 0.0 f64 0.0 f64 1.0 sub f64 0.0 cx sub f64 0.0 cy
+else
+svg_tm_mul cs sn sub f64 0.0 sn cs f64 0.0 f64 0.0
+end
+end
+end
+end
+end
+end
+
+fn svg_tm_x x f64 y f64 to f64
+b = mul get g_svg_td 0 6
+ret add add mul get g_svg_tm b x mul get g_svg_tm add b 2 y get g_svg_tm add b 4
+end
+
+fn svg_tm_y x f64 y f64 to f64
+b = mul get g_svg_td 0 6
+ret add add mul get g_svg_tm add b 1 x mul get g_svg_tm add b 3 y get g_svg_tm add b 5
+end
+
+fn svg_tm_scale to f64
+b = mul get g_svg_td 0 6
+a = get g_svg_tm b
+b1 = get g_svg_tm add b 1
+ret aac_sqrt64 add mul a a mul b1 b1
+end
+
+fn svg_poly_reset to void
+put g_svg_pn 0 0
+put g_svg_pclosed 0 0
+end
+
+fn svg_poly_add x f64 y f64 to void
+n = get g_svg_pn 0
+if ge n SVG_MAX_VERTS
+ret
+end
+sx = svg_tm_x x y
+sy = svg_tm_y x y
+put g_svg_px n sx
+put g_svg_py n sy
+put g_svg_pn 0 add n 1
+end
+
+fn svg_poly_bbox to void
+n = get g_svg_pn 0
+if eq n 0
+put g_svg_bx0 0 f64 0.0
+put g_svg_by0 0 f64 0.0
+put g_svg_bx1 0 f64 1.0
+put g_svg_by1 0 f64 1.0
+ret
+end
+x0 = get g_svg_px 0
+y0 = get g_svg_py 0
+x1 = x0
+y1 = y0
+i = ulong 1
+while lt i n bound 4096
+px = get g_svg_px i
+py = get g_svg_py i
+if lt px x0
+x0 = px
+end
+if gt px x1
+x1 = px
+end
+if lt py y0
+y0 = py
+end
+if gt py y1
+y1 = py
+end
+i = add i 1
+end
+put g_svg_bx0 0 x0
+put g_svg_by0 0 y0
+put g_svg_bx1 0 x1
+put g_svg_by1 0 y1
+end
+
+note Evaluate paint (solid or gradient) at screen coords (px, py) and return ARGB 0xAARRGGBB
+fn svg_eval_paint pk uint pcol uint pgi int px f64 py f64 opac f64 to uint
+if eq pk 0
+ret 0
+end
+if eq pk 1
+a0 = mul f64 and shr pcol 24 255 opac
+ai = int add a0 f64 0.5
+if lt ai 0
+ai = int 0
+end
+if gt ai 255
+ai = int 255
+end
+ret or shl uint ai 24 and pcol 0xffffff
+end
+if or lt pgi 0 ge ulong pgi get g_svg_gcnt 0
+ret 0
+end
+gi = ulong pgi
+ns = get g_svg_gns gi
+if eq ns 0
+ret 0
+end
+bx0 = get g_svg_bx0 0
+by0 = get g_svg_by0 0
+bw = sub get g_svg_bx1 0 bx0
+bh = sub get g_svg_by1 0 by0
+if lt bw f64 0.000001
+bw = f64 1.0
+end
+if lt bh f64 0.000001
+bh = f64 1.0
+end
+nx = div sub px bx0 bw
+ny = div sub py by0 bh
+
+t = f64 0.0
+if eq get g_svg_gtype gi 0
+x1 = get g_svg_gx1 gi
+y1 = get g_svg_gy1 gi
+dx = sub get g_svg_gx2 gi x1
+dy = sub get g_svg_gy2 gi y1
+d2 = add mul dx dx mul dy dy
+if gt d2 f64 0.000000001
+t = div add mul sub nx x1 dx mul sub ny y1 dy d2
+end
+else
+cx = get g_svg_gx1 gi
+cy = get g_svg_gy1 gi
+rr = get g_svg_gx2 gi
+if lt rr f64 0.000001
+rr = f64 0.5
+end
+dx = sub nx cx
+dy = sub ny cy
+t = div aac_sqrt64 add mul dx dx mul dy dy rr
+end
+if lt t f64 0.0
+t = f64 0.0
+end
+if gt t f64 1.0
+t = f64 1.0
+end
+
+sb = mul gi SVG_MAX_STOPS
+i0 = ulong 0
+i1 = ulong 0
+if le t get g_svg_gsoff sb
+i0 = ulong 0
+i1 = ulong 0
+else
+i0 = sub ns 1
+i1 = sub ns 1
+si = ulong 0
+while lt add si 1 ns bound 8
+o0 = get g_svg_gsoff add sb si
+o1 = get g_svg_gsoff add sb add si 1
+if and ge t o0 le t o1
+i0 = si
+i1 = add si 1
+break
+end
+si = add si 1
+end
+end
+
+c0 = get g_svg_gscol add sb i0
+c1 = get g_svg_gscol add sb i1
+op0 = get g_svg_gsop add sb i0
+op1 = get g_svg_gsop add sb i1
+f = f64 0.0
+if ne i0 i1
+d_o = sub get g_svg_gsoff add sb i1 get g_svg_gsoff add sb i0
+if gt d_o f64 0.000000001
+f = div sub t get g_svg_gsoff add sb i0 d_o
+end
+end
+inv = sub f64 1.0 f
+r = int add add mul f64 and shr c0 16 255 inv mul f64 and shr c1 16 255 f f64 0.5
+g = int add add mul f64 and shr c0 8 255 inv mul f64 and shr c1 8 255 f f64 0.5
+b = int add add mul f64 and c0 255 inv mul f64 and c1 255 f f64 0.5
+a = int add mul add mul op0 inv mul op1 f mul opac f64 255.0 f64 0.5
+if lt a 0
+a = int 0
+end
+if gt a 255
+a = int 255
+end
+ret or shl uint a 24 or shl uint r 16 or shl uint g 8 uint b
+end
+
+fn svg_blend_px ix ulong iy ulong argb uint cov ulong to void
+sa0 = ulong and shr argb 24 255
+sa = div mul sa0 cov 255
+if eq sa 0
+ret
+end
+ow = ulong get g_svg_ow 0
+off = mul add mul iy ow ix 4
+sr = ulong and shr argb 16 255
+sg = ulong and shr argb 8 255
+sb = ulong and argb 255
+dr = ulong get g_rgba off
+dg = ulong get g_rgba add off 1
+db = ulong get g_rgba add off 2
+da = ulong get g_rgba add off 3
+if eq da 0
+put g_rgba off uchar sr
+put g_rgba add off 1 uchar sg
+put g_rgba add off 2 uchar sb
+put g_rgba add off 3 uchar sa
+ret
+end
+inv = sub 255 sa
+out_a = add sa div mul da inv 255
+if eq out_a 0
+ret
+end
+nr = div add mul sr sa div mul mul dr da inv 255 out_a
+ng = div add mul sg sa div mul mul dg da inv 255 out_a
+nb = div add mul sb sa div mul mul db da inv 255 out_a
+if gt nr 255
+nr = ulong 255
+end
+if gt ng 255
+ng = ulong 255
+end
+if gt nb 255
+nb = ulong 255
+end
+put g_rgba off uchar nr
+put g_rgba add off 1 uchar ng
+put g_rgba add off 2 uchar nb
+put g_rgba add off 3 uchar out_a
+end
+
+note 4x4 supersampled scanline even-odd polygon fill
+fn svg_fill_poly pk uint pcol uint pgi int opac f64 to void
+n = get g_svg_pn 0
+if or eq pk 0 lt n 3
+ret
+end
+ow = ulong get g_svg_ow 0
+oh = ulong get g_svg_oh 0
+y0 = int get g_svg_by0 0
+y1 = add int get g_svg_by1 0 1
+if lt y0 0
+y0 = int 0
+end
+if gt ulong y1 oh
+y1 = int oh
+end
+x0_i = int get g_svg_bx0 0
+x1_i = add int get g_svg_bx1 0 1
+if lt x0_i 0
+x0_i = int 0
+end
+if gt ulong x1_i ow
+x1_i = int ow
+end
+
+yi = y0
+while lt yi y1 bound 4096
+xi = x0_i
+while lt xi x1_i bound 4096
+hits = ulong 0
+sy_i = ulong 0
+while lt sy_i 4 bound 4
+sy = add f64 yi mul add f64 sy_i f64 0.5 f64 0.25
+ic = ulong 0
+vi = ulong 0
+while lt vi n bound 4096
+vj = add vi 1
+if eq vj n
+vj = ulong 0
+end
+ay = get g_svg_py vi
+by = get g_svg_py vj
+if ne lt ay sy lt by sy
+ax = get g_svg_px vi
+bx = get g_svg_px vj
+ixv = add ax div mul sub sy ay sub bx ax sub by ay
+if lt ic 256
+put g_svg_ix ic ixv
+ic = add ic 1
+end
+end
+vi = add vi 1
+end
+if gt ic 1
+sx_i = ulong 0
+while lt sx_i 4 bound 4
+sx = add f64 xi mul add f64 sx_i f64 0.5 f64 0.25
+left_cnt = ulong 0
+ki = ulong 0
+while lt ki ic bound 256
+if lt get g_svg_ix ki sx
+left_cnt = add left_cnt 1
+end
+ki = add ki 1
+end
+if ne and left_cnt 1 0
+hits = add hits 1
+end
+sx_i = add sx_i 1
+end
+end
+sy_i = add sy_i 1
+end
+if gt hits 0
+cov = div mul hits 255 16
+col = svg_eval_paint pk pcol pgi add f64 xi f64 0.5 add f64 yi f64 0.5 opac
+svg_blend_px ulong xi ulong yi col cov
+end
+xi = add xi 1
+end
+yi = add yi 1
+end
+end
+
+note Anti-aliased capsule-segment SDF stroke with optional dasharray
+fn svg_stroke_poly pk uint pcol uint pgi int sw f64 opac f64 da f64 db f64 to void
+n = get g_svg_pn 0
+if or eq pk 0 lt n 2
+ret
+end
+hw = mul sw f64 0.5
+if lt hw f64 0.25
+hw = f64 0.25
+end
+pad = add hw f64 1.5
+ow = ulong get g_svg_ow 0
+oh = ulong get g_svg_oh 0
+y0 = int sub get g_svg_by0 0 pad
+y1 = add int add get g_svg_by1 0 pad 1
+if lt y0 0
+y0 = int 0
+end
+if gt ulong y1 oh
+y1 = int oh
+end
+x0_i = int sub get g_svg_bx0 0 pad
+x1_i = add int add get g_svg_bx1 0 pad 1
+if lt x0_i 0
+x0_i = int 0
+end
+if gt ulong x1_i ow
+x1_i = int ow
+end
+
+nseg = sub n 1
+if ne get g_svg_pclosed 0 0
+nseg = n
+end
+dper = add da db
+has_dash = int 0
+if and gt da f64 0.0 gt dper f64 0.0
+has_dash = int 1
+end
+
+yi = y0
+while lt yi y1 bound 4096
+py = add f64 yi f64 0.5
+xi = x0_i
+while lt xi x1_i bound 4096
+px = add f64 xi f64 0.5
+best_d2 = f64 1000000000000000.0
+acc_len = f64 0.0
+best_s = f64 0.0
+si = ulong 0
+while lt si nseg bound 4096
+sj = add si 1
+if eq sj n
+sj = ulong 0
+end
+ax = get g_svg_px si
+ay = get g_svg_py si
+bx = get g_svg_px sj
+by = get g_svg_py sj
+dx = sub bx ax
+dy = sub by ay
+l2 = add mul dx dx mul dy dy
+t = f64 0.0
+if gt l2 f64 0.000000000001
+t = div add mul sub px ax dx mul sub py ay dy l2
+if lt t f64 0.0
+t = f64 0.0
+end
+if gt t f64 1.0
+t = f64 1.0
+end
+end
+qx = sub px add ax mul dx t
+qy = sub py add ay mul dy t
+d2 = add mul qx qx mul qy qy
+if lt d2 best_d2
+best_d2 = d2
+if ne has_dash 0
+best_s = add acc_len mul t aac_sqrt64 l2
+end
+end
+if ne has_dash 0
+acc_len = add acc_len aac_sqrt64 l2
+end
+si = add si 1
+end
+
+if lt best_d2 mul pad pad
+dist = aac_sqrt64 best_d2
+draw_ok = int 1
+if ne has_dash 0
+kper = int div best_s dper
+drem = sub best_s mul f64 kper dper
+if gt drem da
+draw_ok = int 0
+end
+end
+if ne draw_ok 0
+diff = sub add hw f64 0.5 dist
+if gt diff f64 0.0
+cf = diff
+if gt cf f64 1.0
+cf = f64 1.0
+end
+cov = ulong add mul cf f64 255.0 f64 0.5
+col = svg_eval_paint pk pcol pgi px py opac
+svg_blend_px ulong xi ulong yi col cov
+end
+end
+end
+xi = add xi 1
+end
+yi = add yi 1
+end
+end
+
+note Soft glow pass for filter="url(#...)" (radial halo expansion under SourceGraphic)
+fn svg_glow_stroke pk uint pcol uint pgi int sw f64 opac f64 fstd f64 to void
+if le fstd f64 0.1
+ret
+end
+gs = svg_tm_scale
+r1 = add sw mul mul fstd gs f64 2.2
+r2 = add sw mul mul fstd gs f64 1.2
+svg_stroke_poly pk pcol pgi r1 mul opac f64 0.14 f64 0.0 f64 0.0
+svg_stroke_poly pk pcol pgi r2 mul opac f64 0.24 f64 0.0 f64 0.0
+end
+
+note Build rounded-rect polyline
+fn svg_build_rrect x f64 y f64 w f64 h f64 rx f64 ry f64 to void
+svg_poly_reset
+put g_svg_pclosed 0 1
+if le rx f64 0.0
+rx = ry
+end
+if le ry f64 0.0
+ry = rx
+end
+hw = mul w f64 0.5
+hh = mul h f64 0.5
+if gt rx hw
+rx = hw
+end
+if gt ry hh
+ry = hh
+end
+if or le rx f64 0.01 le ry f64 0.01
+svg_poly_add x y
+svg_poly_add add x w y
+svg_poly_add add x w add y h
+svg_poly_add x add y h
+ret
+end
+hp = f64 1.5707963267948966
+segs = ulong 8
+note Top-right, bottom-right, bottom-left, top-left corners
+c = ulong 0
+while lt c 4 bound 4
+cx = add x rx
+cy = add y ry
+a0 = mul f64 3.0 hp
+if eq c 0
+cx = sub add x w rx
+cy = add y ry
+a0 = mul f64 3.0 hp
+end
+if eq c 1
+cx = sub add x w rx
+cy = sub add y h ry
+a0 = f64 0.0
+end
+if eq c 2
+cx = add x rx
+cy = sub add y h ry
+a0 = hp
+end
+if eq c 3
+cx = add x rx
+cy = add y ry
+a0 = mul f64 2.0 hp
+end
+i = ulong 0
+while le i segs bound 16
+ang = add a0 div mul f64 i hp f64 segs
+svg_poly_add add cx mul rx aac_cos ang add cy mul ry aac_sin ang
+i = add i 1
+end
+c = add c 1
+end
+end
+
+fn svg_build_ellipse cx f64 cy f64 rx f64 ry f64 to void
+svg_poly_reset
+put g_svg_pclosed 0 1
+segs = ulong 64
+tp = f64 6.283185307179586
+i = ulong 0
+while lt i segs bound 64
+ang = div mul f64 i tp f64 segs
+svg_poly_add add cx mul rx aac_cos ang add cy mul ry aac_sin ang
+i = add i 1
+end
+end
+
+note SVG elliptical arc (W3C F.6.5 center parameterization)
+fn svg_arc_to x1 f64 y1 f64 x2 f64 y2 f64 to void
+rx = svg_abs64 get g_svg_arc_rx 0
+ry = svg_abs64 get g_svg_arc_ry 0
+phi_deg = get g_svg_arc_phi 0
+large_f = get g_svg_arc_lf 0
+sweep_f = get g_svg_arc_sf 0
+if or lt rx f64 0.000001 lt ry f64 0.000001
+svg_poly_add x2 y2
+ret
+end
+phi = mul phi_deg f64 0.017453292519943295
+cp = aac_cos phi
+sp = aac_sin phi
+dx2 = mul sub x1 x2 f64 0.5
+dy2 = mul sub y1 y2 f64 0.5
+x1p = add mul cp dx2 mul sp dy2
+y1p = add mul sub f64 0.0 sp dx2 mul cp dy2
+lam = add div mul x1p x1p mul rx rx div mul y1p y1p mul ry ry
+if gt lam f64 1.0
+sl = aac_sqrt64 lam
+rx = mul rx sl
+ry = mul ry sl
+end
+rx2 = mul rx rx
+ry2 = mul ry ry
+x1p2 = mul x1p x1p
+y1p2 = mul y1p y1p
+num = sub sub mul rx2 ry2 mul rx2 y1p2 mul ry2 x1p2
+den = add mul rx2 y1p2 mul ry2 x1p2
+if lt num f64 0.0
+num = f64 0.0
+end
+fac = f64 0.0
+if gt den f64 0.000000000001
+fac = aac_sqrt64 div num den
+end
+if eq large_f sweep_f
+fac = sub f64 0.0 fac
+end
+cxp = mul fac div mul rx y1p ry
+cyp = mul fac div mul sub f64 0.0 ry x1p rx
+cx = add sub mul cp cxp mul sp cyp mul add x1 x2 f64 0.5
+cy = add add mul sp cxp mul cp cyp mul add y1 y2 f64 0.5
+
+ux = div sub x1p cxp rx
+uy = div sub y1p cyp ry
+vx = div sub sub f64 0.0 x1p cxp rx
+vy = div sub sub f64 0.0 y1p cyp ry
+th1 = svg_atan2 uy ux
+th2 = svg_atan2 vy vx
+dth = sub th2 th1
+tp = f64 6.283185307179586
+if and eq sweep_f 0 gt dth f64 0.0
+dth = sub dth tp
+end
+if and ne sweep_f 0 lt dth f64 0.0
+dth = add dth tp
+end
+if and ne large_f 0 lt svg_abs64 dth f64 3.141592653589793
+if ne sweep_f 0
+if lt dth f64 0.0
+dth = add dth tp
+end
+else
+if gt dth f64 0.0
+dth = sub dth tp
+end
+end
+end
+
+segs = ulong 28
+i = ulong 1
+while le i segs bound 32
+ang = add th1 div mul f64 i dth f64 segs
+ca = mul rx aac_cos ang
+sa = mul ry aac_sin ang
+px = add sub mul cp ca mul sp sa cx
+py = add add mul sp ca mul cp sa cy
+svg_poly_add px py
+i = add i 1
+end
+end
+
+fn svg_build_path a view uchar * off ulong n ulong to void
+svg_poly_reset
+p = off
+endp = add off n
+cx = f64 0.0
+cy = f64 0.0
+sx = f64 0.0
+sy = f64 0.0
+cmd = uchar 0
+while lt p endp bound 2048
+while and lt p endp eq svg_is_sep get a p 1 bound 64
+p = add p 1
+end
+if ge p endp
+break
+end
+c = get a p
+if or and ge c 65 le c 90 and ge c 97 le c 122
+cmd = c
+p = add p 1
+end
+if or eq cmd 90 eq cmd 122
+put g_svg_pclosed 0 1
+cx = sx
+cy = sy
+cmd = uchar 0
+else
+if or eq cmd 77 eq cmd 109
+if eq svg_parse_f64 a p endp 0
+break
+end
+x = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+y = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq cmd 109
+x = add cx x
+y = add cy y
+cmd = uchar 108
+else
+cmd = uchar 76
+end
+cx = x
+cy = y
+sx = x
+sy = y
+svg_poly_add cx cy
+else
+if or eq cmd 76 eq cmd 108
+if eq svg_parse_f64 a p endp 0
+break
+end
+x = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+y = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq cmd 108
+x = add cx x
+y = add cy y
+end
+cx = x
+cy = y
+svg_poly_add cx cy
+else
+if or eq cmd 72 eq cmd 104
+if eq svg_parse_f64 a p endp 0
+break
+end
+x = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq cmd 104
+x = add cx x
+end
+cx = x
+svg_poly_add cx cy
+else
+if or eq cmd 86 eq cmd 118
+if eq svg_parse_f64 a p endp 0
+break
+end
+y = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq cmd 118
+y = add cy y
+end
+cy = y
+svg_poly_add cx cy
+else
+if or eq cmd 81 eq cmd 113
+if eq svg_parse_f64 a p endp 0
+break
+end
+x1 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+y1 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+x2 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+y2 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq cmd 113
+x1 = add cx x1
+y1 = add cy y1
+x2 = add cx x2
+y2 = add cy y2
+end
+qi = ulong 1
+while le qi 10 bound 16
+t = div f64 qi f64 10.0
+u = sub f64 1.0 t
+qx = add add mul mul u u cx mul mul f64 2.0 mul u t x1 mul mul t t x2
+qy = add add mul mul u u cy mul mul f64 2.0 mul u t y1 mul mul t t y2
+svg_poly_add qx qy
+qi = add qi 1
+end
+cx = x2
+cy = y2
+else
+if or eq cmd 67 eq cmd 99
+if eq svg_parse_f64 a p endp 0
+break
+end
+x1 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+y1 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+x2 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+y2 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+x3 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+y3 = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq cmd 99
+x1 = add cx x1
+y1 = add cy y1
+x2 = add cx x2
+y2 = add cy y2
+x3 = add cx x3
+y3 = add cy y3
+end
+ci = ulong 1
+while le ci 12 bound 16
+t = div f64 ci f64 12.0
+u = sub f64 1.0 t
+u2 = mul u u
+t2 = mul t t
+bx = add add mul mul u2 u cx mul mul f64 3.0 mul u2 t x1 add mul mul f64 3.0 mul u t2 x2 mul mul t2 t x3
+by = add add mul mul u2 u cy mul mul f64 3.0 mul u2 t y1 add mul mul f64 3.0 mul u t2 y2 mul mul t2 t y3
+svg_poly_add bx by
+ci = add ci 1
+end
+cx = x3
+cy = y3
+else
+if or eq cmd 65 eq cmd 97
+if eq svg_parse_f64 a p endp 0
+break
+end
+rx = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+ry = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+rot = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+lf = int get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+sf = int get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+ex = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq svg_parse_f64 a p endp 0
+break
+end
+ey = get g_svg_num_out 0
+p = get g_svg_num_end 0
+if eq cmd 97
+ex = add cx ex
+ey = add cy ey
+end
+put g_svg_arc_rx 0 rx
+put g_svg_arc_ry 0 ry
+put g_svg_arc_phi 0 rot
+put g_svg_arc_lf 0 lf
+put g_svg_arc_sf 0 sf
+svg_arc_to cx cy ex ey
+cx = ex
+cy = ey
+else
+p = add p 1
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+
+note Find attribute value by name inside tag slice [ts..te); stores in g_svg_val / g_svg_val_n
+fn svg_get_attr ts ulong te ulong name view uchar * to int
+p = ts
+while lt p te bound 512
+while and lt p te eq svg_is_ws get g_in p 1 bound 256
+p = add p 1
+end
+if ge p te
+ret 0
+end
+ks = p
+while and lt p te and ne get g_in p 61 and eq svg_is_ws get g_in p 0 ne get g_in p 47 bound 128
+p = add p 1
+end
+ke = p
+while and lt p te eq svg_is_ws get g_in p 1 bound 64
+p = add p 1
+end
+if or ge p te ne get g_in p 61
+p = add p 1
+continue
+end
+p = add p 1
+while and lt p te eq svg_is_ws get g_in p 1 bound 64
+p = add p 1
+end
+if ge p te
+ret 0
+end
+q = get g_in p
+if or eq q 34 eq q 39
+p = add p 1
+vs = p
+while and lt p te ne get g_in p q bound 4096
+p = add p 1
+end
+ve = p
+if lt p te
+p = add p 1
+end
+if eq sub ke ks len name
+eq_ok = int 1
+ki = ulong 0
+while lt ki len name bound 128
+if ne get g_in add ks ki get name ki
+eq_ok = int 0
+break
+end
+ki = add ki 1
+end
+if ne eq_ok 0
+vn = sub ve vs
+if gt vn 4095
+vn = ulong 4095
+end
+i = ulong 0
+while lt i vn bound 4096
+put g_svg_val i get g_in add vs i
+i = add i 1
+end
+put g_svg_val_n 0 vn
+ret 1
+end
+end
+else
+while and lt p te eq svg_is_ws get g_in p 0 bound 256
+p = add p 1
+end
+end
+end
+ret 0
+end
+
+note Render accumulated <text> + <tspan> segments using 03_ttf.om
+fn svg_flush_text to void
+nseg = get g_svg_tseg_cnt 0
+if or eq nseg 0 eq get g_ttf_ok 0 0
+ret
+end
+sc = svg_tm_scale
+px_f = mul get g_svg_tfs 0 sc
+px = uint add px_f f64 0.5
+if lt px 6
+px = uint 6
+end
+if gt px 256
+px = uint 256
+end
+ls_px = mul get g_svg_tls 0 sc
+
+note Measure total advance width
+tot_w = f64 0.0
+si = ulong 0
+while lt si nseg bound 16
+so = get g_svg_tseg_off si
+sl = get g_svg_tseg_len si
+ep = add so sl
+p = so
+while lt p ep bound 1024
+b0 = ulong get g_svg_tbuf p
+cp = uint b0
+adv_b = ulong 1
+if and ge b0 194 lt b0 224
+if lt add p 1 ep
+cp = or shl and uint b0 31 6 and uint get g_svg_tbuf add p 1 63
+adv_b = ulong 2
+end
+else
+if and ge b0 224 lt b0 240
+if lt add p 2 ep
+cp = or shl and uint b0 15 12 or shl and uint get g_svg_tbuf add p 1 63 6 and uint get g_svg_tbuf add p 2 63
+adv_b = ulong 3
+end
+end
+end
+sl_m = ttf_get_glyph cp px
+tot_w = add tot_w add f64 get g_gc_adv sl_m ls_px
+p = add p adv_b
+end
+si = add si 1
+end
+
+sx0 = svg_tm_x get g_svg_tx 0 get g_svg_ty 0
+sy0 = svg_tm_y get g_svg_tx 0 get g_svg_ty 0
+anc = get g_svg_tanc 0
+if eq anc 1
+sx0 = sub sx0 mul tot_w f64 0.5
+else
+if eq anc 2
+sx0 = sub sx0 tot_w
+end
+end
+
+put g_svg_bx0 0 sx0
+put g_svg_by0 0 sub sy0 mul px_f f64 0.85
+put g_svg_bx1 0 add sx0 tot_w
+put g_svg_by1 0 add sy0 mul px_f f64 0.25
+
+ow = ulong get g_svg_ow 0
+oh = ulong get g_svg_oh 0
+opac = get g_svg_top 0
+cx = sx0
+si = ulong 0
+while lt si nseg bound 16
+so = get g_svg_tseg_off si
+sl = get g_svg_tseg_len si
+pk = get g_svg_tseg_pk si
+pc = get g_svg_tseg_pc si
+pg = get g_svg_tseg_pg si
+ep = add so sl
+p = so
+while lt p ep bound 1024
+b0 = ulong get g_svg_tbuf p
+cp = uint b0
+adv_b = ulong 1
+if and ge b0 194 lt b0 224
+if lt add p 1 ep
+cp = or shl and uint b0 31 6 and uint get g_svg_tbuf add p 1 63
+adv_b = ulong 2
+end
+else
+if and ge b0 224 lt b0 240
+if lt add p 2 ep
+cp = or shl and uint b0 15 12 or shl and uint get g_svg_tbuf add p 1 63 6 and uint get g_svg_tbuf add p 2 63
+adv_b = ulong 3
+end
+end
+end
+sl_g = ttf_get_glyph cp px
+gw = ulong get g_gc_bw sl_g
+gh = ulong get g_gc_bh sl_g
+gx = add int add cx f64 0.5 get g_gc_bx sl_g
+gy = add int add sy0 f64 0.5 get g_gc_by sl_g
+gbase = get g_gc_off sl_g
+ry = ulong 0
+while lt ry gh bound 256
+dy = add gy int ry
+if and ge dy 0 lt ulong dy oh
+rx = ulong 0
+while lt rx gw bound 256
+dx = add gx int rx
+if and ge dx 0 lt ulong dx ow
+cov = ulong get g_gc_pix add gbase add mul ry gw rx
+if gt cov 0
+col = svg_eval_paint pk pc pg add f64 dx f64 0.5 add f64 dy f64 0.5 opac
+svg_blend_px ulong dx ulong dy col cov
+end
+end
+rx = add rx 1
+end
+end
+ry = add ry 1
+end
+cx = add cx add f64 get g_gc_adv sl_g ls_px
+p = add p adv_b
+end
+si = add si 1
+end
+end
+
+fn svg_render_shape ts ulong te ulong to void
+svg_poly_bbox
+opac = f64 1.0
+if ne svg_get_attr ts te t_svg_s7 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+opac = get g_svg_num_out 0
+end
+end
+fop = opac
+if ne svg_get_attr ts te t_svg_s8 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+fop = mul fop get g_svg_num_out 0
+end
+end
+sop = opac
+if ne svg_get_attr ts te t_svg_s9 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+sop = mul sop get g_svg_num_out 0
+end
+end
+fstd = f64 0.0
+if ne svg_get_attr ts te t_svg_s10 0
+fstd = svg_parse_filter_std g_svg_val 0 get g_svg_val_n 0
+end
+
+note Fill
+fpk = uint 1
+fpc = uint 0xff000000
+fpg = int -1
+if ne svg_get_attr ts te t_svg_s11 0
+svg_parse_paint g_svg_val 0 get g_svg_val_n 0
+fpk = get g_svg_paint_kind 0
+fpc = get g_svg_paint_col 0
+fpg = get g_svg_paint_gidx 0
+end
+if ne fpk 0
+svg_fill_poly fpk fpc fpg fop
+end
+
+note Stroke
+spk = uint 0
+spc = uint 0
+spg = int -1
+if ne svg_get_attr ts te t_svg_s12 0
+svg_parse_paint g_svg_val 0 get g_svg_val_n 0
+spk = get g_svg_paint_kind 0
+spc = get g_svg_paint_col 0
+spg = get g_svg_paint_gidx 0
+end
+if ne spk 0
+sw = f64 1.0
+if ne svg_get_attr ts te t_svg_s13 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+sw = get g_svg_num_out 0
+end
+end
+sw_s = mul sw svg_tm_scale
+da = f64 0.0
+db = f64 0.0
+if ne svg_get_attr ts te t_svg_s14 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+da = mul get g_svg_num_out 0 svg_tm_scale
+db = da
+if ne svg_parse_f64 g_svg_val get g_svg_num_end 0 get g_svg_val_n 0 0
+db = mul get g_svg_num_out 0 svg_tm_scale
+end
+end
+end
+if gt fstd f64 0.1
+svg_glow_stroke spk spc spg sw_s sop fstd
+end
+svg_stroke_poly spk spc spg sw_s sop da db
+end
+end
+
+fn svg_rasterize_in req_w uint req_h uint has_bg uint bg_rgb uint to int
+n = get g_in_len 0
+if lt n 16
+ret -1
+end
+
+put g_svg_gcnt 0 0
+put g_svg_curg 0 -1
+put g_svg_fcnt 0 0
+put g_svg_curf 0 -1
+put g_svg_td 0 0
+put g_svg_in_text 0 0
+svg_tm_ident 0
+
+note First locate <svg ...> to get viewBox / width / height
+vx = f64 0.0
+vy = f64 0.0
+vw = f64 0.0
+vh = f64 0.0
+found_svg = int 0
+p = ulong 0
+while lt p n bound 65536
+if eq get g_in p 60
+if and lt add p 4 n eq svg_in_eq add p 1 3 t_svg_s15 1
+ts = add p 4
+te = ts
+while and lt te n ne get g_in te 62 bound 4096
+te = add te 1
+end
+if ne svg_get_attr ts te t_svg_s16 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+vx = get g_svg_num_out 0
+if ne svg_parse_f64 g_svg_val get g_svg_num_end 0 get g_svg_val_n 0 0
+vy = get g_svg_num_out 0
+if ne svg_parse_f64 g_svg_val get g_svg_num_end 0 get g_svg_val_n 0 0
+vw = get g_svg_num_out 0
+if ne svg_parse_f64 g_svg_val get g_svg_num_end 0 get g_svg_val_n 0 0
+vh = get g_svg_num_out 0
+end
+end
+end
+end
+end
+if le vw f64 0.0
+if ne svg_get_attr ts te t_svg_s17 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+vw = get g_svg_num_out 0
+end
+end
+end
+if le vh f64 0.0
+if ne svg_get_attr ts te t_svg_s18 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+vh = get g_svg_num_out 0
+end
+end
+end
+found_svg = int 1
+break
+end
+end
+p = add p 1
+end
+
+if or eq found_svg 0 or le vw f64 1.0 le vh f64 1.0
+ret -1
+end
+
+ow = req_w
+oh = req_h
+if or eq ow 0 eq oh 0
+ow = uint add vw f64 0.5
+oh = uint add vh f64 0.5
+end
+if or lt ow 2 gt ow 4096
+ret -1
+end
+if or lt oh 2 gt oh 4096
+ret -1
+end
+need = mul mul ulong ow ulong oh 4
+rc = enlarge g_rgba need
+if lt rc 0
+ret -1
+end
+put g_w 0 ulong ow
+put g_h 0 ulong oh
+put g_svg_ow 0 ow
+put g_svg_oh 0 oh
+
+note Clear canvas
+br = uchar and shr bg_rgb 16 255
+bg_g = uchar and shr bg_rgb 8 255
+bb = uchar and bg_rgb 255
+ba = uchar 0
+if ne has_bg 0
+ba = uchar 255
+end
+np = mul ulong ow ulong oh
+k = ulong 0
+while lt k np bound 16777216
+o = mul k 4
+put g_rgba o br
+put g_rgba add o 1 bg_g
+put g_rgba add o 2 bb
+put g_rgba add o 3 ba
+k = add k 1
+end
+
+note Root viewBox -> canvas transform (aspect-preserving centered)
+sx = div f64 ow vw
+sy = div f64 oh vh
+sc = sx
+if lt sy sc
+sc = sy
+end
+tx0 = mul sub f64 ow mul vw sc f64 0.5
+ty0 = mul sub f64 oh mul vh sc f64 0.5
+svg_tm_mul f64 1.0 f64 0.0 f64 0.0 f64 1.0 tx0 ty0
+svg_tm_mul sc f64 0.0 f64 0.0 sc f64 0.0 f64 0.0
+svg_tm_mul f64 1.0 f64 0.0 f64 0.0 f64 1.0 sub f64 0.0 vx sub f64 0.0 vy
+
+note Main XML walk
+cur_tpk = uint 1
+cur_tpc = uint 0xffffffff
+cur_tpg = int -1
+p = ulong 0
+while lt p n bound 131072
+if ne get g_in p 60
+if ne get g_svg_in_text 0 0
+txt_s = p
+while and lt p n ne get g_in p 60 bound 4096
+p = add p 1
+end
+txt_e = p
+while and lt txt_s txt_e or eq get g_in txt_s 10 eq get g_in txt_s 13 bound 64
+txt_s = add txt_s 1
+end
+while and gt txt_e txt_s or eq get g_in sub txt_e 1 10 eq get g_in sub txt_e 1 13 bound 64
+txt_e = sub txt_e 1
+end
+tlen = sub txt_e txt_s
+if gt tlen 0
+scnt = get g_svg_tseg_cnt 0
+boff = get g_svg_tbuf_n 0
+if and lt scnt 16 le add boff tlen 1024
+j = ulong 0
+while lt j tlen bound 1024
+put g_svg_tbuf add boff j get g_in add txt_s j
+j = add j 1
+end
+put g_svg_tseg_off scnt boff
+put g_svg_tseg_len scnt tlen
+put g_svg_tseg_pk scnt cur_tpk
+put g_svg_tseg_pc scnt cur_tpc
+put g_svg_tseg_pg scnt cur_tpg
+put g_svg_tseg_cnt 0 add scnt 1
+put g_svg_tbuf_n 0 add boff tlen
+end
+end
+else
+p = add p 1
+end
+continue
+end
+
+note Comment <!-- ... -->
+if and lt add p 3 n eq svg_in_eq add p 1 3 t_svg_s19 1
+p = add p 4
+while lt add p 2 n bound 65536
+if eq svg_in_eq p 3 t_svg_s20 1
+p = add p 3
+break
+end
+p = add p 1
+end
+continue
+end
+
+note Closing tag </...>
+if and lt add p 1 n eq get g_in add p 1 47
+cs = add p 2
+ce = cs
+while and lt ce n ne get g_in ce 62 bound 256
+ce = add ce 1
+end
+if eq svg_in_eq cs sub ce cs t_svg_s21 1
+svg_tm_pop
+else
+if or eq svg_in_eq cs sub ce cs t_svg_s22 1 eq svg_in_eq cs sub ce cs t_svg_s23 1
+put g_svg_curg 0 -1
+else
+if eq svg_in_eq cs sub ce cs t_svg_s10 1
+put g_svg_curf 0 -1
+else
+if eq svg_in_eq cs sub ce cs t_svg_s24 1
+svg_flush_text
+put g_svg_in_text 0 0
+else
+if eq svg_in_eq cs sub ce cs t_svg_s25 1
+cur_tpk = get g_svg_tpk 0
+cur_tpc = get g_svg_tpc 0
+cur_tpg = get g_svg_tpg 0
+end
+end
+end
+end
+end
+p = add ce 1
+continue
+end
+
+note Opening tag <name attrs... [/]>
+ns = add p 1
+ne_ = ns
+while and lt ne_ n and eq svg_is_ws get g_in ne_ 0 and ne get g_in ne_ 62 ne get g_in ne_ 47 bound 128
+ne_ = add ne_ 1
+end
+te = ne_
+while and lt te n ne get g_in te 62 bound 8192
+te = add te 1
+end
+self_close = int 0
+if and gt te ne_ eq get g_in sub te 1 47
+self_close = int 1
+end
+nlen = sub ne_ ns
+
+if eq svg_in_eq ns nlen t_svg_s22 1
+gi = get g_svg_gcnt 0
+if lt gi SVG_MAX_GRAD
+put g_svg_gtype gi uchar 0
+put g_svg_gx1 gi f64 0.0
+put g_svg_gy1 gi f64 0.0
+put g_svg_gx2 gi f64 1.0
+put g_svg_gy2 gi f64 0.0
+put g_svg_gns gi 0
+if ne svg_get_attr ne_ te t_svg_s26 0
+il = get g_svg_val_n 0
+if gt il SVG_MAX_ID
+il = SVG_MAX_ID
+end
+put g_svg_gid_n gi il
+k = ulong 0
+while lt k il bound 64
+put g_svg_gid add mul gi SVG_MAX_ID k get g_svg_val k
+k = add k 1
+end
+end
+if ne svg_get_attr ne_ te t_svg_s27 0
+put g_svg_gx1 gi svg_parse_pct g_svg_val 0 get g_svg_val_n 0
+end
+if ne svg_get_attr ne_ te t_svg_s28 0
+put g_svg_gy1 gi svg_parse_pct g_svg_val 0 get g_svg_val_n 0
+end
+if ne svg_get_attr ne_ te t_svg_s29 0
+put g_svg_gx2 gi svg_parse_pct g_svg_val 0 get g_svg_val_n 0
+end
+if ne svg_get_attr ne_ te t_svg_s30 0
+put g_svg_gy2 gi svg_parse_pct g_svg_val 0 get g_svg_val_n 0
+end
+put g_svg_curg 0 int gi
+put g_svg_gcnt 0 add gi 1
+end
+else
+if eq svg_in_eq ns nlen t_svg_s23 1
+gi = get g_svg_gcnt 0
+if lt gi SVG_MAX_GRAD
+put g_svg_gtype gi uchar 1
+put g_svg_gx1 gi f64 0.5
+put g_svg_gy1 gi f64 0.5
+put g_svg_gx2 gi f64 0.5
+put g_svg_gy2 gi f64 0.5
+put g_svg_gns gi 0
+if ne svg_get_attr ne_ te t_svg_s26 0
+il = get g_svg_val_n 0
+if gt il SVG_MAX_ID
+il = SVG_MAX_ID
+end
+put g_svg_gid_n gi il
+k = ulong 0
+while lt k il bound 64
+put g_svg_gid add mul gi SVG_MAX_ID k get g_svg_val k
+k = add k 1
+end
+end
+if ne svg_get_attr ne_ te t_svg_s31 0
+put g_svg_gx1 gi svg_parse_pct g_svg_val 0 get g_svg_val_n 0
+end
+if ne svg_get_attr ne_ te t_svg_s32 0
+put g_svg_gy1 gi svg_parse_pct g_svg_val 0 get g_svg_val_n 0
+end
+if ne svg_get_attr ne_ te t_svg_s33 0
+put g_svg_gx2 gi svg_parse_pct g_svg_val 0 get g_svg_val_n 0
+end
+put g_svg_curg 0 int gi
+put g_svg_gcnt 0 add gi 1
+end
+else
+if eq svg_in_eq ns nlen t_svg_s34 1
+cgi = get g_svg_curg 0
+if ge cgi 0
+gi = ulong cgi
+si = get g_svg_gns gi
+if lt si SVG_MAX_STOPS
+off_v = f64 0.0
+if ne svg_get_attr ne_ te t_svg_s35 0
+off_v = svg_parse_pct g_svg_val 0 get g_svg_val_n 0
+end
+col_v = uint 0xffffffff
+if ne svg_get_attr ne_ te t_svg_s36 0
+if ne svg_parse_hex_col g_svg_val 0 get g_svg_val_n 0 0
+col_v = get g_svg_col_out 0
+end
+end
+op_v = f64 1.0
+if ne svg_get_attr ne_ te t_svg_s37 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+op_v = get g_svg_num_out 0
+end
+end
+idx_s = add mul gi SVG_MAX_STOPS si
+put g_svg_gsoff idx_s off_v
+put g_svg_gscol idx_s col_v
+put g_svg_gsop idx_s op_v
+put g_svg_gns gi add si 1
+end
+end
+else
+if eq svg_in_eq ns nlen t_svg_s10 1
+fi = get g_svg_fcnt 0
+if lt fi SVG_MAX_FILT
+put g_svg_fstd fi f64 0.0
+if ne svg_get_attr ne_ te t_svg_s26 0
+il = get g_svg_val_n 0
+if gt il SVG_MAX_ID
+il = SVG_MAX_ID
+end
+put g_svg_fid_n fi il
+k = ulong 0
+while lt k il bound 64
+put g_svg_fid add mul fi SVG_MAX_ID k get g_svg_val k
+k = add k 1
+end
+end
+put g_svg_curf 0 int fi
+put g_svg_fcnt 0 add fi 1
+end
+else
+if eq svg_in_eq ns nlen t_svg_s38 1
+cfi = get g_svg_curf 0
+if ge cfi 0
+if ne svg_get_attr ne_ te t_svg_s39 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+put g_svg_fstd ulong cfi get g_svg_num_out 0
+end
+end
+end
+else
+if eq svg_in_eq ns nlen t_svg_s21 1
+if eq self_close 0
+svg_tm_push
+if ne svg_get_attr ne_ te t_svg_s40 0
+svg_apply_transform g_svg_val 0 get g_svg_val_n 0
+end
+end
+else
+if eq svg_in_eq ns nlen t_svg_s41 1
+svg_tm_push
+if ne svg_get_attr ne_ te t_svg_s40 0
+svg_apply_transform g_svg_val 0 get g_svg_val_n 0
+end
+rx_ = f64 0.0
+ry_ = f64 0.0
+rw_ = f64 0.0
+rh_ = f64 0.0
+rrx = f64 0.0
+rry = f64 0.0
+if ne svg_get_attr ne_ te t_svg_s42 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+rx_ = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s43 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+ry_ = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s17 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+rw_ = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s18 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+rh_ = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s44 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+rrx = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s45 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+rry = get g_svg_num_out 0
+end
+end
+if and gt rw_ f64 0.0 gt rh_ f64 0.0
+svg_build_rrect rx_ ry_ rw_ rh_ rrx rry
+svg_render_shape ne_ te
+end
+svg_tm_pop
+else
+if eq svg_in_eq ns nlen t_svg_s46 1
+svg_tm_push
+if ne svg_get_attr ne_ te t_svg_s40 0
+svg_apply_transform g_svg_val 0 get g_svg_val_n 0
+end
+ccx = f64 0.0
+ccy = f64 0.0
+ccr = f64 0.0
+if ne svg_get_attr ne_ te t_svg_s31 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+ccx = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s32 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+ccy = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s33 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+ccr = get g_svg_num_out 0
+end
+end
+if gt ccr f64 0.0
+svg_build_ellipse ccx ccy ccr ccr
+svg_render_shape ne_ te
+end
+svg_tm_pop
+else
+if eq svg_in_eq ns nlen t_svg_s47 1
+svg_tm_push
+if ne svg_get_attr ne_ te t_svg_s40 0
+svg_apply_transform g_svg_val 0 get g_svg_val_n 0
+end
+ecx = f64 0.0
+ecy = f64 0.0
+erx = f64 0.0
+ery = f64 0.0
+if ne svg_get_attr ne_ te t_svg_s31 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+ecx = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s32 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+ecy = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s44 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+erx = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s45 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+ery = get g_svg_num_out 0
+end
+end
+if and gt erx f64 0.0 gt ery f64 0.0
+svg_build_ellipse ecx ecy erx ery
+svg_render_shape ne_ te
+end
+svg_tm_pop
+else
+if eq svg_in_eq ns nlen t_svg_s48 1
+svg_tm_push
+if ne svg_get_attr ne_ te t_svg_s40 0
+svg_apply_transform g_svg_val 0 get g_svg_val_n 0
+end
+lx1 = f64 0.0
+ly1 = f64 0.0
+lx2 = f64 0.0
+ly2 = f64 0.0
+if ne svg_get_attr ne_ te t_svg_s27 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+lx1 = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s28 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+ly1 = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s29 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+lx2 = get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s30 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+ly2 = get g_svg_num_out 0
+end
+end
+svg_poly_reset
+svg_poly_add lx1 ly1
+svg_poly_add lx2 ly2
+svg_render_shape ne_ te
+svg_tm_pop
+else
+if or eq svg_in_eq ns nlen t_svg_s49 1 eq svg_in_eq ns nlen t_svg_s50 1
+svg_tm_push
+if ne svg_get_attr ne_ te t_svg_s40 0
+svg_apply_transform g_svg_val 0 get g_svg_val_n 0
+end
+svg_poly_reset
+if eq svg_in_eq ns nlen t_svg_s49 1
+put g_svg_pclosed 0 1
+end
+if ne svg_get_attr ne_ te t_svg_s51 0
+pp = ulong 0
+pe = get g_svg_val_n 0
+while lt pp pe bound 1024
+if eq svg_parse_f64 g_svg_val pp pe 0
+break
+end
+px_ = get g_svg_num_out 0
+pp = get g_svg_num_end 0
+if eq svg_parse_f64 g_svg_val pp pe 0
+break
+end
+py_ = get g_svg_num_out 0
+pp = get g_svg_num_end 0
+svg_poly_add px_ py_
+end
+end
+svg_render_shape ne_ te
+svg_tm_pop
+else
+if eq svg_in_eq ns nlen t_svg_s52 1
+svg_tm_push
+if ne svg_get_attr ne_ te t_svg_s40 0
+svg_apply_transform g_svg_val 0 get g_svg_val_n 0
+end
+if ne svg_get_attr ne_ te t_svg_s53 0
+svg_build_path g_svg_val 0 get g_svg_val_n 0
+svg_render_shape ne_ te
+end
+svg_tm_pop
+else
+if eq svg_in_eq ns nlen t_svg_s24 1
+put g_svg_in_text 0 1
+put g_svg_tbuf_n 0 0
+put g_svg_tseg_cnt 0 0
+put g_svg_tx 0 f64 0.0
+put g_svg_ty 0 f64 0.0
+put g_svg_tfs 0 f64 16.0
+put g_svg_tls 0 f64 0.0
+put g_svg_tanc 0 0
+put g_svg_top 0 f64 1.0
+put g_svg_tpk 0 1
+put g_svg_tpc 0 uint 0xffffffff
+put g_svg_tpg 0 -1
+if ne svg_get_attr ne_ te t_svg_s42 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+put g_svg_tx 0 get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s43 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+put g_svg_ty 0 get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s54 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+put g_svg_tfs 0 get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s55 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+put g_svg_tls 0 get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s7 0
+if ne svg_parse_f64 g_svg_val 0 get g_svg_val_n 0 0
+put g_svg_top 0 get g_svg_num_out 0
+end
+end
+if ne svg_get_attr ne_ te t_svg_s56 0
+if eq svg_str_eq g_svg_val 0 get g_svg_val_n 0 t_svg_s57 1
+put g_svg_tanc 0 1
+else
+if eq svg_str_eq g_svg_val 0 get g_svg_val_n 0 t_svg_s58 1
+put g_svg_tanc 0 2
+end
+end
+end
+if ne svg_get_attr ne_ te t_svg_s11 0
+svg_parse_paint g_svg_val 0 get g_svg_val_n 0
+put g_svg_tpk 0 get g_svg_paint_kind 0
+put g_svg_tpc 0 get g_svg_paint_col 0
+put g_svg_tpg 0 get g_svg_paint_gidx 0
+end
+cur_tpk = get g_svg_tpk 0
+cur_tpc = get g_svg_tpc 0
+cur_tpg = get g_svg_tpg 0
+else
+if eq svg_in_eq ns nlen t_svg_s25 1
+cur_tpk = get g_svg_tpk 0
+cur_tpc = get g_svg_tpc 0
+cur_tpg = get g_svg_tpg 0
+if ne svg_get_attr ne_ te t_svg_s11 0
+svg_parse_paint g_svg_val 0 get g_svg_val_n 0
+cur_tpk = get g_svg_paint_kind 0
+cur_tpc = get g_svg_paint_col 0
+cur_tpg = get g_svg_paint_gidx 0
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+
+p = add te 1
+end
+ret 0
+end
