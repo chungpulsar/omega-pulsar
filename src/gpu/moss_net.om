@@ -1,0 +1,554 @@
+note MOSS-Image's network: 42 blocks over the picture's tokens with the text's behind them, 24 heads of 128 numbers.
+note The matrices of the blocks are in 8 bits and rotated already in the file. The state is in FP32.
+note Composes after: anima_net.om (whose buffers it shares), moss_spv.om.
+
+const MO_BLOCKS ulong 42
+const MO_HID ulong 3072
+const MO_FFN ulong 8192
+const MO_HEADS ulong 24
+const MO_TXT ulong 4096
+const MO_LAT ulong 128
+
+note Programs, behind ANIMA's
+const MOP_MOD ulong 38
+const MOP_IN ulong 39
+const MOP_SITU ulong 40
+const MOP_LAST ulong 41
+const MOP_QKV ulong 42
+const MOP_GATE ulong 43
+const MOP_SITF ulong 44
+const MOP_ACT ulong 45
+const MOP_ADD ulong 46
+const MOP_SILU ulong 47
+const MOP_WIDE ulong 48
+const MOP_CONV ulong 49
+const MOP_DELTA ulong 50
+const MOP_HEAD ulong 51
+const MOP_LOOK ulong 52
+const MOP_ROT4 ulong 53
+const MOP_ROT12 ulong 54
+const MOP_BACK ulong 55
+
+note Places in WT: what is small, then the blocks. Where the blocks go, the text's layers have been before
+const MOW_IN ulong 65536
+const MOW_OUT ulong 917504
+const MOW_LASTN ulong 1704448
+const MOW_NORMS ulong 1835008
+const MOW_MATS ulong 8388608
+const MOW_O ulong 28311552
+const MOW_UP ulong 37748736
+const MOW_DOWN ulong 88080384
+const MOW_SCALES ulong 113246208
+const MOW_BLOCK ulong 113377280
+
+text moT1 "time_embedding.0"
+text moT2 "time_embedding.2"
+text moShared "shared_block_modulation"
+text moHead "video_head_modulation"
+text moIn "video_embedder"
+text moLastN "final_norm_video"
+text moLast "final_linear_video"
+text moTxt "text_embedder.proj"
+text moTb "text_embedder.blocks."
+text moTqkv ".qkv"
+text moTproj ".proj"
+text moTgate ".ffn_gate"
+text moTup ".ffn_up"
+text moTdown ".ffn_down"
+text moLayers "layers."
+text moQkv ".proj.qkv"
+text moO ".proj.o"
+text moUp ".proj.ffn_up_gate"
+text moDown ".proj.ffn_down"
+text moN1 ".norm1"
+text moN2 ".norm2"
+
+note Tokens of the picture, and rows of text of both prompts
+global moPix ulong 1
+global moKeys ulong 2
+
+fn mo_pipes to bool
+  ok = an_make MOP_MOD emit_h3_quant H3_ADALNF 3072 H3_TO_S8
+  ok = and ok an_make MOP_IN emit_h3_quant H3_F32 3072 H3_TO_S8
+  ok = and ok an_make MOP_SITU emit_h3_quant H3_SITU 8192 H3_TO_S8
+  ok = and ok an_make MOP_LAST emit_h3_quant H3_ADALNF 3072 H3_TO_F32
+  ok = and ok an_make MOP_QKV emit_h3_heads 64 0 3
+  ok = and ok an_make MOP_GATE emit_an_gate false 3072
+  ok = and ok an_make MOP_SITF emit_mo_mix MO_SITU
+  ok = and ok an_make MOP_ACT emit_mo_mix MO_ACT
+  ok = and ok an_make MOP_ADD emit_mo_mix MO_ADD
+  ok = and ok an_make ANP_MM8 emit_wide_mm 1
+  ok = and ok an_make ANP_ATTN emit_dit_attn_hd128_bf
+  ok = and ok an_make ANP_LIN emit_h3_linear false
+  ok = and ok an_make ANP_LINB emit_h3_linear true
+  ok = and ok an_make ANP_RMS emit_dit_rmsnorm
+  ok = and ok an_make ANP_MIX emit_va_mix
+  ret and ok an_make ANP_WIDE emit_vt_widen
+end
+
+note Whether the names of the tensors have a word in front
+fn mo_detect to bool
+  for i uint 2 bound 2
+    put anLong 0 sub 1 i
+    an_name moT1 0 anNone anWeight
+    if hf_locate hfKQ hfKObj
+      ret true
+    end
+  end
+  ret false
+end
+
+note Sizes for a picture of so many tokens and prompts of up to keys rows. Returns the size of WORK
+fn mo_layout pix ulong times ulong prompts ulong keys ulong to ulong
+  rows = add pix keys
+  put anRows 0 rows
+  put anTimes 0 times
+  put anKeys 0 keys
+  put moPix 0 pix
+  put anBuf 0 0
+  an_buf ANB_X mul rows 12288
+  an_buf ANB_IN mo_most mul rows 8192 mul keys 16384
+  an_buf ANB_WIDE mo_most mul rows 32768 mul keys 98304
+  an_buf ANB_Q mul rows 12288
+  an_buf ANB_K mul rows 6144
+  an_buf ANB_V mul rows 6144
+  an_buf ANB_O mul rows 12288
+  an_buf ANB_Y mo_most mul rows 6144 mul keys 12288
+  an_buf ANB_ROPE mul mul prompts rows 512
+  an_buf ANB_TAB mul times 98304
+  an_buf ANB_TEXT mul mul prompts keys 12288
+  an_buf ANB_LAT mul pix 512
+  an_buf ANB_OUT mul pix 512
+  an_buf ANB_TMP 16777216
+  an_buf ANB_SA mul rows 4
+  an_buf ANB_MEAN 256
+  an_buf ANB_SUMS 256
+  ret get anBuf ANB_END
+end
+
+fn mo_most a ulong b ulong to ulong
+  if lt a b
+    ret b
+  end
+  ret a
+end
+
+fn mo_block_at b ulong off ulong to ulong
+  ret add add MOW_MATS mul b MOW_BLOCK off
+end
+
+note Bytes of WT
+fn mo_weights to ulong
+  ret mo_block_at MO_BLOCKS 0
+end
+
+note The 4 matrices of a block: qkv, o, ffn_up_gate and ffn_down. Where they are, and their rows' scales
+fn mo_matrix_at b ulong i ulong to ulong
+  off = ulong 0
+  if eq i 1
+    off = MOW_O
+  end
+  if eq i 2
+    off = MOW_UP
+  end
+  if eq i 3
+    off = MOW_DOWN
+  end
+  ret mo_block_at b off
+end
+
+fn mo_scale_at b ulong i ulong to ulong
+  before = ulong 0
+  if eq i 1
+    before = 9216
+  end
+  if eq i 2
+    before = 12288
+  end
+  if eq i 3
+    before = 28672
+  end
+  ret mo_block_at b add MOW_SCALES mul before 4
+end
+
+note Norms of block b: the two of whole rows, then q's and k's
+fn mo_norm_at b ulong i ulong to ulong
+  off = mul i 6144
+  if eq i 3
+    off = 12544
+  end
+  ret add MOW_NORMS add mul b 12800 off
+end
+
+note The named tensor as it is, if it has this size
+fn mo_plain dst ulong size ulong to bool
+  an_more anWeight
+  ret and hf_plain dst eq get hfSize 0 size
+end
+
+note A BF16 matrix with a bias behind it
+fn mo_pair dst ulong cout ulong cin ulong to bool
+  n = get hfNameLen 0
+  size = mul mul cout cin 2
+  ok = mo_plain dst size
+  put hfNameLen 0 n
+  an_more anBias
+  ok = and ok hf_plain add dst size
+  ret and ok eq get hfSize 0 mul cout 2
+end
+
+fn mo_big b ulong which view uchar * i ulong rows ulong cols ulong to bool
+  an_name moLayers b which anNone
+  ok = mo_plain mo_matrix_at b i mul rows cols
+  an_name moLayers b which anNone
+  an_more anScale
+  ok = and ok hf_plain mo_scale_at b i
+  ret and ok eq get hfSize 0 mul rows 4
+end
+
+fn mo_norms b ulong to bool
+  an_name moLayers b moN1 anNone
+  ok = mo_plain mo_norm_at b 0 6144
+  an_name moLayers b moN2 anNone
+  ok = and ok mo_plain mo_norm_at b 1 6144
+  an_name moLayers b anQn anNone
+  ok = and ok mo_plain mo_norm_at b 2 256
+  an_name moLayers b anKn anNone
+  ret and ok mo_plain mo_norm_at b 3 256
+end
+
+note The blocks and what is small. The network's file is open
+fn mo_load to bool
+  for b ulong MO_BLOCKS bound 42
+    ok = mo_norms b
+    ok = and ok mo_big b moQkv 0 9216 3072
+    ok = and ok mo_big b moO 1 3072 3072
+    ok = and ok mo_big b moUp 2 16384 3072
+    ok = and ok mo_big b moDown 3 3072 8192
+    if not ok
+      ret false
+    end
+  end
+  ret true
+end
+
+fn mo_load_small to bool
+  ok = mo_detect
+  ok = and ok vk_queue_zero add get vkBufH VK_BUF_WT add MOW_OUT 786432 256
+  ok = and ok vk_cmd_submit_wait
+  an_name moIn 0 anNone anNone
+  ok = and ok mo_pair MOW_IN 3072 128
+  an_name moLastN 0 anNone anNone
+  ok = and ok mo_plain MOW_LASTN 6144
+  an_name moLast 0 anNone anNone
+  ret and ok mo_plain MOW_OUT 786432
+end
+
+note Y = X W + b, with the matrix at byte w of WT that has its bias behind it
+fn mo_lin x ulong w ulong y ulong cout ulong cin ulong rows ulong to void
+  mo_lin_set x w y cout cin
+  an_run ANP_LIN div add cout 63 64 rows
+end
+
+fn mo_lin_bf x ulong w ulong y ulong cout ulong cin ulong rows ulong to void
+  mo_lin_set x w y cout cin
+  an_run ANP_LINB div add cout 63 64 rows
+end
+
+fn mo_lin_set x ulong w ulong y ulong cout ulong cin ulong to void
+  h3_pc 0 div x 4
+  h3_pc 1 div w 4
+  h3_pc 2 div add w mul mul cout cin 2 4
+  h3_pc 3 div y 4
+  h3_pc 4 cout
+  h3_pc 5 cin
+end
+
+fn mo_mix pipe ulong a ulong b ulong d ulong n ulong to void
+  h3_pc 0 div a 4
+  h3_pc 1 div b 4
+  h3_pc 2 div d 4
+  h3_pc 3 n
+  an_run pipe div add n 511 512 1
+end
+
+note ---- Tables of shifts, scales and factors for the noise levels in anLevel ----
+
+note Row t has 6 parts of 3072 numbers for all blocks, and the last layer's rows of 2 parts follow behind those of all levels
+fn mo_tables to bool
+  times = get anTimes 0
+  for t ulong times bound 256
+    for i ulong 128 bound 128
+      x = mul mul f64 get anLevel t 1000.0f64 hs_exp neg div mul 9.210340371976184f64 f64 i 128.0f64
+      o = mul add mul t 256 i 4
+      i1 = mapset get hdIo 0 o 4 ulong bitcast uint f32 hd_trig x 0
+      i2 = mapset get hdIo 0 add o 512 4 ulong bitcast uint f32 hd_trig x 1
+    end
+  end
+  a = get anBuf ANB_TMP
+  b = add a mul times 12288
+  if not hd_send a mul times 1024
+    ret false
+  end
+  an_name moT1 0 anNone anNone
+  ok = mo_pair MOW_MATS 3072 256
+  w2 = add MOW_MATS 1638400
+  an_name moT2 0 anNone anNone
+  ok = and ok mo_pair w2 3072 3072
+  ign = vk_cmd_begin
+  mo_lin a MOW_MATS b 3072 256 times
+  mo_mix MOP_ACT b b b mul times 3072
+  mo_lin b w2 a 3072 3072 times
+  ok = and ok vk_cmd_submit_wait
+  an_name moShared 0 anNone anNone
+  ok = and ok mo_pair MOW_MATS 18432 3072
+  ign = vk_cmd_begin
+  mo_lin a MOW_MATS get anBuf ANB_TAB 18432 3072 times
+  ok = and ok vk_cmd_submit_wait
+  an_name moHead 0 anNone anNone
+  ok = and ok mo_pair MOW_MATS 6144 3072
+  ign = vk_cmd_begin
+  mo_lin a MOW_MATS add get anBuf ANB_TAB mul times 73728 6144 3072 times
+  ret and ok vk_cmd_submit_wait
+end
+
+note ---- Places ----
+
+fn mo_rope_at p ulong to ulong
+  ret add get anBuf ANB_ROPE mul mul p get anRows 0 512
+end
+
+note Angles of places from first on, n of them, to row at of a table behind all rows: cos and sin for 16 waves
+fn mo_axis to_row ulong first f64 n ulong base ulong to void
+  m = get hdIo 0
+  for i ulong 16 bound 16
+    f = hs_exp neg div mul 9.210340371976184f64 f64 i 16.0f64
+    for k ulong n bound 4096
+      x = mul add first f64 k f
+      o = add base mul add mul add to_row k 16 i 8
+      i1 = mapset m o 4 ulong bitcast uint f32 hd_trig x 0
+      i2 = mapset m add o 4 4 ulong bitcast uint f32 hd_trig x 1
+    end
+  end
+end
+
+note The picture comes after the text on the second axis, its lines and columns are counted from its middle. keys: rows of prompt p
+fn mo_places p ulong lines ulong cols ulong keys ulong to bool
+  pix = mul lines cols
+  rows = get anRows 0
+  base = mul rows 512
+  mo_axis 0 0.0f64 add keys 1 base
+  lines_at = add keys 1
+  cols_at = add lines_at lines
+  mo_axis lines_at div neg f64 sub lines 1 2.0f64 lines base
+  mo_axis cols_at div neg f64 sub cols 1 2.0f64 cols base
+  m = get hdIo 0
+  for t ulong add pix keys bound 1048576
+    for a ulong 4 bound 4
+      from = ulong 0xffffffff
+      if eq a 1
+        from = keys
+        if ge t pix
+          from = sub t pix
+        end
+      end
+      if and lt t pix eq a 2
+        from = add lines_at div t cols
+      end
+      if and lt t pix eq a 3
+        from = add cols_at rem t cols
+      end
+      for i ulong 16 bound 16
+        c = ulong 0x3f800000
+        s = ulong 0
+        if ne from 0xffffffff
+          o = add base mul add mul from 16 i 8
+          c = mapget m o 4
+          s = mapget m add o 4 4
+        end
+        d = mul add add mul t 64 mul a 16 i 4
+        i3 = mapset m d 4 c
+        i4 = mapset m add mul rows 256 d 4 s
+      end
+    end
+  end
+  ret hd_send mo_rope_at p base
+end
+
+note ---- The text, which stays the same for all steps ----
+
+const MOT_QKV ulong 8388608
+const MOT_PROJ ulong 65044480
+const MOT_GATE ulong 83951616
+const MOT_UP ulong 134311936
+const MOT_DOWN ulong 184672256
+const MOT_NORM ulong 235167744
+const MOT_TMP ulong 235266048
+
+fn mo_text_at p ulong to ulong
+  ret add get anBuf ANB_TEXT mul mul p get anKeys 0 12288
+end
+
+fn mo_norm_wide b ulong which view uchar * dst ulong to bool
+  an_name moTb b which anNone
+  if not mo_plain MOT_TMP 6144
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div MOT_TMP 4
+  h3_pc 1 div dst 4
+  h3_pc 2 3072
+  an_run ANP_WIDE 6 1
+  ret vk_cmd_submit_wait
+end
+
+fn mo_text_load b ulong to bool
+  an_name moTb b moTqkv anNone
+  ok = mo_pair MOT_QKV 9216 3072
+  an_name moTb b moTproj anNone
+  ok = and ok mo_pair MOT_PROJ 3072 3072
+  an_name moTb b moTgate anNone
+  ok = and ok mo_pair MOT_GATE 8192 3072
+  an_name moTb b moTup anNone
+  ok = and ok mo_pair MOT_UP 8192 3072
+  an_name moTb b moTdown anNone
+  ok = and ok mo_pair MOT_DOWN 3072 8192
+  an_name moTb b anQn anNone
+  ok = and ok mo_plain add MOT_NORM 24576 256
+  an_name moTb b anKn anNone
+  ok = and ok mo_plain add MOT_NORM 24832 256
+  ok = and ok mo_norm_wide b moN1 MOT_NORM
+  ret and ok mo_norm_wide b moN2 add MOT_NORM 12288
+end
+
+note Queries, keys and values from ANB_WIDE, and the attention to ANB_O
+fn mo_attend rows ulong qn ulong kn ulong rope ulong to void
+  h3_pc 0 an_word ANB_WIDE
+  h3_pc 1 div qn 4
+  h3_pc 2 div kn 4
+  h3_pc 3 div rope 4
+  h3_pc 4 get anRows 0
+  h3_pc 5 MO_HEADS
+  h3_pc 6 an_word ANB_Q
+  h3_pc 7 an_word ANB_K
+  h3_pc 8 an_word ANB_V
+  h3_pc 9 0x358637bd
+  h3_pc 10 1
+  an_run MOP_QKV rows MO_HEADS
+  h3_pc 0 an_word ANB_Q
+  h3_pc 1 an_word ANB_K
+  h3_pc 2 an_word ANB_V
+  h3_pc 3 an_word ANB_O
+  h3_pc 4 rows
+  h3_pc 5 rows
+  h3_pc 6 MO_HEADS
+  h3_pc 7 MO_HEADS
+  h3_pc 8 0x3db504f3
+  an_run ANP_ATTN div add rows 63 64 MO_HEADS
+end
+
+note Prompt p, whose states [keys, 4096] are at number 0 of hdIo; its places are there already
+fn mo_text p ulong keys ulong to bool
+  x = mo_text_at p
+  xin = get anBuf ANB_IN
+  y = get anBuf ANB_Y
+  wide = get anBuf ANB_WIDE
+  put moKeys p keys
+  if not hd_send xin mul keys 16384
+    ret false
+  end
+  an_name moTxt 0 anNone anNone
+  ok = mo_pair MOT_QKV 3072 4096
+  ign = vk_cmd_begin
+  mo_lin xin MOT_QKV x 3072 4096 keys
+  ok = and ok vk_cmd_submit_wait
+  for b ulong 2 bound 2
+    if or not ok not mo_text_load b
+      ret false
+    end
+    ign = vk_cmd_begin
+    an_rms x MOT_NORM xin keys 3072
+    mo_lin_bf xin MOT_QKV wide 9216 3072 keys
+    mo_attend keys add MOT_NORM 24576 add MOT_NORM 24832 add mo_rope_at p mul get moPix 0 256
+    mo_lin get anBuf ANB_O MOT_PROJ y 3072 3072 keys
+    an_add x y mul keys 3072
+    an_rms x add MOT_NORM 12288 xin keys 3072
+    wide2 = add wide mul keys 32768
+    wide3 = add wide2 mul keys 32768
+    mo_lin xin MOT_UP wide 8192 3072 keys
+    mo_lin xin MOT_GATE wide2 8192 3072 keys
+    mo_mix MOP_SITF wide wide2 wide3 mul keys 8192
+    mo_lin wide3 MOT_DOWN y 3072 8192 keys
+    an_add x y mul keys 3072
+    ok = vk_cmd_submit_wait
+  end
+  ret ok
+end
+
+note ---- One run of the network ----
+
+fn mo_mod pipe ulong rows ulong norm ulong tab ulong slot ulong to void
+  out_w = an_word ANB_IN
+  if eq pipe MOP_LAST
+    out_w = an_word ANB_O
+  end
+  h3_pc 0 an_word ANB_X
+  h3_pc 1 div norm 4
+  h3_pc 3 tab
+  h3_pc 4 slot
+  h3_pc 5 out_w
+  h3_pc 6 an_word ANB_SA
+  h3_pc 7 0x358637bd
+  an_run pipe rows 1
+end
+
+fn mo_gate rows ulong tab ulong to void
+  h3_pc 0 an_word ANB_X
+  h3_pc 1 an_word ANB_Y
+  h3_pc 2 tab
+  an_run MOP_GATE rows 1
+end
+
+fn mo_mul rows ulong n ulong k ulong b ulong i ulong c ulong to void
+  an_mm rows n k mo_matrix_at b i mo_scale_at b i get anBuf c
+end
+
+note Codes of what is at buffer x
+fn mo_codes pipe ulong x ulong rows ulong to void
+  h3_pc 0 an_word x
+  h3_pc 5 an_word ANB_IN
+  h3_pc 6 an_word ANB_SA
+  an_run pipe rows 1
+end
+
+fn mo_block b ulong rows ulong rope ulong tab ulong to void
+  mo_mod MOP_MOD rows mo_norm_at b 0 tab 0
+  mo_mul rows 9216 3072 b 0 ANB_WIDE
+  mo_attend rows mo_norm_at b 2 mo_norm_at b 3 rope
+  mo_codes MOP_IN ANB_O rows
+  mo_mul rows 3072 3072 b 1 ANB_Y
+  mo_gate rows add tab 6144
+  mo_mod MOP_MOD rows mo_norm_at b 1 tab 3
+  mo_mul rows 16384 3072 b 2 ANB_WIDE
+  mo_codes MOP_SITU ANB_WIDE rows
+  mo_mul rows 3072 8192 b 3 ANB_Y
+  mo_gate rows add tab 15360
+end
+
+note The answer to the latents at ANB_LAT [pix, 128], with prompt p at noise level t, to ANB_OUT
+fn mo_network p ulong t ulong to void
+  pix = get moPix 0
+  keys = get moKeys p
+  rows = add pix keys
+  tab = add an_word ANB_TAB mul t 18432
+  last = add an_word ANB_TAB add mul get anTimes 0 18432 mul t 6144
+  x = get anBuf ANB_X
+  mo_lin get anBuf ANB_LAT MOW_IN x 3072 128 pix
+  w = get vkBufH VK_BUF_WORK
+  ign = vk_queue_copy add w add x mul pix 12288 add w mo_text_at p mul keys 12288 0
+  for b ulong MO_BLOCKS bound 42
+    mo_block b rows mo_rope_at p tab
+  end
+  mo_mod MOP_LAST pix MOW_LASTN last 0
+  mo_lin get anBuf ANB_O MOW_OUT get anBuf ANB_OUT 128 3072 pix
+end

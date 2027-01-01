@@ -1,0 +1,463 @@
+note The text encoder of MOSS-Image: Qwen3.5 with 32 layers of 4096 numbers, of which every fourth attends to all rows before
+note it and the others pass on a memory (the gated delta rule). The matrices are in 8 bits and rotated in the file; one layer at
+note a time is on the GPU, in BF16. The state is in FP32.
+note Composes after: qwen_tok.om, moss_net.om.
+
+const MX_LAYERS ulong 32
+const MX_HID ulong 4096
+const MX_FFN ulong 12288
+note Most rows
+const MX_ROWS ulong 1024
+
+note Byte offsets in WORK
+const MXB_X ulong 0
+const MXB_T ulong 16777216
+const MXB_IN ulong 33554432
+const MXB_A ulong 58720256
+const MXB_Z ulong 75497472
+const MXB_Y ulong 92274688
+const MXB_F ulong 109051904
+const MXB_K ulong 125829120
+const MXB_O ulong 142606336
+const MXB_G ulong 159383552
+const MXB_ROPE ulong 159907840
+const MXB_TMP ulong 160432128
+const MXB_ALL ulong 212860928
+
+note Byte offsets in WT. Where the matrices are, the table of words comes first if it is packed
+const MXW_Q ulong 134217728
+const MXW_Z ulong 201326592
+const MXW_V ulong 218103808
+const MXW_O ulong 234881024
+const MXW_UP ulong 268435456
+const MXW_DOWN ulong 469762048
+const MXW_AB ulong 570425344
+const MXW_S ulong 571473920
+const MXW_ALL ulong 1073741824
+
+text mxLayer "model.language_model.layers."
+text mxEmb "model.language_model.embed_tokens"
+text mxNorm "model.language_model.norm"
+text mxLin ".linear_attn"
+text mxQkv ".in_proj_qkv"
+text mxZ ".in_proj_z"
+text mxA ".in_proj_a"
+text mxB ".in_proj_b"
+text mxOut ".out_proj"
+text mxConv ".conv1d"
+text mxDt ".dt_bias"
+text mxLog ".A_log"
+text mxN ".norm"
+text mxHead "<|im_start|>user\n"
+text mxTail "<|im_end|>\n<|im_start|>assistant\n<think>\n"
+
+const MOP_SWI ulong 60
+note -exp(A_log) of the layer's 32 heads
+global mxRate f64 32
+global mxOk uint 1
+
+fn mx_pipes to bool
+  ok = an_make ANP_CODES emit_an_codes false
+  ok = and ok an_make ANP_MM emit_wide_mm 2
+  ok = and ok an_make MOP_ROT4 emit_h3_quant H3_F32 4096 H3_TO_RBF16
+  ok = and ok an_make MOP_BACK emit_h3_quant H3_F32 4096 H3_TO_RF32
+  ok = and ok an_make MOP_SWI emit_h3_quant H3_SWIGLU 12288 H3_TO_RBF16
+  ok = and ok an_make MOP_SILU emit_mo_mix MO_SILU
+  ok = and ok an_make MOP_CONV emit_mo_conv
+  ok = and ok an_make MOP_DELTA emit_mo_delta
+  ok = and ok an_make MOP_HEAD emit_mo_head
+  ret and ok an_make MOP_LOOK emit_mo_look
+end
+
+note ---- Tokens ----
+
+fn mx_blank c uchar to bool
+  ret or eq c 32 and ge c 9 le c 13
+end
+
+note The prompt without blanks around it, in the words that the model expects. False if it is too long
+fn mx_tokens s view uchar * from ulong to bool
+  p = from
+  n = len s
+  while lt p n bound 65536
+    if not mx_blank get s p
+      break
+    end
+    p = add p 1
+  end
+  while gt n p bound 65536
+    if not mx_blank get s sub n 1
+      break
+    end
+    n = sub n 1
+  end
+  put qtCount 0 0
+  ok = qt_more mxHead 0 len mxHead
+  ok = and ok qt_more s p n
+  ok = and ok qt_more mxTail 0 len mxTail
+  ret and ok le get qtCount 0 MX_ROWS
+end
+
+note ---- Weights ----
+
+note The named tensor of n numbers as FP32, each with plus added, to the start of hdIo
+fn mx_small n ulong plus f32 to bool
+  if not hf_plain 0
+    ret false
+  end
+  size = get hfSize 0
+  wide = eq size mul n 4
+  if and not wide ne size mul n 2
+    ret false
+  end
+  m = get hdIo 0
+  if not vk_queue_copy mapaddr m add get vkBufH VK_BUF_WT 0 size 0
+    ret false
+  end
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  for k ulong n bound 65536
+    i = sub sub n 1 k
+    v = f32 0.0
+    if wide
+      v = bitcast f32 uint mapget m mul i 4 4
+    else
+      w = mapget m mul div i 2 4 4
+      if eq rem i 2 0
+        w = and w 65535
+      else
+        w = shr w 16
+      end
+      v = bitcast f32 uint shl w 16
+    end
+    ign = mapset m mul i 4 4 ulong bitcast uint add v plus
+  end
+  ret true
+end
+
+note The same to byte dst of WT
+fn mx_factors dst ulong n ulong plus f32 to bool
+  if not mx_small n plus
+    ret false
+  end
+  if not vk_queue_copy add get vkBufH VK_BUF_WT dst mapaddr get hdIo 0 mul n 4 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+fn mx_matrix b ulong which view uchar * name view uchar * dst ulong rows ulong cols ulong to bool
+  an_name mxLayer b which name
+  ret an_matrix dst rows cols MXB_TMP
+end
+
+note Place i for up to 32768 numbers
+fn mx_at i ulong to ulong
+  ret add MXW_S mul i 131072
+end
+
+fn mx_load_memory b ulong to bool
+  ok = mx_matrix b mxLin mxQkv MXW_Q 8192 4096
+  ok = and ok mx_matrix b mxLin mxZ MXW_Z 4096 4096
+  ok = and ok mx_matrix b mxLin mxOut MXW_O 4096 4096
+  an_name mxLayer b mxLin mxConv
+  an_more anWeight
+  ok = and ok mx_factors mx_at 0 32768 0.0f32
+  an_name mxLayer b mxLin mxN
+  an_more anWeight
+  ok = and ok mx_factors mx_at 1 128 0.0f32
+  note a and b are one matrix, with the bias of a and none for b
+  an_name mxLayer b mxLin mxA
+  an_more anWeight
+  ok = and ok hf_plain MXW_AB
+  ok = and ok eq get hfSize 0 262144
+  an_name mxLayer b mxLin mxB
+  an_more anWeight
+  ok = and ok hf_plain add MXW_AB 262144
+  ok = and ok eq get hfSize 0 262144
+  ok = and ok vk_queue_zero add get vkBufH VK_BUF_WT add MXW_AB 524288 256
+  ok = and ok vk_cmd_submit_wait
+  an_name mxLayer b mxLin mxDt
+  ok = and ok hf_plain add MXW_AB 524288
+  ok = and ok eq get hfSize 0 64
+  an_name mxLayer b mxLin mxLog
+  if or not ok not mx_small 32 0.0f32
+    ret false
+  end
+  for i ulong 32 bound 32
+    put mxRate i neg hs_exp f64 bitcast f32 uint mapget get hdIo 0 mul i 4 4
+  end
+  ret true
+end
+
+fn mx_load_look b ulong to bool
+  ok = mx_matrix b anSelf anQ MXW_Q 8192 4096
+  ok = and ok mx_matrix b anSelf anK MXW_Z 1024 4096
+  ok = and ok mx_matrix b anSelf anV MXW_V 1024 4096
+  ok = and ok mx_matrix b anSelf anO MXW_O 4096 4096
+  an_name mxLayer b anSelf anQn
+  an_more anWeight
+  ok = and ok mx_factors mx_at 0 256 1.0f32
+  an_name mxLayer b anSelf anKn
+  an_more anWeight
+  ret and ok mx_factors mx_at 1 256 1.0f32
+end
+
+fn mx_load b ulong to bool
+  ok = mx_matrix b anGate anNone MXW_UP 12288 4096
+  ok = and ok mx_matrix b anUp anNone add MXW_UP 100663296 12288 4096
+  ok = and ok mx_matrix b anDown anNone MXW_DOWN 4096 12288
+  an_name mxLayer b anQwIn anWeight
+  ok = and ok mx_factors mx_at 2 4096 1.0f32
+  an_name mxLayer b anQwPo anWeight
+  ok = and ok mx_factors mx_at 3 4096 1.0f32
+  if not ok
+    ret false
+  end
+  if eq rem b 4 3
+    ret mx_load_look b
+  end
+  ret mx_load_memory b
+end
+
+note ---- Layers ----
+
+note Y_bf16 = X_f32 W, with W [n, 4096] rotated
+fn mx_turn x ulong rows ulong to void
+  h3_pc 0 div x 4
+  h3_pc 5 div MXB_IN 4
+  an_run MOP_ROT4 rows 1
+end
+
+fn mx_mul rows ulong n ulong k ulong w ulong y ulong to void
+  an_mm rows n k w 0 y
+end
+
+note Decay and strength of each row and head, from the numbers that were computed at MXB_G
+fn mx_gates rows ulong to bool
+  m = get hdIo 0
+  if not vk_queue_copy mapaddr m add get vkBufH VK_BUF_WORK MXB_G mul rows 256 0
+    ret false
+  end
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  for t ulong rows bound 1024
+    for i ulong 32 bound 32
+      o = mul add mul t 64 i 4
+      x = f64 bitcast f32 uint mapget m o 4
+      y = f64 bitcast f32 uint mapget m add o 128 4
+      note log(1 + exp(x))
+      if lt x 40.0f64
+        x = hs_ln add 1.0f64 hs_exp x
+      end
+      d = add 33554432 mul add mul t 64 mul i 2 4
+      i1 = mapset m d 4 ulong bitcast uint f32 hs_exp mul get mxRate i x
+      i2 = mapset m add d 4 4 ulong bitcast uint f32 div 1.0f64 add 1.0f64 hs_exp neg y
+    end
+  end
+  if not vk_queue_copy add get vkBufH VK_BUF_WORK MXB_G add mapaddr m 33554432 mul rows 256 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+note The part of a layer with a memory, from the norm at MXB_T to MXB_Y
+fn mx_memory rows ulong to bool
+  mo_lin MXB_T MXW_AB MXB_G 64 4096 rows
+  mx_turn MXB_T rows
+  mx_mul rows 8192 4096 MXW_Q MXB_A
+  mx_mul rows 4096 4096 MXW_Z MXB_Z
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  if not mx_gates rows
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div MXB_A 4
+  h3_pc 1 div mx_at 0 4
+  h3_pc 2 div MXB_F 4
+  h3_pc 3 8192
+  an_run MOP_CONV 16 rows
+  h3_pc 0 div MXB_F 4
+  h3_pc 1 div MXB_G 4
+  h3_pc 2 div MXB_O 4
+  h3_pc 3 rows
+  an_run MOP_DELTA 4096 1
+  an_rms MXB_O mx_at 1 MXB_T mul rows 32 128
+  mo_mix MOP_SILU MXB_T MXB_Z MXB_O mul rows 4096
+  ret true
+end
+
+fn mx_heads x ulong words ulong w ulong y ulong heads ulong rows ulong to void
+  h3_pc 0 div x 4
+  h3_pc 1 words
+  h3_pc 2 div w 4
+  h3_pc 3 div MXB_ROPE 4
+  h3_pc 4 div y 4
+  h3_pc 5 heads
+  h3_pc 6 rows
+  h3_pc 7 0x358637bd
+  an_run MOP_HEAD rows heads
+end
+
+note The same of a layer with attention
+fn mx_look rows ulong to void
+  mx_turn MXB_T rows
+  mx_mul rows 8192 4096 MXW_Q MXB_A
+  mx_mul rows 1024 4096 MXW_Z MXB_Z
+  mx_mul rows 1024 4096 MXW_V MXB_Y
+  mx_heads MXB_A 256 mx_at 0 MXB_F 16 rows
+  mx_heads MXB_Z 128 mx_at 1 MXB_K 4 rows
+  h3_pc 0 div MXB_F 4
+  h3_pc 1 div MXB_K 4
+  h3_pc 2 div MXB_Y 4
+  h3_pc 3 div MXB_A 4
+  h3_pc 4 div MXB_O 4
+  h3_pc 5 rows
+  an_run MOP_LOOK rows 16
+end
+
+fn mx_layer b ulong rows ulong to bool
+  ign = vk_cmd_begin
+  an_rms MXB_X mx_at 2 MXB_T rows 4096
+  if eq rem b 4 3
+    mx_look rows
+  else
+    if not mx_memory rows
+      ret false
+    end
+  end
+  mx_turn MXB_O rows
+  mx_mul rows 4096 4096 MXW_O MXB_Y
+  mo_mix MOP_ADD MXB_X MXB_Y MXB_X mul rows 4096
+  an_rms MXB_X mx_at 3 MXB_T rows 4096
+  mx_turn MXB_T rows
+  mx_mul rows 24576 4096 MXW_UP MXB_A
+  h3_pc 0 div MXB_A 4
+  h3_pc 5 div MXB_IN 4
+  an_run MOP_SWI rows 1
+  mx_mul rows 4096 12288 MXW_DOWN MXB_Y
+  mo_mix MOP_ADD MXB_X MXB_Y MXB_X mul rows 4096
+  ret vk_cmd_submit_wait
+end
+
+note Number i of the file's tensor that was located last, n bytes, to hdRaw
+fn mx_row i ulong n ulong on_gpu bool to bool
+  if on_gpu
+    m = get hdIo 0
+    if not vk_queue_copy mapaddr m add get vkBufH VK_BUF_WT mul i n n 0
+      ret false
+    end
+    if not vk_cmd_submit_wait
+      ret false
+    end
+    ign = mapread m 0 hdRaw 0 n
+    ret true
+  end
+  ret eq long n pread get hfFd 0 hdRaw 0 n long add get hfOff 0 mul i n
+end
+
+note Whether the located tensor has to be unpacked. It goes to the start of WT then
+fn mx_open_row to bool
+  on_gpu = or ne get hnPacked 0 0 and ne get hnOn 0 0 eq get hnPlain 0 0
+  put mxOk 0 1
+  if on_gpu
+    if not hf_upload VK_BUF_WT 0
+      put mxOk 0 0
+    end
+  end
+  ret on_gpu
+end
+
+note The tokens' rows of the table of words, to MXB_X
+fn mx_words rows ulong to bool
+  m = get hdIo 0
+  an_name mxEmb 0 anNone anWeight
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  on_gpu = mx_open_row
+  for r ulong rows bound 1024
+    if or eq get mxOk 0 0 not mx_row ulong get qtIds r 4096 on_gpu
+      ret false
+    end
+    for i ulong MX_HID bound 4096
+      c = f32 get hdRaw i
+      if ge c 128.0f32
+        c = sub c 256.0f32
+      end
+      i1 = mapset m add 33554432 mul add mul r MX_HID i 4 4 ulong bitcast uint c
+    end
+  end
+  an_name mxEmb 0 anNone anScale
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  on_gpu = mx_open_row
+  for r ulong rows bound 1024
+    if or eq get mxOk 0 0 not mx_row ulong get qtIds r 4 on_gpu
+      ret false
+    end
+    s = hd_f32 0
+    for i ulong MX_HID bound 4096
+      o = add 33554432 mul add mul r MX_HID i 4
+      i2 = mapset m o 4 ulong bitcast uint mul s bitcast f32 uint mapget m o 4
+    end
+  end
+  for i ulong mul rows MX_HID bound 4194304
+    i3 = mapset m mul i 4 4 mapget m add 33554432 mul i 4 4
+  end
+  if not hd_send MXB_T mul rows 16384
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div MXB_T 4
+  h3_pc 5 div MXB_X 4
+  an_run MOP_BACK rows 1
+  ret vk_cmd_submit_wait
+end
+
+note cos [rows, 32] of the places, then sin
+fn mx_places rows ulong to bool
+  m = get hdIo 0
+  for i ulong 32 bound 32
+    f = hs_exp neg div mul 16.11809565095832f64 f64 i 32.0f64
+    for p ulong rows bound 1024
+      o = mul add mul p 32 i 4
+      i1 = mapset m o 4 ulong bitcast uint f32 hd_trig mul f64 p f 0
+      i2 = mapset m add o mul rows 128 4 ulong bitcast uint f32 hd_trig mul f64 p f 1
+    end
+  end
+  ret hd_send MXB_ROPE mul rows 256
+end
+
+note States [rows, 4096] of the tokens in qtIds to MXB_T. The encoder's file is open
+fn mx_encode rows ulong to bool
+  put anLong 0 0
+  put anBuf ANB_IN MXB_IN
+  put anBuf ANB_SA MXB_G
+  if not mx_words rows
+    ret false
+  end
+  if not mx_places rows
+    ret false
+  end
+  for b ulong MX_LAYERS bound 32
+    if not mx_load b
+      ret false
+    end
+    if not mx_layer b rows
+      ret false
+    end
+  end
+  an_name mxNorm 0 anNone anWeight
+  if not mx_factors mx_at 2 4096 1.0f32
+    ret false
+  end
+  ign = vk_cmd_begin
+  an_rms MXB_X mx_at 2 MXB_T rows 4096
+  ret vk_cmd_submit_wait
+end

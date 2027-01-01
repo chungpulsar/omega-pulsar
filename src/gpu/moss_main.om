@@ -1,0 +1,453 @@
+note omega-moss: a picture from a text with MOSS-Image.
+note Composes after: pic_main.om, moss_net.om.
+
+text mmNet "network"
+text mmDec "decode"
+text mmText "text"
+text mmUse "omega-moss [--sampler= --cfg= --negative= --shift=] network encoder merges.txt text WxH steps seed decoder out.png\n"
+
+note Bytes of a prompt's states
+const MM_CTX_ONE ulong 16777216
+
+fn mm_start to bool
+  if not vk_init 1048576 1048576 1048576 134217728
+    ret false
+  end
+  put hdIo 0 vk_host_alloc AM_IO
+  put hfRoom 0 vk_host_alloc 67108864
+  put hfRoomSize 0 67108864
+  ret and ne get hdIo 0 0 ne get hfRoom 0 0
+end
+
+note WORK for the network, its weights, the texts and the tables for the noise levels in anLevel
+fn mm_prepare net_f view uchar * times ulong to bool
+  h = get amH 0
+  w = get amW 0
+  keys = mo_most get amKeysOf 0 get amKeysOf 1
+  need = mo_layout mul h w times get amPrompts 0 keys
+  ok = vk_resize need mo_weights
+  ok = and ok hf_open net_f
+  ok = and ok mo_load_small
+  for p ulong get amPrompts 0 bound 2
+    n = get amKeysOf p
+    ok = and ok mo_places p h w n
+    m = get hdIo 0
+    for i ulong mul n MO_TXT bound 8388608
+      ign = mapset m mul i 4 4 mapget m add add AM_CTX mul p MM_CTX_ONE mul i 4 4
+    end
+    if not ok
+      ret false
+    end
+    ok = mo_text p n
+  end
+  ok = and ok mo_tables
+  ret and ok mo_load
+end
+
+fn hw_evaluate k ulong n ulong s f64 to bool
+  m = get hdIo 0
+  prompts = get amPrompts 0
+  t = am_level k s
+  if not vk_queue_copy add get vkBufH VK_BUF_WORK get anBuf ANB_LAT add mapaddr m HW_STATE mul n 4 0
+    ret false
+  end
+  for q ulong prompts bound 2
+    mo_network q t
+    if not vk_queue_copy add mapaddr m mul q 16777216 add get vkBufH VK_BUF_WORK get anBuf ANB_OUT mul n 4 0
+      ret false
+    end
+  end
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  g = get amScale 0
+  for i ulong n bound 4194304
+    a = mul i 4
+    v = bitcast f32 uint mapget m a 4
+    if gt prompts 1
+      u = bitcast f32 uint mapget m add 16777216 a 4
+      v = add u mul g sub v u
+    end
+    ign = mapset m a 4 ulong bitcast uint neg v
+  end
+  ret true
+end
+
+fn mm_size s view uchar * to bool
+  if not hw_size s
+    ret false
+  end
+  put amW 0 get hwW 0
+  put amH 0 get hwH 0
+  put amCount 0 mul mul get amW 0 get amH 0 MO_LAT
+  ret le get amCount 0 2097152
+end
+
+note Numbers [C, n] at byte a of hdIo to [n, C] at byte b, or the other way around
+fn mm_turn a ulong b ulong n ulong c ulong back bool to void
+  m = get hdIo 0
+  for i ulong n bound 1048576
+    for k ulong c bound 4096
+      x = mul add mul k n i 4
+      y = mul add mul i c k 4
+      if back
+        ign = mapset m add b x 4 mapget m add a y 4
+      else
+        ign2 = mapset m add b y 4 mapget m add a x 4
+      end
+    end
+  end
+end
+
+fn mm_only_network to int
+  keys = hw_whole argview 4
+  put amPrompts 0 1
+  put amKeysOf 0 keys
+  put hsKind 0 HS_EULER
+  put anLevel 0 div f32 hw_whole argview 7 1000000.0f32
+  n = get amCount 0
+  if or not am_read argview 3 AM_CTX mul keys MO_TXT not am_read argview 5 0 n
+    ret hw_fail amE12
+  end
+  mm_turn 0 HW_STATE div n MO_LAT MO_LAT false
+  if not mm_prepare argview 2 1
+    ret hw_fail amE8
+  end
+  t0 = monons
+  if not hw_evaluate 0 n 1.0f64
+    ret hw_fail amE9
+  end
+  hw_add amStep
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  m = get hdIo 0
+  mm_turn 0 33554432 div n MO_LAT MO_LAT true
+  for i ulong n bound 2097152
+    ign = mapset m mul i 4 4 ulong bitcast uint neg bitcast f32 uint mapget m add 33554432 mul i 4 4
+  end
+  ret am_write argview 8 n
+end
+
+note Larger pictures are decoded in tiles of MM_TILE latents each way that share MM_SHARE with the next one
+const MM_WHOLE ulong 8192
+const MM_TILE ulong 80
+const MM_SHARE ulong 16
+
+note Tiles along a side of n
+fn mm_tiles n ulong side ulong to ulong
+  if le n side
+    ret 1
+  end
+  step = sub side MM_SHARE
+  ret div add sub n MM_SHARE sub step 1 step
+end
+
+fn mm_first i ulong count ulong n ulong side ulong to ulong
+  if lt count 2
+    ret 0
+  end
+  ret div mul i sub n side sub count 1
+end
+
+note How much pixel x of n counts: less towards the edges
+fn mm_ramp x ulong n ulong to f32
+  d = add x 1
+  if gt d sub n x
+    d = sub n x
+  end
+  if gt d mul MM_SHARE 16
+    d = mul MM_SHARE 16
+  end
+  ret f32 d
+end
+
+note Adds the tile of th x tw latents at y, x, whose pixels are at 100663296 of hdIo, to the picture [.., 4] in sums
+fn mm_add_tile sums long y ulong x ulong th ulong tw ulong to void
+  m = get hdIo 0
+  wide = mul get amW 0 16
+  for l ulong mul th 16 bound 4096
+    wy = mm_ramp l mul th 16
+    for c ulong mul tw 16 bound 4096
+      v = mul wy mm_ramp c mul tw 16
+      a = add 100663296 mul add mul l mul tw 16 c 16
+      d = mul add mul add mul y 16 l wide add mul x 16 c 16
+      for k ulong 3 bound 3
+        q = mul k 4
+        u = mul v bitcast f32 uint mapget m add a q 4
+        i1 = mapset sums add d q 4 ulong bitcast uint add u bitcast f32 uint mapget sums add d q 4
+      end
+      i2 = mapset sums add d 12 4 ulong bitcast uint add v bitcast f32 uint mapget sums add d 12 4
+    end
+  end
+end
+
+note The latents [H, W, 128] at HW_STATE to pixels [16 H, 16 W, 4] at the start of hdIo
+fn mm_decode path view uchar * to bool
+  h = get amH 0
+  w = get amW 0
+  th = h
+  tw = w
+  if gt mul h w MM_WHOLE
+    if gt th MM_TILE
+      th = MM_TILE
+    end
+    if gt tw MM_TILE
+      tw = MM_TILE
+    end
+  end
+  ok = vk_resize mv_layout th tw mv_wt th tw
+  ok = and ok hf_open path
+  ok = and ok mv_load
+  if and eq th h eq tw w
+    ok = and ok mv_decode HW_STATE h w
+    ret and ok am_get get aeBuf get aeLast 0 0 mul mul h w 4096
+  end
+  sums = mapnew -1 0 mul mul h w 4096 3 34
+  if or le sums 0 not ok
+    ret false
+  end
+  m = get hdIo 0
+  ny = mm_tiles h th
+  nx = mm_tiles w tw
+  for t ulong mul ny nx bound 1024
+    y = mm_first div t nx ny h th
+    x = mm_first rem t nx nx w tw
+    for i ulong mul mul th tw 128 bound 2097152
+      l = div i mul tw 128
+      c = rem i mul tw 128
+      ign = mapset m add 134217728 mul i 4 4 mapget m add HW_STATE mul add mul add mul add y l w x 128 c 4 4
+    end
+    if not mv_decode 134217728 th tw
+      ret false
+    end
+    if not am_get get aeBuf get aeLast 0 100663296 mul mul th tw 4096
+      ret false
+    end
+    mm_add_tile sums y x th tw
+  end
+  for i ulong mul mul h w 1024 bound 16777216
+    v = bitcast f32 uint mapget sums add mul and i 0xfffffffffffffffc 4 12 4
+    ign2 = mapset m mul i 4 4 ulong bitcast uint div bitcast f32 uint mapget sums mul i 4 4 v
+  end
+  ret true
+end
+
+fn mm_only_decode to int
+  n = get amCount 0
+  if not am_read argview 3 0 n
+    ret hw_fail amE12
+  end
+  mm_turn 0 HW_STATE div n MO_LAT MO_LAT false
+  t0 = monons
+  if not mm_decode argview 2
+    ret hw_fail amE10
+  end
+  hw_add amPic
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  px = mul n 2
+  m = get hdIo 0
+  for i ulong px bound 4194304
+    for c ulong 3 bound 3
+      ign = mapset m add 67108864 mul add mul c px i 4 4 mapget m mul add mul i 4 c 4 4
+    end
+  end
+  for i ulong mul px 3 bound 12582912
+    i2 = mapset m mul i 4 4 mapget m add 67108864 mul i 4 4
+  end
+  ret am_write argview 5 mul px 3
+end
+
+note States of the prompt in argument arg (0: no text), from letter from on, to byte dst of hdIo. Returns their rows, or 0. The encoder's file
+note and the tokenizer are open
+fn mm_states arg ulong from ulong dst ulong to ulong
+  ok = false
+  if eq arg 0
+    ok = mx_tokens anNone 0
+  else
+    ok = mx_tokens argview arg from
+  end
+  if not ok
+    ign = hw_fail amE6
+    ret 0
+  end
+  n = get qtCount 0
+  ok = mx_encode n
+  ok = and ok am_get MXB_T dst mul n 16384
+  if not ok
+    ign2 = hw_fail amE7
+    ret 0
+  end
+  ret n
+end
+
+fn mm_open_text encoder view uchar * merges view uchar * to int
+  put qtFirst 0 QT_LATER
+  if not qt_load merges
+    ret hw_fail amE5
+  end
+  if not vk_resize MXB_ALL MXW_ALL
+    ret hw_fail amE3
+  end
+  if not hf_open encoder
+    ret hw_fail amE7
+  end
+  ret 0
+end
+
+fn mm_only_text to int
+  e = mm_open_text argview 2 argview 3
+  if ne e 0
+    ret e
+  end
+  t0 = monons
+  n = mm_states 4 0 0
+  if eq n 0
+    ret 1
+  end
+  hw_add amStep
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  ret am_write argview 5 mul n 4096
+end
+
+fn mm_tell what view uchar * t0 long to void
+  hw_add what
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+end
+
+fn mm_make o ulong times ulong to int
+  if not mm_start
+    ret hw_fail amE3
+  end
+  if or not mo_pipes or not mx_pipes not mv_pipes
+    ret hw_fail amE4
+  end
+  t0 = monons
+  e = mm_open_text argview add 2 o argview add 3 o
+  if ne e 0
+    ret e
+  end
+  for p ulong get amPrompts 0 bound 2
+    arg = add 4 o
+    from = ulong 0
+    if eq p 1
+      arg = get amNegArg 0
+      if gt arg 0
+        from = len amNeg
+      end
+    end
+    n = mm_states arg from add AM_CTX mul p MM_CTX_ONE
+    if eq n 0
+      ret 1
+    end
+    put amKeysOf p n
+  end
+  hw_add hwText0
+  hw_num get amKeysOf 0
+  hw_add hwTok
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  t0 = monons
+  if not mm_prepare argview add 1 o times
+    ret hw_fail amE8
+  end
+  mm_tell amLoad t0
+  hw_noise HW_STATE get amCount 0 0
+  r = am_denoise
+  if ne r 0
+    ret r
+  end
+  t0 = monons
+  if not mm_decode argview add 8 o
+    ret hw_fail amE10
+  end
+  put amH 0 mul get amH 0 2
+  put amW 0 mul get amW 0 2
+  if not am_png argview add 9 o
+    ret hw_fail amE11
+  end
+  mm_tell amPic t0
+  ret 0
+end
+
+fn main to int
+  put hsKind 0 HS_RES_2S
+  put hdShift 0 5.0f64
+  put hdShift 1 5.0f64
+  put amScale 0 4.0f32
+  if eq ulong argcnt 6
+    is_text = hw_is argview 1 mmText anNone
+    if is_text
+      if not mm_start
+        ret hw_fail amE3
+      end
+      if or not mo_pipes not mx_pipes
+        ret hw_fail amE4
+      end
+      ret mm_only_text
+    end
+  end
+  if eq ulong argcnt 6
+    ok = hw_is argview 1 mmDec anNone
+    ok = and ok mm_size argview 4
+    if not ok
+      ret hw_fail amE2
+    end
+    if not mm_start
+      ret hw_fail amE3
+    end
+    if not mv_pipes
+      ret hw_fail amE4
+    end
+    ret mm_only_decode
+  end
+  if eq ulong argcnt 9
+    ok = hw_is argview 1 mmNet anNone
+    ok = and ok mm_size argview 6
+    if not ok
+      ret hw_fail amE2
+    end
+    if not mm_start
+      ret hw_fail amE3
+    end
+    if not mo_pipes
+      ret hw_fail amE4
+    end
+    ret mm_only_network
+  end
+  o = ulong 0
+  while lt add o 1 ulong argcnt bound 16
+    i = add o 1
+    dash = am_dashes argview i
+    if not dash
+      break
+    end
+    if not am_option argview i i
+      ret hw_fail amE1
+    end
+    o = i
+  end
+  if ne ulong argcnt add o 10
+    i1 = write 2 mmUse 0 len mmUse
+    ret 2
+  end
+  ok = mm_size argview add 5 o
+  steps = hw_whole argview add 6 o
+  put hwSteps 0 steps
+  put hwSeed 0 hw_whole argview add 7 o
+  if or not ok or ge get hwSeed 0 4294967296 or lt steps 1 gt steps 80
+    ret hw_fail amE2
+  end
+  put amPrompts 0 1
+  if gt get amScale 0 1.0f32
+    put amPrompts 0 2
+  end
+  ret mm_make o am_times steps
+end

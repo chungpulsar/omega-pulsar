@@ -1,0 +1,301 @@
+note Pure-Omega SPIR-V 1.3 kernels of MOSS-Image and its text encoder (Qwen3.5) that the others do not have already.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, h3_spv.om.
+note Offsets in push constants are in u32 words. WORK is binding 15, WT binding 16.
+
+const MO_ADD uint 0
+const MO_SILU uint 1
+const MO_SIGM uint 2
+const MO_SITU uint 3
+const MO_WIDE uint 4
+const MO_ACT uint 5
+
+note =========================================================================
+note D_f32[i] = a + b (MO_ADD), a * silu(b) (MO_SILU), a * sigmoid(b) (MO_SIGM), b (MO_WIDE), for a = A_f32[i] and b = B_bf16[i],
+note   situ(a, b) as H3_SITU has it (MO_SITU) for B in FP32 too, or silu(a) (MO_ACT)
+note Push constants: pc[0]=offA, pc[1]=offB, pc[2]=offD, pc[3]=n (even). LocalSize(256, 1, 1), dispatch gx = (n + 511) / 512
+note =========================================================================
+fn emit_mo_mix kind uint to ulong
+  hv_begin 256 0
+  mlog2e = hv_id
+  spv_i3 43 8 mlog2e 0xbfb8aa3b
+  k = new uint 4 0
+  for j ulong 4 bound 4
+    i = hv_id
+    spv_i3 43 8 i h3_situ_k j
+    put k j i
+  end
+  hv_main
+  w = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  i = hv_shl w 1
+  on = hv_if hv_lt i hv_pc 3
+  low = uint 0
+  if and ne kind MO_SITU ne kind MO_ACT
+    low = hv_load 15 hv_iadd hv_pc 1 w false
+  end
+  for z uint 2 bound 2
+    o = i
+    if eq z 1
+      o = hv_iadd i 28
+    end
+    a = uint 31
+    if ne kind MO_WIDE
+      a = hv_asf hv_load 15 hv_iadd hv_pc 0 o false
+    end
+    b = a
+    if eq kind MO_SITU
+      b = hv_asf hv_load 15 hv_iadd hv_pc 1 o false
+    end
+    if gt low 0
+      b = hv_lo low
+      if eq z 1
+        b = hv_hi low
+      end
+    end
+    r = b
+    if eq kind MO_ADD
+      r = hv_fadd a b
+    end
+    if eq kind MO_SITU
+      r = h3_situ a b mlog2e k
+    end
+    if or eq kind MO_SILU or eq kind MO_SIGM eq kind MO_ACT
+      e = hv_id
+      spv_exp2 e hv_fmul b mlog2e
+      up = a
+      if eq kind MO_SILU
+        up = hv_fmul a b
+      end
+      r = hv_2 136 8 up hv_fadd 32 e
+    end
+    hv_store hv_iadd hv_pc 2 o hv_asu r
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note Each column over its own row and the 3 before it, then SiLU: Y_f32[t, c] = silu(sum_k X_bf16[t - 3 + k, c] * W_f32[c, k])
+note Push constants: pc[0]=offX, pc[1]=offW (WT), pc[2]=offY, pc[3]=columns (a multiple of 512)
+note LocalSize(256, 1, 1), dispatch gx = columns / 512, gy = rows
+note =========================================================================
+fn emit_mo_conv to ulong
+  hv_begin 256 0
+  hv_const 6 0x40000000
+  mlog2e = hv_id
+  spv_i3 43 8 mlog2e 0xbfb8aa3b
+  hv_main
+  w = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  t = hv_builtin 34 1
+  cols = hv_pc 3
+  half = hv_shr cols 1
+  s0 = uint 31
+  s1 = uint 31
+  f = new uint 8 0
+  hv_load_run 16 hv_iadd hv_pc 1 hv_shl w 3 8 f 0
+  for k uint 4 bound 4
+    r = t
+    there = uint 0
+    if lt k 3
+      r = hv_isub t hv_k sub 3 k
+      note Rows before the first wrap around
+      there = hv_lt r hv_k 0x40000000
+      r = hv_sel_u there r 27
+    end
+    x = hv_load 15 hv_iadd hv_iadd hv_pc 0 hv_imul r half w false
+    if gt there 0
+      x = hv_sel_u there x 27
+    end
+    s0 = hv_fadd s0 hv_fmul hv_lo x hv_asf get f ulong k
+    s1 = hv_fadd s1 hv_fmul hv_hi x hv_asf get f add ulong k 4
+  end
+  o = hv_iadd hv_iadd hv_pc 2 hv_imul t cols hv_shl w 1
+  e0 = hv_id
+  spv_exp2 e0 hv_fmul s0 mlog2e
+  e1 = hv_id
+  spv_exp2 e1 hv_fmul s1 mlog2e
+  hv_store o hv_asu hv_2 136 8 s0 hv_fadd 32 e0
+  hv_store hv_iadd o 28 hv_asu hv_2 136 8 s1 hv_fadd 32 e1
+  ret hv_finish
+end
+
+note =========================================================================
+note Gated delta rule, a memory S [128, 128] of each of the 32 heads that is passed on from row to row:
+note   S = S * decay;  S += k (v - k S) * beta;  o = q S / sqrt(128), with q and k of length 1
+note A head's columns have nothing to do with each other: each is a warp, whose lanes hold 4 numbers of it
+note Push constants: pc[0]=offX (f32 [rows, 8192]: q and k of 16 heads, each for two of v, then v of 32),
+note   pc[1]=offG (f32 [rows, 32, 2]: decay and beta), pc[2]=offO (f32 [rows, 4096]), pc[3]=rows
+note LocalSize(32, 1, 1), dispatch gx = 4096
+note =========================================================================
+fn emit_mo_delta to ulong
+  hv_begin 32 0
+  hv_const 6 2048
+  hv_const 6 4096
+  hv_const 6 127
+  tiny = hv_id
+  spv_i3 43 8 tiny 0x1e3ce508
+  size = hv_id
+  spv_i3 43 8 size 0x3db504f3
+  hv_main
+  s0 = hv_var
+  for i ulong 3 bound 3
+    ign = hv_var
+  end
+  tv = hv_var
+  for i uint 4 bound 4
+    hv_set add s0 i 27
+  end
+  hv_set tv 27
+  one = hv_builtin 34 0
+  lane = hv_builtin 33 0
+  head = hv_shr one 7
+  place = hv_iadd hv_pc 0 hv_iadd hv_shl hv_shr head 1 7 hv_shl lane 2
+  top = hv_loop tv hv_pc 3
+  t = hv_get tv
+  row = hv_shl t 13
+  q = new uint 4 0
+  k = new uint 4 0
+  s = new uint 4 0
+  base = hv_iadd place row
+  hv_load_run 15 base 4 q 0
+  hv_load_run 15 hv_iadd base hv_k 2048 4 k 0
+  v = hv_asf hv_load 15 hv_iadd hv_iadd hv_iadd hv_pc 0 row hv_k 4096 one false
+  g = hv_iadd hv_pc 1 hv_shl hv_iadd hv_shl t 5 head 1
+  decay = hv_asf hv_load 15 g false
+  beta = hv_asf hv_load 15 hv_iadd g 28 false
+  for i uint 4 bound 4
+    j = ulong i
+    put q j hv_asf get q j
+    put k j hv_asf get k j
+    put s j hv_fmul hv_asf hv_get add s0 i decay
+  end
+  iq = mo_length q lane tiny
+  ik = mo_length k lane tiny
+  miss = hv_fsub v hv_fmul ik mo_dot k s lane
+  add_k = hv_fmul hv_fmul miss beta ik
+  for i uint 4 bound 4
+    j = ulong i
+    put s j hv_fadd get s j hv_fmul get k j add_k
+    hv_set add s0 i hv_asu get s j
+  end
+  o = hv_fmul hv_fmul mo_dot q s lane iq size
+  first = hv_if hv_2 170 9 lane 27
+  hv_store hv_iadd hv_iadd hv_pc 2 hv_shl t 12 one hv_asu o
+  hv_endif first
+  hv_next tv top
+  ret hv_finish
+end
+
+note Sum over the warp of the products of 4 numbers in each lane
+fn mo_dot a view uint * b view uint * lane uint to uint
+  s = hv_fmul get a 0 get b 0
+  for j ulong 3 bound 3
+    s = hv_fadd s hv_fmul get a add j 1 get b add j 1
+  end
+  ret hv_reduce false s lane 1 0
+end
+
+fn mo_length a view uint * lane uint tiny uint to uint
+  rt = hv_id
+  spv_glsl1 rt 31 hv_fmax tiny mo_dot a a lane
+  ret hv_2 136 8 32 rt
+end
+
+note =========================================================================
+note Heads of 256 numbers: RMS norm, and a rotary embedding of the first 64 as split halves. Y_f32[rows, heads, 256]
+note Push constants: pc[0]=offX (bf16), pc[1]=words from head to head in X, pc[2]=offW (WT, f32), pc[3]=offRope (cos [rows, 32]
+note   then sin), pc[4]=offY, pc[5]=heads, pc[6]=rows, pc[7]=eps bits
+note LocalSize(256, 1, 1), dispatch gx = rows, gy = heads
+note =========================================================================
+fn emit_mo_head to ulong
+  hv_begin 256 16
+  hv_const 6 64
+  hv_const 6 32
+  hv_const 6 0xffffffe0
+  i256 = hv_id
+  spv_i3 43 8 i256 0x3b800000
+  hv_main
+  row = hv_builtin 34 0
+  head = hv_builtin 34 1
+  i = hv_builtin 33 0
+  heads = hv_pc 5
+  x0 = hv_iadd hv_pc 0 hv_imul hv_iadd hv_imul row heads head hv_pc 1
+  a = mo_half x0 i
+  rt = hv_id
+  spv_glsl1 rt 31 hv_fadd hv_fmul hv_reduce false hv_fmul a a i 8 0 i256 hv_asf hv_pc 7
+  a = hv_2 136 8 hv_fmul a hv_asf hv_load 16 hv_iadd hv_pc 2 i false rt
+  turn = hv_lt i hv_k 64
+  lower = hv_lt i hv_k 32
+  pal = hv_sel_u turn hv_2 198 6 i hv_k 32 i
+  b = hv_2 136 8 hv_fmul mo_half x0 pal hv_asf hv_load 16 hv_iadd hv_pc 2 pal false rt
+  rope = hv_iadd hv_iadd hv_pc 3 hv_shl row 5 hv_sel_u turn hv_and i 31 27
+  c = hv_sel turn hv_asf hv_load 15 rope false 32
+  s = hv_sel turn hv_asf hv_load 15 hv_iadd rope hv_shl hv_pc 6 5 false 31
+  s = hv_sel lower hv_1 127 8 s s
+  o = hv_iadd hv_pc 4 hv_iadd hv_shl hv_iadd hv_imul row heads head 8 i
+  hv_store o hv_asu hv_fadd hv_fmul a c hv_fmul b s
+  ret hv_finish
+end
+
+note Number i of the BF16 numbers from word base on
+fn mo_half base uint i uint to uint
+  w = hv_load 15 hv_iadd base hv_shr i 1 false
+  ret hv_sel hv_2 170 9 hv_and i 1 27 hv_lo w hv_hi w
+end
+
+note =========================================================================
+note Attention of each row to itself and those before it, 16 heads of 256 numbers, 4 of keys and values, and a gate behind it:
+note   O_f32[i, h] = sum_j softmax(q_i k_j / 16) v_j * sigmoid(gate)
+note Push constants: pc[0]=offQ (f32 [rows, 16, 256]), pc[1]=offK (f32 [rows, 4, 256]), pc[2]=offV (bf16 [rows, 4, 256]),
+note   pc[3]=offX (bf16 [rows, 16, 512], of which the second halves are the gates), pc[4]=offO, pc[5]=most rows (1024 or fewer)
+note LocalSize(256, 1, 1), dispatch gx = rows, gy = 16
+note =========================================================================
+fn emit_mo_look to ulong
+  hv_begin 256 1072
+  hv_const 6 128
+  hv_const 6 4096
+  sixteenth = hv_id
+  spv_i3 43 8 sixteenth 0x3d800000
+  low = hv_id
+  spv_i3 43 8 low 0xff7fffff
+  mlog2e = hv_id
+  spv_i3 43 8 mlog2e 0xbfb8aa3b
+  hv_main
+  jv = hv_var
+  av = hv_var
+  sv = hv_var
+  row = hv_builtin 34 0
+  head = hv_builtin 34 1
+  i = hv_builtin 33 0
+  q = hv_asf hv_load 15 hv_iadd hv_pc 0 hv_iadd hv_shl hv_iadd hv_shl row 4 head 8 i false
+  kh = hv_shr head 2
+  stop = hv_iadd row 28
+  hv_set jv 27
+  hv_set av hv_asu low
+  top = hv_loop jv stop
+  j = hv_get jv
+  k = hv_asf hv_load 15 hv_iadd hv_pc 1 hv_iadd hv_shl hv_iadd hv_shl j 2 kh 8 i false
+  spv_wg_barrier
+  s = hv_fmul hv_reduce false hv_fmul q k i 8 0 sixteenth
+  hv_sm_put hv_iadd j hv_k 16 s
+  hv_set av hv_asu hv_fmax hv_asf hv_get av s
+  hv_next jv top
+  spv_wg_barrier
+  most = hv_asf hv_get av
+  hv_set jv 27
+  hv_set av 27
+  hv_set sv 27
+  top = hv_loop jv stop
+  j = hv_get jv
+  p = hv_id
+  spv_exp2 p hv_fmul hv_fsub most hv_sm_get hv_iadd j hv_k 16 mlog2e
+  v = mo_half hv_iadd hv_pc 2 hv_shl hv_iadd hv_shl j 2 kh 7 i
+  hv_set av hv_asu hv_fadd hv_asf hv_get av hv_fmul p v
+  hv_set sv hv_asu hv_fadd hv_asf hv_get sv p
+  hv_next jv top
+  g = mo_half hv_iadd hv_pc 3 hv_iadd hv_shl hv_iadd hv_shl row 4 head 8 hv_k 128 i
+  e = hv_id
+  spv_exp2 e hv_fmul g mlog2e
+  o = hv_2 136 8 hv_asf hv_get av hv_fmul hv_asf hv_get sv hv_fadd 32 e
+  hv_store hv_iadd hv_pc 4 hv_iadd hv_shl hv_iadd hv_shl row 4 head 8 i hv_asu o
+  ret hv_finish
+end
