@@ -1,0 +1,432 @@
+note MiniMax H3's picture encoder: pictures and clips to latents, on tiles of 256 x 256 pixels and 17 frames.
+note Composes after: h3_block.om (h3_pc), h3_file.om, h3_dit.om (hdIo, hdRaw), venc_spv.om.
+
+text veInW "encoder.conv_in.weight"
+text veInB "encoder.conv_in.bias"
+text veNoW "encoder.norm_out.weight"
+text veNoB "encoder.norm_out.bias"
+text veOutW "encoder.conv_out.weight"
+text veOutB "encoder.conv_out.bias"
+text veQW "quant_conv.weight"
+text veQB "quant_conv.bias"
+text veMean "latents_mean"
+text veStd "latents_std"
+text veDown "encoder.down."
+text veBlock ".block."
+text veN1W ".norm1.weight"
+text veN1B ".norm1.bias"
+text veC1W ".conv1.weight"
+text veC1B ".conv1.bias"
+text veN2W ".norm2.weight"
+text veN2B ".norm2.bias"
+text veC2W ".conv2.weight"
+text veC2B ".conv2.bias"
+text veNinW ".nin_shortcut.weight"
+text veNinB ".nin_shortcut.bias"
+text veDsW ".downsample.conv.weight"
+text veDsB ".downsample.conv.bias"
+text veNo ""
+
+const VE_LEVELS ulong 6
+note Places of the weights: 0 conv_in, then of 12 blocks norm1, conv1, norm2, conv2, shortcut, then of 4 levels the
+note smaller size, then norm_out, conv_out, quant_conv; each is a weight and a bias
+const VE_BLOCK0 ulong 2
+const VE_DOWN0 ulong 122
+const VE_NOUT ulong 130
+const VE_COUT ulong 132
+const VE_QUANT ulong 134
+global veOff ulong 136
+global veTop ulong 1
+note Where weights are put as they are in the file, before they are brought in order
+const VE_RAW ulong 805306368
+const VE_WT ulong 872415232
+
+const VEP_CONV ulong 0
+const VEP_TURN ulong 1
+const VEP_SUMS ulong 2
+const VEP_STATS ulong 3
+const VEP_NORM ulong 4
+const VEP_PAD ulong 5
+const VEP_TURN_BF ulong 6
+const VEP_MM ulong 7
+const VEP_MM_PLUS ulong 8
+const VEP_PICK ulong 9
+global vePipe ulong 10
+
+note Working buffers in WORK: 3 of one size, then the sums and the means, then the copy with edges for the convolutions. They start after some room, for reads beside them
+const VE_LEAD ulong 1048576
+global veRoom ulong 1
+global vePad ulong 1
+note The result of the last convolution, which the host reads from the same place of hdIo
+global veT ulong 1
+global veH ulong 1
+global veW ulong 1
+global veC ulong 1
+global veStat f32 48
+
+note Ways of ve_conv, which can be added up
+const VEC_ONE ulong 1
+const VEC_HALF ulong 2
+const VEC_HALF_TIME ulong 4
+const VEC_PLUS ulong 8
+
+fn ve_width level ulong to ulong
+  if eq level 0
+    ret 128
+  end
+  if lt level 3
+    ret 256
+  end
+  if lt level 5
+    ret 512
+  end
+  ret 1024
+end
+
+note Bytes of WORK for tiles of so many frames
+fn ve_layout frames ulong to ulong
+  a = mul frames 33554432
+  put veRoom 0 a
+  sums = add add VE_LEAD mul a 3 mul frames 131072
+  put vePad 0 sums
+  ret add sums mul add frames 2 17040384
+end
+
+fn ve_make i ulong bytes ulong to bool
+  p = vk_create_pipeline SPV_BASE bytes
+  put vePipe i p
+  ret ne p 0
+end
+
+fn ve_pipes to bool
+  ok = ve_make VEP_CONV emit_ve_conv
+  ok = and ok ve_make VEP_TURN emit_ve_turn
+  ok = and ok ve_make VEP_SUMS emit_ve_sums
+  ok = and ok ve_make VEP_STATS emit_ve_stats
+  ok = and ok ve_make VEP_NORM emit_ve_norm true
+  ok = and ok ve_make VEP_PAD emit_ve_pad
+  ok = and ok ve_make VEP_TURN_BF emit_ve_turn_bf
+  ok = and ok ve_make VEP_MM emit_ve_mm false
+  ok = and ok ve_make VEP_MM_PLUS emit_ve_mm true
+  ret and ok ve_make VEP_PICK emit_ve_pick
+end
+
+fn ve_run pipe ulong gx ulong gy ulong to void
+  vk_cmd_dispatch get vePipe pipe 3072 64 gx gy 1
+end
+
+fn ve_name level ulong block ulong post view uchar * to void
+  put hfPatLen 0 0
+  hf_add veDown
+  hf_add_num level
+  if lt block 9
+    hf_add veBlock
+    hf_add_num block
+  end
+  hf_add post
+  n = get hfPatLen 0
+  for k ulong n bound 160
+    put hfName k get hfPat k
+  end
+  put hfNameLen 0 n
+end
+
+note The named FP32 tensor of n numbers to the next free place, whose offset goes to slot
+fn ve_plain slot ulong n ulong to bool
+  dst = get veTop 0
+  put veOff slot dst
+  if not hf_plain dst
+    ret false
+  end
+  put veTop 0 mul div add add dst mul n 4 255 256 256
+  ret and eq get hfSize 0 mul n 4 le get veTop 0 VE_RAW
+end
+
+note Whether a convolution goes to the tensor cores; the others have few columns
+fn ve_fast cin ulong to bool
+  ret eq rem cin 32 0
+end
+
+note The named FP16 weight of a convolution to the next free place, in the order of its kernel
+fn ve_weight slot ulong cin ulong cout ulong taps ulong to bool
+  if not hf_plain VE_RAW
+    ret false
+  end
+  if ne get hfSize 0 mul mul mul cin cout taps 2
+    ret false
+  end
+  dst = get veTop 0
+  put veOff slot dst
+  if ve_fast cin
+    words = div mul mul cin cout taps 2
+    ign = vk_cmd_begin
+    h3_pc 0 div VE_RAW 4
+    h3_pc 1 div dst 4
+    h3_pc 2 taps
+    h3_pc 3 cin
+    h3_pc 4 words
+    ve_run VEP_TURN_BF div add words 255 256 1
+    put veTop 0 mul div add add dst mul words 4 255 256 256
+    ret and vk_cmd_submit_wait le get veTop 0 VE_RAW
+  end
+  c = mul div add cin 3 4 4
+  words = mul mul c cout taps
+  ign = vk_cmd_begin
+  h3_pc 0 div VE_RAW 4
+  h3_pc 1 div dst 4
+  h3_pc 2 taps
+  h3_pc 3 c
+  h3_pc 4 cin
+  h3_pc 5 words
+  h3_pc 6 div cout 8
+  ve_run VEP_TURN div add words 255 256 1
+  put veTop 0 mul div add add dst mul words 4 255 256 256
+  ret and vk_cmd_submit_wait le get veTop 0 VE_RAW
+end
+
+fn ve_load_block l ulong j ulong cin ulong to bool
+  c = ve_width l
+  s = add VE_BLOCK0 mul add mul l 2 j 10
+  ve_name l j veN1W
+  ok = ve_plain s cin
+  ve_name l j veN1B
+  ok = and ok ve_plain add s 1 cin
+  ve_name l j veC1W
+  ok = and ok ve_weight add s 2 cin c 27
+  ve_name l j veC1B
+  ok = and ok ve_plain add s 3 c
+  ve_name l j veN2W
+  ok = and ok ve_plain add s 4 c
+  ve_name l j veN2B
+  ok = and ok ve_plain add s 5 c
+  ve_name l j veC2W
+  ok = and ok ve_weight add s 6 c c 27
+  ve_name l j veC2B
+  ok = and ok ve_plain add s 7 c
+  if ne cin c
+    ve_name l j veNinW
+    ok = and ok ve_weight add s 8 cin c 1
+    ve_name l j veNinB
+    ok = and ok ve_plain add s 9 c
+  end
+  ret ok
+end
+
+fn ve_stat name view uchar * to_at ulong to bool
+  hf_name name 0 veNo
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  if ne pread get hfFd 0 hdRaw 0 96 long get hfOff 0 96
+    ret false
+  end
+  for i ulong 24 bound 24
+    put veStat add to_at i hd_f32 i
+  end
+  ret true
+end
+
+note Loads the weights; the file is open. WT has VE_WT bytes
+fn ve_load to bool
+  put veTop 0 0
+  hf_name veInW 0 veNo
+  ok = ve_weight 0 3 128 27
+  hf_name veInB 0 veNo
+  ok = and ok ve_plain 1 128
+  cin = ulong 128
+  for l ulong VE_LEVELS bound 6
+    c = ve_width l
+    ok = and ok ve_load_block l 0 cin
+    ok = and ok ve_load_block l 1 c
+    cin = c
+    if lt l 4
+      ve_name l 9 veDsW
+      ok = and ok ve_weight add VE_DOWN0 mul l 2 c c 27
+      ve_name l 9 veDsB
+      ok = and ok ve_plain add add VE_DOWN0 mul l 2 1 c
+    end
+    if not ok
+      ret false
+    end
+  end
+  hf_name veNoW 0 veNo
+  ok = and ok ve_plain VE_NOUT 1024
+  hf_name veNoB 0 veNo
+  ok = and ok ve_plain add VE_NOUT 1 1024
+  hf_name veOutW 0 veNo
+  ok = and ok ve_weight VE_COUT 1024 48 27
+  hf_name veOutB 0 veNo
+  ok = and ok ve_plain add VE_COUT 1 48
+  hf_name veQW 0 veNo
+  ok = and ok ve_weight VE_QUANT 48 48 1
+  hf_name veQB 0 veNo
+  ok = and ok ve_plain add VE_QUANT 1 48
+  ok = and ok ve_stat veMean 0
+  ret and ok ve_stat veStd 24
+end
+
+fn ve_at b ulong to ulong
+  ret div add VE_LEAD mul b get veRoom 0 4
+end
+
+note Buffer x to buffer y; the sizes that follow are those of y
+fn ve_conv x ulong y ulong slot ulong cout ulong how ulong to void
+  s = add 1 and shr how 1 1
+  ts = add 1 and shr how 2 1
+  k = ulong 3
+  pad = ulong 1
+  if ne and how VEC_ONE 0
+    k = 1
+    pad = 0
+  end
+  if eq s 2
+    pad = 0
+  end
+  t = div add get veT 0 sub ts 1 ts
+  h = div get veH 0 s
+  w = div get veW 0 s
+  if ve_fast get veC 0
+    ve_edges x k pad
+    edge = sub k 1
+    h3_pc 0 mul h w
+    h3_pc 1 cout
+    h3_pc 2 div mul mul mul k k k get veC 0 2
+    h3_pc 3 w
+    h3_pc 4 div get vePad 0 4
+    h3_pc 5 div get veOff slot 4
+    h3_pc 6 ve_at y
+    h3_pc 7 div get veOff add slot 1 4
+    h3_pc 8 add get veW 0 edge
+    h3_pc 9 add get veH 0 edge
+    h3_pc 10 div get veC 0 2
+    h3_pc 11 s
+    h3_pc 12 ts
+    h3_pc 13 k
+    pipe = VEP_MM
+    if ne and how VEC_PLUS 0
+      pipe = VEP_MM_PLUS
+    end
+    vk_cmd_dispatch get vePipe pipe 3072 64 div add mul h w 127 128 div add cout 127 128 t
+    ve_sized t h w cout
+    ret
+  end
+  h3_pc 0 ve_at x
+  h3_pc 1 div get veOff slot 4
+  h3_pc 2 div get veOff add slot 1 4
+  h3_pc 3 ve_at y
+  h3_pc 4 get veT 0
+  h3_pc 5 get veH 0
+  h3_pc 6 get veW 0
+  h3_pc 7 mul div add get veC 0 3 4 4
+  h3_pc 8 cout
+  h3_pc 9 k
+  h3_pc 10 s
+  h3_pc 11 ts
+  h3_pc 12 pad
+  h3_pc 13 and how VEC_PLUS
+  h3_pc 14 w
+  h3_pc 15 h
+  ve_run VEP_CONV div add mul mul h div add w 3 4 div cout 8 255 256 t
+  ve_sized t h w cout
+end
+
+fn ve_sized t ulong h ulong w ulong c ulong to void
+  put veT 0 t
+  put veH 0 h
+  put veW 0 w
+  put veC 0 c
+end
+
+note The copy of buffer x with its edges, for k taps of which pad are before a pixel
+fn ve_edges x ulong k ulong pad ulong to void
+  edge = sub k 1
+  w = add get veW 0 edge
+  h3_pc 0 ve_at x
+  h3_pc 1 div get vePad 0 4
+  h3_pc 2 get veH 0
+  h3_pc 3 get veW 0
+  h3_pc 4 get veC 0
+  h3_pc 5 edge
+  h3_pc 6 pad
+  vk_cmd_dispatch get vePipe VEP_PAD 3072 64 div add div mul w get veC 0 8 255 256 add get veH 0 edge add get veT 0 edge
+end
+
+note Norm and activation of buffer x to buffer y, which may be the same
+fn ve_norm x ulong y ulong slot ulong to void
+  t = get veT 0
+  h = get veH 0
+  w = get veW 0
+  c = get veC 0
+  sums = ve_at 3
+  means = add sums mul mul t h 64
+  h3_pc 0 ve_at x
+  h3_pc 1 sums
+  h3_pc 2 h
+  h3_pc 3 w
+  h3_pc 4 c
+  ve_run VEP_SUMS h t
+  h3_pc 0 sums
+  h3_pc 1 means
+  h3_pc 3 ulong bitcast uint div 1.0f32 f32 mul mul h w div c 32
+  h3_pc 4 0x358637bd
+  ve_run VEP_STATS t 1
+  n = mul mul h w c
+  h3_pc 0 ve_at x
+  h3_pc 2 div get veOff slot 4
+  h3_pc 3 div get veOff add slot 1 4
+  h3_pc 4 ve_at y
+  h3_pc 5 n
+  h3_pc 6 c
+  ve_run VEP_NORM div add n 1023 1024 t
+end
+
+note Runs the network on the tile in buffer 0, [t, h, w, 4] pixels; [T, H, W, 48] end up in buffer 1, of which the first
+note 24 columns are the latents and the others their spread
+fn ve_tile t ulong h ulong w ulong to bool
+  put veT 0 t
+  put veH 0 h
+  put veW 0 w
+  put veC 0 3
+  ign = vk_cmd_begin
+  ve_conv 0 1 0 128 0
+  a = ulong 1
+  b = ulong 0
+  for l ulong VE_LEVELS bound 6
+    c = ve_width l
+    for j ulong 2 bound 2
+      s = add VE_BLOCK0 mul add mul l 2 j 10
+      cin = get veC 0
+      ve_norm a b s
+      ve_conv b 2 add s 2 c 0
+      ve_norm 2 2 add s 4
+      if eq cin c
+        ve_conv 2 a add s 6 c VEC_PLUS
+      else
+        put veC 0 cin
+        ve_conv a b add s 8 c VEC_ONE
+        ve_conv 2 b add s 6 c VEC_PLUS
+        x = a
+        a = b
+        b = x
+      end
+    end
+    if lt l 4
+      how = VEC_HALF
+      if or eq l 1 eq l 2
+        how = add how VEC_HALF_TIME
+      end
+      ve_conv a b add VE_DOWN0 mul l 2 c how
+      x = a
+      a = b
+      b = x
+    end
+    if not vk_cmd_submit_wait
+      ret false
+    end
+    ign = vk_cmd_begin
+  end
+  ve_norm a b VE_NOUT
+  ve_conv b 2 VE_COUT 48 0
+  ve_conv 2 1 VE_QUANT 48 VEC_ONE
+  ret vk_cmd_submit_wait
+end

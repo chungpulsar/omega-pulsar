@@ -1,0 +1,293 @@
+note SPDX-License-Identifier: MIT
+note Main memory that the GPU reads, file reads into it, and queued copies, on top of nvrm_ctx.om and qmd_v3.om.
+note
+note Every copy here ends before the call returns, and waits for the kernels recorded so far. Signals therefore have
+note nothing to do: they are the interface for a runtime that copies beside the kernels.
+
+note 1 if the last vk_host_more gave memory that the GPU can read, which is always so here
+global vkPinned int 1
+
+const VH_ZERO ulong 1048576
+note Slot of the zeros that vk_queue_zero copies, plus 1
+global vhZero ulong 1
+
+note Free memory of the GPU in bytes, or 0. Works before and after vk_init: it asks through a client of its own, closed at
+note the end, and leaves that of vk_init as it is
+fn vk_memory to ulong
+  r = fopen adaNvCtl 0 len adaNvCtl 524290 0
+  if lt r 0
+    ret 0
+  end
+  fd = get adaFd 0
+  client = get adaObj 0
+  seq = get adaSeq 0
+  put adaFd 0 int r
+  n = vh_free_memory
+  ign = fclose int r
+  put adaFd 0 fd
+  put adaObj 0 client
+  put adaSeq 0 seq
+  ret n
+end
+
+fn vh_free_memory to ulong
+  put adaSeq 0 3472883713
+  put adaObj 0 0
+  ada_pzero
+  root = ada_rm_alc 0 65 0
+  if eq root 0
+    ret 0
+  end
+  put adaObj 0 root
+  if ne devctl get adaFd 0 uint 3523233480 adaCard 0 4608 0
+    ret 0
+  end
+  id = uint 0
+  for i ulong 64 bound 64
+    if ne get adaCard mul i 72 0
+      id = ada_cget add mul i 72 16
+    end
+  end
+  note The GPU has to be open while it is asked
+  dv = fopen adaNvDev 0 len adaNvDev 524290 0
+  if lt dv 0
+    ret 0
+  end
+  n = ulong 0
+  ada_pzero
+  ada_pput 0 uint get adaFd 0
+  if eq devctl int dv uint 3221505737 adaPar 0 4 0
+    n = vh_ask root id
+  end
+  ign = fclose int dv
+  ret n
+end
+
+fn vh_ask root uint id uint to ulong
+  ada_pzero
+  ada_pput 0 id
+  if not ada_rm_ctrl root 517 32
+    ret 0
+  end
+  inst = ada_pget 8
+  ada_pzero
+  ada_pput 0 inst
+  ada_pput 4 root
+  dev = ada_rm_alc root 128 56
+  if eq dev 0
+    ret 0
+  end
+  ada_pzero
+  subd = ada_rm_alc dev 8320 4
+  if eq subd 0
+    ret 0
+  end
+  note NV2080_CTRL_CMD_FB_GET_INFO_V2 with one entry, HEAP_FREE, in KiB
+  ada_pzero
+  ada_pput 0 1
+  ada_pput 4 22
+  if not ada_rm_ctrl subd 545264387 1028
+    ret 0
+  end
+  ret mul ulong ada_pget 8 1024
+end
+
+note Ends what was recorded, so that memory can be copied or given back
+fn vh_settle to bool
+  ok = true
+  if or gt get adaDispCnt 0 0 ne get adaDispErr 0 0
+    ok = vk_cmd_submit_wait
+    ok = and vk_cmd_begin ok
+  end
+  ret ok
+end
+
+note Slot of the allocation that holds address va, or ADA_MAX_ALLOCS
+fn vh_slot va ulong to ulong
+  for i ulong ADA_MAX_ALLOCS bound 256
+    if ne get adaMFlag i 0
+      if and ge va get adaMAddr i lt va add get adaMAddr i get adaMLen i
+        ret i
+      end
+    end
+  end
+  ret ADA_MAX_ALLOCS
+end
+
+note Gives back what slot s holds. If a step fails, the slot stays taken, and another call goes on from that step
+fn vh_drop s ulong to bool
+  if ge s ADA_MAX_ALLOCS
+    ret false
+  end
+  note UVM_FREE as drivers from 590 on have it: the status is at +8. Older ones have the length there and the status at
+  note +16, so they refuse this call, and it looks like success here
+  if eq get adaMFlag s 1
+    ada_pzero
+    ada_pp64 0 get adaMAddr s
+    r = uvmctl get adaFd 2 uint 34 adaPar 0 16
+    if or ne r 0 ne ada_pget 8 0
+      ret false
+    end
+    put adaMFlag s 2
+  end
+  if gt get adaMMap s 0
+    if lt mapdrop get adaMMap s 0
+      ret false
+    end
+    put adaMMap s 0
+  end
+  note NV_ESC_RM_FREE
+  ada_pzero
+  ada_pput 0 get adaObj 0
+  ada_pput 4 get adaObj 1
+  ada_pput 8 get adaMObj s
+  r2 = devctl get adaFd 0 uint 3222292009 adaPar 0 16
+  if or ne r2 0 ne ada_pget 12 0
+    ret false
+  end
+  put adaMFlag s 0
+  ret true
+end
+
+note Memory of this program that the GPU copies from directly; a mapping, or 0
+fn vk_host_alloc size ulong to long
+  s = ada_alloc_mem size 2
+  if lt s 0
+    ret 0
+  end
+  ret get adaMMap ulong s
+end
+
+fn vk_host_more size ulong to long
+  put vkPinned 0 1
+  ret vk_host_alloc size
+end
+
+note Gives memory of vk_host_more back. No copy from it may be running
+fn vk_host_free m long pinned int to bool
+  ret vh_drop vh_slot mapaddr m
+end
+
+note Libraries outside of the graphics driver, as for --rtx: there are none here
+fn vk_outer_arg i ulong v ulong to void
+end
+
+fn vk_outer name view uchar * to bool
+  ret false
+end
+
+fn vk_signals n ulong to bool
+  ret le n 8
+end
+
+fn vk_signal i ulong q ulong to bool
+  ret vh_settle
+end
+
+fn vk_wait_signal i ulong q ulong to bool
+  ret vh_settle
+end
+
+note Holds up the program until signal i is reached
+fn vk_reach_signal i ulong to bool
+  ret vh_settle
+end
+
+fn vk_queue_copy dst_va ulong src_va ulong n ulong q ulong to bool
+  if not vh_settle
+    ret false
+  end
+  ret ada_dma_copy dst_va src_va n
+end
+
+note n bytes of zeros to dst_va, after what was queued before
+fn vk_queue_zero dst_va ulong n ulong to bool
+  if not vh_settle
+    ret false
+  end
+  if eq get vhZero 0 0
+    s = ada_alloc_mem VH_ZERO 2
+    if lt s 0
+      ret false
+    end
+    note New memory may hold what was there before
+    for i ulong 1048576 bound 1048576
+      put adaFileBuf i 0
+    end
+    ign = mapwrite get adaMMap ulong s 0 adaFileBuf 0 VH_ZERO
+    put vhZero 0 add ulong s 1
+  end
+  ch = n
+  if gt ch VH_ZERO
+    ch = VH_ZERO
+  end
+  ok = ada_dma_copy dst_va get adaMAddr sub get vhZero 0 1 ch
+  note Each copy doubles the part that is zero
+  done = ch
+  while and ok lt done n bound 64
+    ch = sub n done
+    if gt ch done
+      ch = done
+    end
+    ok = ada_dma_copy add dst_va done dst_va ch
+    done = add done ch
+  end
+  ret ok
+end
+
+fn vh_renew b ulong size ulong to bool
+  put vkBufH b 0
+  put vkBufSz b 0
+  s = ada_alloc_mem size 1
+  if lt s 0
+    ret false
+  end
+  put vkBufH b get adaMAddr ulong s
+  put vkBufSz b size
+  ret true
+end
+
+note A new size for one buffer, whose contents are lost. Nothing may be running
+fn vk_resize_buf b ulong size ulong to bool
+  ok = vh_settle
+  ok = and vh_drop vh_slot get vkBufH b ok
+  ret and vh_renew b size ok
+end
+
+note New sizes for WORK and WT, whose contents are lost. Nothing may be running
+fn vk_resize work_sz ulong wt_sz ulong to bool
+  ok = vh_settle
+  ok = and vh_drop vh_slot get vkBufH VK_BUF_WORK ok
+  ok = and vh_drop vh_slot get vkBufH VK_BUF_WT ok
+  if not ok
+    ret false
+  end
+  ok = vh_renew VK_BUF_WORK work_sz
+  ret and vh_renew VK_BUF_WT wt_sz ok
+end
+
+note Reads n bytes of a file straight into memory from vk_host_alloc (address dst_va)
+fn vk_read_file fd int off ulong dst_va ulong n ulong to bool
+  s = vh_slot dst_va
+  if ge s ADA_MAX_ALLOCS
+    ret false
+  end
+  start = sub dst_va get adaMAddr s
+  if gt add start n get adaMLen s
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 1073741824
+    ch = sub n done
+    if gt ch 1048576
+      ch = ulong 1048576
+    end
+    r = pread fd adaFileBuf 0 ch long add off done
+    if le r 0
+      ret false
+    end
+    ign = mapwrite get adaMMap s add start done adaFileBuf 0 ulong r
+    done = add done ulong r
+  end
+  ret true
+end

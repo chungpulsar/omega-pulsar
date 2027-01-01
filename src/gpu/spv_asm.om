@@ -336,9 +336,84 @@ spv_w ra_quad
 spv_w rb_quad
 end
 
+note Tensor Core IMMA.16832.S8.S8: the same with S8 fragments (A 16x32, B 32x8) and S32 sums,
+note whose bits are held in the v4f accumulator
+fn spv_imma_16832 dummy_id uint acc_var uint ra_quad uint rb_quad uint b_half uint reuse_a uint to void
+ext_op = add uint 216 b_half
+if eq reuse_a 1
+ext_op = add uint 214 b_half
+end
+spv_op 8 12
+spv_w 6
+spv_w dummy_id
+spv_w 1
+spv_w ext_op
+spv_w acc_var
+spv_w ra_quad
+spv_w rb_quad
+end
+
 note Zero-initialize 4-aligned v4f FP32 accumulator quad variable
 fn spv_quad_zero dummy_id uint acc_var uint to void
 spv_i5 12 6 dummy_id 1 210 acc_var
+end
+
+note ---- Small integers as FP32: 12582912 + x has x in its low bits, so S32 sums that start with the bits of 12582912 ----
+note are floats all along, and nothing has to be converted
+fn spv_quad_magic dummy_id uint acc_var uint to void
+spv_i5 12 6 dummy_id 1 220 acc_var
+end
+
+note res_f32 = component c of such an accumulator, without the 12582912
+fn spv_magic_get res_id uint acc_var uint c uint to void
+spv_i5 12 8 res_id 1 add uint 223 c acc_var
+end
+
+note res_f32 = a * b + 12582912
+fn spv_magic_fma res_id uint a uint b uint to void
+spv_i6 12 8 res_id 1 227 a b
+end
+
+note acc.{x,y} += sum.{x,y} * c0; acc.{z,w} += sum.{z,w} * c1, for a sum that started with 12582912
+fn spv_magic_add dummy_id uint acc_var uint sum_var uint c0 uint c1 uint to void
+spv_op 9 12
+spv_w 6
+spv_w dummy_id
+spv_w 1
+spv_w 222
+spv_w acc_var
+spv_w sum_var
+spv_w c0
+spv_w c1
+end
+
+note Four words as a fragment for a matrix product
+fn spv_quad_of res_id uint w0 uint w1 uint w2 uint w3 uint to void
+spv_op 9 12
+spv_w 42
+spv_w res_id
+spv_w 1
+spv_w 221
+spv_w w0
+spv_w w1
+spv_w w2
+spv_w w3
+end
+
+note IMMA.16832.U8.S8: as spv_imma_16832, with A unsigned
+fn spv_imma_u8 dummy_id uint acc_var uint ra_quad uint rb_quad uint b_half uint reuse_a uint to void
+ext_op = add uint 230 b_half
+if eq reuse_a 1
+ext_op = add uint 228 b_half
+end
+spv_op 8 12
+spv_w 6
+spv_w dummy_id
+spv_w 1
+spv_w ext_op
+spv_w acc_var
+spv_w ra_quad
+spv_w rb_quad
 end
 
 note Scale 4-aligned v4f FP32 HMMA accumulator quad in-place by per-row scalars:
@@ -374,6 +449,15 @@ spv_w f4
 spv_w f5
 spv_w f6
 spv_w f7
+end
+
+note Mask of the lanes whose cond_id is true, and the number of bits set in a word
+fn spv_ballot res_id uint cond_id uint to void
+spv_i5 12 6 res_id 1 218 cond_id
+end
+
+fn spv_popc res_id uint x_id uint to void
+spv_i5 12 6 res_id 1 219 x_id
 end
 
 note Rebind K0_BF16 storage buffer base pointers in-place from flags word:

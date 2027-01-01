@@ -1,0 +1,369 @@
+note The picture decoder of MOSS-Image (an AutoencoderKL with 2 x 2 latent pixels in each): latents [H, W, 128] to 16 times as
+note many pixels each way.
+note Composes after: anima_vae.om (whose layers it uses), moss_net.om, venc_spv.om.
+
+text mvMid0 "decoder.mid_block.resnets.0"
+text mvMid1 "decoder.mid_block.resnets.1"
+text mvUp "decoder.up_blocks."
+text mvRes ".resnets."
+text mvUps ".upsamplers.0.conv"
+text mvN1 ".norm1"
+text mvN2 ".norm2"
+text mvC1 ".conv1"
+text mvC2 ".conv2"
+text mvShort ".conv_shortcut"
+text mvAn "decoder.mid_block.attentions.0.group_norm"
+text mvAq "decoder.mid_block.attentions.0.to_q"
+text mvAk "decoder.mid_block.attentions.0.to_k"
+text mvAv "decoder.mid_block.attentions.0.to_v"
+text mvAo "decoder.mid_block.attentions.0.to_out.0"
+text mvPost "post_quant_conv"
+text mvFirst "decoder.conv_in"
+text mvHn "decoder.conv_norm_out"
+text mvHc "decoder.conv_out"
+text mvMean "bn.running_mean"
+text mvVar "bn.running_var"
+
+const MOP_SUMS ulong 56
+const MOP_STATS ulong 57
+const MOP_GNA ulong 58
+const MOP_GN ulong 59
+
+note Slots of aeOff: layers on their own, then 10 for each block: the norms' factors and sums, and weights and biases
+const MV_POST ulong 0
+const MV_FIRST ulong 2
+const MV_AN ulong 4
+const MV_AQ ulong 6
+const MV_AK ulong 8
+const MV_AV ulong 10
+const MV_AO ulong 12
+const MV_HN ulong 14
+const MV_HC ulong 16
+const MV_UPS ulong 18
+const MV_BLOCKS ulong 30
+const MV_WT ulong 469762048
+note What a latent number of each of the 128 kinds is multiplied with, and what is added
+global mvNorm f32 256
+global mvSums ulong 1
+
+fn mv_pipes to bool
+  ok = an_make ANP_PICK emit_an_pick
+  ok = and ok an_make ANP_SOFT emit_an_soft
+  ok = and ok an_make ANP_PAD emit_an_pad
+  ok = and ok an_make ANP_TURN emit_an_turn
+  ok = and ok an_make ANP_MM emit_wide_mm 2
+  ok = and ok an_make ANP_CONV emit_ve_mm false
+  ok = and ok an_make ANP_MMW emit_ve_mm true
+  ok = and ok an_make MOP_SUMS emit_ve_sums
+  ok = and ok an_make MOP_STATS emit_ve_stats
+  ok = and ok an_make MOP_GNA emit_ve_norm true
+  ret and ok an_make MOP_GN emit_ve_norm false
+end
+
+note Blocks of stage i of the way up, and the columns that they give
+fn mv_count i ulong to ulong
+  if eq i 0
+    ret 23
+  end
+  if eq i 1
+    ret 13
+  end
+  if eq i 2
+    ret 9
+  end
+  ret 5
+end
+
+fn mv_wide i ulong to ulong
+  if eq i 2
+    ret 256
+  end
+  if eq i 3
+    ret 128
+  end
+  ret 512
+end
+
+fn mv_norm_load slot ulong c ulong to void
+  n = get hfNameLen 0
+  an_more anWeight
+  ae_plain slot c
+  put hfNameLen 0 n
+  an_more anBias
+  ae_plain add slot 1 c
+end
+
+fn mv_block_load slot ulong cin ulong cout ulong to void
+  put aeKept 0 get hfNameLen 0
+  ae_part mvN1
+  mv_norm_load slot cin
+  ae_part mvC1
+  ae_conv_load add slot 2 cin cout 9 9
+  ae_part mvN2
+  mv_norm_load add slot 4 cout
+  ae_part mvC2
+  ae_conv_load add slot 6 cout cout 9 9
+  if ne cin cout
+    ae_part mvShort
+    ae_conv_load add slot 8 cin cout 1 1
+  end
+end
+
+fn mv_numbers name view uchar * from ulong to bool
+  an_name name 0 anNone anNone
+  if not hf_plain 0
+    ret false
+  end
+  if ne get hfSize 0 512
+    ret false
+  end
+  m = get hdIo 0
+  ok = vk_queue_copy mapaddr m add get vkBufH VK_BUF_WT 0 512 0
+  ok = and ok vk_cmd_submit_wait
+  for i ulong 128 bound 128
+    v = bitcast f32 uint mapget m mul i 4 4
+    if eq from 0
+      v = f32 hs_root add f64 v 0.0001f64
+    end
+    put mvNorm add from i v
+  end
+  ret ok
+end
+
+note The weights, whose file is open
+fn mv_load to bool
+  put aeTop 0 AE_RAW_SIZE
+  put aeBad 0 0
+  put anLong 0 0
+  ok = mv_numbers mvVar 0
+  ok = and ok mv_numbers mvMean 128
+  an_name mvPost 0 anNone anNone
+  ae_conv_load MV_POST 32 32 1 1
+  an_name mvFirst 0 anNone anNone
+  ae_conv_load MV_FIRST 32 512 9 9
+  an_name mvAn 0 anNone anNone
+  mv_norm_load MV_AN 512
+  an_name mvAq 0 anNone anNone
+  ae_conv_load MV_AQ 512 512 1 1
+  an_name mvAk 0 anNone anNone
+  ae_conv_load MV_AK 512 512 1 1
+  an_name mvAv 0 anNone anNone
+  ae_conv_load MV_AV 512 512 1 1
+  an_name mvAo 0 anNone anNone
+  ae_conv_load MV_AO 512 512 1 1
+  an_name mvHn 0 anNone anNone
+  mv_norm_load MV_HN 128
+  an_name mvHc 0 anNone anNone
+  ae_conv_load MV_HC 128 3 9 9
+  an_name mvMid0 0 anNone anNone
+  mv_block_load MV_BLOCKS 512 512
+  an_name mvMid1 0 anNone anNone
+  mv_block_load add MV_BLOCKS 10 512 512
+  slot = add MV_BLOCKS 20
+  was = ulong 512
+  for i ulong 4 bound 4
+    c = mv_wide i
+    for j ulong mv_count i bound 23
+      an_name mvUp i mvRes anNone
+      hf_add_num j
+      n = get hfPatLen 0
+      for k ulong n bound 160
+        put hfName k get hfPat k
+      end
+      put hfNameLen 0 n
+      mv_block_load slot was c
+      was = c
+      slot = add slot 10
+    end
+    if lt i 3
+      an_name mvUp i mvUps anNone
+      ae_conv_load add MV_UPS mul i 2 c c 9 9
+    end
+  end
+  ret and ok eq get aeBad 0 0
+end
+
+note Sizes for latents of h x w: two buffers for pictures of up to 256 columns at full size, one of half that, the copy with
+note edges and the attention's, and the sums for the norms. Returns the size of WORK
+fn mv_layout h ulong w ulong to ulong
+  px = mul mul h w 256
+  a = mul px 1024
+  put aeBuf 0 0
+  put aeBuf 1 a
+  put aeBuf 2 mul a 2
+  put aeBuf 3 add mul a 2 mul px 512
+  wide = mul mul add mul h 16 2 add mul w 16 2 512
+  tokens = mul mul h w 4
+  look = add mul AE_LOOK mul tokens 4 mul tokens 4096
+  if lt wide look
+    wide = look
+  end
+  put mvSums 0 add get aeBuf 3 an_up wide 256
+  ret add get mvSums 0 add mul h 1024 256
+end
+
+note Bytes of WT, with room for the attention's keys and values
+fn mv_wt h ulong w ulong to ulong
+  ret add MV_WT mul mul h w 8192
+end
+
+fn mv_norm act bool x ulong y ulong slot ulong to void
+  h = get aeH 0
+  w = get aeW 0
+  c = get aeC 0
+  sums = div get mvSums 0 4
+  means = add sums mul h 64
+  h3_pc 0 ae_word x
+  h3_pc 1 sums
+  h3_pc 2 h
+  h3_pc 3 w
+  h3_pc 4 c
+  an_run MOP_SUMS h 1
+  h3_pc 0 sums
+  h3_pc 1 means
+  h3_pc 2 h
+  h3_pc 3 ulong bitcast uint div 1.0f32 f32 mul mul h w div c 32
+  h3_pc 4 0x358637bd
+  an_run MOP_STATS 1 1
+  words = mul mul h w c
+  h3_pc 0 ae_word x
+  h3_pc 1 means
+  h3_pc 2 div get aeOff slot 4
+  h3_pc 3 div get aeOff add slot 1 4
+  h3_pc 4 ae_word y
+  h3_pc 5 words
+  h3_pc 6 c
+  pipe = ulong MOP_GN
+  if act
+    pipe = MOP_GNA
+  end
+  an_run pipe div add words 1023 1024 1
+end
+
+note A block on buffer a; the result is in the buffer that it returns, a or b
+fn mv_block a ulong b ulong slot ulong cout ulong to ulong
+  cin = get aeC 0
+  mv_norm true a b slot
+  ae_conv b 2 add slot 2 cout 3 0
+  mv_norm true 2 2 add slot 4
+  if eq cin cout
+    ae_conv 2 a add slot 6 cout 3 2
+    ret a
+  end
+  put aeC 0 cin
+  ae_conv a b add slot 8 cout 1 0
+  ae_conv 2 b add slot 6 cout 3 2
+  ret b
+end
+
+note Attention of one head over all pixels of buffer 0, as in ae_attn
+fn mv_attn to bool
+  n = mul get aeH 0 get aeW 0
+  words = mul n 256
+  q = get aeBuf 3
+  s = add q mul words 4
+  p = add s mul mul AE_LOOK n 2
+  o = add p mul mul AE_LOOK n 2
+  kt = get aeTop 0
+  vt = add kt an_up mul words 4 256
+  mv_norm false 0 1 MV_AN
+  ae_conv 1 2 MV_AK 512 1 0
+  ae_pick ae_word 2 s 512 512 1 words
+  ok = ae_to_wt s kt words
+  ae_conv 1 2 MV_AV 512 1 0
+  ae_pick ae_word 2 s n 1 512 words
+  ok = and ok ae_to_wt s vt words
+  ae_conv 1 2 MV_AQ 512 1 0
+  ae_pick ae_word 2 q 512 512 1 words
+  for i ulong div add n sub AE_LOOK 1 AE_LOOK bound 65536
+    r = mul i AE_LOOK
+    m = sub n r
+    if gt m AE_LOOK
+      m = AE_LOOK
+    end
+    h3_pc 0 m
+    h3_pc 1 n
+    h3_pc 2 256
+    h3_pc 4 add div q 4 mul r 256
+    h3_pc 5 div kt 4
+    h3_pc 6 div s 4
+    an_run ANP_MM div add m 127 128 div add n 127 128
+    h3_pc 0 div s 4
+    h3_pc 1 div p 4
+    h3_pc 2 div n 2
+    note 1 / sqrt(512)
+    h3_pc 3 0x3d3504f3
+    an_run ANP_SOFT m 1
+    h3_pc 0 m
+    h3_pc 1 512
+    h3_pc 2 div n 2
+    h3_pc 4 div p 4
+    h3_pc 5 div vt 4
+    h3_pc 6 add div o 4 mul r 256
+    an_run ANP_MM div add m 127 128 4
+  end
+  h3_pc 0 n
+  h3_pc 1 512
+  h3_pc 2 256
+  h3_pc 3 get aeW 0
+  h3_pc 4 div o 4
+  h3_pc 5 div get aeOff MV_AO 4
+  h3_pc 6 ae_word 0
+  h3_pc 7 div get aeOff add MV_AO 1 4
+  h3_pc 8 get aeW 0
+  h3_pc 9 get aeH 0
+  h3_pc 10 256
+  h3_pc 11 1
+  h3_pc 12 0
+  h3_pc 13 1
+  an_run ANP_MMW div add n 127 128 4
+  ret ok
+end
+
+note Decodes latents of h x w at byte from of hdIo [h, w, 128] by way of its start. The picture [16 h, 16 w, 4] of numbers from
+note -1 to 1 comes to buffer aeLast
+fn mv_decode from ulong h ulong w ulong to bool
+  m = get hdIo 0
+  for t ulong mul h w bound 65536
+    y = mul div t w 2
+    x = mul rem t w 2
+    for i ulong 128 bound 128
+      v = bitcast f32 uint mapget m add from mul add mul t 128 i 4 4
+      v = add mul v get mvNorm i get mvNorm add 128 i
+      yy = add y div rem i 4 2
+      xx = add x rem i 2
+      o = add mul add mul yy mul w 2 xx 32 div i 4
+      ign = mapset m mul o 4 4 ulong bitcast uint v
+    end
+  end
+  if not vk_queue_copy add get vkBufH VK_BUF_WORK get aeBuf 0 mapaddr m mul mul h w 512 0
+    ret false
+  end
+  put aeH 0 mul h 2
+  put aeW 0 mul w 2
+  put aeC 0 32
+  ae_conv 0 1 MV_POST 32 1 0
+  ae_conv 1 0 MV_FIRST 512 3 0
+  a = mv_block 0 1 MV_BLOCKS 512
+  if not mv_attn
+    ret false
+  end
+  put aeC 0 512
+  a = mv_block 0 1 add MV_BLOCKS 10 512
+  slot = add MV_BLOCKS 20
+  for i ulong 4 bound 4
+    for j ulong mv_count i bound 23
+      a = mv_block a sub 1 a slot mv_wide i
+      slot = add slot 10
+    end
+    if lt i 3
+      ae_conv a sub 1 a add MV_UPS mul i 2 mv_wide i 3 1
+      a = sub 1 a
+    end
+  end
+  b = sub 1 a
+  mv_norm true a b MV_HN
+  ae_conv b a MV_HC 3 3 0
+  put aeLast 0 a
+  ret vk_cmd_submit_wait
+end

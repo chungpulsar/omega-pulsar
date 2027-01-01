@@ -1,0 +1,445 @@
+note MiniMax H3's sound encoder: two channels at 32 kHz to latents [32, 2, T] of 40 a second, in FP32.
+note Composes after: h3_file.om, h3_dit.om, vae_spv.om, h3_venc.om, h3_vision.om, aenc_spv.om.
+
+text aeEnc "encoder.block."
+text aeBlk ".block."
+text aeW ".weight"
+text aeB ".bias"
+text aeA ".alpha"
+text aePre "pre_block."
+text aeN1W "norm1.weight"
+text aeN1B "norm1.bias"
+text aeN2W "norm2.weight"
+text aeN2B "norm2.bias"
+text aeN3W "norm3.weight"
+text aeN3B "norm3.bias"
+text aeQW "attn.qkv.weight"
+text aeQQ "attn.q_bias"
+text aeQK "attn.zero_k_bias"
+text aeQV "attn.v_bias"
+text aePW "attn.proj.weight"
+text aePB "attn.proj.bias"
+text aeSW "proj.weight"
+text aeSB "proj.bias"
+text aeMNW "mlp.norm.weight"
+text aeMNB "mlp.norm.bias"
+text aeM0W "mlp.w0.weight"
+text aeM0B "mlp.w0.bias"
+text aeM1W "mlp.w1.weight"
+text aeM1B "mlp.w1.bias"
+text aeM2W "mlp.w2.weight"
+text aeM2B "mlp.w2.bias"
+text aeMeanW "mean_proj.weight"
+text aeMeanB "mean_proj.bias"
+
+note Places of the weights: 0 and 1 the first layer; of 5 stages 3 units of (snake, weight, bias, snake, weight, bias),
+note then snake, weight, bias; then snake, weight, bias of the last layer, and what the head has
+const AE_STAGE ulong 21
+const AE_LAST ulong 107
+const AE_HEAD ulong 110
+global aeOff ulong 140
+global aeTop ulong 1
+global aeBase ulong 1
+const AE_RAW ulong 402653184
+const AE_WT ulong 503316480
+
+const AEP_CONV ulong 0
+const AEP_TURN ulong 1
+const AEP_SNAKE ulong 2
+const AEP_TIMES ulong 3
+const AEP_ATTN ulong 4
+const AEP_NORM ulong 5
+const AEP_TANH ulong 6
+const AEP_MAT ulong 7
+global aePipe ulong 8
+global aeStat f32 64
+
+note 3 buffers of one size in WORK. Row 0 is so far from the start that 32 rows of 2048 fit before it
+const AE_LEAD ulong 262144
+global aeRoom ulong 1
+global aeRows ulong 1
+global aeCols ulong 1
+global aeStep ulong 1
+
+fn ae_stride i ulong to ulong
+  if eq i 0
+    ret 2
+  end
+  if lt i 3
+    ret 4
+  end
+  ret 5
+end
+
+note Bytes of WORK for t latents of a channel
+fn ae_layout t ulong to ulong
+  a = add mul t 204800 mul AE_LEAD 2
+  put aeRoom 0 a
+  ret mul a 3
+end
+
+fn ae_make i ulong bytes ulong to bool
+  p = vk_create_pipeline SPV_BASE bytes
+  put aePipe i p
+  ret ne p 0
+end
+
+fn ae_pipes to bool
+  ok = ae_make AEP_CONV emit_va_conv_by true
+  ok = and ok ae_make AEP_TURN emit_va_turn
+  ok = and ok ae_make AEP_SNAKE emit_ae_snake
+  ok = and ok ae_make AEP_TIMES emit_ae_times
+  ok = and ok ae_make AEP_ATTN emit_ae_attn
+  ok = and ok ae_make AEP_NORM emit_vt_norm
+  ok = and ok ae_make AEP_TANH emit_vt_gelu false
+  ret and ok ae_make AEP_MAT emit_va_conv
+end
+
+fn ae_run pipe ulong gx ulong gy ulong to void
+  vk_cmd_dispatch get aePipe pipe 3072 64 gx gy 1
+end
+
+note ---- Weights ----
+
+note The named tensor of n numbers as it is to the next free place
+fn ae_plain slot ulong n ulong to bool
+  dst = get aeTop 0
+  put aeOff slot dst
+  if not hf_plain dst
+    ret false
+  end
+  put aeTop 0 mul div add add dst mul n 4 255 256 256
+  ret and eq get hfSize 0 mul n 4 le get aeTop 0 add get aeBase 0 AE_RAW
+end
+
+note The weight of the first layer, which is open: it has one column of 64 x 7, and gets three more of zeros
+fn ae_first_weight to bool
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  if or ne get hfSize 0 1792 ne pread get hfFd 0 hdRaw 0 1792 long get hfOff 0 1792
+    ret false
+  end
+  for i ulong 1792 bound 1792
+    v = ulong 0
+    if eq rem i 4 0
+      v = ulong bitcast uint hd_f32 div i 4
+    end
+    ign = mapset get hdIo 0 mul i 4 4 v
+  end
+  put aeOff 0 get aeTop 0
+  ok = hr_copy add get vkBufH VK_BUF_WT get aeTop 0 mapaddr get hdIo 0 7168
+  put aeTop 0 add get aeTop 0 7168
+  ret ok
+end
+
+note The named weight [out, in, tap] to the order [out, tap, in]
+fn ae_weight slot ulong cin ulong cout ulong k ulong to bool
+  raw = add get aeBase 0 AE_RAW
+  if not hf_plain raw
+    ret false
+  end
+  if ne get hfSize 0 mul mul mul cin cout k 4
+    ret false
+  end
+  dst = get aeTop 0
+  put aeOff slot dst
+  words = mul mul cin cout k
+  ign = vk_cmd_begin
+  h3_pc 0 div raw 4
+  h3_pc 1 div dst 4
+  h3_pc 2 k
+  h3_pc 3 cin
+  h3_pc 4 mul cin k
+  h3_pc 5 1
+  h3_pc 6 k
+  h3_pc 7 k
+  h3_pc 8 words
+  ae_run AEP_TURN div add words 255 256 1
+  put aeTop 0 mul div add add dst mul words 4 255 256 256
+  ret and vk_cmd_submit_wait le get aeTop 0 raw
+end
+
+note Names encoder.block.i[.block.j[.block.m]] post; j or m is 9 if there is none
+fn ae_name i ulong j ulong m ulong post view uchar * to void
+  put hfPatLen 0 0
+  hf_add aeEnc
+  hf_add_num i
+  if lt j 9
+    hf_add aeBlk
+    hf_add_num j
+  end
+  if lt m 9
+    hf_add aeBlk
+    hf_add_num m
+  end
+  hf_add post
+  ae_named
+end
+
+fn ae_named to void
+  n = get hfPatLen 0
+  for k ulong n bound 160
+    put hfName k get hfPat k
+  end
+  put hfNameLen 0 n
+end
+
+fn ae_head slot ulong post view uchar * n ulong to bool
+  put hfPatLen 0 0
+  hf_add aePre
+  hf_add post
+  ae_named
+  ret ae_plain add AE_HEAD slot n
+end
+
+note A snake, a weight and its bias: layers m and m + 1 of unit j of stage i
+fn ae_pair slot ulong i ulong j ulong m ulong c ulong k ulong to bool
+  ae_name i j m aeA
+  ok = ae_plain slot c
+  ae_name i j add m 1 aeW
+  ok = and ok ae_weight add slot 1 c c k
+  ae_name i j add m 1 aeB
+  ret and ok ae_plain add slot 2 c
+end
+
+fn ae_load_stage i ulong to bool
+  c = shl 64 i
+  s = add 2 mul i AE_STAGE
+  for j ulong 3 bound 3
+    a = add s mul j 6
+    if not ae_pair a add i 1 j 0 c 7
+      ret false
+    end
+    if not ae_pair add a 3 add i 1 j 2 c 1
+      ret false
+    end
+  end
+  ae_name add i 1 3 9 aeA
+  ok = ae_plain add s 18 c
+  ae_name add i 1 4 9 aeW
+  ok = and ok ae_weight add s 19 c mul c 2 mul 2 ae_stride i
+  ae_name add i 1 4 9 aeB
+  ret and ok ae_plain add s 20 mul c 2
+end
+
+fn ae_stat name view uchar * to_at ulong to bool
+  hf_name name 0 veNo
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  if ne pread get hfFd 0 hdRaw 0 128 long get hfOff 0 128
+    ret false
+  end
+  for i ulong 32 bound 32
+    put aeStat add to_at i hd_f32 i
+  end
+  ret true
+end
+
+note Loads the weights to byte offset base of WT; the file is open
+fn ae_load base ulong to bool
+  put aeBase 0 base
+  put aeTop 0 base
+  ae_name 0 9 9 aeW
+  ok = ae_first_weight
+  ae_name 0 9 9 aeB
+  ok = and ok ae_plain 1 64
+  for i ulong 5 bound 5
+    ok = and ok ae_load_stage i
+  end
+  ae_name 6 9 9 aeA
+  ok = and ok ae_plain AE_LAST 2048
+  ae_name 7 9 9 aeW
+  ok = and ok ae_weight add AE_LAST 1 2048 2048 3
+  ae_name 7 9 9 aeB
+  ok = and ok ae_plain add AE_LAST 2 2048
+  ok = and ok ae_head 0 aeN1W 2048
+  ok = and ok ae_head 1 aeN1B 2048
+  ok = and ok ae_head 2 aeQW 12582912
+  note The three parts of this bias follow each other
+  ok = and ok ae_head 3 aeQQ 2048
+  ok = and ok ae_head 4 aeQK 2048
+  ok = and ok ae_head 5 aeQV 2048
+  ok = and ok ae_head 6 aePW 1024
+  ok = and ok ae_head 7 aePB 32
+  ok = and ok ae_head 8 aeN3W 2048
+  ok = and ok ae_head 9 aeN3B 2048
+  ok = and ok ae_head 10 aeSW 65536
+  ok = and ok ae_head 11 aeSB 32
+  ok = and ok ae_head 12 aeN2W 32
+  ok = and ok ae_head 13 aeN2B 32
+  ok = and ok ae_head 14 aeMNW 32
+  ok = and ok ae_head 15 aeMNB 32
+  ok = and ok ae_head 16 aeM0W 2048
+  ok = and ok ae_head 17 aeM0B 64
+  ok = and ok ae_head 18 aeM1W 2048
+  ok = and ok ae_head 19 aeM1B 64
+  ok = and ok ae_head 20 aeM2W 2048
+  ok = and ok ae_head 21 aeM2B 32
+  hf_name aeMeanW 0 veNo
+  ok = and ok ae_plain add AE_HEAD 22 1024
+  hf_name aeMeanB 0 veNo
+  ok = and ok ae_plain add AE_HEAD 23 32
+  ok = and ok ae_stat veMean 0
+  ret and ok ae_stat veStd 32
+end
+
+note ---- The network ----
+
+fn ae_word b ulong to ulong
+  ret div add mul b get aeRoom 0 AE_LEAD 4
+end
+
+note Zeros before and after the rows of buffer b
+fn ae_edges b ulong to bool
+  edge = mul get aeCols 0 128
+  a = add get vkBufH VK_BUF_WORK mul ae_word b 4
+  ok = vk_queue_zero sub a edge edge
+  ret and ok vk_queue_zero add a mul mul get aeRows 0 get aeCols 0 4 edge
+end
+
+note Of the next convolution: taps, their distance, how many rows of x a row of y takes, and rows before the start
+fn ae_shape k ulong dil ulong stride ulong pad ulong to void
+  h3_pc 7 k
+  h3_pc 8 dil
+  h3_pc 9 pad
+  h3_pc 12 stride
+  put aeStep 0 stride
+end
+
+note Buffer x to y, which then has cout columns, or on top of y with plus
+fn ae_conv x ulong y ulong slot ulong cout ulong plus ulong to void
+  stride = get aeStep 0
+  rows = div get aeRows 0 stride
+  c = get aeCols 0
+  ign = ae_edges x
+  h3_pc 0 ae_word x
+  h3_pc 1 div get aeOff slot 4
+  h3_pc 2 div get aeOff add slot 1 4
+  h3_pc 3 ae_word y
+  h3_pc 4 rows
+  h3_pc 5 c
+  h3_pc 6 cout
+  h3_pc 10 plus
+  h3_pc 11 1
+  ae_run AEP_CONV div add rows 3 4 div add cout 63 64
+  put aeRows 0 rows
+  put aeCols 0 cout
+end
+
+fn ae_snake x ulong y ulong slot ulong to void
+  n = mul get aeRows 0 get aeCols 0
+  h3_pc 0 ae_word x
+  h3_pc 1 ae_word y
+  h3_pc 2 div get aeOff slot 4
+  h3_pc 3 get aeCols 0
+  h3_pc 4 n
+  ae_run AEP_SNAKE div add n 255 256 1
+end
+
+fn ae_norm x ulong y ulong slot ulong n ulong rows ulong to void
+  h3_pc 0 x
+  h3_pc 1 div get aeOff add AE_HEAD slot 4
+  h3_pc 2 div get aeOff add add AE_HEAD slot 1 4
+  h3_pc 3 y
+  h3_pc 4 n
+  h3_pc 5 ulong bitcast uint div 1.0f32 f32 n
+  h3_pc 6 0x3727c5ac
+  ae_run AEP_NORM rows 1
+end
+
+note Y = X * W + bias, and the old Y on top with plus, for rows of k numbers to n
+fn ae_mat x ulong y ulong slot ulong k ulong n ulong plus ulong to void
+  rows = get aeRows 0
+  h3_pc 0 x
+  h3_pc 1 div get aeOff add AE_HEAD slot 4
+  h3_pc 2 div get aeOff add add AE_HEAD slot 1 4
+  h3_pc 3 y
+  h3_pc 4 rows
+  h3_pc 5 k
+  h3_pc 6 n
+  h3_pc 7 1
+  h3_pc 8 1
+  h3_pc 9 0
+  h3_pc 10 plus
+  h3_pc 11 1
+  ae_run AEP_MAT div add rows 3 4 div add n 63 64
+end
+
+note From 2048 columns in buffer 0 to the 32 of the latents, which end up in buffer 1
+fn ae_finish to void
+  rows = get aeRows 0
+  x = ae_word 0
+  b = ae_word 1
+  c = ae_word 2
+  note Places in buffer 2 for rows of 64 and 32, after the queries, keys and values
+  d = add c mul rows 6144
+  e = add d mul rows 64
+  ae_norm x b 0 2048 rows
+  ae_mat b c 2 2048 6144 0
+  h3_pc 0 c
+  h3_pc 1 d
+  ae_run AEP_ATTN rows 1
+  ae_norm x b 8 2048 rows
+  ae_mat b e 10 2048 32 0
+  ae_mat d e 6 32 32 1
+  note e has the sum of both; now what is added to it
+  ae_norm e b 12 32 rows
+  ae_norm b d 14 32 rows
+  ae_mat d b 16 32 64 0
+  ae_mat d c 18 32 64 0
+  h3_pc 0 b
+  h3_pc 1 mul rows 64
+  ae_run AEP_TANH div add mul rows 64 255 256 1
+  h3_pc 0 c
+  h3_pc 1 b
+  h3_pc 2 mul rows 64
+  ae_run AEP_TIMES div add mul rows 64 255 256 1
+  ae_mat b e 20 64 32 1
+  ae_mat e b 22 32 32 0
+end
+
+note Encodes the 800 t samples in buffer 0, which have three zeros after each; [t, 32] ends up in buffer 1
+fn ae_encode t ulong to bool
+  put aeRows 0 mul t 800
+  put aeCols 0 4
+  a = ulong 0
+  b = ulong 1
+  ign = vk_cmd_begin
+  ae_shape 7 1 1 3
+  ae_conv 0 1 0 64 0
+  a = 1
+  b = 0
+  for i ulong 5 bound 5
+    c = get aeCols 0
+    s = add 2 mul i AE_STAGE
+    dil = ulong 1
+    for j ulong 3 bound 3
+      u = add s mul j 6
+      ae_snake a b u
+      ae_shape 7 dil 1 mul dil 3
+      ae_conv b 2 add u 1 c 0
+      ae_snake 2 2 add u 3
+      ae_shape 1 1 1 0
+      ae_conv 2 a add u 4 c 1
+      dil = mul dil 3
+    end
+    ae_snake a 2 add s 18
+    stride = ae_stride i
+    ae_shape mul stride 2 1 stride div add stride 1 2
+    ae_conv 2 b add s 19 mul c 2 0
+    x = a
+    a = b
+    b = x
+    if not vk_cmd_submit_wait
+      ret false
+    end
+    ign = vk_cmd_begin
+  end
+  ae_snake a 2 AE_LAST
+  ae_shape 3 1 1 1
+  ae_conv 2 0 add AE_LAST 1 2048 0
+  ae_finish
+  ret vk_cmd_submit_wait
+end

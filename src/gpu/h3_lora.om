@@ -1,0 +1,663 @@
+note LoRAs for MiniMax H3, added to the weights once while these are loaded, so that steps cost the same as without.
+note Composes after: lora_spv.om, h3_block.om, h3_file.om.
+note
+note Names in the files: those of the network, the same with underscores (kohya), or those of diffusers. The latter have Q, K
+note and V apart, and the two halves of fc1 in the other order.
+
+const LR_MAX ulong 8
+note The network's blocks and after them the 2 of the refiner
+const LR_BLOCKS ulong 52
+const LR_PARTS ulong 6
+note Of a part: file offsets of up and down, rank (0: not there), kinds of both, bits of the factor
+const LR_REC ulong 5
+note Room in WT, in front of the blocks that stay: the turned factor, then heads for every step
+const LR_DOWN ulong 29360128
+const LR_HEADS ulong 4
+const LR_HEAD ulong 1376768
+const LR_ROOM ulong 34867200
+global lrCount ulong 1
+global lrFd int 8
+global lrRec ulong 12480
+note Steps that the heads of a distilled network are for, or 0
+global lrHeads ulong 1
+global lrHeadFd int 1
+global lrHeadAt ulong 16
+global lrHeadKind uint 1
+global lrMissed ulong 1
+note down by kind, with the rotation 3 later; up by kind, to WT 3 later; the sums for S8 by width, and for BF16
+global lrPipe ulong 16
+
+text lrPre0 "\"diffusion_model.blocks."
+text lrRef0 "\"diffusion_model.token_refiner.blocks."
+text lrPre1 "\"lora_unet_blocks_"
+text lrRef1 "\"lora_unet_token_refiner_blocks_"
+text lrPre2 "\"lora.generator.transformer_blocks."
+text lrRef2 "\"lora.generator.token_refiner.refiner_blocks."
+text lrPre3 "\"transformer.transformer_blocks."
+text lrRef3 "\"transformer.token_refiner.refiner_blocks."
+text lrPre4 "\"blocks."
+text lrRef4 "\"token_refiner.blocks."
+text lrPre5 "\"transformer_blocks."
+text lrRef5 "\"token_refiner.refiner_blocks."
+text lrN0 ".attn.qkv_proj"
+text lrN1 ".attn.out_proj"
+text lrN2 ".mlp.fc1"
+text lrN3 ".mlp.fc2"
+text lrK0 "_attn_qkv_proj"
+text lrK1 "_attn_out_proj"
+text lrK2 "_mlp_fc1"
+text lrK3 "_mlp_fc2"
+text lrD0 ".attn.to_q"
+text lrD1 ".attn.to_out.0"
+text lrD2 ".ff.net.0.proj"
+text lrD3 ".ff.net.2"
+text lrD4 ".attn.to_k"
+text lrD5 ".attn.to_v"
+text lrDownA ".lora_A.weight\""
+text lrUpA ".lora_B.weight\""
+text lrDownB ".lora_down.weight\""
+text lrUpB ".lora_up.weight\""
+text lrDownC ".lora_A.default.weight\""
+text lrUpC ".lora_B.default.weight\""
+text lrAlpha ".alpha\""
+text lrType "\"dtype\""
+text lrShape "\"shape\""
+text lrHv "\"pdd.video."
+text lrHa "\"pdd.audio."
+text lrHw ".weight\""
+text lrHb ".bias\""
+text lrQuote "\""
+
+note ---- Reading the files ----
+
+note Kind of the tensor whose name hfPos is behind: LO_BF16, LO_F16, LO_F32, or 9
+fn lr_kind to uint
+  if not hf_after lrType
+    ret 9
+  end
+  p = get hfPos 0
+  while lt p get hfLen 0 bound 16
+    if eq get hfHdr p 34
+      break
+    end
+    p = add p 1
+  end
+  a = get hfHdr add p 1
+  b = get hfHdr add p 2
+  c = get hfHdr add p 3
+  if and eq a 66 eq b 70
+    ret LO_BF16
+  end
+  if and eq a 70 eq b 49
+    ret LO_F16
+  end
+  if and eq a 70 and eq b 51 eq c 50
+    ret LO_F32
+  end
+  ret 9
+end
+
+fn lr_add_prefix style ulong refiner bool to void
+  n = mul style 2
+  if refiner
+    n = add n 1
+  end
+  if eq n 0
+    hf_add lrPre0
+  end
+  if eq n 1
+    hf_add lrRef0
+  end
+  if eq n 2
+    hf_add lrPre1
+  end
+  if eq n 3
+    hf_add lrRef1
+  end
+  if eq n 4
+    hf_add lrPre2
+  end
+  if eq n 5
+    hf_add lrRef2
+  end
+  if eq n 6
+    hf_add lrPre3
+  end
+  if eq n 7
+    hf_add lrRef3
+  end
+  if eq n 8
+    hf_add lrPre4
+  end
+  if eq n 9
+    hf_add lrRef4
+  end
+  if eq n 10
+    hf_add lrPre5
+  end
+  if eq n 11
+    hf_add lrRef5
+  end
+end
+
+fn lr_diffusers style ulong to bool
+  ret or eq style 2 or eq style 3 eq style 5
+end
+
+note Name of a part: 0 Q (or all three), 1 the output, 2 fc1, 3 fc2, 4 K, 5 V
+fn lr_add_part style ulong p ulong to void
+  n = p
+  if eq style 1
+    n = add p 4
+  end
+  if lr_diffusers style
+    n = add p 8
+  end
+  if eq n 0
+    hf_add lrN0
+  end
+  if eq n 1
+    hf_add lrN1
+  end
+  if eq n 2
+    hf_add lrN2
+  end
+  if eq n 3
+    hf_add lrN3
+  end
+  if eq n 4
+    hf_add lrK0
+  end
+  if eq n 5
+    hf_add lrK1
+  end
+  if eq n 6
+    hf_add lrK2
+  end
+  if eq n 7
+    hf_add lrK3
+  end
+  if eq n 8
+    hf_add lrD0
+  end
+  if eq n 9
+    hf_add lrD1
+  end
+  if eq n 10
+    hf_add lrD2
+  end
+  if eq n 11
+    hf_add lrD3
+  end
+  if eq n 12
+    hf_add lrD4
+  end
+  if eq n 13
+    hf_add lrD5
+  end
+end
+
+fn lr_add_end tail ulong is_up bool to void
+  n = mul tail 2
+  if is_up
+    n = add n 1
+  end
+  if eq n 0
+    hf_add lrDownA
+  end
+  if eq n 1
+    hf_add lrUpA
+  end
+  if eq n 2
+    hf_add lrDownB
+  end
+  if eq n 3
+    hf_add lrUpB
+  end
+  if eq n 4
+    hf_add lrDownC
+  end
+  if eq n 5
+    hf_add lrUpC
+  end
+end
+
+fn lr_add_name style ulong b ulong p ulong to void
+  put hfPatLen 0 0
+  lr_add_prefix style ge b 50
+  hf_add_num rem b 50
+  lr_add_part style p
+end
+
+fn lr_has to bool
+  ret lt hf_seek 0 get hfLen 0
+end
+
+note Times that the pattern is in the header
+fn lr_times to ulong
+  n = ulong 0
+  p = hf_seek 0
+  while lt p get hfLen 0 bound 100000
+    n = add n 1
+    p = hf_seek p
+  end
+  ret n
+end
+
+note One number of a tensor in the file, for alpha
+fn lr_single to f32
+  kind = lr_kind
+  if not hf_after hfKOff
+    ret 0.0f32
+  end
+  o = add add hf_num 8 get hfLen 0
+  b = new uchar 4 0
+  n = ulong 4
+  if ne kind LO_F32
+    n = 2
+  end
+  done = pread get hfFd 0 b 0 n long o
+  if or eq kind 9 lt done long n
+    ret 0.0f32
+  end
+  v = uint 0
+  for i ulong n bound 4
+    v = or v shl uint get b i mul uint i 8
+  end
+  if eq kind LO_F32
+    ret bitcast f32 v
+  end
+  if eq kind LO_BF16
+    ret bitcast f32 shl v 16
+  end
+  ret mul bitcast f32 shl and v 32767 13 bitcast f32 uint 0x77800000
+end
+
+note Rows and columns of the matrix that part p of a style changes, and the first of the rows
+fn lr_rows style ulong p ulong to ulong
+  if eq p 1
+    ret H3_HID
+  end
+  if eq p 2
+    ret 28672
+  end
+  if eq p 3
+    ret H3_HID
+  end
+  if lr_diffusers style
+    ret H3_INNER
+  end
+  ret 21504
+end
+
+fn lr_cols p ulong to ulong
+  if eq p 1
+    ret H3_INNER
+  end
+  if eq p 3
+    ret H3_FFN
+  end
+  ret H3_HID
+end
+
+note Shape and place of the tensor whose name hfPos is behind: rows, columns, kind, file offset. All 0 if it is not usable
+fn lr_tensor t edit ulong * to void
+  kind = lr_kind
+  ok = hf_after lrShape
+  put t 0 hf_num
+  put t 1 hf_num
+  ok = and ok hf_after hfKOff
+  put t 3 add add hf_num 8 get hfLen 0
+  put t 2 ulong kind
+  if or not ok eq kind 9
+    put t 0 0
+  end
+end
+
+fn lr_part l ulong style ulong tail ulong b ulong p ulong strength f32 to bool
+  lr_add_name style b p
+  lr_add_end tail false
+  if not hf_find
+    ret false
+  end
+  down = new ulong 4 0
+  lr_tensor down
+  lr_add_name style b p
+  lr_add_end tail true
+  if not hf_find
+    ret false
+  end
+  up = new ulong 4 0
+  lr_tensor up
+  rank = get down 0
+  ok = and gt rank 0 and le rank 1024 eq get up 1 rank
+  ok = and ok and eq get down 1 lr_cols p eq get up 0 lr_rows style p
+  if not ok
+    ret false
+  end
+  f = strength
+  lr_add_name style b p
+  hf_add lrAlpha
+  if hf_find
+    f = mul f div lr_single f32 rank
+  end
+  r = mul add mul add mul l LR_BLOCKS b LR_PARTS p LR_REC
+  put lrRec r get up 3
+  put lrRec add r 1 get down 3
+  put lrRec add r 2 rank
+  put lrRec add r 3 add get up 2 mul get down 2 4
+  put lrRec add r 4 ulong bitcast uint f
+  ret true
+end
+
+note Notes what the file that is open has, to be added with a strength. False if that is nothing
+fn lr_file strength f32 to bool
+  l = get lrCount 0
+  if ge l LR_MAX
+    ret false
+  end
+  put lrFd l get hfFd 0
+  style = ulong 9
+  for s ulong 6 bound 6
+    put hfPatLen 0 0
+    lr_add_prefix s false
+    if lr_has
+      style = s
+      break
+    end
+    put hfPatLen 0 0
+    lr_add_prefix s true
+    if lr_has
+      style = s
+      break
+    end
+  end
+  tail = ulong 9
+  all = ulong 0
+  for s ulong 3 bound 3
+    put hfPatLen 0 0
+    lr_add_end s false
+    n = lr_times
+    if gt n all
+      tail = s
+      all = n
+    end
+  end
+  lr_find_heads
+  if or eq style 9 eq tail 9
+    ret false
+  end
+  parts = ulong 4
+  if lr_diffusers style
+    parts = 6
+  end
+  have = ulong 0
+  for b ulong LR_BLOCKS bound 52
+    for p ulong parts bound 6
+      if lr_part l style tail b p strength
+        have = add have 1
+        if lr_diffusers style
+          r = mul add mul add mul l LR_BLOCKS b LR_PARTS p LR_REC
+          put lrRec add r 3 add get lrRec add r 3 16
+        end
+      end
+    end
+  end
+  put lrMissed 0 add get lrMissed 0 sub all have
+  put lrCount 0 add l 1
+  ret gt have 0
+end
+
+fn lr_head_name audio bool i ulong bias bool to bool
+  put hfPatLen 0 0
+  if audio
+    hf_add lrHa
+  else
+    hf_add lrHv
+  end
+  hf_add_num i
+  if bias
+    hf_add lrHb
+  else
+    hf_add lrHw
+  end
+  ret hf_find
+end
+
+note Output layers of their own for every step, which some distilled networks have
+fn lr_find_heads to void
+  t = new ulong 4 0
+  for i ulong LR_HEADS bound 4
+    for k ulong 4 bound 4
+      if not lr_head_name ge k 2 i eq rem k 2 1
+        ret
+      end
+      lr_tensor t
+      if eq get t 0 0
+        ret
+      end
+      put lrHeadAt add mul i 4 k get t 3
+      put lrHeadKind 0 uint get t 2
+    end
+  end
+  note More than there is room for
+  if lr_head_name false LR_HEADS false
+    ret
+  end
+  put lrHeads 0 LR_HEADS
+  put lrHeadFd 0 get hfFd 0
+end
+
+note ---- Adding them ----
+
+note Kernel i, which is made when it is needed first
+fn lr_pipe i ulong to ulong
+  if eq get lrPipe i 0
+    n = ulong 0
+    if lt i 6
+      n = emit_lo_down uint rem i 3 ge i 3
+    end
+    if and ge i 6 lt i 12
+      n = emit_lo_up uint rem i 3 ge i 9
+    end
+    if eq i 12
+      n = emit_lo_add8 5376
+    end
+    if eq i 13
+      n = emit_lo_add8 7168
+    end
+    if eq i 14
+      n = emit_lo_add8 14336
+    end
+    if eq i 15
+      n = emit_lo_add16
+    end
+    put lrPipe i vk_create_pipeline SPV_BASE n
+  end
+  ret get lrPipe i
+end
+
+fn lr_run pipe ulong gx ulong gy ulong to bool
+  p = lr_pipe pipe
+  if eq p 0
+    ret false
+  end
+  vk_cmd_dispatch p 3072 64 gx gy 1
+  ret true
+end
+
+fn lr_bytes kind ulong to ulong
+  if eq kind ulong LO_F32
+    ret 4
+  end
+  ret 2
+end
+
+fn lr_upload fd int at_f ulong n ulong tmp ulong to bool
+  was = get hfFd 0
+  put hfFd 0 fd
+  put hfOff 0 at_f
+  put hfSize 0 n
+  ok = hf_upload VK_BUF_WORK tmp
+  put hfFd 0 was
+  ret ok
+end
+
+note Part p of LoRA l to a matrix at byte offset mat of WT, with scales at sc if it is S8. Uses WORK from tmp on and the room
+note at byte offset room of WT
+fn lr_add r ulong fd int p ulong mat ulong sc ulong tmp ulong to bool
+  rank = get lrRec add r 2
+  kinds = get lrRec add r 3
+  other = ge kinds 16
+  kup = rem kinds 4
+  kdown = rem div kinds 4 4
+  cols = lr_cols p
+  rows = ulong 21504
+  if other
+    rows = lr_rows 2 p
+  else
+    rows = lr_rows 0 p
+  end
+  half = mul div add rank 63 64 32
+  n_up = mul mul rows rank lr_bytes kup
+  up = add tmp mul div add mul mul cols rank lr_bytes kdown 255 256 256
+  upb = add up mul div add n_up 255 256 256
+  ok = lr_upload fd get lrRec add r 1 mul mul cols rank lr_bytes kdown tmp
+  ok = and ok lr_upload fd get lrRec r n_up up
+  if not ok
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div tmp 4
+  h3_pc 1 div HD_STAY 4
+  h3_pc 2 rank
+  h3_pc 3 half
+  h3_pc 4 get lrRec add r 4
+  h3_pc 5 cols
+  turned = kdown
+  if ne sc 0
+    turned = add kdown 3
+  end
+  ok = lr_run turned div add cols 511 512 half
+  h3_pc 0 div up 4
+  h3_pc 1 div upb 4
+  ok = and ok lr_run add 6 kup div half 32 rows
+  ret and ok lr_product p other mat sc upb half
+end
+
+fn lr_product p ulong other bool mat ulong sc ulong upb ulong half ulong to bool
+  cols = lr_cols p
+  rows = lr_rows 0 p
+  first = ulong 0
+  if other
+    rows = lr_rows 2 p
+    if ge p 4
+      first = mul sub p 3 H3_INNER
+    end
+  end
+  d = add upb mul mul rows half 4
+  ok = true
+  for i ulong div rows 256 bound 112
+    if ne rem i 4 0
+      continue
+    end
+    a = mul i 256
+    m = sub rows a
+    if gt m 1024
+      m = 1024
+    end
+    note The halves of fc1 change places
+    to_row = add first a
+    if and other eq p 2
+      to_row = rem add a 14336 28672
+    end
+    h3_pc 0 m
+    h3_pc 1 cols
+    h3_pc 2 half
+    h3_pc 4 div add upb mul mul a half 4 4
+    h3_pc 5 div HD_STAY 4
+    h3_pc 6 div d 4
+    h3_run H3P_BMM div add m 127 128 div add cols 127 128
+    h3_pc 2 div d 4
+    if ne sc 0
+      h3_pc 0 div add mat mul to_row cols 4
+      h3_pc 1 add div sc 4 to_row
+      kind = ulong 12
+      if eq cols 7168
+        kind = 13
+      end
+      if eq cols 14336
+        kind = 14
+      end
+      ok = and ok lr_run kind m 1
+    else
+      h3_pc 0 div add mat mul mul to_row cols 2 4
+      h3_pc 1 div cols 2
+      ok = and ok lr_run 15 div add cols 255 256 m
+    end
+  end
+  ret and vk_cmd_submit_wait ok
+end
+
+note All LoRAs to the matrices of block b, which are in WT from byte offset at_big on and the small weights from small on
+fn lr_block b ulong at_big ulong small ulong s8 bool tmp ulong to bool
+  for l ulong get lrCount 0 bound 8
+    for p ulong LR_PARTS bound 6
+      r = mul add mul add mul l LR_BLOCKS b LR_PARTS p LR_REC
+      if eq get lrRec add r 2 0
+        continue
+      end
+      m = p
+      if ge p 4
+        m = 0
+      end
+      mat = add at_big hd_matrix_at m
+      sc = ulong 0
+      if s8
+        sc = add small hd_scale_at m
+      else
+        mat = add mat hd_matrix_at m
+      end
+      if not lr_add r get lrFd l p mat sc tmp
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+note Loads the heads behind the room for factors
+fn lr_load_heads tmp ulong to bool
+  kind = ulong get lrHeadKind 0
+  for i ulong mul get lrHeads 0 4 bound 16
+    k = rem i 4
+    rows = ulong 96
+    place = ulong 0
+    if ge k 2
+      rows = 32
+      place = 1032448
+    end
+    cols = ulong H3_HID
+    if eq rem k 2 1
+      cols = rows
+      place = add place mul mul rows H3_HID 2
+      rows = 1
+    end
+    if not lr_upload get lrHeadFd 0 get lrHeadAt i mul mul rows cols lr_bytes kind tmp
+      ret false
+    end
+    ign = vk_cmd_begin
+    half = mul div add cols 63 64 32
+    h3_pc 0 div tmp 4
+    h3_pc 1 div add add add HD_STAY LR_DOWN mul div i 4 LR_HEAD place 4
+    h3_pc 2 cols
+    h3_pc 3 half
+    if not lr_run add 9 kind div half 32 rows
+      ret false
+    end
+    if not vk_cmd_submit_wait
+      ret false
+    end
+  end
+  ret true
+end

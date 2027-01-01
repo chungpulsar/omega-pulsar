@@ -1,0 +1,106 @@
+note Kernels of MiniMax H3's sound encoder, in FP32. Composes after: spv_asm.om, h3_spv.om, vae_spv.om, vision_spv.om.
+note Offsets in push constants are in u32 words. WORK is binding 15, WT binding 16.
+
+note =========================================================================
+note Snake activation of rows [T, C]: Y = X + sin(a X)^2 / (a + 1e-9), with a number a for each column
+note Push constants: pc[0]=offX, pc[1]=offY, pc[2]=offA (WT), pc[3]=C, pc[4]=numbers
+note LocalSize(256, 1, 1), dispatch gx = (numbers + 255) / 256
+note =========================================================================
+fn emit_ae_snake to ulong
+  hv_begin 256 0
+  tiny = vt_const 0x3089705f
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 4
+  c = hv_isub i hv_imul hv_2 134 6 i hv_pc 3 hv_pc 3
+  a = hv_asf hv_load 16 hv_iadd hv_pc 2 c false
+  x = hv_asf hv_load 15 hv_iadd hv_pc 0 i false
+  s = hv_id
+  spv_glsl1 s 13 hv_fmul a x
+  y = hv_fadd x hv_2 136 8 hv_fmul s s hv_fadd a tiny
+  hv_store hv_iadd hv_pc 1 i hv_asu y
+  hv_endif on
+  ret hv_finish
+end
+
+note Y = Y * X. pc[0]=offX, pc[1]=offY, pc[2]=numbers. LocalSize(256, 1, 1), dispatch gx = (numbers + 255) / 256
+fn emit_ae_times to ulong
+  hv_begin 256 0
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 2
+  y = hv_iadd hv_pc 1 i
+  hv_store y hv_asu hv_fmul hv_asf hv_load 15 y false hv_asf hv_load 15 hv_iadd hv_pc 0 i false
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note Attention of 8 heads of 256 numbers, each row to itself and those before it. X [rows, 3, 8, 256] has queries, keys
+note and values. The result is the mean of the heads, and of every 8 numbers of that: Y [rows, 32]
+note A warp does a head of a row: each of its threads has 8 numbers of the query and one of the result
+note Push constants: pc[0]=offX, pc[1]=offY. LocalSize(256, 1, 1), dispatch gx = rows
+note =========================================================================
+fn emit_ae_attn to ulong
+  hv_begin 256 256
+  sixteenth = vt_const 0x3d800000
+  part64 = vt_const 0x3c800000
+  hv_const 6 32
+  low = vt_const 0xff000000
+  hv_main
+  kv = hv_var
+  av = hv_var
+  nv = hv_var
+  mv = hv_var
+  tid = hv_builtin 33 0
+  row = hv_builtin 34 0
+  first = hv_shl tid 3
+  six = hv_imul hv_shl hv_k 3 11 row
+  q = new uint 8 0
+  hv_load_run 15 hv_iadd hv_iadd hv_pc 0 six first 8 q 0
+  hv_set av 27
+  hv_set nv 27
+  hv_set mv hv_asu low
+  hv_set kv 27
+  top = hv_loop kv hv_iadd row 28
+  key = hv_iadd hv_iadd hv_pc 0 hv_imul hv_shl hv_k 3 11 hv_get kv first
+  k = new uint 8 0
+  v = new uint 8 0
+  hv_load_run 15 hv_iadd key hv_shl 28 11 8 k 0
+  hv_load_run 15 hv_iadd key hv_shl 28 12 8 v 0
+  s = uint 31
+  u = uint 31
+  for j ulong 8 bound 8
+    s = hv_fadd s hv_fmul hv_asf get q j hv_asf get k j
+    u = hv_fadd u hv_asf get v j
+  end
+  for i uint 5 bound 5
+    s = hv_fadd s hv_shfl_f s shl uint 1 i
+  end
+  s = hv_fmul s sixteenth
+  note The sums so far are in units of the largest weight up to now
+  m = hv_asf hv_get mv
+  m2 = hv_fmax m s
+  f = hv_id
+  spv_glsl1 f 27 hv_fsub m m2
+  w = hv_id
+  spv_glsl1 w 27 hv_fsub s m2
+  hv_set mv hv_asu m2
+  hv_set av hv_asu hv_fadd hv_fmul hv_asf hv_get av f hv_fmul w u
+  hv_set nv hv_asu hv_fadd hv_fmul hv_asf hv_get nv f w
+  hv_next kv top
+  hv_sm_put tid hv_2 136 8 hv_asf hv_get av hv_asf hv_get nv
+  spv_wg_barrier
+  on = hv_if hv_lt tid hv_k 32
+  t = uint 31
+  for h uint 8 bound 8
+    o = tid
+    if gt h 0
+      o = hv_iadd tid hv_shl hv_k h 5
+    end
+    t = hv_fadd t hv_sm_get o
+  end
+  hv_store hv_iadd hv_iadd hv_pc 1 hv_shl row 5 tid hv_asu hv_fmul t part64
+  hv_endif on
+  ret hv_finish
+end

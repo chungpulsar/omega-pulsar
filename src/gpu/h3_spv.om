@@ -1,0 +1,1014 @@
+note Pure-Omega SPIR-V 1.3 kernels of the MiniMax H3 transformer block.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_i8.om.
+
+note ---- Expression builder: every hv_* call emits one instruction and returns its result ID ----
+
+const HV_SM uint 44
+global hvNext uint 1
+global hvKVal uint 192
+global hvKId uint 192
+global hvKCnt ulong 1
+
+fn hv_id to uint
+  i = get hvNext 0
+  put hvNext 0 add i 1
+  ret i
+end
+
+note Constant with bits v; all of them have to be declared before hv_main
+fn hv_const ty uint v uint to void
+  n = get hvKCnt 0
+  i = hv_id
+  spv_i3 43 ty i v
+  put hvKVal n v
+  put hvKId n i
+  put hvKCnt 0 add n 1
+end
+
+fn hv_k v uint to uint
+  for i ulong get hvKCnt 0 bound 192
+    if eq get hvKVal i v
+      ret get hvKId i
+    end
+  end
+  exit 77
+end
+
+fn hv_1 op uint ty uint a uint to uint
+  i = hv_id
+  spv_i3 op ty i a
+  ret i
+end
+
+fn hv_2 op uint ty uint a uint b uint to uint
+  i = hv_id
+  spv_i4 op ty i a b
+  ret i
+end
+
+fn hv_sel c uint a uint b uint to uint
+  i = hv_id
+  spv_i5 169 6 i c a b
+  ret i
+end
+
+note Choice between two integers
+fn hv_sel_u c uint a uint b uint to uint
+  ret hv_asu hv_sel c hv_asf a hv_asf b
+end
+
+fn hv_iadd a uint b uint to uint
+  ret hv_2 128 6 a b
+end
+
+fn hv_imul a uint b uint to uint
+  ret hv_2 132 6 a b
+end
+
+fn hv_shr a uint n uint to uint
+  ret hv_2 194 6 a hv_k n
+end
+
+fn hv_shl a uint n uint to uint
+  ret hv_2 196 6 a hv_k n
+end
+
+fn hv_and a uint m uint to uint
+  ret hv_2 199 6 a hv_k m
+end
+
+fn hv_fadd a uint b uint to uint
+  ret hv_2 129 8 a b
+end
+
+fn hv_fsub a uint b uint to uint
+  ret hv_2 131 8 a b
+end
+
+fn hv_fmul a uint b uint to uint
+  ret hv_2 133 8 a b
+end
+
+fn hv_asf a uint to uint
+  ret hv_1 124 8 a
+end
+
+fn hv_asu a uint to uint
+  ret hv_1 124 6 a
+end
+
+note Built-in vector var (25 global, 33 local, 34 workgroup), component id c
+fn hv_builtin var uint c uint to uint
+  p = hv_2 65 24 var hv_k c
+  ret hv_1 61 6 p
+end
+
+fn hv_pc idx uint to uint
+  p = hv_id
+  r = hv_id
+  spv_load_pc p r hv_k idx
+  ret r
+end
+
+note Load of u32 word idx; first is true when idx starts a 16-byte group
+fn hv_load buf uint idx uint first bool to uint
+  p = hv_id
+  r = hv_id
+  if first
+    spv_load_u32_a16 buf p r idx
+  else
+    spv_load_u32 buf p r idx
+  end
+  ret r
+end
+
+fn hv_store idx uint v uint to void
+  spv_store_u32 15 hv_id idx v
+end
+
+note Loads n words from base on into out[at..]; base is a multiple of 4 words, n of 4
+fn hv_load_run buf uint base uint n ulong arr edit uint * dst ulong to void
+  a = new uint 16 0
+  for j ulong n bound 16
+    put a j base
+    if gt j 0
+      put a j hv_iadd base hv_k uint j
+    end
+  end
+  for j ulong n bound 16
+    put arr add dst j hv_load buf get a j eq rem j 4 0
+  end
+end
+
+note The two BF16 halves of a word as FP32
+fn hv_lo w uint to uint
+  ret hv_asf hv_shl w 16
+end
+
+fn hv_hi w uint to uint
+  ret hv_asf hv_2 199 6 w 39
+end
+
+fn hv_shfl_f v uint mask uint to uint
+  r = hv_id
+  spv_shfl_xor 8 r hv_k 3 v hv_k mask
+  ret r
+end
+
+fn hv_fge a uint b uint to uint
+  ret hv_2 170 9 hv_asu hv_fmax a b hv_asu a
+end
+
+fn hv_fmax a uint b uint to uint
+  r = hv_id
+  spv_glsl2 r 40 a b
+  ret r
+end
+
+fn hv_pack a uint b uint to uint
+  r = hv_id
+  spv_pack_bf16x2 r a b
+  ret r
+end
+
+note Common head: LocalSize, the integers 0..31 and 256; shw floats of shared memory
+fn hv_begin lx uint shw uint to void
+  put hvKCnt 0 0
+  spv_preamble 2040 lx 1 1
+  put hvNext 0 45
+  put hvKVal 0 0
+  put hvKId 0 27
+  put hvKVal 1 1
+  put hvKId 1 28
+  put hvKVal 2 2
+  put hvKId 2 30
+  put hvKVal 3 16
+  put hvKId 3 29
+  put hvKVal 4 256
+  put hvKId 4 35
+  put hvKCnt 0 5
+  for i uint 32 bound 32
+    if and gt i 2 ne i 16
+      hv_const 6 i
+    end
+  end
+  if gt shw 0
+    spv_i3 43 6 43 shw
+    spv_i3 28 42 8 43
+    spv_i3 32 41 4 42
+    spv_i3 32 40 4 8
+    spv_i3 59 41 HV_SM 4
+  end
+end
+
+note Ends the declarations and opens the function
+fn hv_main to void
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+end
+
+fn hv_finish to ulong
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+note Opens a block that runs when cond holds; hv_endif with the returned label closes it
+fn hv_if cond uint to uint
+  yes = hv_id
+  done = hv_id
+  spv_i2 247 done 0
+  spv_i3 250 cond yes done
+  spv_i1 248 yes
+  ret done
+end
+
+fn hv_endif done uint to void
+  spv_i1 249 done
+  spv_i1 248 done
+end
+
+note Variables of the function; they have to come right after hv_main
+fn hv_var to uint
+  i = hv_id
+  spv_i3 59 38 i 7
+  ret i
+end
+
+fn hv_get v uint to uint
+  ret hv_1 61 6 v
+end
+
+fn hv_set v uint x uint to void
+  spv_i2 62 v x
+end
+
+fn hv_or a uint b uint to uint
+  ret hv_2 197 6 a b
+end
+
+fn hv_isub a uint b uint to uint
+  ret hv_2 130 6 a b
+end
+
+fn hv_lt a uint b uint to uint
+  ret hv_2 176 9 a b
+end
+
+note while v < end: opens the loop and returns the first of its 4 labels; hv_next v steps and closes it
+fn hv_loop v uint end_id uint to uint
+  top = hv_id
+  a = hv_id
+  b = hv_id
+  c = hv_id
+  body = hv_id
+  spv_i1 249 top
+  spv_i1 248 top
+  spv_i3 246 a b 0
+  spv_i1 249 c
+  spv_i1 248 c
+  spv_i3 250 hv_lt hv_get v end_id body a
+  spv_i1 248 body
+  ret top
+end
+
+fn hv_next v uint top uint to void
+  spv_i1 249 add top 2
+  spv_i1 248 add top 2
+  hv_set v hv_iadd hv_get v 28
+  spv_i1 249 top
+  spv_i1 248 add top 1
+end
+
+fn hv_sm_put idx uint v uint to void
+  p = hv_2 65 40 HV_SM idx
+  spv_i2 62 p v
+end
+
+fn hv_sm_get idx uint to uint
+  p = hv_2 65 40 HV_SM idx
+  ret hv_1 61 8 p
+end
+
+fn hv_op2 is_max bool a uint b uint to uint
+  if is_max
+    ret hv_fmax a b
+  end
+  ret hv_fadd a b
+end
+
+note Sum or maximum of v over the workgroup of n warps, by way of shared memory from slot on
+fn hv_reduce is_max bool v uint tid uint warps uint slot uint to uint
+  r = v
+  for i uint 5 bound 5
+    r = hv_op2 is_max r hv_shfl_f r shl uint 1 i
+  end
+  if gt warps 1
+    hv_sm_put hv_iadd hv_shr tid 5 hv_k slot r
+    spv_wg_barrier
+    r = hv_sm_get hv_k slot
+    for w uint warps bound 16
+      if gt w 0
+        r = hv_op2 is_max r hv_sm_get hv_k add slot w
+      end
+    end
+  end
+  ret r
+end
+
+note One radix-4 stage of the ConvRot rotation on the digit of the index held in the register number:
+note   y[d] = sum(a)/2 - a[3-d]
+fn h3_rot_regs v edit uint * n0 ulong stride ulong half uint to void
+  for q ulong 4 bound 4
+    b = add n0 mul q 4
+    if eq stride 4
+      b = add n0 q
+    end
+    a0 = get v b
+    a1 = get v add b stride
+    a2 = get v add b mul stride 2
+    a3 = get v add b mul stride 3
+    s = hv_fmul hv_fadd hv_fadd a0 a1 hv_fadd a2 a3 half
+    put v b hv_fsub s a3
+    put v add b stride hv_fsub s a2
+    put v add b mul stride 2 hv_fsub s a1
+    put v add b mul stride 3 hv_fsub s a0
+  end
+end
+
+note The same on the digit held in two bits of the lane number (1 and 2, or 4 and 8)
+fn h3_rot_lanes v edit uint * n0 ulong bit uint half uint to void
+  for j ulong 16 bound 16
+    a = get v add n0 j
+    s = hv_fadd a hv_shfl_f a bit
+    s2 = hv_fadd s hv_shfl_f s mul bit 2
+    put v add n0 j hv_fsub hv_fmul s2 half hv_shfl_f a mul bit 3
+  end
+end
+
+note Adds 16 FP32 numbers of WT to v[n0..]
+fn h3_add_bias v edit uint * n0 ulong from uint to void
+  b = new uint 16 0
+  hv_load_run 16 from 16 b 0
+  for j ulong 16 bound 16
+    put v add n0 j hv_fadd get v add n0 j hv_asf get b j
+  end
+end
+
+const H3_ADALN uint 0
+const H3_RMS uint 1
+const H3_SWIGLU uint 2
+const H3_F32 uint 3
+const H3_RMSF uint 4
+const H3_SWIGLUB uint 5
+const H3_LNMOD uint 6
+const H3_GELU uint 7
+const H3_ADALNF uint 8
+const H3_SITU uint 9
+
+note The numbers that h3_gelu needs as constants
+fn h3_gelu_k j ulong to uint
+  if eq j 0
+    ret 0x3f000000
+  end
+  if eq j 1
+    ret 0x3f3504f3
+  end
+  if eq j 2
+    ret 0x3ea7ba05
+  end
+  if eq j 3
+    ret 0x3e827906
+  end
+  if eq j 4
+    ret 0xbe91a98e
+  end
+  if eq j 5
+    ret 0x3fb5f0e3
+  end
+  if eq j 6
+    ret 0xbfba00e3
+  end
+  ret 0x3f87dc22
+end
+
+note GELU of x by way of the error function (to about 1e-7)
+fn h3_gelu x uint k view uint * to uint
+  z = hv_fmul x get k 1
+  m = hv_fmax z hv_fsub 31 z
+  t = hv_2 136 8 32 hv_fadd 32 hv_fmul get k 2 m
+  q = get k 7
+  for i ulong 4 bound 4
+    q = hv_fadd get k sub 6 i hv_fmul t q
+  end
+  e = hv_id
+  spv_glsl1 e 27 hv_fsub 31 hv_fmul m m
+  q = hv_fsub 32 hv_fmul hv_fmul q t e
+  f = hv_sel hv_fge x 31 q hv_fsub 31 q
+  ret hv_fmul hv_fmul get k 0 x hv_fadd 32 f
+end
+
+fn h3_situ_k j ulong to uint
+  if eq j 0
+    ret 0x40000000
+  end
+  if eq j 1
+    ret 0x3f38aa3b
+  end
+  if eq j 2
+    ret 0x3dec5f04
+  end
+  ret 0x42c80000
+end
+
+note tanh of x, of which e is the constant with 2 log2(e) / x0 for x in units of x0
+fn h3_tanh x uint e uint two uint to uint
+  p = hv_id
+  spv_exp2 p hv_fmul x e
+  ret hv_fsub 32 hv_2 136 8 two hv_fadd p 32
+end
+
+note The activation of MOSS: both parts level off
+fn h3_situ h uint g uint mlog2e uint k view uint * to uint
+  two = get k 0
+  a = h3_tanh g get k 1 two
+  b = h3_tanh h get k 2 two
+  p = hv_id
+  spv_exp2 p hv_fmul g mlog2e
+  ret hv_2 136 8 hv_fmul hv_fmul a b get k 3 hv_fadd 32 p
+end
+
+note =========================================================================
+note Input side of an 8-bit linear layer, one row per workgroup:
+note   kind H3_ADALN   x = rms_norm(X_bf16) * w * (1 + scale[m]) + shift[m], m = modulation row of the token
+note   kind H3_RMS     x = rms_norm(X_bf16) * w
+note   kind H3_SWIGLU  x = silu(X_bf16[..cols]) * X_bf16[cols..2 cols]
+note   kind H3_F32     x = X_f32
+note   kind H3_RMSF    x = rms_norm(X_f32) * w, w in f32
+note   kind H3_SWIGLUB as H3_SWIGLU, with the bias [2 cols] in f32 at pc[1] added to X
+note   kind H3_LNMOD   x = layer_norm(X_f32) * (1 + scale) + shift, both at pc[3] and the same for all tokens: shift [cols], scale
+note   kind H3_GELU    x = gelu(X_bf16), and for S8 codes the row's mean is taken off and stored at pc[4] (WORK, f32 per token)
+note   kind H3_ADALNF  as H3_ADALN with X_f32, and the same row of the table, at pc[3], for all tokens
+note   kind H3_SITU    x = 4 tanh(g / 4) * sigmoid(g) * 25 tanh(h / 25), h = X_bf16[..cols], g = X_bf16[cols..2 cols]
+note then the ConvRot rotation in groups of 256 and S8 codes = round(x / s), s = max|x| / 127
+note Mode H3_TO_BF16 or H3_TO_F32 stores x itself in place of the codes, unrotated and without a scale; H3_TO_RBF16 and
+note H3_TO_RF32 store it rotated
+note Push constants (offsets in u32 words, multiples of 4):
+note   pc[0]=offX (WORK), pc[1]=offW (WT, bf16), pc[2]=offRow (WORK, u32 per token)
+note   pc[3]=offTable (WORK, f32, 6*cols per modulation row), pc[4]=slot of shift (scale follows)
+note   pc[5]=offCodes (WORK), pc[6]=offScale (WORK, f32 per token), pc[7]=eps bits
+note Dispatch gx = rows
+note =========================================================================
+const H3_TO_S8 uint 0
+const H3_TO_BF16 uint 1
+const H3_TO_F32 uint 2
+const H3_TO_RBF16 uint 3
+const H3_TO_RF32 uint 4
+
+fn emit_h3_quant kind uint cols uint mode uint to ulong
+  ng = div cols 256
+  per = ng
+  note All of a GELU's columns at once, as its code is too long for the compiler twice
+  if and gt ng 28 ne kind H3_GELU
+    per = div ng 2
+  end
+  passes = div ng per
+  hws = mul div add per 1 2 2
+  warps = div hws 2
+  cw = div cols 2
+  glu = or or eq kind H3_SWIGLU eq kind H3_SWIGLUB eq kind H3_SITU
+  flt = or or eq kind H3_F32 eq kind H3_RMSF or eq kind H3_LNMOD eq kind H3_ADALNF
+  if or glu flt
+    cw = cols
+  end
+  hv_begin mul hws 16 32
+  hv_const 6 cw
+  hv_const 6 div cols 4
+  hv_const 6 div cols 2
+  hv_const 6 cols
+  hv_const 6 mul cols 6
+  hv_const 6 mul per 256
+  hv_const 6 mul per 128
+  hv_const 6 sub per 1
+  hv_const 6 per
+  hv_const 6 255
+  hv_const 6 0x0040
+  hv_const 6 0x5410
+  half = hv_id
+  spv_i3 43 8 half 0x3f000000
+  magic = hv_id
+  spv_i3 43 8 magic 0x4b400000
+  tiny = hv_id
+  spv_i3 43 8 tiny 0x0da24260
+  c127 = hv_id
+  spv_i3 43 8 c127 0x42fe0000
+  mlog2e = hv_id
+  spv_i3 43 8 mlog2e 0xbfb8aa3b
+  inv_cols = hv_id
+  spv_i3 43 8 inv_cols bitcast uint div 1.0f32 f32 cols
+  gk = new uint 8 0
+  if eq kind H3_GELU
+    note 1/2, 1/sqrt(2), then the numbers of the formula
+    for j ulong 8 bound 8
+      i = hv_id
+      spv_i3 43 8 i h3_gelu_k j
+      put gk j i
+    end
+  end
+  if eq kind H3_SITU
+    note 2, log2(e) / 2, 0.08 log2(e) and 100
+    for j ulong 4 bound 4
+      i = hv_id
+      spv_i3 43 8 i h3_situ_k j
+      put gk j i
+    end
+  end
+  hv_main
+
+  row = hv_builtin 34 0
+  tid = hv_builtin 33 0
+  hw = hv_shr tid 4
+  t16 = hv_shl hv_and tid 15 4
+  g = hw
+  mine = uint 0
+  if lt per hws
+    mine = hv_2 176 9 hw hv_k per
+    g = hv_sel mine hw hv_k sub per 1
+  end
+  col = hv_iadd hv_shl g 8 t16
+  offX = hv_pc 0
+  xrow = hv_iadd offX hv_imul row hv_k cw
+
+  v = new uint 32 0
+  w = new uint 16 0
+  q = new uint 32 0
+  q4 = new uint 4 0
+  for p ulong ulong passes bound 2
+    n0 = mul p 16
+    c = col
+    if gt p 0
+      c = hv_iadd col hv_k mul per 256
+    end
+    if flt
+      hv_load_run 15 hv_iadd xrow c 16 v n0
+      for j ulong 16 bound 16
+        put v add n0 j hv_asf get v add n0 j
+      end
+    else
+      b = hv_iadd xrow hv_shr c 1
+      hv_load_run 15 b 8 w 0
+      for j ulong 8 bound 8
+        put v add n0 mul j 2 hv_lo get w j
+        put v add add n0 mul j 2 1 hv_hi get w j
+      end
+      if eq kind H3_SWIGLUB
+        h3_add_bias v n0 hv_iadd hv_pc 1 c
+      end
+      if glu
+        hv_load_run 15 hv_iadd b hv_k div cols 2 8 w 0
+        if eq kind H3_SWIGLUB
+          hv_load_run 16 hv_iadd hv_iadd hv_pc 1 c hv_k cols 16 q 16
+        end
+        for j ulong 16 bound 16
+          up = uint 0
+          if eq rem j 2 0
+            up = hv_lo get w div j 2
+          else
+            up = hv_hi get w div j 2
+          end
+          if eq kind H3_SWIGLUB
+            up = hv_fadd up hv_asf get q add 16 j
+          end
+          a = get v add n0 j
+          if eq kind H3_SITU
+            put v add n0 j h3_situ a up mlog2e gk
+            continue
+          end
+          e = hv_id
+          spv_exp2 e hv_fmul a mlog2e
+          put v add n0 j hv_fmul hv_2 136 8 a hv_fadd e 32 up
+        end
+      end
+    end
+  end
+
+  if eq kind H3_GELU
+    for j ulong mul 16 ulong passes bound 32
+      put v j h3_gelu get v j gk
+    end
+  end
+  if and eq kind H3_GELU eq mode H3_TO_S8
+    st = get v 0
+    for j ulong sub mul 16 ulong passes 1 bound 31
+      st = hv_fadd st get v add j 1
+    end
+    if ne mine 0
+      st = hv_sel mine st 31
+    end
+    mean = hv_fmul hv_reduce false st tid warps 0 inv_cols
+    for j ulong mul 16 ulong passes bound 32
+      put v j hv_fsub get v j mean
+    end
+    first = hv_if hv_2 170 9 tid 27
+    hv_store hv_iadd hv_pc 4 row hv_asu mean
+    hv_endif first
+  end
+  if eq kind H3_LNMOD
+    st = get v 0
+    for j ulong 15 bound 15
+      st = hv_fadd st get v add j 1
+    end
+    if ne mine 0
+      st = hv_sel mine st 31
+    end
+    mean = hv_fmul hv_reduce false st tid warps 16 inv_cols
+    for j ulong 16 bound 16
+      put v j hv_fsub get v j mean
+    end
+  end
+  if or or eq kind H3_ADALN eq kind H3_RMS or or eq kind H3_RMSF eq kind H3_LNMOD eq kind H3_ADALNF
+    ss = hv_fmul get v 0 get v 0
+    for j ulong 16 bound 16
+      if gt j 0
+        ss = hv_fadd ss hv_fmul get v j get v j
+      end
+    end
+    if ne mine 0
+      ss = hv_sel mine ss 31
+    end
+    tot = hv_reduce false ss tid warps 0
+    ms = hv_fadd hv_fmul tot inv_cols hv_asf hv_pc 7
+    rt = hv_id
+    spv_glsl1 rt 31 ms
+    inv = hv_2 136 8 32 rt
+    if eq kind H3_LNMOD
+      sh = hv_iadd hv_pc 3 col
+      hv_load_run 15 sh 16 q 0
+      hv_load_run 15 hv_iadd sh hv_k cols 16 q 16
+      for j ulong 16 bound 16
+        k1 = hv_fadd 32 hv_asf get q add j 16
+        put v j hv_fadd hv_fmul hv_fmul get v j inv k1 hv_asf get q j
+      end
+    end
+    if eq kind H3_RMSF
+      hv_load_run 16 hv_iadd hv_pc 1 col 16 q 0
+      for j ulong 16 bound 16
+        put v j hv_fmul hv_fmul get v j inv hv_asf get q j
+      end
+    end
+    weighted = or or eq kind H3_ADALN eq kind H3_RMS eq kind H3_ADALNF
+    if weighted
+      hv_load_run 16 hv_iadd hv_pc 1 hv_shr col 1 8 w 0
+    end
+    for j ulong 8 bound 8
+      if not weighted
+        break
+      end
+      a0 = mul j 2
+      a1 = add a0 1
+      put v a0 hv_fmul hv_fmul get v a0 inv hv_lo get w j
+      put v a1 hv_fmul hv_fmul get v a1 inv hv_hi get w j
+    end
+    if or eq kind H3_ADALN eq kind H3_ADALNF
+      tb = hv_pc 3
+      if eq kind H3_ADALN
+        m = hv_load 15 hv_iadd hv_pc 2 row false
+        tb = hv_iadd tb hv_imul m hv_k mul cols 6
+      end
+      sh = hv_iadd hv_iadd tb hv_imul hv_pc 4 hv_k cols col
+      sc = hv_iadd sh hv_k cols
+      hv_load_run 15 sh 16 q 0
+      hv_load_run 15 sc 16 q 16
+      for j ulong 16 bound 16
+        k1 = hv_fadd 32 hv_asf get q add j 16
+        put v j hv_fadd hv_fmul get v j k1 hv_asf get q j
+      end
+    end
+  end
+
+  if ge mode H3_TO_RBF16
+    for p ulong ulong passes bound 2
+      n0 = mul p 16
+      h3_rot_regs v n0 1 half
+      h3_rot_regs v n0 4 half
+      h3_rot_lanes v n0 1 half
+      h3_rot_lanes v n0 4 half
+    end
+  end
+  if ne mode H3_TO_S8
+    wide = uint 1
+    if or eq mode H3_TO_F32 eq mode H3_TO_RF32
+      wide = 0
+    end
+    orow = hv_iadd hv_pc 5 hv_imul row hv_k shr cols wide
+    for p ulong ulong passes bound 2
+      o = hv_iadd orow hv_shr col wide
+      if gt p 0
+        o = hv_iadd o hv_k shr mul per 256 wide
+      end
+      for j uint shr uint 16 wide bound 16
+        r = uint 0
+        n = add mul p 16 shl ulong j wide
+        if eq wide 1
+          r = hv_pack get v n get v add n 1
+        else
+          r = hv_asu get v n
+        end
+        hv_store hv_iadd o hv_k j r
+      end
+    end
+    ret hv_finish
+  end
+
+  peak = uint 31
+  for p ulong ulong passes bound 2
+    n0 = mul p 16
+    h3_rot_regs v n0 1 half
+    h3_rot_regs v n0 4 half
+    h3_rot_lanes v n0 1 half
+    h3_rot_lanes v n0 4 half
+    for j ulong 16 bound 16
+      a = get v add n0 j
+      peak = hv_fmax peak hv_fmax a hv_1 127 8 a
+    end
+  end
+  top = hv_fmax hv_reduce true peak tid warps 16 tiny
+  inv127 = hv_2 136 8 c127 top
+  done = hv_if hv_2 170 9 tid 27
+  hv_store hv_iadd hv_pc 6 row hv_asu hv_2 136 8 top c127
+  hv_endif done
+
+  crow = hv_iadd hv_pc 5 hv_imul row hv_k div cols 4
+  for p ulong ulong passes bound 2
+    n0 = mul p 16
+    c = col
+    if gt p 0
+      c = hv_iadd col hv_k mul per 256
+    end
+    o = hv_iadd crow hv_shr c 2
+    for j ulong 4 bound 4
+      b = add n0 mul j 4
+      for i ulong 4 bound 4
+        put q4 i hv_asu hv_fadd hv_fmul get v add b i inv127 magic
+      end
+      lo = hv_id
+      spv_prmt lo get q4 0 get q4 1 hv_k 0x0040
+      hi = hv_id
+      spv_prmt hi get q4 2 get q4 3 hv_k 0x0040
+      r = hv_id
+      spv_prmt r lo hi hv_k 0x5410
+      hv_store hv_iadd o hv_k uint j r
+    end
+  end
+  ret hv_finish
+end
+
+note =========================================================================
+note Heads of one token's QKV_bf16 [3*heads*128]: RMS norm of q and k, rotary embedding on their first 96
+note dimensions (split halves), q stored as FP32 [rows, heads, 128] and the other
+note two as BF16 [rows, heads, 64 words] for emit_dit_attn_hd128_bf
+note Push constants: pc[0]=offQKV, pc[1]=offQnorm (WT, bf16), pc[2]=offKnorm (WT), pc[3]=offRope (WORK, f32)
+note   pc[4]=rows (cos [rows,48] is followed by sin [rows,48]), pc[5]=heads, pc[6]=offQ, pc[7]=offK
+note   pc[8]=offV, pc[9]=eps bits, pc[10]=0 leaves out the rotary embedding
+note LocalSize(32, 1, 1), dispatch gx = rows, gy = heads
+note =========================================================================
+fn emit_h3_qkv to ulong
+  ret emit_h3_heads 48 0 3
+end
+
+note The same with a rotary embedding on the first 2 half dimensions (cos [rows, half] then sin), for those from first
+note to stop (q 0, k 1, v 2), which are then all that a row of pc[0] has
+fn emit_h3_heads half uint first uint stop uint to ulong
+  hv_begin 32 0
+  quarter = div half 2
+  hv_const 6 half
+  hv_const 6 quarter
+  hv_const 6 sub stop first
+  hv_const 6 32
+  hv_const 6 64
+  hv_const 6 0xffffffff
+  i128 = hv_id
+  spv_i3 43 8 i128 0x3c000000
+  hv_main
+  row = hv_builtin 34 0
+  head = hv_builtin 34 1
+  lane = hv_builtin 33 0
+  heads = hv_pc 5
+  hs = hv_shl heads 6
+  src = hv_iadd hv_iadd hv_pc 0 hv_imul row hv_imul hs hv_k sub stop first hv_shl head 6
+  dst = hv_shl hv_iadd hv_imul row heads head 7
+  dst_bf = hv_shl hv_iadd hv_imul row heads head 6
+  rows = hv_pc 4
+  rope = hv_iadd hv_pc 3 hv_imul row hv_k half
+  sins = hv_iadd rope hv_imul rows hv_k half
+  use = hv_2 171 9 hv_pc 10 27
+  x = new uint 4 0
+  wd = new uint 2 0
+  for kq uint 3 bound 3
+    if or lt kq first ge kq stop
+      continue
+    end
+    b = src
+    if gt kq first
+      b = hv_iadd src hv_imul hs hv_k sub kq first
+    end
+    arr = hv_iadd hv_pc add 6 kq dst
+    if gt kq 0
+      arr = hv_iadd hv_pc add 6 kq dst_bf
+    end
+    for u ulong 2 bound 2
+      put wd u lane
+      if eq u 1
+        put wd u hv_iadd lane hv_k 32
+      end
+      r = hv_load 15 hv_iadd b get wd u false
+      put x mul u 2 hv_lo r
+      put x add mul u 2 1 hv_hi r
+    end
+    if lt kq 2
+      ss = hv_fmul get x 0 get x 0
+      for j ulong 4 bound 4
+        if gt j 0
+          ss = hv_fadd ss hv_fmul get x j get x j
+        end
+      end
+      tot = hv_reduce false ss lane 1 0
+      rt = hv_id
+      spv_glsl1 rt 31 hv_fadd hv_fmul tot i128 hv_asf hv_pc 9
+      inv = hv_2 136 8 32 rt
+      nw = hv_pc add kq 1
+      for u ulong 2 bound 2
+        me = get wd u
+        lower = hv_2 176 9 me hv_k quarter
+        turn = hv_2 167 9 use hv_2 176 9 me hv_k half
+        step = hv_sel lower hv_k quarter hv_2 130 6 27 hv_k quarter
+        pal = hv_sel turn hv_iadd me step me
+        fr = hv_sel turn hv_sel lower me hv_2 130 6 me hv_k quarter 27
+        pw = hv_load 15 hv_iadd b pal false
+        wm = hv_load 16 hv_iadd nw me false
+        wp = hv_load 16 hv_iadd nw pal false
+        for z ulong 2 bound 2
+          fi = hv_shl fr 1
+          own_w = uint 0
+          pal_w = uint 0
+          pal_x = uint 0
+          if eq z 0
+            own_w = hv_lo wm
+            pal_w = hv_lo wp
+            pal_x = hv_lo pw
+          else
+            fi = hv_iadd fi 28
+            own_w = hv_hi wm
+            pal_w = hv_hi wp
+            pal_x = hv_hi pw
+          end
+          c = hv_sel turn hv_asf hv_load 15 hv_iadd rope fi false 32
+          s = hv_sel turn hv_asf hv_load 15 hv_iadd sins fi false 31
+          sg = hv_sel lower hv_1 127 8 s s
+          j = add mul u 2 z
+          a = hv_fmul hv_fmul get x j inv own_w
+          p = hv_fmul hv_fmul pal_x inv pal_w
+          put x j hv_fadd hv_fmul a c hv_fmul p sg
+        end
+      end
+    end
+    for u ulong 2 bound 2
+      if gt kq 0
+        hv_store hv_iadd arr get wd u hv_pack get x mul u 2 get x add mul u 2 1
+        continue
+      end
+      o = hv_iadd arr hv_shl get wd u 1
+      hv_store o hv_asu get x mul u 2
+      hv_store hv_iadd o 28 hv_asu get x add mul u 2 1
+    end
+  end
+  ret hv_finish
+end
+
+note =========================================================================
+note Residual step H_bf16 += Y_bf16 * gate[m] (gated), or H_bf16 += Y_bf16
+note Push constants: pc[0]=offH, pc[1]=offY, pc[2]=offRow, pc[3]=offTable, pc[4]=slot of the gate
+note LocalSize(224, 1, 1), dispatch gx = rows, gy = 3 (5376 columns, 8 per thread)
+note =========================================================================
+fn emit_h3_gate_add gated bool to ulong
+  hv_begin 224 0
+  hv_const 6 224
+  hv_const 6 2688
+  hv_const 6 5376
+  hv_const 6 32256
+  hv_main
+  row = hv_builtin 34 0
+  i = hv_shl hv_iadd hv_builtin 33 0 hv_imul hv_builtin 34 1 hv_k 224 2
+  at_row = hv_iadd hv_imul row hv_k 2688 i
+  hb = hv_iadd hv_pc 0 at_row
+  h = new uint 4 0
+  y = new uint 4 0
+  gt8 = new uint 8 0
+  hv_load_run 15 hb 4 h 0
+  hv_load_run 15 hv_iadd hv_pc 1 at_row 4 y 0
+  if gated
+    m = hv_load 15 hv_iadd hv_pc 2 row false
+    tb = hv_iadd hv_pc 3 hv_imul m hv_k 32256
+    gb = hv_iadd hv_iadd tb hv_imul hv_pc 4 hv_k 5376 hv_shl i 1
+    hv_load_run 15 gb 8 gt8 0
+  end
+  for j ulong 4 bound 4
+    a = hv_lo get y j
+    b = hv_hi get y j
+    if gated
+      a = hv_fmul a hv_asf get gt8 mul j 2
+      b = hv_fmul b hv_asf get gt8 add mul j 2 1
+    end
+    put h j hv_pack hv_fadd hv_lo get h j a hv_fadd hv_hi get h j b
+  end
+  for j ulong 4 bound 4
+    ix = hb
+    if gt j 0
+      ix = hv_iadd hb hv_k uint j
+    end
+    hv_store ix get h j
+  end
+  ret hv_finish
+end
+
+note =========================================================================
+note Linear layer with a bias for the small ones: Y[m, o] = sum_k X_f32[m, k] * W_bf16[o, k] + bias_bf16[o]
+note Push constants: pc[0]=offX (WORK), pc[1]=offW (WT), pc[2]=offBias (WT), pc[3]=offY (WORK)
+note   pc[4]=outputs (even), pc[5]=inputs (a multiple of 8). Y is BF16 if packed, else FP32
+note LocalSize(32, 1, 1), dispatch gx = (outputs+63)/64, gy = rows
+note =========================================================================
+fn emit_h3_linear packed bool to ulong
+  hv_begin 32 0
+  hv_main
+  k = hv_var
+  s0 = hv_var
+  s1 = hv_var
+  row = hv_builtin 34 1
+  o = hv_shl hv_iadd hv_shl hv_builtin 34 0 5 hv_builtin 33 0 1
+  n = hv_pc 4
+  kd = hv_pc 5
+  done = hv_if hv_lt o n
+  hv_set k 27
+  hv_set s0 27
+  hv_set s1 27
+  xb = hv_iadd hv_pc 0 hv_imul row kd
+  kw = hv_shr kd 1
+  w0 = hv_iadd hv_pc 1 hv_imul o kw
+  w1 = hv_iadd w0 kw
+  bias = hv_load 16 hv_iadd hv_pc 2 hv_shr o 1 false
+  top = hv_loop k hv_shr kd 3
+  x = new uint 8 0
+  w = new uint 4 0
+  i = hv_get k
+  hv_load_run 15 hv_iadd xb hv_shl i 3 8 x 0
+  for z uint 2 bound 2
+    sv = s0
+    wb = w0
+    if eq z 1
+      sv = s1
+      wb = w1
+    end
+    hv_load_run 16 hv_iadd wb hv_shl i 2 4 w 0
+    s = hv_asf hv_get sv
+    for j ulong 4 bound 4
+      s = hv_fadd s hv_fmul hv_asf get x mul j 2 hv_lo get w j
+      s = hv_fadd s hv_fmul hv_asf get x add mul j 2 1 hv_hi get w j
+    end
+    hv_set sv hv_asu s
+  end
+  hv_next k top
+  y0 = hv_fadd hv_asf hv_get s0 hv_lo bias
+  y1 = hv_fadd hv_asf hv_get s1 hv_hi bias
+  if packed
+    hv_store hv_iadd hv_iadd hv_pc 3 hv_imul row hv_shr n 1 hv_shr o 1 hv_pack y0 y1
+  else
+    yb = hv_iadd hv_iadd hv_pc 3 hv_imul row n o
+    hv_store yb hv_asu y0
+    hv_store hv_iadd yb 28 hv_asu y1
+  end
+  hv_endif done
+  ret hv_finish
+end
+
+note =========================================================================
+note Modulation table of a block: out[t, o] = sum_k curve[t, k] * w_bf16[o, k] + bias[o], k < 8
+note Push constants: pc[0]=offCurve (WORK, f32), pc[1]=offW (WT), pc[2]=offBias (WT, f32), pc[3]=offOut
+note   pc[4]=words from one timestep to the next. LocalSize(256, 1, 1), dispatch gx = outputs/256, gy = timesteps
+note =========================================================================
+fn emit_h3_adaln to ulong
+  hv_begin 256 0
+  hv_main
+  o = hv_builtin 25 0
+  t = hv_builtin 34 1
+  w = new uint 4 0
+  c = new uint 8 0
+  hv_load_run 16 hv_iadd hv_pc 1 hv_shl o 2 4 w 0
+  hv_load_run 15 hv_iadd hv_pc 0 hv_shl t 3 8 c 0
+  s = hv_asf hv_load 16 hv_iadd hv_pc 2 o false
+  for j ulong 4 bound 4
+    s = hv_fadd s hv_fmul hv_asf get c mul j 2 hv_lo get w j
+    s = hv_fadd s hv_fmul hv_asf get c add mul j 2 1 hv_hi get w j
+  end
+  hv_store hv_iadd hv_iadd hv_pc 3 hv_imul t hv_pc 4 o hv_asu s
+  ret hv_finish
+end

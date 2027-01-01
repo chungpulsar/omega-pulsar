@@ -1,0 +1,571 @@
+note The encoders of pictures, sounds and what the text encoder sees (venc_spv.om, venc_mm.om, vision_spv.om, aenc_spv.om)
+note against the same sums on the CPU, with made-up numbers.
+note Composes after: the GPU runtime, spv_diff_a.om, h3_spv.om, spv_wide.om, sol_spv.om, venc_spv.om, venc_mm.om, vae_spv.om,
+note vision_spv.om, aenc_spv.om.
+
+note Places in words; the last one is for numbers that come back
+const ET_X ulong 1024
+const ET_PAD ulong 200000
+const ET_Y ulong 400000
+const ET_Z ulong 600000
+const ET_W ulong 0
+const ET_RAW ulong 2000000
+const ET_BIAS ulong 3000000
+global etX f32 262144
+global etW f32 1048576
+global etB f32 4096
+global etY f32 262144
+global etBuf uchar 65536
+text etOk "PURE_OMEGA_VK_ENCODERS PASS\n"
+
+fn et_rand i ulong to f32
+  x = and mul add i 12345 2654435761 0xffffffff
+  x = xor x shr x 15
+  x = and mul x 2246822519 0xffffffff
+  x = xor x shr x 13
+  ret div f32 sub long rem x 101 50 64.0f32
+end
+
+fn et_pc i ulong v ulong to void
+  vk_w32 add 3072 mul i 4 uint v
+end
+
+fn et_abs x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+note Number i of an array: 0 the input, 1 the weight, 2 the bias
+fn et_of which ulong i ulong to f32
+  if eq which 0
+    ret get etX i
+  end
+  if eq which 1
+    ret get etW i
+  end
+  ret get etB i
+end
+
+note n numbers of an array to word dst of a buffer, as FP32 or FP16
+fn et_send which ulong buf ulong dst ulong n ulong half bool to void
+  size = ulong 4
+  if half
+    size = 2
+  end
+  for p ulong div add n 4095 4096 bound 512
+    a = mul p 4096
+    m = sub n a
+    if gt m 4096
+      m = 4096
+    end
+    for i ulong m bound 4096
+      v = bitcast uint et_of which add a i
+      if half
+        if ne and v 0x7fffffff 0
+          v = or shl shr v 31 15 and sub shr and v 0x7fffffff 13 uint 0x1c000 0x7fff
+        else
+          v = 0
+        end
+      end
+      for b ulong size bound 4
+        put etBuf add mul i size b uchar and shr v uint mul b 8 255
+      end
+    end
+    if or not vk_stage_batch_append_buf etBuf 0 buf add mul dst 4 mul a size mul m size not vk_stage_batch_flush
+      exit 2
+    end
+  end
+end
+
+note Whether the n numbers from word src of WORK on are those of etY, each to within limit
+fn et_same src ulong n ulong limit f32 to bool
+  for p ulong div add n 4095 4096 bound 512
+    a = mul p 4096
+    m = sub n a
+    if gt m 4096
+      m = 4096
+    end
+    if not vk_download add ADA_IO_TAG 16384 VK_BUF_WORK mul add src a 4 mul m 4
+      exit 4
+    end
+    for i ulong m bound 4096
+      e = sub bitcast f32 vk_r32 add 16384 mul i 4 get etY add a i
+      if not lt et_abs e limit
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn et_run bytes ulong gx ulong gy ulong gz ulong to void
+  pipe = vk_create_pipeline SPV_BASE bytes
+  ign = vk_cmd_begin
+  vk_cmd_dispatch pipe 3072 64 gx gy gz
+  if not vk_cmd_submit_wait
+    exit 3
+  end
+end
+
+fn et_mirror v long n ulong to ulong
+  if lt v 0
+    ret ulong neg v
+  end
+  if ge ulong v n
+    ret sub mul sub n 1 2 ulong v
+  end
+  ret ulong v
+end
+
+note ---- Convolutions: T, H, W of X, and then the sizes below ----
+const ET_T ulong 3
+const ET_H ulong 6
+const ET_WIDE ulong 34
+const ET_OUT ulong 136
+
+note The reference; w is [o, c, tap]
+fn et_conv cin ulong k ulong s ulong ts ulong pad ulong plus bool to void
+  t = div add ET_T sub ts 1 ts
+  h = div ET_H s
+  wy = div ET_WIDE s
+  n = ulong 0
+  for f ulong t bound 3
+    for y ulong h bound 6
+      for x ulong wy bound 34
+        for o ulong ET_OUT bound 136
+          v = get etB o
+          if plus
+            v = add v get etX n
+          end
+          put etY n add v et_taps cin k o add mul mul f ts ET_H mul y s mul x s pad
+          n = add n 1
+        end
+      end
+    end
+  end
+end
+
+note The place is frame * H + row, and column
+fn et_taps cin ulong k ulong o ulong line ulong x ulong pad ulong to f32
+  taps = mul mul k k k
+  sum = f32 0.0
+  f = div line ET_H
+  y = rem line ET_H
+  for tap ulong taps bound 27
+    fx = sub long add f add div tap mul k k 1 long k
+    if or lt fx 0 ge fx long ET_T
+      continue
+    end
+    yy = et_mirror sub long add y rem div tap k k long pad ET_H
+    xx = et_mirror sub long add x rem tap k long pad ET_WIDE
+    base = mul add mul add mul ulong fx ET_H yy ET_WIDE xx cin
+    for c ulong cin bound 64
+      sum = add sum mul get etX add base c get etW add mul add mul o cin c taps tap
+    end
+  end
+  ret sum
+end
+
+fn et_conv_case k ulong s ulong ts ulong pad ulong plus bool to bool
+  cin = ulong 64
+  taps = mul mul k k k
+  n = mul mul mul ET_T ET_H ET_WIDE cin
+  for i ulong n bound 262144
+    put etX i et_rand i
+  end
+  many = mul mul cin ET_OUT taps
+  for i ulong many bound 1048576
+    put etW i et_rand add 1000000 i
+  end
+  for i ulong ET_OUT bound 136
+    put etB i et_rand add 3000000 i
+  end
+  t = div add ET_T sub ts 1 ts
+  h = div ET_H s
+  wy = div ET_WIDE s
+  all = mul mul mul t h wy ET_OUT
+  et_send 0 VK_BUF_WORK ET_X n false
+  et_send 0 VK_BUF_WORK ET_Y all false
+  et_send 1 VK_BUF_WT ET_RAW many true
+  et_send 2 VK_BUF_WT ET_BIAS ET_OUT false
+  et_conv cin k s ts pad plus
+  et_pc 0 ET_RAW
+  et_pc 1 ET_W
+  et_pc 2 taps
+  et_pc 3 cin
+  et_pc 4 div many 2
+  et_run emit_ve_turn_bf div add div many 2 255 256 1 1
+  edge = sub k 1
+  et_pc 0 ET_X
+  et_pc 1 ET_PAD
+  et_pc 2 ET_H
+  et_pc 3 ET_WIDE
+  et_pc 4 cin
+  et_pc 5 edge
+  et_pc 6 pad
+  et_run emit_ve_pad div add mul add ET_WIDE edge 8 255 256 add ET_H edge add ET_T edge
+  et_pc 0 mul h wy
+  et_pc 1 ET_OUT
+  et_pc 2 mul taps 32
+  et_pc 3 wy
+  et_pc 4 ET_PAD
+  et_pc 5 ET_W
+  et_pc 6 ET_Y
+  et_pc 7 ET_BIAS
+  et_pc 8 add ET_WIDE edge
+  et_pc 9 add ET_H edge
+  et_pc 10 32
+  et_pc 11 s
+  et_pc 12 ts
+  et_pc 13 k
+  et_run emit_ve_mm plus div add mul h wy 127 128 2 t
+  ret et_same ET_Y all 0.002f32
+end
+
+note The one for few columns, in FP32
+fn et_conv_small to bool
+  n = mul mul mul ET_T ET_H ET_WIDE 4
+  many = mul ET_OUT 108
+  et_send 0 VK_BUF_WORK ET_X n false
+  et_send 1 VK_BUF_WT ET_RAW many true
+  et_conv 4 3 1 1 1 false
+  et_pc 0 ET_RAW
+  et_pc 1 ET_W
+  et_pc 2 27
+  et_pc 3 4
+  et_pc 4 4
+  et_pc 5 many
+  et_pc 6 17
+  et_run emit_ve_turn div add many 255 256 1 1
+  et_pc 0 ET_X
+  et_pc 1 ET_W
+  et_pc 2 ET_BIAS
+  et_pc 3 ET_Y
+  et_pc 4 ET_T
+  et_pc 5 ET_H
+  et_pc 6 ET_WIDE
+  et_pc 7 4
+  et_pc 8 ET_OUT
+  et_pc 9 3
+  et_pc 10 1
+  et_pc 11 1
+  et_pc 12 1
+  et_pc 13 0
+  et_pc 14 ET_WIDE
+  et_pc 15 ET_H
+  et_run emit_ve_conv div add mul mul ET_H 9 17 255 256 ET_T 1
+  ret et_same ET_Y mul mul mul ET_T ET_H ET_WIDE ET_OUT 0.002f32
+end
+
+note ---- The rest ----
+
+note e^x for x <= 0 or a little above
+fn et_exp x f64 to f64
+  y = div x 1024.0f64
+  s = add 1.0f64 mul y add 1.0f64 mul y add 0.5f64 mul y add 0.16666666666666666f64 mul y 0.041666666666666664f64
+  for i ulong 10 bound 10
+    s = mul s s
+  end
+  ret s
+end
+
+fn et_root x f64 to f64
+  r = x
+  if lt r 1.0f64
+    r = 1.0f64
+  end
+  for i ulong 40 bound 40
+    r = mul 0.5f64 add r div x r
+  end
+  ret r
+end
+
+const ET_ROWS ulong 37
+
+fn et_norm to bool
+  cols = ulong 1152
+  n = mul ET_ROWS cols
+  for i ulong n bound 262144
+    put etX i mul et_rand add i 77 f32 add 1 div i cols
+  end
+  for i ulong cols bound 1152
+    put etW i et_rand add 500 i
+    put etB i et_rand add 9500 i
+  end
+  et_send 0 VK_BUF_WORK ET_X n false
+  et_send 1 VK_BUF_WT ET_W cols false
+  et_send 2 VK_BUF_WT ET_BIAS cols false
+  for r ulong ET_ROWS bound 37
+    m = f64 0.0
+    q = f64 0.0
+    for c ulong cols bound 1152
+      m = add m f64 get etX add mul r cols c
+    end
+    m = div m f64 cols
+    for c ulong cols bound 1152
+      d = sub f64 get etX add mul r cols c m
+      q = add q mul d d
+    end
+    s = et_root add div q f64 cols 0.000001f64
+    for c ulong cols bound 1152
+      i = add mul r cols c
+      put etY i f32 add mul div sub f64 get etX i m s f64 get etW c f64 get etB c
+    end
+  end
+  et_pc 0 ET_X
+  et_pc 1 ET_W
+  et_pc 2 ET_BIAS
+  et_pc 3 ET_Y
+  et_pc 4 cols
+  et_pc 5 ulong bitcast uint div 1.0f32 f32 cols
+  et_pc 6 0x358637bd
+  et_run emit_vt_norm ET_ROWS 1 1
+  ret et_same ET_Y n 0.0001f32
+end
+
+note Heads with the rotary embedding, and next to each other again
+fn et_heads to bool
+  n = mul ET_ROWS 3456
+  for i ulong n bound 262144
+    put etX i et_rand i
+  end
+  et_send 0 VK_BUF_WORK ET_X n false
+  for i ulong mul ET_ROWS 72 bound 262144
+    put etB i et_rand add 40000 i
+  end
+  et_send 2 VK_BUF_WORK ET_PAD mul ET_ROWS 72 false
+  for i ulong mul ET_ROWS 1152 bound 262144
+    r = div i 1152
+    h = rem i 72
+    p = rem h 36
+    first = add mul r 3456 sub rem i 1152 sub h p
+    a = get etX first
+    b = get etX add first 36
+    c = get etB add mul r 36 p
+    s = get etB add mul add ET_ROWS r 36 p
+    v = sub mul a c mul b s
+    if ge h 36
+      v = add mul b c mul a s
+    end
+    put etY i v
+  end
+  et_pc 0 ET_X
+  et_pc 1 ET_PAD
+  et_pc 2 ET_ROWS
+  et_pc 3 ET_Z
+  et_pc 4 1
+  et_run emit_vt_heads ET_ROWS 16 1
+  et_pc 0 ET_Z
+  et_pc 1 ET_Y
+  et_run emit_vt_join ET_ROWS 16 1
+  ret et_same ET_Y mul ET_ROWS 1152 0.0001f32
+end
+
+note Attention of each row to itself and those before it
+fn et_attn to bool
+  n = mul ET_ROWS 6144
+  for i ulong n bound 262144
+    put etX i et_rand i
+  end
+  et_send 0 VK_BUF_WORK ET_X n false
+  for r ulong ET_ROWS bound 37
+    for o ulong 32 bound 32
+      put etY add mul r 32 o 0.0f32
+    end
+    for h ulong 8 bound 8
+      et_attn_head r h
+    end
+  end
+  et_pc 0 ET_X
+  et_pc 1 ET_Y
+  et_run emit_ae_attn ET_ROWS 1 1
+  ret et_same ET_Y mul ET_ROWS 32 0.0001f32
+end
+
+fn et_attn_head r ulong h ulong to void
+  top = f64 -1000000.0
+  for k ulong add r 1 bound 37
+    s = f64 0.0
+    for i ulong 256 bound 256
+      s = add s f64 mul get etX add add mul r 6144 mul h 256 i get etX add add add mul k 6144 2048 mul h 256 i
+    end
+    s = div s 16.0f64
+    put etW k f32 s
+    if gt s top
+      top = s
+    end
+  end
+  all = f64 0.0
+  for k ulong add r 1 bound 37
+    e = et_exp sub f64 get etW k top
+    put etW k f32 e
+    all = add all e
+  end
+  for k ulong add r 1 bound 37
+    w = div f64 get etW k mul all 64.0f64
+    for i ulong 256 bound 256
+      o = add mul r 32 div i 8
+      put etY o add get etY o f32 mul w f64 get etX add add add mul k 6144 4096 mul h 256 i
+    end
+  end
+end
+
+note Both ways of GELU: x/2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), and x/2 (1 + erf(x / sqrt(2)))
+fn et_gelu exact bool to bool
+  n = ulong 1000
+  for i ulong n bound 1000
+    x = div f64 sub long i 500 100.0f64
+    put etX i f32 x
+    y = x
+    if lt x 0.0f64
+      y = neg x
+    end
+    f = f64 0.0
+    if exact
+      z = mul y 0.7071067811865476f64
+      term = z
+      f = z
+      for k ulong 90 bound 90
+        term = div mul neg term mul z z f64 add k 1
+        f = add f div term f64 add mul 2 k 3
+      end
+      f = mul f 1.1283791670955126f64
+    else
+      z = mul 0.7978845608028654f64 add y mul 0.044715f64 mul y mul y y
+      e = et_exp mul -2.0f64 z
+      f = div sub 1.0f64 e add 1.0f64 e
+    end
+    if lt x 0.0f64
+      f = neg f
+    end
+    put etY i f32 mul mul 0.5f64 x add 1.0f64 f
+  end
+  et_send 0 VK_BUF_WORK ET_Y n false
+  et_pc 0 ET_Y
+  et_pc 1 n
+  et_run emit_vt_gelu exact 4 1 1
+  ret et_same ET_Y n 0.00001f32
+end
+
+note x + sin(a x)^2 / a
+fn et_snake to bool
+  n = ulong 4096
+  for i ulong n bound 4096
+    put etX i mul et_rand i 3.0f32
+    put etW rem i 64 add 1.5f32 et_rand add 6000 rem i 64
+  end
+  for i ulong n bound 4096
+    a = f64 get etW rem i 64
+    z = mul a f64 get etX i
+    term = z
+    s = z
+    for k ulong 20 bound 20
+      term = div mul neg term mul z z f64 mul add mul 2 k 2 add mul 2 k 3
+      s = add s term
+    end
+    put etY i f32 add f64 get etX i div mul s s a
+  end
+  et_send 0 VK_BUF_WORK ET_X n false
+  et_send 1 VK_BUF_WT ET_W 64 false
+  et_pc 0 ET_X
+  et_pc 1 ET_Y
+  et_pc 2 ET_W
+  et_pc 3 64
+  et_pc 4 n
+  et_run emit_ae_snake 16 1 1
+  ret et_same ET_Y n 0.00005f32
+end
+
+note Group norm of each frame on its own, and x / (1 + e^-x) of it: 2 frames of 5 x 6 with 128 columns
+fn et_groups to bool
+  for i ulong 7680 bound 7680
+    put etX i mul et_rand i f32 add 1 rem div i 4 7
+  end
+  for i ulong 128 bound 128
+    put etW i et_rand add 700 i
+    put etB i et_rand add 800 i
+  end
+  et_send 0 VK_BUF_WORK ET_X 7680 false
+  et_send 1 VK_BUF_WT ET_W 128 false
+  et_send 2 VK_BUF_WT ET_BIAS 128 false
+  for g ulong 64 bound 64
+    first = add mul div g 32 3840 mul rem g 32 4
+    m = f64 0.0
+    q = f64 0.0
+    for p ulong 120 bound 120
+      v = f64 get etX add add first mul div p 4 128 rem p 4
+      m = add m v
+      q = add q mul v v
+    end
+    m = div m 120.0f64
+    s = et_root add sub div q 120.0f64 mul m m 0.000001f64
+    for p ulong 120 bound 120
+      i = add add first mul div p 4 128 rem p 4
+      c = rem i 128
+      v = add mul div sub f64 get etX i m s f64 get etW c f64 get etB c
+      put etY i f32 div v add 1.0f64 et_exp neg v
+    end
+  end
+  et_pc 0 ET_X
+  et_pc 1 ET_PAD
+  et_pc 2 5
+  et_pc 3 6
+  et_pc 4 128
+  et_run emit_ve_sums 5 2 1
+  et_pc 0 ET_PAD
+  et_pc 1 ET_Z
+  et_pc 3 ulong bitcast uint div 1.0f32 120.0f32
+  et_pc 4 0x358637bd
+  et_run emit_ve_stats 2 1 1
+  et_pc 0 ET_X
+  et_pc 2 ET_W
+  et_pc 3 ET_BIAS
+  et_pc 4 ET_Y
+  et_pc 5 3840
+  et_pc 6 128
+  et_run emit_ve_norm true 4 2 1
+  ret et_same ET_Y 7680 0.0001f32
+end
+
+fn main to int
+  if not vk_init 8388608 16777216 65536 4194304
+    ret 1
+  end
+  if not et_conv_case 3 1 1 1 false
+    ret 10
+  end
+  if not et_conv_case 3 1 1 1 true
+    ret 11
+  end
+  if not et_conv_case 3 2 2 0 false
+    ret 12
+  end
+  if not et_conv_case 1 1 1 0 true
+    ret 13
+  end
+  if not et_conv_small
+    ret 14
+  end
+  if not et_norm
+    ret 15
+  end
+  if not et_heads
+    ret 16
+  end
+  if not et_attn
+    ret 17
+  end
+  if or not et_gelu false not et_gelu true
+    ret 18
+  end
+  if not et_snake
+    ret 19
+  end
+  if not et_groups
+    ret 20
+  end
+  ign = write 1 etOk 0 len etOk
+  ret 0
+end

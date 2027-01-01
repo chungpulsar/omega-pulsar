@@ -1,0 +1,166 @@
+note Reads WAV files and brings them to 32 kHz. Composes after: src/img/01_io.om, h3_dit.om.
+
+note Of the sound in g_in: first byte, moments, bytes of a number, channels, samples a second, and whether it is FP32
+global hvAt ulong 1
+global hvN ulong 1
+global hvBytes ulong 1
+global hvWays ulong 1
+global hvRate ulong 1
+global hvFloat ulong 1
+note The filter: for each of hvUp places between two samples, hvTaps weights
+global hvTap f32 262144
+global hvUp ulong 1
+global hvDown ulong 1
+global hvHalf ulong 1
+
+fn hv_word p ulong n ulong to ulong
+  v = ulong 0
+  for i ulong n bound 4
+    v = or v shl ulong get g_in add p i mul i 8
+  end
+  ret v
+end
+
+note Whether the file in g_in is a WAV file. Its numbers may have 16, 24 or 32 bits, or be FP32
+fn wav_look to bool
+  n = get g_in_len 0
+  if lt n 44
+    ret false
+  end
+  ret and eq hv_word 0 4 0x46464952 eq hv_word 8 4 0x45564157
+end
+
+fn wav_open to bool
+  n = get g_in_len 0
+  put hvWays 0 0
+  put hvN 0 0
+  p = ulong 12
+  while le add p 8 n bound 4096
+    name = hv_word p 4
+    size = hv_word add p 4 4
+    p = add p 8
+    if eq name 0x61746164
+      if gt add p size n
+        size = sub n p
+      end
+      put hvAt 0 p
+      if gt get hvWays 0 0
+        put hvN 0 div size mul get hvWays 0 get hvBytes 0
+      end
+      break
+    end
+    if and eq name 0x20746d66 and ge size 16 le add p size n
+      kind = hv_word p 2
+      if and eq kind 0xfffe ge size 40
+        kind = hv_word add p 24 2
+      end
+      put hvWays 0 hv_word add p 2 2
+      put hvRate 0 hv_word add p 4 4
+      bits = hv_word add p 14 2
+      put hvBytes 0 div bits 8
+      put hvFloat 0 kind
+      if or ne rem bits 8 0 or lt bits 16 gt bits 32
+        ret false
+      end
+      if not or eq kind 1 and eq kind 3 eq bits 32
+        ret false
+      end
+    end
+    p = add p add size rem size 2
+  end
+  if or eq get hvN 0 0 gt get hvWays 0 16
+    ret false
+  end
+  ret and ge get hvRate 0 8000 le get hvRate 0 192000
+end
+
+note Moments at 32 kHz
+fn wav_moments to ulong
+  ret div add mul get hvN 0 32000 sub get hvRate 0 1 get hvRate 0
+end
+
+note Sample i of channel c, in -1..1; a sound with one channel has the same in both
+fn wav_sample i ulong c ulong to f32
+  w = get hvWays 0
+  way = c
+  if ge c w
+    way = 0
+  end
+  b = get hvBytes 0
+  v = uint hv_word add get hvAt 0 mul add mul i w way b b
+  if eq get hvFloat 0 3
+    ret bitcast f32 v
+  end
+  v = shl v uint sub 32 mul b 8
+  ret div f32 bitcast int v 2147483648.0f32
+end
+
+fn hv_common a ulong b ulong to ulong
+  x = a
+  y = b
+  while gt y 0 bound 64
+    z = rem x y
+    x = y
+    y = z
+  end
+  ret x
+end
+
+note The filter: a sinc that ends just below half of the lower rate, in a window of 16 of its waves to either side
+fn wav_filter to bool
+  g = hv_common get hvRate 0 32000
+  up = div 32000 g
+  down = div get hvRate 0 g
+  put hvUp 0 up
+  put hvDown 0 down
+  cut = f64 0.97
+  if gt down up
+    cut = div mul cut f64 up f64 down
+  end
+  half = add ulong div 16.0f64 cut 1
+  put hvHalf 0 half
+  taps = mul half 2
+  if gt mul up taps 262144
+    ret false
+  end
+  for p ulong up bound 32000
+    all = f64 0.0
+    for k ulong taps bound 1024
+      x = mul sub sub f64 k f64 sub half 1 div f64 p f64 up cut
+      w = f64 0.0
+      if and lt x 16.0f64 gt x -16.0f64
+        w = mul hr_sinc x add 0.5f64 mul 0.5f64 hd_trig mul x 0.19634954084936207f64 0
+      end
+      all = add all w
+      put hvTap add mul p taps k f32 w
+    end
+    for k ulong taps bound 1024
+      put hvTap add mul p taps k f32 div f64 get hvTap add mul p taps k all
+    end
+  end
+  ret true
+end
+
+note Channel c at moment i of 32 kHz
+fn wav_at i ulong c ulong to f32
+  n = get hvN 0
+  if eq get hvRate 0 32000
+    if ge i n
+      ret 0.0f32
+    end
+    ret wav_sample i c
+  end
+  up = get hvUp 0
+  half = get hvHalf 0
+  place = mul i get hvDown 0
+  first = add div place up 1
+  p = mul rem place up mul half 2
+  s = f32 0.0
+  for k ulong mul half 2 bound 1024
+    j = add first k
+    if and ge j half lt j add n half
+      s = add s mul get hvTap add p k wav_sample sub j half c
+    end
+  end
+  ret s
+end

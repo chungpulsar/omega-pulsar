@@ -1,0 +1,619 @@
+note ANIMA's network, a transformer of 28 blocks over the picture's tokens with a look at the text in each.
+note Attention stays in BF16: with images in 8 bits (attn_i8.om) a step took 6 % less time and the error grew by half.
+note Composes after: anima.om, h3_run.om.
+
+note The matrices of the blocks are in 8 bits and rotated, as their inputs are. That takes half the room and time of BF16
+note (anWhole), which is closer to the exact result
+global anWhole uint 1
+
+note A block's matrices in WT, as BF16: queries, keys and values together, result, the same for the text, and the two of the
+note other half. Byte offsets from the block's start
+const ANW2_QKV ulong 0
+const ANW2_OUT ulong 25165824
+const ANW2_TQ ulong 33554432
+const ANW2_TOUT ulong 41943040
+const ANW2_FC1 ulong 50331648
+const ANW2_FC2 ulong 83886080
+const ANW2_BLOCK ulong 117440512
+note In 8 bits everything is at half its offset, and the scales of the rows follow
+const ANW2_BLOCK8 ulong 58851328
+const ANW2_SCALES ulong 58720256
+note In front of the blocks are the small things: norms of 64 numbers for each block, zeros in the place of biases, first and last layer, and room
+const ANW2_SMALL ulong 0
+const ANW2_ZERO ulong 32768
+const ANW2_IN ulong 49152
+const ANW2_LAST ulong 311296
+const ANW2_TMP ulong 1048576
+const ANW2_MATS ulong 118489088
+
+note Byte offsets in WORK
+const ANB_X ulong 0
+const ANB_IN ulong 1
+const ANB_WIDE ulong 2
+const ANB_Q ulong 3
+const ANB_K ulong 4
+const ANB_V ulong 5
+const ANB_O ulong 6
+const ANB_Y ulong 7
+const ANB_ROPE ulong 8
+const ANB_TAB ulong 9
+const ANB_TEXT ulong 10
+const ANB_LAT ulong 11
+const ANB_OUT ulong 12
+const ANB_TMP ulong 13
+const ANB_SA ulong 14
+const ANB_MEAN ulong 15
+const ANB_SUMS ulong 16
+const ANB_END ulong 17
+global anBuf ulong 18
+note Bytes of a table of shifts, scales and factors: 3 times 2048 numbers
+const AN_TAB ulong 24576
+note Tokens of the picture, noise levels at which the network runs, and rows of the text
+global anRows ulong 1
+global anTimes ulong 1
+global anKeys ulong 1
+global anLevel f32 256
+
+fn an_buf i ulong n ulong to void
+  put anBuf add i 1 add get anBuf i an_up n 256
+end
+
+fn an_word i ulong to ulong
+  ret div get anBuf i 4
+end
+
+note Sizes for so many tokens, noise levels, prompts and rows of text. Returns the size of WORK
+fn an_layout rows ulong times ulong prompts ulong keys ulong to ulong
+  put anRows 0 rows
+  put anTimes 0 times
+  put anKeys 0 keys
+  most = rows
+  if lt most keys
+    most = keys
+  end
+  put anBuf 0 0
+  an_buf ANB_X mul rows 8192
+  an_buf ANB_IN mul most 16384
+  an_buf ANB_WIDE mul most 16384
+  an_buf ANB_Q mul rows 8192
+  an_buf ANB_K mul rows 4096
+  an_buf ANB_V mul rows 4096
+  an_buf ANB_O mul rows 8192
+  an_buf ANB_Y mul rows 4096
+  an_buf ANB_ROPE mul rows 512
+  an_buf ANB_TAB mul mul times 85 AN_TAB
+  an_buf ANB_TEXT mul mul mul prompts 56 keys 4096
+  an_buf ANB_LAT mul rows 256
+  an_buf ANB_OUT mul rows 256
+  note For weights on their way, and the tables while they are made
+  an_buf ANB_TMP 117440512
+  an_buf ANB_SA mul rows 4
+  an_buf ANB_MEAN mul rows 4
+  an_buf ANB_SUMS 118784
+  ret get anBuf ANB_END
+end
+
+fn an_block_at b ulong off ulong to ulong
+  if eq get anWhole 0 0
+    ret add add ANW2_MATS mul b ANW2_BLOCK8 div off 2
+  end
+  ret add add ANW2_MATS mul b ANW2_BLOCK off
+end
+
+note Bytes of WT
+fn an_weights to ulong
+  ret an_block_at AN_BLOCKS 0
+end
+
+note Scales of the rows of a matrix, which has this many rows before it in the block
+fn an_scale_at b ulong before ulong to ulong
+  ret add an_block_at b mul ANW2_SCALES 2 mul before 4
+end
+
+note Norm i of block b: of q and k, then the same for the text
+fn an_norm_at b ulong i ulong to ulong
+  ret add ANW2_SMALL add mul b 1024 mul i 256
+end
+
+fn an_norm_load b ulong which view uchar * k view uchar * i ulong to bool
+  an_name anBlocks b which k
+  an_more anWeight
+  ret and hf_plain an_norm_at b i eq get hfSize 0 256
+end
+
+note The named matrix to off in block b, either as BF16 or in 8 bits with its scales. before: rows of the block before it
+fn an_big b ulong off ulong before ulong rows ulong cols ulong to bool
+  dst = an_block_at b off
+  tmp = get anBuf ANB_TMP
+  if ne get anWhole 0 0
+    ret an_matrix dst rows cols tmp
+  end
+  size = mul rows cols
+  wide = add tmp 16777216
+  codes = add wide mul size 4
+  scales = add codes size
+  n = get hfNameLen 0
+  an_more anWeight
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  if eq get hfSize 0 mul size 2
+    note From BF16, through WT
+    if not hf_upload VK_BUF_WT ANW2_TMP
+      ret false
+    end
+    ign = vk_cmd_begin
+    h3_pc 0 div ANW2_TMP 4
+    h3_pc 1 div add ANW2_TMP mul size 2 4
+    h3_pc 2 size
+    an_run ANP_WIDE div add size 511 512 1
+    if not vk_queue_copy add get vkBufH VK_BUF_WORK wide add get vkBufH VK_BUF_WT add ANW2_TMP mul size 2 mul size 4 0
+      ret false
+    end
+  else
+    if or ne get hfSize 0 size not hf_upload VK_BUF_WORK tmp
+      ret false
+    end
+    put hfNameLen 0 n
+    an_more anScale
+    if or not hf_locate hfKQ hfKObj not hf_upload VK_BUF_WORK scales
+      ret false
+    end
+    ign = vk_cmd_begin
+    h3_pc 0 div tmp 4
+    h3_pc 1 div scales 4
+    h3_pc 2 div wide 4
+    h3_pc 3 div cols 4
+    h3_pc 4 div size 4
+    an_run ANP_WIDE8 div add div size 4 255 256 1
+  end
+  h3_pc 0 div wide 4
+  h3_pc 5 div codes 4
+  h3_pc 6 div scales 4
+  pipe = ulong ANP_ROWS2
+  if eq cols 8192
+    pipe = ANP_ROWS8
+  end
+  an_run pipe rows 1
+  w = get vkBufH VK_BUF_WORK
+  ok = vk_queue_copy add get vkBufH VK_BUF_WT dst add w codes size 0
+  ok = and ok vk_queue_copy add get vkBufH VK_BUF_WT an_scale_at b before add w scales mul rows 4 0
+  ret and ok vk_cmd_submit_wait
+end
+
+note What a row of ones gives with the last matrix of each block, for the means that are taken off its inputs
+fn an_sums to bool
+  for i ulong 8192 bound 8192
+    ign = mapset get hdIo 0 mul i 4 4 0x3f800000
+  end
+  if not hd_send get anBuf ANB_TMP 32768
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 an_word ANB_TMP
+  h3_pc 5 an_word ANB_IN
+  h3_pc 6 an_word ANB_SA
+  an_run ANP_ROWS8 1 1
+  for b ulong AN_BLOCKS bound 28
+    an_mm 1 2048 8192 an_block_at b ANW2_FC2 an_scale_at b 20480 an_sum_at b
+  end
+  ret vk_cmd_submit_wait
+end
+
+fn an_sum_at b ulong to ulong
+  ret add get anBuf ANB_SUMS mul b 4096
+end
+
+fn an_load_block b ulong to bool
+  an_name anBlocks b anSelf anQ
+  ok = an_big b ANW2_QKV 0 2048 2048
+  an_name anBlocks b anSelf anK
+  ok = and ok an_big b 8388608 2048 2048 2048
+  an_name anBlocks b anSelf anV
+  ok = and ok an_big b 16777216 4096 2048 2048
+  an_name anBlocks b anSelf anOut
+  ok = and ok an_big b ANW2_OUT 6144 2048 2048
+  an_name anBlocks b anCross anQ
+  ok = and ok an_big b ANW2_TQ 8192 2048 2048
+  an_name anBlocks b anCross anOut
+  ok = and ok an_big b ANW2_TOUT 10240 2048 2048
+  an_name anBlocks b anFc1 anNone
+  ok = and ok an_big b ANW2_FC1 12288 8192 2048
+  an_name anBlocks b anFc2 anNone
+  ok = and ok an_big b ANW2_FC2 20480 2048 8192
+  ok = and ok an_norm_load b anSelf anQn 0
+  ok = and ok an_norm_load b anSelf anKn 1
+  ok = and ok an_norm_load b anCross anQn 2
+  ret and ok an_norm_load b anCross anKn 3
+end
+
+note The input layer's weight [2048, 68] without the last 4 columns, which are for a mask that is always 0
+fn an_load_in to bool
+  an_name anXin 0 anNone anWeight
+  m = get hdIo 0
+  ok = hf_plain ANW2_TMP
+  ok = and ok eq get hfSize 0 278528
+  ok = and ok vk_queue_copy mapaddr m add get vkBufH VK_BUF_WT ANW2_TMP 278528 0
+  if not and ok vk_cmd_submit_wait
+    ret false
+  end
+  for r ulong 2048 bound 2048
+    for i ulong 32 bound 32
+      ign = mapset m mul add mul r 32 i 4 4 mapget m mul add mul r 34 i 4 4
+    end
+  end
+  if not vk_queue_copy add get vkBufH VK_BUF_WT ANW2_IN mapaddr get hdIo 0 262144 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+note The network's weights. Its file is open, and an_layout was called
+fn an_load to bool
+  if not an_detect
+    ret false
+  end
+  for b ulong AN_BLOCKS bound 28
+    if not an_load_block b
+      ret false
+    end
+  end
+  an_name anFl 0 anNone anWeight
+  ok = hf_plain ANW2_LAST
+  ok = and ok eq get hfSize 0 262144
+  ok = and ok vk_queue_zero add get vkBufH VK_BUF_WT ANW2_ZERO 16384
+  ok = and ok an_load_in
+  if eq get anWhole 0 0
+    ok = and ok an_sums
+  end
+  ret ok
+end
+
+note ---- Tables of shifts, scales and factors, for all noise levels at once ----
+
+fn an_mlin x ulong w ulong y ulong cout ulong cin ulong rows ulong to void
+  h3_pc 0 div x 4
+  h3_pc 1 div w 4
+  h3_pc 2 div ANW2_ZERO 4
+  h3_pc 3 div y 4
+  h3_pc 4 cout
+  h3_pc 5 cin
+  an_run ANP_LIN div add cout 63 64 rows
+end
+
+fn an_silu x ulong y ulong ones ulong rows ulong c ulong to void
+  h3_pc 0 div x 4
+  h3_pc 1 div ones 4
+  h3_pc 2 div y 4
+  h3_pc 3 rows
+  h3_pc 4 c
+  h3_pc 5 c
+  an_run ANP_SWI rows div add c 255 256
+end
+
+note Places in the room for tables: waves of the noise levels, its norm with the activation, ones, and two in between
+fn an_tmp i ulong to ulong
+  ret add get anBuf ANB_TMP mul i 4194304
+end
+
+note One table from two small matrices, plus what all tables share
+fn an_table i ulong name view uchar * b ulong which view uchar * cout ulong to bool
+  times = get anTimes 0
+  an_name name b which anD1
+  ok = an_matrix ANW2_TMP 256 2048 an_tmp 7
+  ign = vk_cmd_begin
+  an_mlin an_tmp 1 ANW2_TMP an_tmp 3 256 2048 times
+  ok = and ok vk_cmd_submit_wait
+  an_name name b which anD2
+  ok = and ok an_matrix ANW2_TMP cout 256 an_tmp 7
+  ign = vk_cmd_begin
+  y = add get anBuf ANB_TAB mul mul i times AN_TAB
+  an_mlin an_tmp 3 ANW2_TMP an_tmp 5 cout 256 times
+  note Rows are as far apart in all tables
+  for t ulong times bound 256
+    ok = and ok vk_queue_copy add get vkBufH VK_BUF_WORK add y mul t AN_TAB add get vkBufH VK_BUF_WORK add an_tmp 5 mul mul t cout 4 mul cout 4 0
+  end
+  an_add y an_tmp 2 mul times 6144
+  ret and ok vk_cmd_submit_wait
+end
+
+note anLevel has the noise levels
+fn an_tables to bool
+  times = get anTimes 0
+  for t ulong times bound 256
+    for i ulong 1024 bound 1024
+      x = mul f64 get anLevel t hs_exp neg div mul 9.210340371976184f64 f64 i 1024.0f64
+      o = mul add mul t 2048 i 4
+      i1 = mapset get hdIo 0 o 4 ulong bitcast uint f32 hd_trig x 0
+      i2 = mapset get hdIo 0 add o 4096 4 ulong bitcast uint f32 hd_trig x 1
+    end
+  end
+  if not hd_send an_tmp 0 mul times 8192
+    ret false
+  end
+  for i ulong mul times 2048 bound 1048576
+    i3 = mapset get hdIo 0 mul i 4 4 0x3f800000
+  end
+  if not hd_send an_tmp 6 mul times 8192
+    ret false
+  end
+  an_name anTn 0 anNone anWeight
+  ok = hf_plain ANW2_TMP
+  ign = vk_cmd_begin
+  h3_pc 0 div ANW2_TMP 4
+  h3_pc 1 div add ANW2_TMP 16384 4
+  h3_pc 2 2048
+  an_run ANP_WIDE 4 1
+  an_rms an_tmp 0 add ANW2_TMP 16384 an_tmp 3 times 2048
+  an_silu an_tmp 3 an_tmp 1 an_tmp 6 times 2048
+  ok = and ok vk_cmd_submit_wait
+  an_name anT1 0 anNone anNone
+  ok = and ok an_matrix ANW2_TMP 2048 2048 an_tmp 7
+  ign = vk_cmd_begin
+  an_mlin an_tmp 0 ANW2_TMP an_tmp 3 2048 2048 times
+  an_silu an_tmp 3 an_tmp 5 an_tmp 6 times 2048
+  ok = and ok vk_cmd_submit_wait
+  an_name anT2 0 anNone anNone
+  ok = and ok an_matrix ANW2_TMP 6144 2048 an_tmp 7
+  ign = vk_cmd_begin
+  an_mlin an_tmp 5 ANW2_TMP an_tmp 2 6144 2048 times
+  ok = and ok vk_cmd_submit_wait
+  for b ulong AN_BLOCKS bound 28
+    ok = and ok an_table mul b 3 anBlocks b anAda0 6144
+    ok = and ok an_table add mul b 3 1 anBlocks b anAda1 6144
+    ok = and ok an_table add mul b 3 2 anBlocks b anAda2 6144
+    if not ok
+      ret false
+    end
+  end
+  ret an_table 84 anFa 0 anNone 4096
+end
+
+note ---- The text, which stays the same for all steps: keys and values of every block ----
+
+note Y (at byte c) = X W for the rows at ANB_IN. scale: 0, or where the scales of W's rows are if everything is in 8 bits
+fn an_mm rows ulong n ulong k ulong w ulong scale ulong c ulong to void
+  pipe = ulong ANP_MM
+  kw = div k 2
+  if gt scale 0
+    pipe = ANP_MM8
+    kw = div k 4
+    h3_pc 7 div scale 4
+  end
+  h3_pc 1 n
+  h3_pc 2 kw
+  h3_pc 5 div w 4
+  chunk = ulong 2048
+  if gt k 4096
+    chunk = 1024
+  end
+  for i ulong div add rows sub chunk 1 chunk bound 1024
+    r = mul i chunk
+    m = sub rows r
+    if gt m chunk
+      m = chunk
+    end
+    h3_pc 0 m
+    h3_pc 4 add an_word ANB_IN mul r kw
+    h3_pc 8 add an_word ANB_SA r
+    h3_pc 6 add div c 4 mul r div n 2
+    an_run pipe div add m 127 128 div add n 127 128
+  end
+end
+
+note The same with the matrix at off in block b, which has this many rows before it
+fn an_mul b ulong off ulong before ulong n ulong k ulong c ulong to void
+  scale = ulong 0
+  if eq get anWhole 0 0
+    scale = an_scale_at b before
+  end
+  an_mm get anRows 0 n k an_block_at b off scale get anBuf c
+end
+
+fn an_text_at p ulong b ulong which ulong to ulong
+  ret add get anBuf ANB_TEXT mul add mul add mul p AN_BLOCKS b 2 which mul get anKeys 0 4096
+end
+
+note Prompt p, whose states are at number 0 of hdIo [anKeys, 1024]
+fn an_text p ulong to bool
+  keys = get anKeys 0
+  if not hd_send get anBuf ANB_WIDE mul keys 4096
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 an_word ANB_WIDE
+  h3_pc 1 an_word ANB_IN
+  h3_pc 2 1024
+  h3_pc 3 1024
+  h3_pc 4 1
+  h3_pc 5 mul keys 512
+  an_run ANP_PICK mul keys 2 1
+  ok = vk_cmd_submit_wait
+  for b ulong AN_BLOCKS bound 28
+    an_name anBlocks b anCross anK
+    ok = and ok an_matrix ANW2_TMP 2048 1024 get anBuf ANB_TMP
+    an_name anBlocks b anCross anV
+    ok = and ok an_matrix add ANW2_TMP 4194304 2048 1024 get anBuf ANB_TMP
+    if not ok
+      ret false
+    end
+    ign = vk_cmd_begin
+    an_mm keys 4096 1024 ANW2_TMP 0 get anBuf ANB_WIDE
+    h3_pc 0 an_word ANB_WIDE
+    h3_pc 2 div an_norm_at b 3 4
+    h3_pc 4 keys
+    h3_pc 5 AN_HEADS
+    h3_pc 7 div an_text_at p b 0 4
+    h3_pc 8 div an_text_at p b 1 4
+    h3_pc 9 0x358637bd
+    h3_pc 10 0
+    an_run ANP_KV keys AN_HEADS
+    ok = vk_cmd_submit_wait
+  end
+  ret ok
+end
+
+note ---- One run of the network ----
+
+note Angles of the picture's tokens: the same for a whole frame, then by line and by column
+fn an_places lines ulong cols ulong to bool
+  rows = mul lines cols
+  m = get hdIo 0
+  note The places of a side that it was trained with, spread out by 4
+  base = add hs_ln 10000.0f64 mul hs_ln 4.0f64 1.05f64
+  tab = mul rows 512
+  for i ulong 21 bound 21
+    f = hs_exp neg div mul base f64 i 21.0f64
+    for p ulong 1024 bound 1024
+      if and ge p lines ge p cols
+        break
+      end
+      x = mul f64 p f
+      o = add tab mul add mul p 21 i 8
+      i1 = mapset m o 4 ulong bitcast uint f32 hd_trig x 0
+      i2 = mapset m add o 4 4 ulong bitcast uint f32 hd_trig x 1
+    end
+  end
+  for t ulong rows bound 1048576
+    y = div t cols
+    x = rem t cols
+    for i ulong 64 bound 64
+      c = ulong 0x3f800000
+      s = ulong 0
+      if ge i 22
+        p = y
+        k = sub i 22
+        if ge i 43
+          p = x
+          k = sub i 43
+        end
+        o = add tab mul add mul p 21 k 8
+        c = mapget m o 4
+        s = mapget m add o 4 4
+      end
+      d = mul add mul t 64 i 4
+      i3 = mapset m d 4 c
+      i4 = mapset m add mul rows 256 d 4 s
+    end
+  end
+  ret hd_send get anBuf ANB_ROPE mul rows 512
+end
+
+note Table i at the noise level t
+fn an_tab_word i ulong t ulong to ulong
+  ret div add get anBuf ANB_TAB mul add mul i get anTimes 0 t AN_TAB 4
+end
+
+fn an_mod tab ulong to void
+  h3_pc 0 an_word ANB_X
+  h3_pc 3 tab
+  h3_pc 5 an_word ANB_IN
+  h3_pc 6 an_word ANB_SA
+  h3_pc 7 0x358637bd
+  pipe = ulong ANP_MOD
+  if eq get anWhole 0 0
+    pipe = ANP_MOD8
+  end
+  an_run pipe get anRows 0 1
+end
+
+fn an_gate tab ulong to void
+  h3_pc 0 an_word ANB_X
+  h3_pc 1 an_word ANB_Y
+  h3_pc 2 add tab 4096
+  an_run ANP_GATE get anRows 0 1
+end
+
+fn an_look keys ulong k ulong v ulong to void
+  rows = get anRows 0
+  h3_pc 0 an_word ANB_Q
+  h3_pc 1 div k 4
+  h3_pc 2 div v 4
+  h3_pc 3 an_word ANB_O
+  h3_pc 4 rows
+  h3_pc 5 keys
+  h3_pc 6 AN_HEADS
+  h3_pc 7 AN_HEADS
+  h3_pc 8 0x3db504f3
+  an_run ANP_ATTN div add rows 63 64 AN_HEADS
+  h3_pc 0 an_word ANB_O
+  h3_pc 5 an_word ANB_IN
+  h3_pc 6 an_word ANB_SA
+  pipe = ulong ANP_IN
+  if eq get anWhole 0 0
+    pipe = ANP_ROWS2
+  end
+  an_run pipe rows 1
+end
+
+fn an_block b ulong p ulong t ulong to void
+  rows = get anRows 0
+  tab = an_tab_word mul b 3 t
+  an_mod tab
+  an_mul b ANW2_QKV 0 6144 2048 ANB_WIDE
+  h3_pc 0 an_word ANB_WIDE
+  h3_pc 1 div an_norm_at b 0 4
+  h3_pc 2 div an_norm_at b 1 4
+  h3_pc 3 an_word ANB_ROPE
+  h3_pc 4 rows
+  h3_pc 5 AN_HEADS
+  h3_pc 6 an_word ANB_Q
+  h3_pc 7 an_word ANB_K
+  h3_pc 8 an_word ANB_V
+  h3_pc 9 0x358637bd
+  h3_pc 10 1
+  an_run ANP_QKV rows AN_HEADS
+  an_look rows get anBuf ANB_K get anBuf ANB_V
+  an_mul b ANW2_OUT 6144 2048 2048 ANB_Y
+  an_gate tab
+  tab = an_tab_word add mul b 3 1 t
+  an_mod tab
+  an_mul b ANW2_TQ 8192 2048 2048 ANB_WIDE
+  h3_pc 0 an_word ANB_WIDE
+  h3_pc 1 div an_norm_at b 2 4
+  h3_pc 4 rows
+  h3_pc 5 AN_HEADS
+  h3_pc 6 an_word ANB_Q
+  h3_pc 9 0x358637bd
+  h3_pc 10 0
+  an_run ANP_Q rows AN_HEADS
+  an_look get anKeys 0 an_text_at p b 0 an_text_at p b 1
+  an_mul b ANW2_TOUT 10240 2048 2048 ANB_Y
+  an_gate tab
+  tab = an_tab_word add mul b 3 2 t
+  an_mod tab
+  an_mul b ANW2_FC1 12288 8192 2048 ANB_WIDE
+  h3_pc 0 an_word ANB_WIDE
+  h3_pc 5 an_word ANB_IN
+  h3_pc 4 an_word ANB_MEAN
+  h3_pc 6 an_word ANB_SA
+  if ne get anWhole 0 0
+    an_run ANP_GELU rows 1
+    an_mul b ANW2_FC2 20480 2048 8192 ANB_Y
+    an_gate tab
+    ret
+  end
+  an_run ANP_GELU8 rows 1
+  an_mul b ANW2_FC2 20480 2048 8192 ANB_Y
+  h3_pc 0 an_word ANB_X
+  h3_pc 1 an_word ANB_Y
+  h3_pc 2 add tab 4096
+  h3_pc 3 an_word ANB_MEAN
+  h3_pc 4 div an_sum_at b 4
+  an_run ANP_GATE8 rows 1
+end
+
+note The network's answer to the latents at ANB_LAT [rows, 16, 4], with prompt p at noise level t, to ANB_OUT [rows, 4, 16]
+fn an_network p ulong t ulong to void
+  rows = get anRows 0
+  an_mlin get anBuf ANB_LAT ANW2_IN get anBuf ANB_X 2048 64 rows
+  for b ulong AN_BLOCKS bound 28
+    an_block b p t
+  end
+  h3_pc 0 an_word ANB_X
+  h3_pc 3 an_tab_word 84 t
+  h3_pc 5 an_word ANB_O
+  h3_pc 7 0x358637bd
+  an_run ANP_LAST rows 1
+  an_mlin get anBuf ANB_O ANW2_LAST get anBuf ANB_OUT 64 2048 rows
+end

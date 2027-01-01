@@ -1,0 +1,220 @@
+note Matrix product in tiles of 128x128, which reads each factor half as often as the 64x64 tiles of K0 do.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, h3_spv.om.
+
+note =========================================================================
+note form 1: C_bf16[m,n] = (sum_k A_s8[m,k] * B_s8[n,k]) * scaleA[m] * scaleB[n]
+note form 2: C_bf16[m,n] = sum_k A_bf16[m,k] * B_bf16[n,k]
+note Push constants (offsets in u32 words, A and B on multiples of 4): pc[0]=M, pc[1]=N (even),
+note   pc[2]=words in a row of A and B (a multiple of 16), pc[4]=offA (WORK), pc[5]=offB (WT), pc[6]=offC (WORK, N/2 words a row),
+note   pc[7]=offScaleB (WT, f32), pc[8]=offScaleA (WORK, f32)
+note 8 warps of 32x64 each. Shared memory: two halves of 128 rows * 16 words for A, the same for B, then the scales
+note LocalSize(256, 1, 1), dispatch gx = (M+127)/128, gy = (N+127)/128
+note =========================================================================
+global wmVar uint 1
+
+fn wm_ptr idx uint to uint
+  ret hv_2 65 40 get wmVar 0 idx
+end
+
+fn wm_add a uint v uint to uint
+  if eq v 0
+    ret a
+  end
+  ret hv_iadd a hv_k v
+end
+
+note Loads 16 bytes of each of the 4 rows in base from word off on
+fn wm_load base view uint * off uint arr edit uint * to void
+  for i ulong 4 bound 4
+    buf_id = uint 15
+    if ge i 2
+      buf_id = 16
+    end
+    hv_load_run buf_id hv_iadd get base i off 4 arr mul i 4
+  end
+end
+
+note Puts them in the half of shared memory that starts at word half
+fn wm_stage arr view uint * half uint shw uint to void
+  for i uint 4 bound 4
+    o = wm_add hv_iadd half shw add mul and i 1 1024 mul shr i 1 4096
+    j = ulong mul i 4
+    spv_sts128_wg hv_id wm_ptr o get arr j get arr add j 1 get arr add j 2 get arr add j 3
+  end
+end
+
+note A 16th of the tile's depth: 32 bytes of K on 32 rows of A and 64 of B, whose places are pa and pb
+fn wm_slice form uint acc uint pa uint pb uint to void
+  fb = new uint 4 0
+  fa = new uint 2 0
+  for i uint 2 bound 2
+    f = hv_id
+    spv_ldsm_m88_4 42 f wm_ptr wm_add pa mul i 256
+    put fa ulong i f
+  end
+  for i uint 4 bound 4
+    f = hv_id
+    spv_ldsm_m88_4 42 f wm_ptr wm_add pb mul i 256
+    put fb ulong i f
+  end
+  for q uint 16 bound 16
+    a = get fa ulong shr q 3
+    b = get fb ulong and shr q 1 3
+    again = uint 1
+    if eq and q 7 7
+      again = 0
+    end
+    if eq form 1
+      spv_imma_16832 hv_id add acc q a b and q 1 again
+    else
+      spv_hmma_16816 hv_id add acc q a b and q 1 again
+    end
+  end
+end
+
+fn emit_wide_mm form uint to ulong
+  hv_begin 256 0
+  spv_i3 23 41 8 4
+  spv_i3 23 42 6 4
+  spv_i3 32 43 7 41
+  spv_i3 32 40 4 6
+  len_id = hv_id
+  spv_i3 43 6 len_id 8448
+  arr_id = hv_id
+  spv_i3 28 arr_id 6 len_id
+  ptr_id = hv_id
+  spv_i3 32 ptr_id 4 arr_id
+  sm = hv_id
+  spv_i3 59 ptr_id sm 4
+  put wmVar 0 sm
+  for i uint 3 bound 3
+    hv_const 6 add 32 mul i 32
+  end
+  hv_const 6 127
+  hv_const 6 512
+  hv_const 6 768
+  hv_const 6 1024
+  hv_const 6 2048
+  hv_const 6 4096
+  hv_const 6 5120
+  hv_const 6 8192
+  hv_const 6 8320
+  hv_main
+  acc = get hvNext 0
+  for i ulong 16 bound 16
+    spv_i3 59 43 hv_id 7
+  end
+  bv = hv_var
+  for i uint 16 bound 16
+    spv_quad_zero hv_id add acc i
+  end
+  wm_body form acc bv
+  ret hv_finish
+end
+
+fn wm_body form uint acc uint bv uint to void
+  tid = hv_builtin 33 0
+  row = hv_shr tid 2
+  c4 = hv_and tid 3
+  shw = hv_iadd hv_shl row 4 hv_shl hv_2 198 6 c4 hv_and hv_shr row 1 3 2
+  base = new uint 4 0
+  kw = hv_pc 2
+  for i uint 4 bound 4
+    side = shr i 1
+    r = wm_add hv_iadd hv_shl hv_builtin 34 side 7 row mul and i 1 64
+    r = hv_sel_u hv_lt r hv_pc side r 27
+    put base ulong i hv_iadd hv_iadd hv_pc add 4 side hv_imul r kw hv_shl c4 2
+  end
+  lane = hv_and tid 31
+  warp = hv_shr tid 5
+  ra = hv_iadd hv_shl hv_shr warp 1 5 hv_and lane 15
+  pa = hv_iadd hv_shl ra 4 hv_shl hv_2 198 6 hv_shr lane 4 hv_and hv_shr ra 1 3 2
+  rb = hv_iadd hv_iadd hv_shl hv_and warp 1 6 hv_and lane 7 hv_shl hv_shr lane 4 3
+  pb = hv_shl hv_2 198 6 hv_and hv_shr lane 3 1 hv_and hv_shr rb 1 3 2
+  pb = hv_iadd hv_iadd hv_shl rb 4 pb hv_k 4096
+
+  arr = new uint 16 0
+  wm_load base 27 arr
+  wm_stage arr 27 shw
+  spv_wg_barrier
+  note Step b multiplies part b - 1, then fetches part b; the last one fetches its own part once more.
+  note Fetching in the middle of the product hides more of the wait, but takes more than 128 registers, and then only one
+  note workgroup fits on a core (64K registers) instead of two: 1425 us instead of 1108 for 1797x8192x2048
+  parts = hv_shr kw 4
+  hv_set bv 28
+  top = hv_loop bv hv_iadd parts 28
+  b = hv_get bv
+  half = hv_shl hv_and hv_isub b 28 1 11
+  xa = hv_iadd pa half
+  xb = hv_iadd pb half
+  wm_slice form acc xa xb
+  wm_slice form acc hv_2 198 6 xa hv_k 8 hv_2 198 6 xb hv_k 8
+  next = hv_sel_u hv_lt b parts b 27
+  wm_load base hv_shl next 4 arr
+  wm_stage arr hv_2 198 6 half hv_k 2048 shw
+  spv_wg_barrier
+  hv_next bv top
+  wm_finish form acc
+end
+
+note Scales the sums, turns them so that every warp has whole rows, and stores them
+fn wm_finish form uint acc uint to void
+  tid = hv_builtin 33 0
+  lane = hv_and tid 31
+  warp = hv_shr tid 5
+  m0 = hv_shl hv_builtin 34 0 7
+  n0 = hv_shl hv_builtin 34 1 7
+  if eq form 1
+    i = hv_and tid 127
+    spv_i2 62 wm_ptr hv_iadd i hv_k 8192 hv_load 15 hv_iadd hv_pc 8 hv_sel_u hv_lt hv_iadd m0 i hv_pc 0 hv_iadd m0 i 27 false
+    spv_i2 62 wm_ptr hv_iadd i hv_k 8320 hv_load 16 hv_iadd hv_pc 7 hv_sel_u hv_lt hv_iadd n0 i hv_pc 1 hv_iadd n0 i 27 false
+    spv_wg_barrier
+  end
+  r0 = hv_iadd hv_shl hv_shr warp 1 5 hv_shr lane 2
+  p0 = hv_iadd hv_shl hv_and warp 1 5 hv_and lane 3
+  sa = new uint 4 0
+  sb = new uint 16 0
+  if eq form 1
+    for i uint 4 bound 4
+      put sa ulong i hv_asf hv_1 61 6 wm_ptr hv_iadd wm_add r0 mul i 8 hv_k 8192
+    end
+    for i uint 16 bound 16
+      o = hv_shl wm_add p0 mul shr i 1 4 1
+      put sb ulong i hv_asf hv_1 61 6 wm_ptr hv_iadd wm_add o and i 1 hv_k 8320
+    end
+    spv_wg_barrier
+  end
+  twist = hv_shl hv_and r0 7 2
+  v = new uint 2 0
+  for q uint 16 bound 16
+    quad = hv_id
+    spv_i3 61 41 quad add acc q
+    for h uint 2 bound 2
+      for c uint 2 bound 2
+        x = hv_id
+        spv_i4 81 8 x quad add mul h 2 c
+        if eq form 1
+          x = hv_1 111 8 hv_asu x
+          x = hv_fmul x hv_fmul get sa ulong add mul shr q 3 2 h get sb ulong add mul and q 7 2 c
+        end
+        put v ulong c x
+      end
+      r = wm_add r0 add mul shr q 3 16 mul h 8
+      p = hv_2 198 6 wm_add p0 mul and q 7 4 twist
+      spv_i2 62 wm_ptr hv_iadd hv_shl r 6 p hv_pack get v 0 get v 1
+    end
+  end
+  spv_wg_barrier
+  half_n = hv_shr hv_pc 1 1
+  for i uint 32 bound 32
+    r = wm_add hv_shl warp 4 shr i 1
+    p = wm_add lane mul and i 1 32
+    gr = hv_iadd m0 r
+    gp = hv_iadd hv_shr n0 1 p
+    ok = hv_2 167 9 hv_lt gr hv_pc 0 hv_lt gp half_n
+    in_c = hv_if ok
+    w = hv_1 61 6 wm_ptr hv_iadd hv_shl r 6 hv_2 198 6 p hv_shl hv_and r 7 2
+    hv_store hv_iadd hv_iadd hv_pc 6 hv_imul gr half_n gp w
+    hv_endif in_c
+  end
+end

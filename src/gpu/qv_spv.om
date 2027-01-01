@@ -1,0 +1,307 @@
+note Pure-Omega SPIR-V 1.3 kernels of the Qwen3-VL text encoder with 4-bit weights (tela_qwen3vl_w4a8_v1).
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, h3_spv.om.
+
+note One stage of the Walsh-Hadamard transform between registers n0 + i and n0 + i + step
+fn qv_had_regs v edit uint * n0 ulong step ulong to void
+  for i ulong 8 bound 8
+    if eq and i step 0
+      a = get v add n0 i
+      b = get v add add n0 i step
+      put v add n0 i hv_fadd a b
+      put v add add n0 i step hv_fsub a b
+    end
+  end
+end
+
+note =========================================================================
+note Weights of a linear layer as BF16, 4 rows of a group of 256 columns per workgroup:
+note   W[r, c] = (hadamard(code[r, ...] * scale[r, group])[c] + sum_k up[r, k] * down[k, c]) / smooth[c], k < 32
+note Codes are signed 4-bit numbers, the low half of a byte first
+note Push constants (u32 word offsets, WORK): pc[0]=offCodes, pc[1]=offScale (f16), pc[2]=offUp, pc[3]=offDown,
+note   pc[4]=offSmooth (bf16), pc[5]=offOut (WT, bf16), pc[6]=columns
+note LocalSize(32, 1, 1), dispatch gx = columns/256, gy = rows/4
+note =========================================================================
+fn emit_qv_unpack to ulong
+  hv_begin 32 0
+  hv_const 6 0x7fff
+  hv_const 6 0x77800000
+  hv_const 6 32
+  hv_const 6 48
+  half = hv_id
+  spv_i3 43 8 half 0x3f800000
+  norm = hv_id
+  spv_i3 43 8 norm 0x3d800000
+  minus = hv_id
+  spv_i3 43 8 minus 0xbf800000
+  hv_main
+  s0 = hv_var
+  for i ulong 31 bound 31
+    ign = hv_var
+  end
+  k = hv_var
+  lane = hv_builtin 33 0
+  grp = hv_builtin 34 0
+  row = hv_shl hv_builtin 34 1 2
+  cols = hv_pc 6
+  cw = hv_shr cols 1
+  col = hv_iadd hv_shl grp 8 hv_shl lane 3
+  for i uint 32 bound 32
+    hv_set add s0 i 27
+  end
+  hv_set k 27
+  up = hv_iadd hv_pc 2 hv_shl row 4
+  down = hv_iadd hv_pc 3 hv_shr col 1
+  top = hv_loop k 29
+  qv_low_rank s0 up down cw hv_get k
+  hv_next k top
+
+  note 1 / smooth for the 8 columns
+  w = new uint 4 0
+  sm = new uint 8 0
+  hv_load_run 15 hv_iadd hv_pc 4 hv_shr col 1 4 w 0
+  for j ulong 4 bound 4
+    put sm mul j 2 hv_2 136 8 32 hv_lo get w j
+    put sm add mul j 2 1 hv_2 136 8 32 hv_hi get w j
+  end
+  sg = new uint 5 0
+  for b uint 5 bound 5
+    put sg b hv_sel hv_2 170 9 hv_and lane shl uint 1 b 27 32 minus
+  end
+  for r uint 4 bound 4
+    qv_row hv_iadd row hv_k r norm sg sm add s0 mul r 8
+  end
+  ret hv_finish
+end
+
+note Adds the terms 2k and 2k + 1 of the product up * down
+fn qv_low_rank s0 uint up uint down uint cw uint k uint to void
+  w = new uint 8 0
+  d = hv_iadd down hv_imul hv_shl k 1 cw
+  hv_load_run 15 d 4 w 0
+  hv_load_run 15 hv_iadd d cw 4 w 4
+  for r uint 4 bound 4
+    u = hv_load 15 hv_iadd hv_iadd up hv_k mul r 16 k false
+    u0 = hv_lo u
+    u1 = hv_hi u
+    for j ulong 8 bound 8
+      a = get w div j 2
+      b = get w add 4 div j 2
+      if eq rem j 2 0
+        a = hv_lo a
+        b = hv_lo b
+      else
+        a = hv_hi a
+        b = hv_hi b
+      end
+      v = add add s0 mul r 8 uint j
+      hv_set v hv_asu hv_fadd hv_asf hv_get v hv_fadd hv_fmul u0 a hv_fmul u1 b
+    end
+  end
+end
+
+fn qv_row row uint norm uint sg view uint * sm view uint * low uint to void
+  cols = hv_pc 6
+  lane = hv_builtin 33 0
+  grp = hv_builtin 34 0
+  code = hv_load 15 hv_iadd hv_iadd hv_pc 0 hv_imul row hv_shr cols 3 hv_iadd hv_shl grp 5 lane false
+  si = hv_iadd hv_imul row hv_shr cols 8 grp
+  sw = hv_load 15 hv_iadd hv_pc 1 hv_shr si 1 false
+  sh = hv_and hv_2 194 6 sw hv_shl hv_and si 1 4 0x7fff
+  s = hv_fmul hv_fmul hv_asf hv_shl sh 13 hv_asf hv_k 0x77800000 norm
+  v = new uint 8 0
+  for j uint 8 bound 8
+    c = code
+    if lt j 7
+      c = hv_shl code sub 28 mul j 4
+    end
+    put v ulong j hv_fmul hv_1 111 8 hv_2 195 6 c hv_k 28 s
+  end
+  qv_had_regs v 0 1
+  qv_had_regs v 0 2
+  qv_had_regs v 0 4
+  for b ulong 5 bound 5
+    for j ulong 8 bound 8
+      a = get v j
+      put v j hv_fadd hv_fmul a get sg b hv_shfl_f a shl uint 1 b
+    end
+  end
+  o = hv_iadd hv_iadd hv_pc 5 hv_imul row hv_shr cols 1 hv_iadd hv_shl grp 7 hv_shl lane 2
+  for j ulong 4 bound 4
+    a = mul j 2
+    b = add a 1
+    x = hv_fmul hv_fadd get v a hv_asf hv_get add low uint a get sm a
+    y = hv_fmul hv_fadd get v b hv_asf hv_get add low uint b get sm b
+    spv_store_u32 16 hv_id hv_iadd o hv_k uint j hv_pack x y
+  end
+end
+
+note =========================================================================
+note RMS norm of a row of 5120: Y_bf16 = X_f32 * w / sqrt(mean(X^2) + eps)
+note Push constants: pc[0]=offX (WORK), pc[1]=offW (WT, bf16), pc[2]=offY (WORK), pc[3]=eps bits
+note LocalSize(256, 1, 1), dispatch gx = rows
+note =========================================================================
+fn emit_qv_norm to ulong
+  hv_begin 256 32
+  hv_const 6 5120
+  hv_const 6 2560
+  hv_const 6 1024
+  hv_const 6 2048
+  hv_const 6 3072
+  hv_const 6 4096
+  mean = hv_id
+  spv_i3 43 8 mean 0x394ccccd
+  hv_main
+  row = hv_builtin 34 0
+  tid = hv_builtin 33 0
+  col = hv_shl tid 2
+  x = new uint 20 0
+  xb = hv_iadd hv_iadd hv_pc 0 hv_imul row hv_k 5120 col
+  ss = uint 31
+  for p uint 5 bound 5
+    b = xb
+    if gt p 0
+      b = hv_iadd xb hv_k mul p 1024
+    end
+    n0 = ulong mul p 4
+    hv_load_run 15 b 4 x n0
+    for j ulong 4 bound 4
+      a = hv_asf get x add n0 j
+      put x add n0 j a
+      ss = hv_fadd ss hv_fmul a a
+    end
+  end
+  rt = hv_id
+  spv_glsl1 rt 31 hv_fadd hv_fmul hv_reduce false ss tid 8 0 mean hv_asf hv_pc 3
+  inv = hv_2 136 8 32 rt
+  h = hv_shr col 1
+  wb = hv_iadd hv_pc 1 h
+  yb = hv_iadd hv_iadd hv_pc 2 hv_imul row hv_k 2560 h
+  for p uint 5 bound 5
+    for u uint 2 bound 2
+      off = add mul p 512 u
+      n = ulong add mul p 4 mul u 2
+      w = hv_load 16 hv_iadd wb qv_off off false
+      a = hv_fmul hv_fmul get x n inv hv_lo w
+      b = hv_fmul hv_fmul get x add n 1 inv hv_hi w
+      hv_store hv_iadd yb qv_off off hv_pack a b
+    end
+  end
+  ret hv_finish
+end
+
+note The number p * 512 + u from the constants at hand
+fn qv_off n uint to uint
+  p = div n 512
+  u = rem n 512
+  if eq p 0
+    ret hv_k u
+  end
+  b = hv_shr hv_k mul p 1024 1
+  if eq u 0
+    ret b
+  end
+  ret hv_iadd b hv_k u
+end
+
+note =========================================================================
+note X_f32 += Y_bf16, rows of 5120
+note Push constants: pc[0]=offX, pc[1]=offY (WORK). LocalSize(256, 1, 1), dispatch gx = rows, gy = 5
+note =========================================================================
+fn emit_qv_add to ulong
+  hv_begin 256 0
+  hv_const 6 5120
+  hv_main
+  i = hv_iadd hv_imul hv_builtin 34 0 hv_k 5120 hv_iadd hv_shl hv_builtin 34 1 10 hv_shl hv_builtin 33 0 2
+  b = hv_iadd hv_pc 0 i
+  c = hv_iadd hv_pc 1 hv_shr i 1
+  x = new uint 4 0
+  hv_load_run 15 b 4 x 0
+  y0 = hv_load 15 c false
+  y1 = hv_load 15 hv_iadd c 28 false
+  put x 0 hv_fadd hv_asf get x 0 hv_lo y0
+  put x 1 hv_fadd hv_asf get x 1 hv_hi y0
+  put x 2 hv_fadd hv_asf get x 2 hv_lo y1
+  put x 3 hv_fadd hv_asf get x 3 hv_hi y1
+  for j uint 4 bound 4
+    hv_store hv_iadd b hv_k j hv_asu get x j
+  end
+  ret hv_finish
+end
+
+note =========================================================================
+note One head of 128 from BF16 to FP32: with pc[7] = 1 the RMS norm and the rotary embedding (split halves)
+note Push constants: pc[0]=offX (WORK, bf16), pc[1]=words per row of X, pc[2]=offW (WT, bf16), pc[3]=offRope (WORK,
+note   cos [rows, 64] then sin [rows, 64]), pc[4]=rows, pc[5]=heads, pc[6]=offY [rows, heads, 128], pc[8]=eps bits
+note LocalSize(32, 1, 1), dispatch gx = rows, gy = heads
+note =========================================================================
+fn emit_qv_head to ulong
+  hv_begin 32 0
+  hv_const 6 32
+  i128 = hv_id
+  spv_i3 43 8 i128 0x3c000000
+  hv_main
+  row = hv_builtin 34 0
+  head = hv_builtin 34 1
+  lane = hv_builtin 33 0
+  use = hv_2 171 9 hv_pc 7 27
+  src = hv_iadd hv_iadd hv_pc 0 hv_imul row hv_pc 1 hv_iadd hv_shl head 6 lane
+  hi = hv_iadd src hv_k 32
+  x = new uint 4 0
+  a = hv_load 15 src false
+  b = hv_load 15 hi false
+  put x 0 hv_lo a
+  put x 1 hv_hi a
+  put x 2 hv_lo b
+  put x 3 hv_hi b
+  ss = uint 31
+  for j ulong 4 bound 4
+    ss = hv_fadd ss hv_fmul get x j get x j
+  end
+  rt = hv_id
+  spv_glsl1 rt 31 hv_fadd hv_fmul hv_reduce false ss lane 1 0 i128 hv_asf hv_pc 8
+  inv = hv_sel use hv_2 136 8 32 rt 32
+  wb = hv_iadd hv_pc 2 lane
+  wa = hv_load 16 wb false
+  wc = hv_load 16 hv_iadd wb hv_k 32 false
+  put x 0 hv_fmul hv_fmul get x 0 inv hv_sel use hv_lo wa 32
+  put x 1 hv_fmul hv_fmul get x 1 inv hv_sel use hv_hi wa 32
+  put x 2 hv_fmul hv_fmul get x 2 inv hv_sel use hv_lo wc 32
+  put x 3 hv_fmul hv_fmul get x 3 inv hv_sel use hv_hi wc 32
+  cs = hv_iadd hv_iadd hv_pc 3 hv_shl row 6 hv_shl lane 1
+  sn = hv_iadd cs hv_shl hv_pc 4 6
+  dst = hv_iadd hv_iadd hv_pc 6 hv_shl hv_iadd hv_imul row hv_pc 5 head 7 hv_shl lane 1
+  far = hv_iadd dst hv_shl hv_k 32 1
+  for z uint 2 bound 2
+    c = hv_sel use hv_asf hv_load 15 hv_iadd cs hv_k z false 32
+    s = hv_sel use hv_asf hv_load 15 hv_iadd sn hv_k z false 31
+    p = get x z
+    q = get x add z 2
+    hv_store hv_iadd dst hv_k z hv_asu hv_fsub hv_fmul p c hv_fmul q s
+    hv_store hv_iadd far hv_k z hv_asu hv_fadd hv_fmul q c hv_fmul p s
+  end
+  ret hv_finish
+end
+
+note =========================================================================
+note Embeddings: X_f32[r, c] = code_s8[r, c] * scale[r], rows of 5120
+note Push constants: pc[0]=offCodes, pc[1]=offScale (f32), pc[2]=offX (WORK)
+note LocalSize(256, 1, 1), dispatch gx = rows, gy = 5
+note =========================================================================
+fn emit_qv_embed to ulong
+  hv_begin 256 0
+  hv_const 6 1280
+  hv_main
+  row = hv_builtin 34 0
+  i = hv_iadd hv_imul row hv_k 1280 hv_iadd hv_shl hv_builtin 34 1 8 hv_builtin 33 0
+  w = hv_load 15 hv_iadd hv_pc 0 i false
+  s = hv_asf hv_load 15 hv_iadd hv_pc 1 row false
+  b = hv_iadd hv_pc 2 hv_shl i 2
+  for j uint 4 bound 4
+    c = w
+    if lt j 3
+      c = hv_shl w sub 24 mul j 8
+    end
+    hv_store hv_iadd b hv_k j hv_asu hv_fmul hv_1 111 8 hv_2 195 6 c hv_k 24 s
+  end
+  ret hv_finish
+end

@@ -9,6 +9,8 @@ const AAC_WIN_LEN ulong 2048
 const AAC_FFT_N ulong 512
 const AAC_NUM_SWB ulong 49
 const AAC_TARGET_CH_BITS ulong 1780
+note Most bits per channel and frame if not AAC_TARGET_CH_BITS, up to 6000; 0 = that
+global aac_ch_bits   ulong 1
 
 global aac_init_done uint 1
 global aac_swb48     uint 50
@@ -620,6 +622,14 @@ i = add i 1
 end
 end
 
+fn aac_budget to ulong
+n = get aac_ch_bits 0
+if eq n 0
+n = AAC_TARGET_CH_BITS
+end
+ret n
+end
+
 fn aac_encode_channel ch ulong to void
 sp_base = mul ch 1024
 frame_pk = f64 0.0
@@ -680,7 +690,7 @@ end
 mid_u = shr add lo_u hi_u 1
 bias = sub int mid_u 12
 nb = aac_quant_try ch frame_pk bias
-if le nb AAC_TARGET_CH_BITS
+if le nb aac_budget
 best_gg = get aac_ch_gg ch
 aac_copy_try_to_ch ch
 has_best = uint 1
@@ -1133,7 +1143,8 @@ end
 fn aac_mp4_build_atrak fps ulong sr ulong mdat_base ulong use_co64 uint to void
 nf = get mp4_a_nf 0
 nsamp = mul nf 1024
-tk_dur = div mul nsamp mul fps 1000 sr
+note The first 1024 samples only start the encoder: playing begins after them, and the track is as long as its edit
+tk_dur = div mul sub nsamp 1024 mul fps 1000 sr
 
 tr = mp4_box_open 116 114 97 107
 th = mp4_fbox_open 116 107 104 100 0 3
@@ -1149,6 +1160,15 @@ mp4_mv_be16 0
 mp4_mv_matrix
 mp4_mv_zeros 8
 mp4_box_close th
+
+ed = mp4_box_open 101 100 116 115
+el = mp4_fbox_open 101 108 115 116 0 0
+mp4_mv_be32 1
+mp4_mv_be32 tk_dur
+mp4_mv_be32 1024
+mp4_mv_be32 65536
+mp4_box_close el
+mp4_box_close ed
 
 md = mp4_box_open 109 100 105 97
 mh = mp4_fbox_open 109 100 104 100 0 0
@@ -1205,8 +1225,15 @@ mp4_mv_u8 0x15
 mp4_mv_u8 0x00
 mp4_mv_u8 0x18
 mp4_mv_u8 0x00
+if eq get aac_ch_bits 0 0
 mp4_mv_be32 192000
 mp4_mv_be32 168000
+else
+note No frame is over the budget
+most = div mul mul get aac_ch_bits 0 2 sr 1024
+mp4_mv_be32 most
+mp4_mv_be32 most
+end
 note DecoderSpecificInfo (tag=0x05, len=2, AudioSpecificConfig = 0x11 0x90)
 mp4_mv_u8 0x05
 mp4_mv_u8 2

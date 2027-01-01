@@ -1,0 +1,101 @@
+note Guidance: every step runs the network with the prompt and with a negative one, and goes further away from the latter.
+note What belongs to a prompt waits in host memory: the rows of text and references, their positions and their tags.
+note Composes after: h3_dit.om.
+
+note How far: 1 is the prompt alone
+global hgScale f32 1
+note How many prompts there are, the one in use, and the tokens of each
+global hgCount ulong 1
+global hgNow ulong 1
+global hgWords ulong 18
+global hgMap long 18
+note Prompt 1 is the negative one; from 2 on they are those of the later parts of a long clip
+const HG_MOST ulong 18
+note Rows of the largest picture that there will be, if it changes its size
+global hgMost ulong 1
+note The velocity with the negative prompt
+global hgOther long 1
+
+note Makes prompt p the one that the network sees; its rows have to follow
+fn hg_sizes p ulong to void
+  put hgNow 0 p
+  put hdWords 0 get hgWords p
+  txt = add get hgWords p hk_all_rows
+  put hdText 0 txt
+  put hdRows 0 add add txt get hdAudio 0 get hdVideo 0
+  h3_tiles add txt get hdAudio 0 get hdRows 0
+end
+
+fn hg_part map_at ulong gpu ulong n ulong save bool to bool
+  a = add mapaddr get hgMap get hgNow 0 map_at
+  b = add get vkBufH VK_BUF_WORK gpu
+  if save
+    ret vk_queue_copy a b n 0
+  end
+  ret vk_queue_copy b a n 0
+end
+
+note Main memory for the prompt in use
+fn hg_room_for to bool
+  p = get hgNow 0
+  if ne get hgMap p 0
+    ret true
+  end
+  rows = get hdRows 0
+  if lt rows get hgMost 0
+    rows = get hgMost 0
+  end
+  h = mapnew -1 0 add mul get hdText 0 10752 mul rows 392 3 34
+  if le h 0
+    ret false
+  end
+  put hgMap p h
+  ret true
+end
+
+note Saves what is on the GPU for the prompt in use, or brings it back
+fn hg_move save bool to bool
+  rows = get hdRows 0
+  txt = mul get hdText 0 10752
+  if not hg_room_for
+    ret false
+  end
+  ok = hg_part 0 get hdBuf HB_TXT txt save
+  ok = and ok hg_part txt get h3Buf H3B_ROPE mul rows 384 save
+  ok = and ok hg_part add txt mul rows 384 get h3Buf H3B_ROW mul rows 4 save
+  ok = and ok hg_part add txt mul rows 388 get hdBuf HB_FROW mul sub rows get hdText 0 4 save
+  ret and vk_cmd_submit_wait ok
+end
+
+note The same for the rows of text alone
+fn hg_keep save bool to bool
+  if not hg_room_for
+    ret false
+  end
+  ok = hg_part 0 get hdBuf HB_TXT mul get hdWords 0 10752 save
+  ret and vk_cmd_submit_wait ok
+end
+
+note Puts the velocity at the start of hdIo aside, which is that of the negative prompt
+fn hg_aside n ulong to bool
+  if eq get hgOther 0 0
+    h = mapnew -1 0 mul n 4 3 34
+    if le h 0
+      ret false
+    end
+    put hgOther 0 h
+  end
+  for i ulong n bound 268435456
+    ign = mapset get hgOther 0 mul i 4 4 mapget get hdIo 0 mul i 4 4
+  end
+  ret true
+end
+
+fn hg_mix n ulong to void
+  g = get hgScale 0
+  for i ulong n bound 268435456
+    o = bitcast f32 uint mapget get hgOther 0 mul i 4 4
+    v = bitcast f32 uint mapget get hdIo 0 mul i 4 4
+    ign = mapset get hdIo 0 mul i 4 4 ulong bitcast uint add o mul g sub v o
+  end
+end

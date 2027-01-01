@@ -1,0 +1,395 @@
+note omega-refine views <detector> [--most=tokens] [--close=tokens] <picture.ppm> ...
+note Says in which order and size pictures of somebody are best for a RefMod: close portraits first and the sharpest of them in
+note front, then everything else. Without any portrait, two close-ups are cut out of the others. Copies are left out.
+note   view <picture> <WxH> <x> <y> <w> <h> <what it is>, where w = 0 means all of the picture
+note Composes after: refine_main.om. The program starts here.
+
+text rpMost "--most="
+text rpClose "--close="
+text rpView "view "
+text rpCopy "copy "
+text rpIs0 " close-up"
+text rpIs1 " body pose"
+text rpIs2 " body detail"
+text rpE0 "a picture is not a PPM file that can be read, or there are more than 30"
+
+const RP_MOST ulong 30
+note Of each picture: width, height, where its pixels start, 1 for a portrait, 2 for somebody in a wider view, 3 for nobody,
+note 4 for a copy, then the square around the largest face: left, top, side
+const RP_REC ulong 7
+global rpRec ulong 210
+global rpSharp f64 30
+global rpSmall f64 92160
+
+fn rp_of i ulong k ulong to ulong
+  ret get rpRec add mul i RP_REC k
+end
+
+fn rp_set i ulong k ulong v ulong to void
+  put rpRec add mul i RP_REC k v
+end
+
+note Width, height and start of the pixels
+fn rp_look i ulong path view uchar * to bool
+  fd = rf_open path
+  if lt fd 0
+    ret false
+  end
+  n = pread int fd hwBuf 0 64 0
+  i1 = fclose int fd
+  if or lt n 12 or ne get hwBuf 0 80 ne get hwBuf 1 54
+    ret false
+  end
+  v = ulong 0
+  k = ulong 0
+  p = ulong 2
+  while lt k 3 bound 60
+    p = add p 1
+    c = get hwBuf p
+    if or lt c 48 gt c 57
+      rp_set i k v
+      k = add k 1
+      v = 0
+      continue
+    end
+    v = add mul v 10 ulong sub c 48
+  end
+  ok = and eq rp_of i 2 255 and ge rp_of i 0 32 ge rp_of i 1 32
+  rp_set i 2 add p 1
+  ret and ok and le rp_of i 0 8192 le rp_of i 1 8192
+end
+
+fn rp_luma o ulong to f64
+  ret f64 add mul 0.2126f32 rf_pix o add mul 0.7152f32 rf_pix add o 1 mul 0.0722f32 rf_pix add o 2
+end
+
+note Mean of the brightness of a square of k pixels
+fn rp_block x ulong y ulong k ulong to f64
+  s = 0.0f64
+  for i ulong mul k k bound 1024
+    s = add s rp_luma mul add mul add y div i k get rfW 0 add x rem i k 3
+  end
+  ret div s mul 255.0f64 f64 mul k k
+end
+
+note How much neighbours differ where the longer side has about 512 places
+fn rp_sharp to f64
+  w = get rfW 0
+  h = get rfH 0
+  most = w
+  if gt h most
+    most = h
+  end
+  k = add div sub most 1 512 1
+  nw = div w k
+  nh = div h k
+  for i ulong mul nw nh bound 262144
+    mp get rfWork 0 i rp_block mul rem i nw k mul div i nw k k
+  end
+  s = 0.0f64
+  for i ulong mul nw nh bound 262144
+    x = rem i nw
+    y = div i nw
+    if or or eq x 0 eq y 0 or eq x sub nw 1 eq y sub nh 1
+      continue
+    end
+    m = get rfWork 0
+    s = add s rt_abs sub mul 4.0f64 mg m i add add mg m sub i 1 mg m add i 1 add mg m sub i nw mg m add i nw
+  end
+  ret div s f64 mul nw nh
+end
+
+note 32 x 32 means of each colour
+fn rp_thumb i ulong to void
+  w = get rfW 0
+  h = get rfH 0
+  for p ulong 1024 bound 1024
+    x = div mul rem p 32 w 32
+    y = div mul div p 32 h 32
+    nx = sub div mul add rem p 32 1 w 32 x
+    ny = sub div mul add div p 32 1 h 32 y
+    for c ulong 3 bound 3
+      s = 0.0f64
+      for j ulong mul nx ny bound 65536
+        s = add s f64 rf_pix add mul add mul add y div j nx w add x rem j nx 3 c
+      end
+      put rpSmall add mul i 3072 add mul p 3 c div s mul 255.0f64 f64 mul nx ny
+    end
+  end
+end
+
+fn rp_is_copy a ulong b ulong to bool
+  ra = div f64 rp_of a 0 f64 rp_of a 1
+  rb = div f64 rp_of b 0 f64 rp_of b 1
+  if or gt div ra rb 1.03f64 gt div rb ra 1.03f64
+    ret false
+  end
+  s = 0.0f64
+  most = 0.0f64
+  for i ulong 3072 bound 3072
+    d = rt_abs sub get rpSmall add mul a 3072 i get rpSmall add mul b 3072 i
+    s = add s d
+    most = rt_max most d
+  end
+  ret and lt s 61.0f64 lt most 0.08f64
+end
+
+note From the faces found in picture i: the largest one, with hair and neck around it
+fn rp_face i ulong to void
+  w = f64 rp_of i 0
+  h = f64 rp_of i 1
+  best = 0.0f64
+  k = ulong 99
+  for j ulong get rtDetN i bound 32
+    size = rt_max rt_det i j 2 rt_det i j 3
+    if gt size best
+      best = size
+      k = j
+    end
+  end
+  low = rt_min w h
+  least = 48.0f64
+  if lt low 512.0f64
+    least = 32.0f64
+  end
+  rp_set i 3 3
+  if or eq k 99 lt best least
+    ret
+  end
+  side = rt_min low mul best 1.85f64
+  rp_set i 3 2
+  rp_set i 4 ulong rt_clamp sub rt_det i k 0 mul side 0.5f64 0.0f64 sub w side
+  rp_set i 5 ulong rt_clamp sub sub rt_det i k 1 mul best 0.06f64 mul side 0.5f64 0.0f64 sub h side
+  rp_set i 6 ulong side
+  if and ge mul side side mul 0.25f64 mul w h le div rt_max w h low 1.85f64
+    rp_set i 3 1
+  end
+end
+
+note The size in units of 32 pixels for w x h with at most most of them: nearest in shape, and rather large
+global rpFit ulong 2
+
+fn rp_fit w f64 h f64 most f64 to void
+  f = rt_min 1.0f64 hs_root div mul most 1024.0f64 mul w h
+  cols = ulong add div mul w f 32.0f64 0.5f64
+  rows = ulong add div mul h f 32.0f64 0.5f64
+  put rpFit 0 2
+  put rpFit 1 2
+  best = 1000.0f64
+  for i ulong 9 bound 9
+    c = add cols rem i 3
+    r = add rows div i 3
+    if or or lt c 3 lt r 3 gt f64 mul sub c 1 sub r 1 most
+      continue
+    end
+    c = sub c 1
+    r = sub r 1
+    cost = add rt_abs hs_ln div mul f64 c h mul f64 r w mul 0.25f64 rt_abs sub 1.0f64 div mul f64 mul c r 1024.0f64 mul mul w h mul f f
+    if lt cost best
+      best = cost
+      put rpFit 0 c
+      put rpFit 1 r
+    end
+  end
+end
+
+fn rp_say i ulong crop bool kind ulong to void
+  hw_add rpView
+  hw_num i
+  hw_add rfSp
+  hw_num mul get rpFit 0 32
+  hw_add rfX
+  hw_num mul get rpFit 1 32
+  for k ulong 2 bound 2
+    hw_add rfSp
+    v = ulong 0
+    if crop
+      v = rp_of i add 4 k
+    end
+    hw_num v
+  end
+  for k ulong 2 bound 2
+    hw_add rfSp
+    v = ulong 0
+    if crop
+      v = rp_of i 6
+    end
+    hw_num v
+  end
+  if eq kind 0
+    hw_add rpIs0
+  end
+  if eq kind 1
+    hw_add rpIs1
+  end
+  if eq kind 2
+    hw_add rpIs2
+  end
+  hw_add hwNl
+  hw_print
+end
+
+note The sharpest picture of a kind, which is then no longer one; 99 if there is none
+fn rp_best kind ulong n ulong to ulong
+  best = -1.0f64
+  k = ulong 99
+  for i ulong n bound 30
+    if and eq rp_of i 3 kind gt get rpSharp i best
+      best = get rpSharp i
+      k = i
+    end
+  end
+  ret k
+end
+
+fn rp_order n ulong most f64 close f64 to void
+  portraits = ulong 0
+  for round ulong n bound 30
+    i = rp_best 1 n
+    if eq i 99
+      break
+    end
+    rp_set i 3 5
+    portraits = add portraits 1
+    rp_fit f64 rp_of i 0 f64 rp_of i 1 most
+    rp_say i false 0
+  end
+  if eq portraits 0
+    for round ulong 2 bound 2
+      i = rp_best 2 n
+      if eq i 99
+        break
+      end
+      rp_set i 3 6
+      side = f64 rp_of i 6
+      u = ulong rt_clamp div mul side 1.5f64 32.0f64 4.0f64 hs_root close
+      put rpFit 0 u
+      put rpFit 1 u
+      rp_say i true 0
+    end
+  end
+  for i ulong n bound 30
+    k = rp_of i 3
+    if or eq k 5 eq k 4
+      continue
+    end
+    rp_fit f64 rp_of i 0 f64 rp_of i 1 most
+    kind = ulong 1
+    if and eq k 3 lt mul rp_of i 1 4 mul rp_of i 0 5
+      kind = 2
+    end
+    rp_say i false kind
+  end
+end
+
+fn rp_open i ulong path view uchar * to bool
+  fd = rf_open path
+  if lt fd 0
+    ret false
+  end
+  put rfFd 0 int fd
+  put rfW 0 rp_of i 0
+  put rfH 0 rp_of i 1
+  put rfEach 0 mul mul rp_of i 0 rp_of i 1 3
+  note rf_find reads frame i
+  put rfSkip 0 rp_of i 2
+  ret true
+end
+
+fn rf_views to int
+  first = ulong 3
+  most = 1024.0f64
+  close = 400.0f64
+  put hwBad 0 0
+  while lt first ulong argcnt bound 3
+    if hw_starts argview first rpMost
+      most = rf_decimal argview first len rpMost
+      first = add first 1
+      continue
+    end
+    if not hw_starts argview first rpClose
+      break
+    end
+    close = rf_decimal argview first len rpClose
+    first = add first 1
+  end
+  if or ne get hwBad 0 0 or lt most 16.0f64 or gt most 4096.0f64 or lt close 16.0f64 gt close 4096.0f64
+    ret hw_fail rfE6
+  end
+  if or le ulong argcnt first gt sub ulong argcnt first RP_MOST
+    ret hw_fail rpE0
+  end
+  n = sub ulong argcnt first
+  large = ulong 0
+  for i ulong n bound 30
+    if not rp_look i argview add first i
+      ret hw_fail rpE0
+    end
+    size = mul mul rp_of i 0 rp_of i 1 3
+    if gt size large
+      large = size
+    end
+  end
+  put roOf RO_KIND f64 RO_FACE
+  note Half sure: rf_find takes what has 4 tenths of this
+  put roOf RO_SURE 1.25f64
+  put rtDets 0 rf_map mul RP_MOST 768
+  put rfWork 0 rf_map 1048576
+  if or le get rtDets 0 0 le get rfWork 0 0
+    ret hw_fail rfE2
+  end
+  put rfEach 0 large
+  if not rf_start argview 2
+    ret hw_fail rfE3
+  end
+  for i ulong n bound 30
+    if not rp_open i argview add first i
+      ret hw_fail rpE0
+    end
+    if not rf_find i
+      ret hw_fail rfE4
+    end
+    i1 = fclose get rfFd 0
+    put rpSharp i rp_sharp
+    rp_thumb i
+    rp_face i
+    for j ulong i bound 30
+      if and ne rp_of j 3 4 rp_is_copy i j
+        note The sharper one of both stays
+        lost = i
+        if gt get rpSharp i get rpSharp j
+          lost = j
+        end
+        rp_set lost 3 4
+        hw_add rpCopy
+        hw_num lost
+        hw_add hwNl
+        hw_print
+        if eq lost i
+          break
+        end
+      end
+    end
+  end
+  rp_order n most close
+  ret 0
+end
+
+fn main to int
+  n = ulong argcnt
+  if ge n 4
+    if hw_is argview 1 rfViews rfNone
+      ret rf_views
+    end
+  end
+  if ge n 6
+    if hw_is argview 1 rfPlan rfNone
+      ret rf_plan
+    end
+    if hw_is argview 1 rfPaste rfNone
+      ret rf_paste
+    end
+  end
+  i1 = write 2 rfUsage 0 len rfUsage
+  ret 2
+end

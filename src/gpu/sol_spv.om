@@ -1,0 +1,478 @@
+note Choice of the keys for sparse attention: which tiles of 64 rows a tile of queries attends to one by one. All other
+note tiles count as 64 copies of their mean. Spark, Spark 2, Sol and Sol 2 differ only in the numbers that emit_sa_route gets.
+note Composes after: spv_asm.om, h3_spv.om. emit_dit_attn_sparse of spv_dit.om does the attention.
+
+note Words of a list: how many tiles, a bit for every tile that counts as its mean, and the tiles themselves
+const SA_MASKS ulong 16
+const SA_HEAD ulong 17
+note Tiles that the masks and a workgroup have room for
+const SA_TILES ulong 512
+
+note 1 or 0
+fn hv_flag c uint to uint
+  ret hv_sel_u c 28 27
+end
+
+fn hv_test x uint to uint
+  ret hv_2 171 9 x 27
+end
+
+note =========================================================================
+note Means of every tile of 64 rows, for X_f32 [rows, heads, 128]; they follow the rows, from row C0 on. After them come
+note the means of the parts of every tile, parts (1, 2 or 4) for each one. With bf, X is BF16 [rows, heads, 64 words]
+note Push constants: pc[0]=offX, pc[1]=heads, pc[2]=first valid row, pc[3]=end of the rows, pc[4]=C0,
+note   pc[5]=C0 + tiles
+note LocalSize(128, 1, 1), or 64 with bf, dispatch gx = tiles, gy = heads
+note =========================================================================
+fn emit_sa_mean parts uint bf bool to ulong
+  if bf
+    hv_begin 64 0
+  else
+    hv_begin 128 0
+  end
+  for i uint 64 bound 64
+    if gt i 31
+      hv_const 6 i
+    end
+  end
+  hv_main
+  tile = hv_builtin 34 0
+  heads = hv_pc 1
+  wide = uint 7
+  nv = ulong 1
+  if bf
+    wide = 6
+    nv = 2
+  end
+  col = hv_iadd hv_iadd hv_pc 0 hv_shl hv_builtin 34 1 wide hv_builtin 33 0
+  first = hv_pc 2
+  top = hv_pc 3
+  row0 = hv_shl tile 6
+  step = hv_shl heads wide
+  at_row = hv_iadd col hv_imul row0 step
+  sum = new uint 2 31
+  all = new uint 2 31
+  n = uint 27
+  all_n = uint 27
+  size = div 64 parts
+  for r uint 64 bound 64
+    row = row0
+    if gt r 0
+      row = hv_iadd row0 hv_k r
+      at_row = hv_iadd at_row step
+    end
+    ok = hv_2 167 9 hv_2 174 9 row first hv_lt row top
+    w = hv_load 15 at_row false
+    if bf
+      put sum 0 hv_fadd get sum 0 hv_sel ok hv_lo w 31
+      put sum 1 hv_fadd get sum 1 hv_sel ok hv_hi w 31
+    else
+      put sum 0 hv_fadd get sum 0 hv_sel ok hv_asf w 31
+    end
+    n = hv_iadd n hv_flag ok
+    if eq rem add r 1 size 0
+      part_row = hv_iadd hv_imul tile hv_k parts hv_k div r size
+      note Without rows it is never used
+      sa_put_mean hv_iadd col hv_imul hv_iadd hv_pc 5 part_row step sum hv_fmax hv_1 112 8 n 32 bf
+      for v ulong nv bound 2
+        put all v hv_fadd get all v get sum v
+        put sum v 31
+      end
+      all_n = hv_iadd all_n n
+      n = 27
+    end
+  end
+  sa_put_mean hv_iadd col hv_imul hv_iadd hv_pc 4 tile step all hv_1 112 8 all_n bf
+  ret hv_finish
+end
+
+fn sa_put_mean dst uint sum view uint * n uint bf bool to void
+  a = hv_2 136 8 get sum 0 n
+  if bf
+    hv_store dst hv_pack a hv_2 136 8 get sum 1 n
+  else
+    hv_store dst hv_asu a
+  end
+end
+
+note The 4 numbers of a row of K from word base + 2 i on
+fn sa_load_k base uint i uint k edit uint * to void
+  a = hv_iadd base hv_shl i 1
+  w = hv_load 15 a false
+  put k 0 hv_lo w
+  put k 1 hv_hi w
+  w = hv_load 15 hv_iadd a 28 false
+  put k 2 hv_lo w
+  put k 3 hv_hi w
+end
+
+note =========================================================================
+note The list of one tile of queries, from the means of Q (FP32) and K (BF16). A tile scores the product s of its mean with that of the queries, as a power of 2.
+note All tiles with s >= t are on the list, for the highest t that gives
+note   at least pc[10] tiles, and then up to pc[11] until
+note   their share of sum(2^(s/2)) is pc[8], and t <= mean(s) + pc[9] * deviation(s)
+note Spark: as many tiles for all. Spark 2: a share of 0.9 and no deviation. Sol: both. Sol 2: only the deviation.
+note Always on the list: the first pc[5] tiles, the last one, the tile itself, and with pc[13] > 0 the tiles next to it
+note and next to those pc[13] tiles away. The first pc[5] tiles of queries attend to everything.
+note Push constants: pc[0]=offQ, pc[1]=offK, pc[2]=C0, pc[3]=heads, pc[4]=tiles, pc[5]=first, pc[6]=offList, pc[7]=words of a
+note   list, pc[8]=share, pc[9]=deviations, pc[10]=least, pc[11]=most (both f32), pc[12]=scale of the product in powers of 2
+note LocalSize(128, 1, 1), dispatch gx = tiles, gy = heads
+note =========================================================================
+global saS uint 4
+global saW uint 4
+global saHave uint 4
+global saTile uint 4
+
+note With mass, a tile's score is its share of the attention: that of each of the 4 parts of the queries' tile goes to the
+note 4 parts of the keys' tiles by softmax, all with their means. The share of pc[8] is then of these, without a square root
+note Whether a list is for two neighbouring tiles of queries: by the mean of both, and dispatch gx = (tiles + 1) / 2
+global saTwo uint 1
+
+fn emit_sa_route_two to ulong
+  put saTwo 0 1
+  n = emit_sa_route false
+  put saTwo 0 0
+  ret n
+end
+
+fn emit_sa_route mass bool to ulong
+  hv_begin 128 3072
+  hv_const 6 0x3f000000
+  hv_const 6 32
+  hv_const 6 64
+  hv_const 6 96
+  hv_const 6 127
+  hv_const 6 128
+  hv_const 6 384
+  hv_const 6 512
+  for p uint 4 bound 4
+    for i uint 4 bound 4
+      hv_const 6 add 1024 add mul i 512 mul p 128
+    end
+  end
+  for i uint 16 bound 16
+    if gt i 0
+      hv_const 6 add 128 i
+    end
+  end
+  for i uint 8 bound 8
+    hv_const 6 add 160 i
+  end
+  low = hv_id
+  spv_i3 43 8 low 0xc9800000
+  half = hv_id
+  spv_i3 43 8 half 0x3f000000
+  floor = hv_id
+  spv_i3 43 8 floor 0xc1f00000
+  tiny = hv_id
+  spv_i3 43 8 tiny 0x358637bd
+  hv_main
+  bv = hv_var
+  lo_v = hv_var
+  hi_v = hv_var
+  sv = new uint 4 0
+  for i ulong 4 bound 4
+    put sv i hv_var
+  end
+  acc = new uint 16 0
+  top_s = uint 0
+  if mass
+    for i ulong 16 bound 16
+      put acc i hv_var
+    end
+    top_s = sa_mass low bv hv_var acc
+  else
+    top_s = sa_scores low bv sv
+  end
+  tid = hv_builtin 33 0
+  note Lowest and mean score, deviation and sum of the weights
+  least = uint 32
+  s1 = uint 31
+  s2 = uint 31
+  for i ulong 4 bound 4
+    s = get saS i
+    ok = get saHave i
+    x = hv_sel ok s top_s
+    if eq i 0
+      least = hv_1 127 8 x
+    else
+      least = hv_fmax least hv_1 127 8 x
+    end
+    s1 = hv_fadd s1 hv_sel ok s 31
+    s2 = hv_fadd s2 hv_sel ok hv_fmul s s 31
+    w = s
+    if not mass
+      w = hv_id
+      spv_exp2 w hv_fmax hv_fmul half hv_fsub s top_s floor
+    end
+    put saW i hv_sel ok w 31
+  end
+  least = hv_1 127 8 hv_reduce true least tid 4 164
+  count = hv_1 112 8 hv_isub hv_isub hv_pc 4 hv_pc 5 28
+  mu = hv_2 136 8 hv_reduce false s1 tid 4 160 count
+  sq = hv_2 136 8 hv_reduce false s2 tid 4 164 count
+  dev = hv_id
+  spv_glsl1 dev 31 hv_fmax hv_fsub sq hv_fmul mu mu tiny
+  limit = hv_fadd mu hv_fmul hv_asf hv_pc 9 dev
+  all = hv_reduce false hv_fadd hv_fadd get saW 0 get saW 1 hv_fadd get saW 2 get saW 3 tid 4 160
+  goal = hv_fmul all hv_asf hv_pc 8
+
+  hv_set lo_v hv_asu hv_fsub least 32
+  hv_set hi_v hv_asu hv_fadd top_s 32
+  hv_set bv 27
+  top = hv_loop bv hv_k 22
+  lo = hv_asf hv_get lo_v
+  hi = hv_asf hv_get hi_v
+  mid = hv_fmul half hv_fadd lo hi
+  c = uint 31
+  m = uint 31
+  for i ulong 4 bound 4
+    good = hv_2 167 9 get saHave i hv_fge get saS i mid
+    c = hv_fadd c hv_sel good 32 31
+    m = hv_fadd m hv_sel good get saW i 31
+  end
+  c = hv_reduce false c tid 4 164
+  m = hv_reduce false m tid 4 160
+  short_p = hv_flag hv_fge m goal
+  short_d = hv_flag hv_fge limit mid
+  enough = hv_2 199 6 short_p short_d
+  few = hv_2 198 6 hv_flag hv_fge c hv_asf hv_pc 10 28
+  room = hv_2 198 6 hv_flag hv_fge c hv_asf hv_pc 11 28
+  more = hv_test hv_or few hv_2 199 6 room hv_2 198 6 enough 28
+  hv_set hi_v hv_asu hv_sel more mid hi
+  hv_set lo_v hv_asu hv_sel more lo mid
+  hv_next bv top
+  sa_list hv_asf hv_get lo_v
+  ret hv_finish
+end
+
+note Scores of tiles tid + 128 i into saS, and the highest one of all. saHave: the score counts
+fn sa_scores low uint bv uint sv view uint * to uint
+  tid = hv_builtin 33 0
+  qt = hv_builtin 34 0
+  step = hv_shl hv_pc 3 7
+  head = hv_shl hv_builtin 34 1 7
+  tiles = hv_pc 4
+  c0 = hv_pc 2
+  row_q = hv_iadd hv_iadd hv_pc 0 head tid
+  if eq get saTwo 0 0
+    hv_sm_put tid hv_asf hv_load 15 hv_iadd row_q hv_imul hv_iadd c0 qt step false
+  else
+    a = hv_shl qt 1
+    b = hv_iadd a hv_sel_u hv_lt hv_iadd a 28 tiles 28 27
+    qa = hv_asf hv_load 15 hv_iadd row_q hv_imul hv_iadd c0 a step false
+    qb = hv_asf hv_load 15 hv_iadd row_q hv_imul hv_iadd c0 b step false
+    hv_sm_put tid hv_fmul hv_fadd qa qb hv_asf hv_k 0x3f000000
+  end
+  spv_wg_barrier
+  k0 = hv_iadd hv_pc 1 hv_shl hv_builtin 34 1 6
+  step_k = hv_shl hv_pc 3 6
+  col = new uint 4 0
+  for i ulong 4 bound 4
+    t = tid
+    if gt i 0
+      t = hv_iadd tid hv_k shl uint i 7
+    end
+    put saTile i t
+    ok = hv_lt t tiles
+    put col i hv_iadd k0 hv_imul hv_iadd c0 hv_sel_u ok t 27 step_k
+    put saHave i hv_2 167 9 hv_2 174 9 t hv_pc 5 hv_lt hv_iadd t 28 tiles
+    hv_set get sv i 27
+  end
+  hv_set bv 27
+  top = hv_loop bv hv_k 32
+  d = hv_shl hv_get bv 2
+  q = new uint 4 0
+  for j ulong 4 bound 4
+    a = d
+    if gt j 0
+      a = hv_iadd d hv_k uint j
+    end
+    put q j hv_sm_get a
+  end
+  k = new uint 4 0
+  for i ulong 4 bound 4
+    sa_load_k get col i hv_get bv k
+    sum = hv_asf hv_get get sv i
+    for j ulong 4 bound 4
+      sum = hv_fadd sum hv_fmul get q j get k j
+    end
+    hv_set get sv i hv_asu sum
+  end
+  hv_next bv top
+  best = low
+  for i ulong 4 bound 4
+    x = hv_fmul hv_asf hv_get get sv i hv_asf hv_pc 12
+    put saS i x
+    best = hv_fmax best hv_sel get saHave i x low
+  end
+  ret hv_reduce true best tid 4 160
+end
+
+note Shares of tiles tid + 128 i into saS, and the highest one of all
+fn sa_mass low uint bv uint iv uint acc view uint * to uint
+  tid = hv_builtin 33 0
+  qt = hv_builtin 34 0
+  step = hv_shl hv_pc 3 7
+  head = hv_shl hv_builtin 34 1 7
+  tiles = hv_pc 4
+  p0 = hv_iadd hv_pc 2 tiles
+  from_q = hv_iadd hv_iadd hv_iadd hv_pc 0 head tid hv_imul hv_iadd p0 hv_shl qt 2 step
+  for j uint 4 bound 4
+    if gt j 0
+      from_q = hv_iadd from_q step
+    end
+    hv_sm_put hv_iadd hv_iadd hv_k 512 hv_k mul j 128 tid hv_asf hv_load 15 from_q false
+  end
+  spv_wg_barrier
+  k0 = hv_iadd hv_pc 1 hv_shl hv_builtin 34 1 6
+  step_k = hv_shl hv_pc 3 6
+  q = new uint 16 0
+  k = new uint 4 0
+  col = new uint 4 0
+  hv_set iv 27
+  top_i = hv_loop iv hv_k 4
+  i_now = hv_get iv
+  t = hv_iadd tid hv_shl i_now 7
+  ok = hv_lt t tiles
+  counts = hv_2 167 9 hv_2 174 9 t hv_pc 5 hv_lt hv_iadd t 28 tiles
+  for j ulong 4 bound 4
+    if eq j 0
+      put col 0 hv_iadd k0 hv_imul hv_iadd p0 hv_shl hv_sel_u ok t 27 2 step_k
+    else
+      put col j hv_iadd get col sub j 1 step_k
+    end
+  end
+  for j ulong 16 bound 16
+    hv_set get acc j 27
+  end
+  hv_set bv 27
+  top = hv_loop bv hv_k 32
+  d = hv_shl hv_get bv 2
+  for j ulong 16 bound 16
+    put q j hv_sm_get hv_iadd hv_iadd hv_k 512 hv_k mul uint div j 4 128 hv_iadd d hv_k uint rem j 4
+  end
+  for j ulong 4 bound 4
+    sa_load_k get col j hv_get bv k
+    for p ulong 4 bound 4
+      v = get acc add mul p 4 j
+      sum = hv_asf hv_get v
+      for e ulong 4 bound 4
+        sum = hv_fadd sum hv_fmul get q add mul p 4 e get k e
+      end
+      hv_set v hv_asu sum
+    end
+  end
+  hv_next bv top
+  note Products of normalized rows are far below 100
+  line = hv_iadd hv_iadd hv_k 1024 tid hv_shl i_now 9
+  for p ulong 4 bound 4
+    sum = uint 31
+    for j ulong 4 bound 4
+      x = hv_fmul hv_asf hv_get get acc add mul p 4 j hv_asf hv_pc 12
+      e = hv_id
+      spv_exp2 e x
+      sum = hv_fadd sum e
+    end
+    hv_sm_put hv_iadd line hv_k mul uint p 128 hv_sel counts sum 31
+  end
+  hv_next iv top_i
+
+  for i ulong 4 bound 4
+    t = tid
+    if gt i 0
+      t = hv_iadd tid hv_k shl uint i 7
+    end
+    put saTile i t
+    put saHave i hv_2 167 9 hv_2 174 9 t hv_pc 5 hv_lt hv_iadd t 28 tiles
+    put saS i 31
+  end
+  for p ulong 4 bound 4
+    for i ulong 4 bound 4
+      put k i hv_sm_get hv_iadd hv_k uint add 1024 add mul i 512 mul p 128 tid
+    end
+    all = hv_reduce false hv_fadd hv_fadd get k 0 get k 1 hv_fadd get k 2 get k 3 tid 4 uint mul add 40 and p 1 4
+    inv = hv_2 136 8 32 all
+    for i ulong 4 bound 4
+      put saS i hv_fadd get saS i hv_fmul get k i inv
+    end
+  end
+  high = low
+  for i ulong 4 bound 4
+    high = hv_fmax high hv_sel get saHave i get saS i low
+  end
+  ret hv_reduce true high tid 4 160
+end
+
+note Writes the list of the tiles that score thr or more, and of those that are always on it
+fn sa_list thr uint to void
+  tid = hv_builtin 33 0
+  warp = hv_shr tid 5
+  lane = hv_and tid 31
+  qt = hv_builtin 34 0
+  tiles = hv_pc 4
+  first = hv_pc 5
+  lists = tiles
+  note Tiles this far from the first one are next to it or the list's own
+  width = hv_k 3
+  if ne get saTwo 0 0
+    lists = hv_shr hv_iadd tiles 28 1
+    width = hv_k 4
+  end
+  out_l = hv_iadd hv_pc 6 hv_imul hv_iadd hv_imul hv_builtin 34 1 lists qt hv_pc 7
+  if ne get saTwo 0 0
+    qt = hv_shl qt 1
+  end
+  far = hv_pc 13
+  q_all = hv_flag hv_lt qt first
+  pick = new uint 4 0
+  word = new uint 4 0
+  for i ulong 4 bound 4
+    t = get saTile i
+    there = hv_lt t tiles
+    next = hv_isub hv_iadd t 28 qt
+    self = hv_2 170 9 t qt
+    if ne get saTwo 0 0
+      self = hv_lt hv_isub t qt 30
+    end
+    near = hv_or hv_flag hv_lt next width hv_or hv_flag hv_lt hv_isub next far width hv_flag hv_lt hv_iadd next far width
+    near = hv_sel_u hv_test far near hv_flag self
+    always = hv_or hv_or q_all near hv_or hv_flag hv_lt t first hv_flag hv_2 170 9 hv_iadd t 28 tiles
+    high = hv_flag hv_2 167 9 get saHave i hv_fge get saS i thr
+    yes = hv_2 167 9 there hv_test hv_or always high
+    put pick i yes
+    w = hv_id
+    spv_ballot w yes
+    put word i w
+    rest = hv_id
+    spv_ballot rest hv_2 167 9 there hv_2 170 9 hv_or always high 27
+    n = hv_id
+    spv_popc n w
+    first_lane = hv_if hv_2 170 9 lane 27
+    slot = hv_iadd hv_k add 128 mul uint i 4 warp
+    hv_sm_put slot hv_asf n
+    hv_store hv_iadd hv_iadd out_l hv_k add 1 mul uint i 4 warp rest
+    hv_endif first_lane
+  end
+  spv_wg_barrier
+  under = hv_isub hv_2 196 6 28 lane 28
+  sum = uint 27
+  for i ulong 4 bound 4
+    base = sum
+    for w uint 4 bound 4
+      n = hv_asu hv_sm_get hv_k add add 128 mul uint i 4 w
+      sum = hv_iadd sum n
+      if lt w 3
+        base = hv_iadd base hv_sel_u hv_lt hv_k w warp n 27
+      end
+    end
+    n = hv_id
+    spv_popc n hv_2 199 6 get word i under
+    mine = hv_if get pick i
+    hv_store hv_iadd hv_iadd out_l hv_k 17 hv_iadd base n get saTile i
+    hv_endif mine
+  end
+  one = hv_if hv_2 170 9 tid 27
+  hv_store out_l sum
+  hv_endif one
+end

@@ -1,0 +1,190 @@
+note What the programs for pictures (omega-anima and omega-moss) have in common.
+note Composes after: anima_net.om, anima_vae.om.
+
+text amCfg "--cfg="
+text amShift "--shift="
+text amNeg "--negative="
+text amE1 "an option is wrong"
+text amE2 "size, steps or seed is wrong"
+text amE3 "not enough memory"
+text amE4 "the programs for the GPU did not load"
+text amE5 "a tokenizer's file cannot be read"
+text amE6 "the text is too long"
+text amE7 "the text encoder failed"
+text amE8 "the network's weights cannot be read"
+text amE9 "denoising failed"
+text amE10 "the picture decoder failed"
+text amE11 "the picture cannot be written"
+text amE12 "a file with numbers cannot be read"
+text amStep "step "
+text amOf "/"
+text amSp " "
+text amLoad "weights "
+text amPic "picture "
+
+const AM_IO ulong 201326592
+const AM_CTX ulong 100663296
+global amScale f32 1
+global amNegArg ulong 1
+global amPrompts ulong 1
+global amKeysOf ulong 2
+note Size of the latents
+global amH ulong 1
+global amW ulong 1
+note Numbers of the latents
+global amCount ulong 1
+
+note n bytes of WORK from byte a on to byte dst of hdIo
+fn am_get a ulong dst ulong n ulong to bool
+  if not vk_queue_copy add mapaddr get hdIo 0 dst add get vkBufH VK_BUF_WORK a n 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+note All steps, from noise to latents at HW_STATE
+fn am_denoise to int
+  n = get amCount 0
+  steps = get hwSteps 0
+  if ne get hsKind 0 HS_EULER
+    h = mapnew -1 0 mul n 16 3 34
+    if le h 0
+      ret hw_fail amE3
+    end
+    put hwEst 0 h
+  end
+  for k ulong steps bound 128
+    t1 = monons
+    if not hw_step k n 0
+      ret hw_fail amE9
+    end
+    hw_add amStep
+    hw_num add k 1
+    hw_add amOf
+    hw_num steps
+    hw_add amSp
+    hw_num hw_lap t1
+    hw_add hwMs
+    hw_print
+  end
+  ret 0
+end
+
+fn am_png path view uchar * to bool
+  w = mul get amW 0 8
+  h = mul get amH 0 8
+  if lt rgba_alloc w h 0
+    ret false
+  end
+  m = get hdIo 0
+  for i ulong mul w h bound 16777216
+    for c ulong 3 bound 3
+      v = bitcast f32 uint mapget m mul add mul i 4 c 4 4
+      v = add mul v 127.5f32 128.0f32
+      if lt v 0.0f32
+        v = 0.0f32
+      end
+      if gt v 255.0f32
+        v = 255.0f32
+      end
+      put g_rgba add mul i 4 c uchar ulong v
+    end
+    put g_rgba add mul i 4 3 255
+  end
+  ret hw_png path
+end
+
+fn am_open path view uchar * to long
+  ret fopen path 0 len path 0 0
+end
+
+note n FP32 numbers of a file to byte dst of hdIo
+fn am_read path view uchar * dst ulong n ulong to bool
+  fd = am_open path
+  if lt fd 0
+    ret false
+  end
+  done = ulong 0
+  while lt done mul n 4 bound 65536
+    k = sub mul n 4 done
+    if gt k 32768
+      k = 32768
+    end
+    r = pread int fd hdRaw 0 k long done
+    if ne r long k
+      ret false
+    end
+    for i ulong div k 4 bound 8192
+      ign = mapset get hdIo 0 add add dst done mul i 4 4 ulong bitcast uint hd_f32 i
+    end
+    done = add done k
+  end
+  ign = fclose int fd
+  ret true
+end
+
+fn am_write path view uchar * n ulong to int
+  fo = hw_create path
+  if le fo 0
+    ret hw_fail amE11
+  end
+  if not hw_write int fo mul n 4
+    ret hw_fail amE11
+  end
+  ret 0
+end
+
+fn am_dashes s view uchar * to bool
+  ret and gt len s 2 and eq get s 0 45 eq get s 1 45
+end
+
+note Option s, which is argument i
+fn am_option s view uchar * i ulong to bool
+  if hw_starts s amNeg
+    put amNegArg 0 i
+    ret true
+  end
+  none = hw_is s amNeg anNone
+  if none
+    ret true
+  end
+  if hw_starts s amCfg
+    v = f32 hw_decimal s len amCfg len s
+    put amScale 0 v
+    ret and eq get hwBad 0 0 and ge v 1.0f32 le v 30.0f32
+  end
+  if hw_starts s amShift
+    v = hw_decimal s len amShift len s
+    put hdShift 0 v
+    ret and eq get hwBad 0 0 and ge v 0.1f64 le v 100.0f64
+  end
+  ret hw_sampler s
+end
+
+note The noise levels of all steps to anLevel, with those in between that RES_2S has. Returns how many there are
+fn am_times steps ulong to ulong
+  hw_levels steps
+  times = steps
+  for k ulong steps bound 80
+    s = get hwSigma k
+    if eq get hsKind 0 HS_RES_2S
+      times = mul steps 2
+      put anLevel mul k 2 s
+      put anLevel add mul k 2 1 f32 hs_root mul f64 s f64 get hwSigma add k 1
+    else
+      put anLevel k s
+    end
+  end
+  ret times
+end
+
+note The one that step k at level s needs
+fn am_level k ulong s f64 to ulong
+  if ne get hsKind 0 HS_RES_2S
+    ret k
+  end
+  if ne f32 s get hwSigma k
+    ret add mul k 2 1
+  end
+  ret mul k 2
+end

@@ -1,0 +1,88 @@
+note The references of a clip are the same in every step, and so nearly is what the rest sees of them. After the first
+note steps, the images of their K and V are kept for all blocks in main memory, and the other steps leave their rows out.
+note Composes after: h3_dit.om. Before: h3_dit_main.om.
+
+note 0 no, 1 yes, 2 if it is worth it
+global hjMode uint 1
+note The step that keeps them, counted from where the picture got its size
+const HJ_STEP ulong 1
+global hjHost long 1
+global hjSize ulong 1
+note Whether the rows have moved up, and for which size of the picture there is something: its first step, plus 1
+global hjShort uint 1
+global hjFor ulong 1
+
+fn hj_block b ulong to void
+  if ne get h3Kept 0 0
+    put h3KeptVa 0 add mapaddr get hjHost 0 mul b h3_kept_bytes
+  end
+end
+
+note Before step k of `steps`, where the picture has its size since step `since`: what becomes of the references' rows
+fn hj_step k ulong since ulong steps ulong to bool
+  put h3Kept 0 0
+  n = hk_all_rows
+  if or eq get hjMode 0 0 or eq n 0 ne get h3Attn 0 H3A_DENSE
+    ret true
+  end
+  if and eq get hjMode 0 2 lt mul n 5 get hdRows 0
+    ret true
+  end
+  kept = eq get hjFor 0 add since 1
+  note Steps can be left out, so this is not always the same one. The last step has no use for it
+  if and not kept or lt k add since HJ_STEP ge add k 1 steps
+    ret true
+  end
+  put h3KeptN 0 n
+  put h3KeptAt 0 get hdWords 0
+  if not kept
+    put hjShort 0 0
+    size = mul h3_kept_bytes HD_BLOCKS
+    if lt get hjSize 0 size
+      if gt size hd_main_memory
+        put hjMode 0 0
+        ret true
+      end
+      h = vk_host_more size
+      if eq h 0
+        put hjMode 0 0
+        ret true
+      end
+      put hjHost 0 h
+      put hjSize 0 size
+    end
+    put hjFor 0 add since 1
+    put h3Kept 0 1
+    ret true
+  end
+  put h3Kept 0 2
+  if eq get hjShort 0 0
+    put hjShort 0 1
+    ret hj_shorten n
+  end
+  ret true
+end
+
+note Positions and levels of the rows after the references move up to their place
+fn hj_shorten n ulong to bool
+  work = get vkBufH VK_BUF_WORK
+  a = get hdWords 0
+  rows = get hdRows 0
+  less = sub rows n
+  rest = sub less a
+  room = add work get h3Buf H3B_WIDE
+  rope = add work get h3Buf H3B_ROPE
+  levels = add work get h3Buf H3B_ROW
+  ign = vk_cmd_begin
+  note The cosines of all rows come before the sines of all rows
+  ok = vk_queue_copy room rope mul rows 384 0
+  for i ulong 2 bound 2
+    from = add room mul mul i rows 192
+    dst = add rope mul mul i less 192
+    ok = and ok vk_queue_copy dst from mul a 192 0
+    ok = and ok vk_queue_copy add dst mul a 192 add from mul add a n 192 mul rest 192 0
+  end
+  ok = and ok vk_queue_copy room levels mul rows 4 0
+  ok = and ok vk_queue_copy add levels mul a 4 add room mul add a n 4 mul rest 4 0
+  ret and vk_cmd_submit_wait ok
+end

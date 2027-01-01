@@ -1,0 +1,397 @@
+note Attention in 8 bits (attn_i8.om) against the same sums in floats on the CPU, with made-up numbers.
+note Composes after: the GPU runtime, spv_diff_a.om, spv_i8.om, h3_spv.om, spv_wide.om, attn_i8.om.
+
+note Queries and keys; keys count from AT_FIRST to AT_END. The numbers of tiles are odd, and the last ones are not full
+const AT_ROWS ulong 150
+const AT_KEYS ulong 300
+const AT_FIRST ulong 5
+const AT_END ulong 290
+const ST_HEADS ulong 3
+note Places in WORK, in words: Q, K, V, images of Q, of K and V, results
+const AT_Q ulong 1024
+const AT_K ulong 65536
+const AT_V ulong 131072
+const AT_IQ ulong 196608
+const AT_IK ulong 262144
+const AT_O ulong 393216
+note The means of the 5 tiles of keys follow these from row 320 on; their images follow the others. Lists of 22 words
+const AT_C0 ulong 320
+const AT_L ulong 460000
+const AT_LIST ulong 22
+note Q, K, V and the result on the CPU
+const AT_XK ulong 57600
+const AT_XV ulong 172800
+const AT_XO ulong 288000
+note Means of K, then those of V
+const AT_XM ulong 345600
+global stX f32 349440
+global atP f32 305
+global atSparse uint 1
+global atErr f32 1
+global stBuf uchar 65536
+text atOk "PURE_OMEGA_VK_ATTN_I8 PASS\n"
+
+fn st_rand i ulong to ulong
+  x = and mul add i 12345 2654435761 0xffffffff
+  x = xor x shr x 15
+  x = and mul x 2246822519 0xffffffff
+  ret xor x shr x 13
+end
+
+fn st_exp2 x f32 to f32
+  if lt x -60.0f32
+    ret 0.0f32
+  end
+  n = ulong 0
+  y = x
+  while lt y 0.0f32 bound 128
+    y = add y 1.0f32
+    n = add n 1
+  end
+  m = ulong 0
+  while ge y 1.0f32 bound 128
+    y = sub y 1.0f32
+    m = add m 1
+  end
+  z = mul y 0.6931471805599453f32
+  s = 1.0f32
+  t = 1.0f32
+  for i ulong 12 bound 12
+    t = div mul t z f32 add i 1
+    s = add s t
+  end
+  for i ulong n bound 128
+    s = mul s 0.5f32
+  end
+  for i ulong m bound 128
+    s = mul s 2.0f32
+  end
+  ret s
+end
+
+fn st_send dst ulong x ulong n ulong to void
+  for p ulong div add n 16383 16384 bound 64
+    a = mul p 16384
+    m = sub n a
+    if gt m 16384
+      m = 16384
+    end
+    for i ulong m bound 16384
+      v = bitcast uint get stX add x add a i
+      for b ulong 4 bound 4
+        put stBuf add mul i 4 b uchar and shr v uint mul b 8 255
+      end
+    end
+    if not vk_stage_batch_append_buf stBuf 0 VK_BUF_WORK mul add dst a 4 mul m 4
+      exit 2
+    end
+    if not vk_stage_batch_flush
+      exit 2
+    end
+  end
+end
+
+fn st_pc i ulong v ulong to void
+  vk_w32 add 3072 mul i 4 uint v
+end
+
+fn st_run pipe ulong gx ulong to void
+  ign = vk_cmd_begin
+  vk_cmd_dispatch pipe 3072 64 gx ST_HEADS 1
+  if not vk_cmd_submit_wait
+    exit 3
+  end
+end
+
+fn st_send_bf dst ulong x ulong n ulong to void
+  for p ulong div add n 32767 32768 bound 64
+    a = mul p 32768
+    m = sub n a
+    if gt m 32768
+      m = 32768
+    end
+    for i ulong m bound 32768
+      v = shl shr bitcast uint get stX add x add a i 16 16
+      put stX add x add a i bitcast f32 v
+      put stBuf mul i 2 uchar and shr v 16 255
+      put stBuf add mul i 2 1 uchar shr v 24
+    end
+    if not vk_stage_batch_append_buf stBuf 0 VK_BUF_WORK add mul dst 4 mul a 2 mul m 2
+      exit 2
+    end
+    if not vk_stage_batch_flush
+      exit 2
+    end
+  end
+end
+
+fn st_get x ulong src ulong n ulong to void
+  for p ulong div add n 8191 8192 bound 64
+    a = mul p 8192
+    m = sub n a
+    if gt m 8192
+      m = 8192
+    end
+    if not vk_download add ADA_IO_TAG 16384 VK_BUF_WORK mul add src a 4 mul m 4
+      exit 4
+    end
+    for i ulong m bound 8192
+      put stX add x add a i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+  end
+end
+
+note Rows that do not count hold numbers that would be seen in every result.
+note size 0.8 makes soft choices. With 5 a later tile has weights over 2^127 times those of the first one, and with 9 over
+note 2^227 times, for which the sums have to be scaled
+fn at_fill x ulong rows ulong seed ulong size f32 first ulong last ulong to void
+  for r ulong rows bound 300
+    for h ulong ST_HEADS bound 3
+      for d ulong 128 bound 128
+        i = add mul add mul r ST_HEADS h 128 d
+        v = 50.0f32
+        if and ge r first lt r last
+          t = rem r 7
+          note No key of the first tile is like a later query
+          if lt r 64
+            t = 7
+          end
+          side = div f32 sub long rem st_rand add mul add mul t 3 h 128 d 2001 1000 1000.0f32
+          noise = div f32 sub long rem st_rand add seed i 2001 1000 1000.0f32
+          v = add mul size side mul 0.6f32 noise
+        end
+        put stX add x i v
+      end
+    end
+  end
+end
+
+note Whether key k counts for query r: tiles 0 and one other count row by row, and the others as 64 times their mean
+fn at_exact t ulong r ulong h ulong to bool
+  ret or eq t 0 eq t add 2 rem add div r 128 h 3
+end
+
+fn at_start k ulong to ulong
+  if lt k AT_KEYS
+    ret add AT_XK mul k 384
+  end
+  ret add AT_XM mul sub k AT_KEYS 384
+end
+
+fn at_counts k ulong r ulong h ulong to bool
+  if ge k AT_KEYS
+    ret and ne get atSparse 0 0 not at_exact sub k AT_KEYS r h
+  end
+  ok = and ge k AT_FIRST lt k AT_END
+  ret and ok or eq get atSparse 0 0 at_exact div k 64 r h
+end
+
+fn at_means to void
+  for t ulong 5 bound 5
+    for d ulong 384 bound 384
+      for w ulong 2 bound 2
+        s = 0.0f32
+        n = 0.0f32
+        for k ulong AT_KEYS bound 300
+          if and eq div k 64 t and ge k AT_FIRST lt k AT_END
+            s = add s get stX add add AT_XK mul w 115200 add mul k 384 d
+            n = add n 1.0f32
+          end
+        end
+        put stX add add AT_XM mul w 1920 add mul t 384 d div s n
+      end
+    end
+  end
+  st_send_bf add AT_K mul AT_C0 192 AT_XM 1920
+  st_send_bf add AT_V mul AT_C0 192 add AT_XM 1920 1920
+  for h ulong ST_HEADS bound 3
+    for q ulong 2 bound 2
+      far = add 2 rem add q h 3
+      for i ulong mul AT_LIST 4 bound 88
+        put stBuf i 0
+      end
+      put stBuf 0 2
+      put stBuf 4 uchar sub 30 shl ulong 1 far
+      put stBuf 72 uchar far
+      to_w = add AT_L mul add mul h 2 q AT_LIST
+      if or not vk_stage_batch_append_buf stBuf 0 VK_BUF_WORK mul to_w 4 mul AT_LIST 4 not vk_stage_batch_flush
+        exit 2
+      end
+    end
+  end
+end
+
+fn at_cpu r ulong h ulong to void
+  q = mul add mul r ST_HEADS h 128
+  top = -1000000.0f32
+  for k ulong 305 bound 305
+    s = -1000000.0f32
+    if at_counts k r h
+      at_k = add at_start k mul h 128
+      s = 0.0f32
+      for d ulong 128 bound 128
+        s = add s mul get stX add q d get stX add at_k d
+      end
+      s = mul s 0.12751743f32
+      if ge k AT_KEYS
+        s = add s 6.0f32
+      end
+    end
+    put atP k s
+    if gt s top
+      top = s
+    end
+  end
+  sum = 0.0f32
+  for k ulong 305 bound 305
+    e = st_exp2 sub get atP k top
+    put atP k e
+    sum = add sum e
+  end
+  for d ulong 128 bound 128
+    o = 0.0f32
+    for k ulong 305 bound 305
+      v = add AT_XV mul k 384
+      if ge k AT_KEYS
+        v = add add AT_XM 1920 mul sub k AT_KEYS 384
+      end
+      o = add o mul get atP k get stX add v add mul h 128 d
+    end
+    put stX add AT_XO add q d div o sum
+  end
+end
+
+fn at_pack kind uint from ulong into ulong words ulong first ulong last ulong to void
+  pipe = vk_create_pipeline SPV_BASE emit_ai_pack kind
+  st_pc 0 from
+  st_pc 1 into
+  st_pc 2 words
+  st_pc 3 ST_HEADS
+  st_pc 4 first
+  st_pc 5 last
+  f = uint 0x3f800000
+  if eq kind 1
+    f = 0x3e0293ee
+  end
+  vk_w32 3096 f
+  st_run pipe div add last 63 64
+end
+
+note The sparse form with pairs 0
+fn at_pipe pairs uint to ulong
+  if gt pairs 0
+    ret vk_create_pipeline SPV_BASE emit_attn_i8 pairs
+  end
+  at_pack 1 add AT_K mul AT_C0 192 add AT_IK 65280 4352 0 5
+  at_pack 2 add AT_V mul AT_C0 192 add AT_IK 65280 4352 0 5
+  st_pc 7 2
+  st_pc 8 AT_L
+  st_pc 9 AT_LIST
+  ret vk_create_pipeline SPV_BASE emit_attn_i8_sparse
+end
+
+note Ratio of the error to the numbers, both squared
+fn at_check pairs uint to f32
+  pipe = at_pipe pairs
+  st_pc 0 AT_IQ
+  st_pc 1 AT_IK
+  st_pc 2 AT_O
+  st_pc 3 ST_HEADS
+  st_pc 4 5
+  st_pc 5 AT_ROWS
+  st_pc 6 3
+  gx = ulong 3
+  if ne pairs 1
+    gx = 2
+  end
+  st_run pipe gx
+  note The result takes the place of Q, which is not needed any more
+  st_get 0 AT_O mul AT_ROWS 384
+  bad = 0.0f32
+  all = 0.0f32
+  for i ulong mul AT_ROWS 384 bound 57600
+    w = get stX add AT_XO i
+    e = sub get stX i w
+    bad = add bad mul e e
+    all = add all mul w w
+  end
+  ret div bad all
+end
+
+fn at_say e f32 to void
+  v = ulong 999999999
+  if lt e 0.9f32
+    v = ulong mul e 1000000000.0f32
+  end
+  for i ulong 9 bound 9
+    p = ulong 1
+    for j ulong sub 8 i bound 9
+      p = mul p 10
+    end
+    put stBuf i uchar add 48 rem div v p 10
+  end
+  put stBuf 9 10
+  ign = write 1 stBuf 0 10
+end
+
+note limit: for the squared error. 0.0001 is 1 % of the numbers; scores in the hundreds are not that exact in 8 bits
+fn at_case size f32 limit f32 code int to int
+  at_fill 0 AT_ROWS 1000000 size 0 AT_ROWS
+  at_fill AT_XK AT_KEYS 2000000 size AT_FIRST AT_END
+  at_fill AT_XV AT_KEYS 3000000 1.5f32 AT_FIRST AT_END
+  st_send AT_Q 0 mul AT_ROWS 384
+  st_send_bf AT_K AT_XK mul AT_KEYS 384
+  st_send_bf AT_V AT_XV mul AT_KEYS 384
+  for r ulong AT_ROWS bound 150
+    for h ulong ST_HEADS bound 3
+      at_cpu r h
+    end
+  end
+  at_pack 0 AT_Q AT_IQ 2112 0 AT_ROWS
+  at_pack 1 AT_K AT_IK 4352 AT_FIRST AT_END
+  at_pack 2 AT_V AT_IK 4352 AT_FIRST AT_END
+  for p uint 2 bound 2
+    e = at_check add p 1
+    at_say e
+    if not lt e limit
+      ret add code int p
+    end
+  end
+  put atSparse 0 1
+  at_fill 0 AT_ROWS 1000000 size 0 AT_ROWS
+  at_fill AT_XK AT_KEYS 2000000 size AT_FIRST AT_END
+  at_fill AT_XV AT_KEYS 3000000 1.5f32 AT_FIRST AT_END
+  at_means
+  for r ulong AT_ROWS bound 150
+    for h ulong ST_HEADS bound 3
+      at_cpu r h
+    end
+  end
+  put atSparse 0 0
+  e = at_check 0
+  at_say e
+  if not lt e limit
+    ret add code 2
+  end
+  ret 0
+end
+
+fn main to int
+  if not vk_init 4194304 65536 65536 4194304
+    ret 1
+  end
+  bad = at_case 0.8f32 0.0001f32 10
+  if ne bad 0
+    ret bad
+  end
+  bad = at_case 5.0f32 0.0001f32 20
+  if ne bad 0
+    ret bad
+  end
+  bad = at_case 9.0f32 0.001f32 30
+  if ne bad 0
+    ret bad
+  end
+  ign = write 1 atOk 0 len atOk
+  ret 0
+end

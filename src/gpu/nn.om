@@ -1,0 +1,163 @@
+note Runs a small network from a file of win/tools/detector_to_omega.py: the tensor "ops" has a list of steps of 16 whole
+note numbers each, and "weights" all weights. Offsets are in numbers; those of the steps are in WORK.
+note Composes after: the GPU runtime, h3_dit.om (hdIo), h3_file.om, nn_spv.om.
+note Steps: 0 sizes of everything, 1 convolution, 2 addition, 3 copy, 4 largest of 5 x 5, 5 twice the size, 6 the same with
+note weights, 7 product of matrices, 8 softmax, 9 a result.
+
+const NN_OPS ulong 512
+global nnOp uint 8192
+global nnN ulong 1
+global nnPipe ulong 12
+note Results: kind (1 boxes, 2 classes, 3 numbers of masks, 4 masks), offset, channels, height, width, pixels per place
+const NN_OUTS ulong 16
+global nnOut ulong 96
+global nnOuts ulong 1
+text nnOpsN "ops"
+text nnWeN "weights"
+
+fn nn_pc i ulong v ulong to void
+  vk_w32 add 3072 mul i 4 uint v
+end
+
+fn nn_of o ulong i ulong to ulong
+  ret ulong get nnOp add mul o 16 i
+end
+
+note Opens the file and reads the list of steps
+fn nn_open path view uchar * to bool
+  if not hf_open_part path 0 len path
+    ret false
+  end
+  hf_name nnOpsN 0 hdNone
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  size = get hfSize 0
+  if or eq size 0 or gt size mul NN_OPS 64 ne rem size 64 0
+    ret false
+  end
+  many = div size 64
+  put nnN 0 many
+  put nnOuts 0 0
+  for o ulong many bound 512
+    if ne pread get hfFd 0 hdRaw 0 64 long add get hfOff 0 mul o 64 64
+      ret false
+    end
+    for i ulong 16 bound 16
+      put nnOp add mul o 16 i bitcast uint hd_f32 i
+    end
+    if eq nn_of o 0 9
+      k = get nnOuts 0
+      if ge k NN_OUTS
+        ret false
+      end
+      for i ulong 6 bound 6
+        put nnOut add mul k 6 i nn_of o add i 1
+      end
+      put nnOuts 0 add k 1
+    end
+  end
+  ret eq nn_of 0 0 0
+end
+
+note Numbers of WORK and of the weights, and the side of the picture that it takes: [3, side, side] at the start of WORK
+fn nn_work to ulong
+  ret nn_of 0 1
+end
+
+fn nn_weights to ulong
+  ret nn_of 0 2
+end
+
+fn nn_side to ulong
+  ret nn_of 0 3
+end
+
+fn nn_make i ulong bytes ulong to bool
+  p = vk_create_pipeline SPV_BASE bytes
+  put nnPipe i p
+  ret ne p 0
+end
+
+fn nn_load to bool
+  ok = nn_make 0 emit_nn_conv 1
+  ok = and ok nn_make 1 emit_nn_conv 3
+  ok = and ok nn_make 2 emit_nn_add
+  ok = and ok nn_make 4 emit_nn_pool
+  ok = and ok nn_make 5 emit_nn_double false
+  ok = and ok nn_make 6 emit_nn_double true
+  ok = and ok nn_make 7 emit_nn_mm
+  ok = and ok nn_make 8 emit_nn_softmax
+  hf_name nnWeN 0 hdNone
+  ret and ok hf_plain 0
+end
+
+note ---- Pictures in other sizes ----
+
+fn nn_resizers to bool
+  ok = nn_make 9 emit_nn_bring 0
+  ok = and ok nn_make 10 emit_nn_bring 1
+  ret and ok nn_make 11 emit_nn_bring 2
+end
+
+note What is the same for all kinds of emit_nn_bring: where from and to, sizes of the source, width and words of the result
+fn nn_bring_sizes src ulong dst ulong w ulong h ulong to_w ulong words ulong to void
+  nn_pc 0 src
+  nn_pc 1 dst
+  nn_pc 2 w
+  nn_pc 3 h
+  nn_pc 4 to_w
+  nn_pc 5 words
+end
+
+note One number of the result every step numbers of the source from first on, across (0) or down (1)
+fn nn_bring_way way ulong first f64 step f64 to void
+  nn_pc add 6 mul way 2 ulong bitcast uint f32 first
+  nn_pc add 7 mul way 2 ulong bitcast uint f32 step
+  taps = ulong 6
+  if gt step 1.0f64
+    taps = add ulong mul step 4.0f64 2
+  end
+  nn_pc add 10 way taps
+end
+
+fn nn_bring kind ulong words ulong to void
+  vk_cmd_dispatch get nnPipe add 9 kind 3072 64 div add words 255 256 1 1
+end
+
+note Step o of the list
+fn nn_step o ulong to bool
+  kind = nn_of o 0
+  if or eq kind 0 eq kind 9
+    ret true
+  end
+  work = get vkBufH VK_BUF_WORK
+  if eq kind 3
+    ret vk_queue_copy add work mul nn_of o 2 4 add work mul nn_of o 1 4 mul nn_of o 3 4 0
+  end
+  note The numbers of a step are the push constants of its kernel, in the same order, after how many threads it needs
+  for i ulong 14 bound 14
+    nn_pc i nn_of o add i 2
+  end
+  pipe = kind
+  if eq kind 1
+    pipe = 0
+    if eq nn_of o 1 3
+      pipe = 1
+    end
+    vk_cmd_dispatch get nnPipe pipe 3072 64 div add nn_of o 14 255 256 1 1
+    ret true
+  end
+  vk_cmd_dispatch get nnPipe pipe 3072 64 div add nn_of o 1 255 256 1 1
+  ret true
+end
+
+note The picture is at the start of WORK; the results are in WORK afterwards
+fn nn_run to bool
+  ign = vk_cmd_begin
+  ok = true
+  for o ulong get nnN 0 bound 512
+    ok = and ok nn_step o
+  end
+  ret and vk_cmd_submit_wait ok
+end

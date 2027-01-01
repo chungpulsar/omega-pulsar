@@ -1,0 +1,370 @@
+note MiniMax H3's sound decoder: latents [32, 2, T] to two channels of 800 T samples at 32 kHz, all in FP32.
+note Composes after: h3_block.om (h3_pc), h3_file.om, h3_dit.om (hdIo, hdRaw), vae_spv.om, h3_vae.om (VD_IO, vdStat).
+
+text adInW "dec_in_proj.weight"
+text adInB "dec_in_proj.bias"
+text adPreW "decoder.conv_pre.weight"
+text adPreB "decoder.conv_pre.bias"
+text adPostW "decoder.conv_post.weight"
+text adUps "decoder.ups."
+text adUpW ".0.weight"
+text adUpB ".0.bias"
+text adRes "decoder.resblocks."
+text adC1 ".convs1."
+text adC2 ".convs2."
+text adAct ".activations."
+text adW ".weight"
+text adB ".bias"
+text adAl ".act.alpha"
+text adBe ".act.beta"
+text adPAl "decoder.activation_post.act.alpha"
+text adPBe "decoder.activation_post.act.beta"
+text adUf "decoder.activation_post.upsample.filter"
+text adDf "decoder.activation_post.downsample.lowpass.filter"
+
+const AD_STAGES ulong 7
+note Byte offsets in WT. A convolution has 2 numbers: weights and bias; an activation as well: alpha and beta
+note 0: into the decoder, 1: before the stages, 2: after them, 3: last activation, 4: filters, then 7 stages of
+note   the upsampling and 3 blocks of 3 * (activation, convolution, activation, convolution)
+const AD_STAGE0 ulong 5
+const AD_STAGE ulong 38
+global adOff ulong 540
+global adTop ulong 1
+note Where weights are put as they are in the file, before they are brought in order
+const AD_RAW ulong 335544320
+const AD_WT ulong 398458880
+
+const ADP_CONV ulong 0
+const ADP_UP ulong 1
+const ADP_TURN ulong 2
+const ADP_MIX ulong 3
+const ADP_ACT ulong 4
+global adPipe ulong 5
+
+note Working buffers, all of one size. Row 0 is AD_PAD rows after the start, so that there are zeros around the rows
+const AD_PAD ulong 26
+const ADB_A ulong 0
+const ADB_B ulong 1
+const ADB_Y ulong 2
+const ADB_H ulong 3
+const ADB_G ulong 4
+global adRoom ulong 1
+global adSteps ulong 1
+global adStat f32 64
+
+fn ad_stride i ulong to ulong
+  if lt i 2
+    ret 5
+  end
+  ret 2
+end
+
+fn ad_taps i ulong to ulong
+  if lt i 2
+    ret 9
+  end
+  ret 4
+end
+
+note Bytes of WORK for t latent steps
+fn ad_layout t ulong to ulong
+  put adSteps 0 t
+  most = mul add t mul AD_PAD 2 2048
+  rows = t
+  for i ulong AD_STAGES bound 7
+    rows = mul rows ad_stride i
+    n = mul add rows mul AD_PAD 2 shr 512 i
+    if gt n most
+      most = n
+    end
+  end
+  put adRoom 0 mul add div most 64 1 256
+  ret mul get adRoom 0 5
+end
+
+fn ad_pipes to bool
+  put adPipe ADP_CONV vk_create_pipeline SPV_BASE emit_va_conv
+  put adPipe ADP_UP vk_create_pipeline SPV_BASE emit_va_up
+  put adPipe ADP_TURN vk_create_pipeline SPV_BASE emit_va_turn
+  put adPipe ADP_MIX vk_create_pipeline SPV_BASE emit_va_mix
+  put adPipe ADP_ACT vk_create_pipeline SPV_BASE emit_va_act
+  for i ulong 5 bound 5
+    if eq get adPipe i 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn ad_run pipe ulong gx ulong gy ulong to void
+  vk_cmd_dispatch get adPipe pipe 3072 64 gx gy 1
+end
+
+note Name prefix i mid j suffix, for the calls of h3_file.om
+fn ad_name pre view uchar * i ulong mid view uchar * j ulong post view uchar * to void
+  put hfPatLen 0 0
+  hf_add pre
+  hf_add_num i
+  hf_add mid
+  hf_add_num j
+  hf_add post
+  n = get hfPatLen 0
+  for k ulong n bound 160
+    put hfName k get hfPat k
+  end
+  put hfNameLen 0 n
+end
+
+note The named tensor as it is to the next free place, whose offset goes to slot
+fn ad_plain slot ulong to bool
+  dst = get adTop 0
+  put adOff slot dst
+  if not hf_plain dst
+    ret false
+  end
+  put adTop 0 mul div add add dst get hfSize 0 255 256 256
+  ret le get adTop 0 AD_RAW
+end
+
+note The named convolution of k taps to the next free place, in the order [out, tap, in]; turned: it is stored as [in, out, tap]
+fn ad_conv slot ulong cin ulong cout ulong k ulong turned bool to bool
+  if not hf_plain AD_RAW
+    ret false
+  end
+  if ne get hfSize 0 mul mul mul cin cout k 4
+    ret false
+  end
+  dst = get adTop 0
+  put adOff slot dst
+  taps = k
+  h3_pc 4 mul cin k
+  h3_pc 6 k
+  if turned
+    if eq k 9
+      taps = 10
+    end
+    h3_pc 4 k
+    h3_pc 6 mul cout k
+  end
+  words = mul mul cin cout taps
+  h3_pc 0 div AD_RAW 4
+  h3_pc 1 div dst 4
+  h3_pc 2 taps
+  h3_pc 3 cin
+  h3_pc 5 1
+  h3_pc 7 k
+  h3_pc 8 words
+  ad_run ADP_TURN div add words 255 256 1
+  put adTop 0 mul div add add dst mul words 4 255 256 256
+  ret and vk_cmd_submit_wait le get adTop 0 AD_RAW
+end
+
+fn ad_one name view uchar * slot ulong to bool
+  hf_name name 0 vdNo
+  ret ad_plain slot
+end
+
+fn ad_load_block s ulong j ulong c ulong to bool
+  r = add mul s 3 j
+  at_slot = add add AD_STAGE0 mul s AD_STAGE add 2 mul j 12
+  k = add 3 mul j 4
+  ok = true
+  for m ulong 3 bound 3
+    b = add at_slot mul m 4
+    note Both activations first, then both convolutions
+    for h ulong 2 bound 2
+      a = add mul m 2 h
+      ad_name adRes r adAct a adAl
+      ok = and ok ad_plain add b mul h 2
+      ad_name adRes r adAct a adBe
+      ok = and ok ad_plain add add b mul h 2 1
+    end
+    e = add add AD_STAGE0 mul AD_STAGES AD_STAGE mul add mul r 3 m 4
+    ad_name adRes r adC1 m adW
+    ok = and ok ad_conv e c c k false
+    ad_name adRes r adC1 m adB
+    ok = and ok ad_plain add e 1
+    ad_name adRes r adC2 m adW
+    ok = and ok ad_conv add e 2 c c k false
+    ad_name adRes r adC2 m adB
+    ok = and ok ad_plain add e 3
+  end
+  ret ok
+end
+
+note Loads the weights; the decoder's file is open. WT has AD_WT bytes
+fn ad_load to bool
+  put adTop 0 0
+  hf_name adInW 0 vdNo
+  ok = ad_conv 0 32 2048 1 false
+  ok = and ok ad_one adInB 1
+  hf_name adPreW 0 vdNo
+  ok = and ok ad_conv 2 2048 1024 7 false
+  ok = and ok ad_one adPreB 3
+  hf_name adPostW 0 vdNo
+  ok = and ok ad_conv 4 8 1 7 false
+  ok = and ok ad_one adPAl 530
+  ok = and ok ad_one adPBe 531
+  ok = and ok ad_one adUf 532
+  ok = and ok ad_one adDf 533
+  for s ulong AD_STAGES bound 7
+    c = shr 512 s
+    b = add AD_STAGE0 mul s AD_STAGE
+    hf_name adUps s adUpW
+    ok = and ok ad_conv b mul c 2 c ad_taps s true
+    hf_name adUps s adUpB
+    ok = and ok ad_plain add b 1
+    for j ulong 3 bound 3
+      ok = and ok ad_load_block s j c
+    end
+    if not ok
+      ret false
+    end
+  end
+  ok = and ok vd_read vdStd 128
+  for i ulong 32 bound 32
+    put adStat i hd_f32 i
+  end
+  ok = and ok vd_read vdMean 128
+  for i ulong 32 bound 32
+    put adStat add 32 i hd_f32 i
+  end
+  ret ok
+end
+
+note Push constant i = word offset of row 0 of buffer b with c columns
+fn ad_pcb i ulong b ulong c ulong to void
+  h3_pc i add mul b div get adRoom 0 4 mul AD_PAD c
+end
+
+fn ad_va b ulong to ulong
+  ret add get vkBufH VK_BUF_WORK mul b get adRoom 0
+end
+
+fn ad_zero b ulong to bool
+  ret vk_queue_zero add get vkBufH VK_BUF_WORK mul b get adRoom 0 get adRoom 0
+end
+
+note Rows, columns in and columns out of the convolutions and activations that follow
+global adRows ulong 1
+global adIn ulong 1
+global adOut ulong 1
+
+note Y = or, with plus, Y += convolution of X by the weights in slot, k taps with distance dil
+fn ad_conv1d x ulong y ulong slot ulong k ulong dil ulong plus ulong to void
+  cin = get adIn 0
+  cout = get adOut 0
+  rows = get adRows 0
+  ad_pcb 0 x cin
+  h3_pc 1 div get adOff slot 4
+  h3_pc 2 div get adOff add slot 1 4
+  ad_pcb 3 y cout
+  h3_pc 4 rows
+  h3_pc 5 cin
+  h3_pc 6 cout
+  h3_pc 7 k
+  h3_pc 8 dil
+  h3_pc 9 div mul sub k 1 dil 2
+  h3_pc 10 plus
+  h3_pc 11 1
+  note The last convolution has no bias
+  if eq slot 4
+    h3_pc 11 0
+  end
+  ad_run ADP_CONV div add rows 3 4 div add cout 63 64
+end
+
+fn ad_act x ulong y ulong slot ulong to void
+  c = get adOut 0
+  rows = get adRows 0
+  ad_pcb 0 x c
+  ad_pcb 1 y c
+  h3_pc 2 div get adOff slot 4
+  h3_pc 3 div get adOff add slot 1 4
+  h3_pc 4 div get adOff 532 4
+  h3_pc 5 div get adOff 533 4
+  h3_pc 6 rows
+  h3_pc 7 c
+  ad_run ADP_ACT div add rows 3 4 div add c 63 64
+end
+
+note Stage s: buffer a to buffer b by way of the others
+fn ad_stage s ulong a ulong b ulong to bool
+  c = shr 512 s
+  at_slot = add AD_STAGE0 mul s AD_STAGE
+  stride = ad_stride s
+  rows = mul get adRows 0 stride
+  ad_pcb 0 a mul c 2
+  h3_pc 1 div get adOff at_slot 4
+  h3_pc 2 div get adOff add at_slot 1 4
+  ad_pcb 3 ADB_G c
+  h3_pc 4 rows
+  h3_pc 5 mul c 2
+  h3_pc 6 c
+  h3_pc 7 2
+  h3_pc 8 stride
+  h3_pc 9 div sub ad_taps s stride 2
+  ad_run ADP_UP rows div add c 63 64
+  put adRows 0 rows
+  put adIn 0 c
+  put adOut 0 c
+  ok = ad_zero b
+  ok = and ok ad_zero ADB_H
+  note The upsampled rows wait in a, which is free now
+  ok = and ok vk_queue_copy ad_va a ad_va ADB_G get adRoom 0 0
+  for j ulong 3 bound 3
+    ok = and ok vk_queue_copy ad_va ADB_Y ad_va a get adRoom 0 0
+    k = add 3 mul j 4
+    for m ulong 3 bound 3
+      p = add add at_slot 2 add mul j 12 mul m 4
+      e = add add AD_STAGE0 mul AD_STAGES AD_STAGE mul add mul add mul s 3 j 3 m 4
+      ad_act ADB_Y ADB_H p
+      ad_conv1d ADB_H ADB_G e k add mul m 2 1 0
+      ad_act ADB_G ADB_H add p 2
+      ad_conv1d ADB_H ADB_Y add e 2 k 1 1
+    end
+    words = mul rows c
+    ad_pcb 0 ADB_Y c
+    ad_pcb 1 b c
+    h3_pc 2 words
+    h3_pc 3 0x3eaaaaab
+    ad_run ADP_MIX div add words 255 256 1
+  end
+  ret ok
+end
+
+note Queues channel ch of the latents at byte offset z of hdIo; the samples go to byte offset from of the host memory
+fn ad_channel z ulong ch ulong from ulong to bool
+  m = get hdIo 0
+  t = get adSteps 0
+  for i ulong t bound 65536
+    for c ulong 32 bound 32
+      v = bitcast f32 uint mapget m add z mul add mul add mul c 2 ch t i 4 4
+      v = add mul v get adStat c get adStat add 32 c
+      ign = mapset m add add VD_IO from mul add mul i 32 c 4 4 ulong bitcast uint v
+    end
+  end
+  ok = ad_zero ADB_A
+  ok = and ok ad_zero ADB_B
+  ok = and ok vk_queue_copy add ad_va ADB_G mul AD_PAD 128 add mapaddr m add VD_IO from mul t 128 0
+  put adRows 0 t
+  put adIn 0 32
+  put adOut 0 2048
+  ad_conv1d ADB_G ADB_A 0 1 1 0
+  put adIn 0 2048
+  put adOut 0 1024
+  ad_conv1d ADB_A ADB_B 2 7 1 0
+  for s ulong AD_STAGES bound 7
+    if eq rem s 2 0
+      ok = and ok ad_stage s ADB_B ADB_A
+    else
+      ok = and ok ad_stage s ADB_A ADB_B
+    end
+  end
+  ad_act ADB_A ADB_H 530
+  put adOut 0 1
+  ad_conv1d ADB_H ADB_G 4 7 1 0
+  n = mul get adRows 0 4
+  ok = and ok vk_queue_copy add mapaddr m add VD_IO from add ad_va ADB_G mul AD_PAD 4 n 0
+  ret ok
+end

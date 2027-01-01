@@ -1,0 +1,285 @@
+note Pictures, clips and sounds that a clip of MiniMax H3 is made from, as latents: references (RefMods) and keyframes.
+note Their rows follow those of the text. They are the same at every step, so they go through the first layer once.
+note Composes after: h3_file.om, h3_lora.om, refmod_math.om.
+
+const HC_MAX ulong 32
+const HC_PICTURE ulong 0
+const HC_SOUND ulong 1
+note Of each: kind, frames (or length of the sound), height, width, place in time, file offset, number kind, whether it
+note is a keyframe. The place of a keyframe is the frame of the clip that it starts at
+const HC_REC ulong 8
+note In place of the frame of a keyframe: at the end
+const HC_END ulong 1000000000
+global hkRec ulong 256
+global hkFd int 32
+global hkCount ulong 1
+note How many of them are keyframes
+global hkKeys ulong 1
+note How many there are of each kind, for the names in the prompt
+global hkKinds ulong 2
+
+note What the text encoder sees of each, if the file has that: file offset, pairs of frames, tokens of a pair, and whether the
+note last pair is one frame twice
+global hkSee ulong 128
+
+note How strong each is, and its curve: whether there is one, direction, shape, height
+global hkKeep f64 64
+global hkCurve ulong 96
+
+text hkEye "\"vision"
+text hkLine "_"
+text hkRef "\"ref_"
+text hkOne "\"latent\""
+
+note Rows of c, and of all
+fn hk_rows c ulong to ulong
+  r = mul c HC_REC
+  n = get hkRec add r 1
+  if eq get hkRec r HC_SOUND
+    ret mul n 2
+  end
+  ret mul n div mul get hkRec add r 2 get hkRec add r 3 4
+end
+
+fn hk_all_rows to ulong
+  n = ulong 0
+  for c ulong get hkCount 0 bound 32
+    n = add n hk_rows c
+  end
+  ret n
+end
+
+note Takes the tensor whose name hfPos is behind: [1, 24, T, H, W] or [24, T, H, W], or a sound [1, 32, 2, T]
+fn hk_add frame ulong is_key bool to bool
+  c = get hkCount 0
+  kind = lr_kind
+  if or ge c HC_MAX or eq kind 9 not hf_after lrShape
+    ret false
+  end
+  d = new ulong 5 0
+  for i ulong 5 bound 5
+    put d i 0
+  end
+  put d 0 hf_num
+  from = ulong 0
+  if eq get d 0 1
+    put d 0 hf_num
+  end
+  for i ulong 3 bound 3
+    if and eq i 2 eq get d 0 32
+      break
+    end
+    if gt get d i 0
+      put d add i 1 hf_num
+    end
+  end
+  r = mul c HC_REC
+  ok = false
+  if eq get d 0 24
+    put hkRec r HC_PICTURE
+    put hkRec add r 1 get d 1
+    put hkRec add r 2 get d 2
+    put hkRec add r 3 get d 3
+    ok = and gt get d 1 0 le get d 1 1000
+    ok = and ok and eq rem get d 2 2 0 eq rem get d 3 2 0
+    ok = and ok and gt get d 2 0 gt get d 3 0
+    ok = and ok and le get d 2 256 le get d 3 256
+  end
+  if and eq get d 0 32 eq get d 1 2
+    put hkRec r HC_SOUND
+    put hkRec add r 1 get d 2
+    ok = and gt get d 2 0 le get d 2 4000
+  end
+  if or not ok not hf_after hfKOff
+    ret false
+  end
+  put hkRec add r 4 frame
+  put hkRec add r 5 add add hf_num 8 get hfLen 0
+  put hkRec add r 6 ulong kind
+  put hkRec add r 7 0
+  if is_key
+    put hkRec add r 7 1
+    put hkKeys 0 add get hkKeys 0 1
+  end
+  put hkFd c get hfFd 0
+  put hkCount 0 add c 1
+  ret true
+end
+
+note Looks up what the text encoder sees of the last one, whose number in the file is i, or 99 if it has none
+fn hk_seen i ulong to bool
+  s = mul sub get hkCount 0 1 4
+  put hkSee add s 1 0
+  put hfPatLen 0 0
+  hf_add hkEye
+  if lt i 99
+    hf_add hkLine
+    hf_add_num i
+  end
+  hf_add lrQuote
+  if not hf_find
+    ret true
+  end
+  if or ne lr_kind LO_F32 not hf_after lrShape
+    ret false
+  end
+  put hkSee add s 1 hf_num
+  four = hf_num
+  put hkSee add s 2 hf_num
+  wide = hf_num
+  put hkSee add s 3 0
+  if eq get hfHdr get hfPos 0 44
+    put hkSee add s 3 1
+  end
+  if or ne four 4 or ne wide 5120 not hf_after hfKOff
+    ret false
+  end
+  put hkSee s add add hf_num 8 get hfLen 0
+  ret and le get hkSee add s 1 64 and gt get hkSee add s 2 0 le get hkSee add s 2 4096
+end
+
+note Keeps what the file asks for its member i, which is the last reference; strength counts for the whole file. A reference
+note without any strength is left out
+fn hk_strong i ulong strength f64 to void
+  c = sub get hkCount 0 1
+  rv_config i
+  v = rv_unit mul get rvKeep 0 strength
+  put hkKeep mul c 2 v
+  put hkKeep add mul c 2 1 get rvHigh 0
+  put hkCurve mul c 3 get rvOn 0
+  put hkCurve add mul c 3 1 get rvWay 0
+  put hkCurve add mul c 3 2 get rvShape 0
+  if le v 0.0f64
+    put hkCount 0 c
+  end
+end
+
+fn hk_recall c ulong to void
+  put rvKeep 0 get hkKeep mul c 2
+  put rvHigh 0 get hkKeep add mul c 2 1
+  put rvOn 0 get hkCurve mul c 3
+  put rvWay 0 get hkCurve add mul c 3 1
+  put rvShape 0 get hkCurve add mul c 3 2
+end
+
+note The references in the RefMod that is open. False if it has none, or one that is not readable
+fn hk_refmod strength f64 to bool
+  n = ulong 0
+  for i ulong HC_MAX bound 32
+    put hfPatLen 0 0
+    hf_add hkRef
+    hf_add_num i
+    hf_add lrQuote
+    if not hf_find
+      break
+    end
+    if not hk_add 0 false
+      ret false
+    end
+    if not hk_seen i
+      ret false
+    end
+    hk_strong i strength
+    n = add n 1
+  end
+  if eq n 0
+    put hfPatLen 0 0
+    hf_add hkOne
+    if not hf_find
+      ret false
+    end
+    if not hk_add 0 false
+      ret false
+    end
+    if not hk_seen 99
+      ret false
+    end
+    hk_strong 0 strength
+    n = 1
+  end
+  ret true
+end
+
+note A keyframe: a latent of its own, for a frame of the clip
+fn hk_key frame ulong to bool
+  put hfPatLen 0 0
+  hf_add hkOne
+  if not hf_find
+    ret false
+  end
+  if not hk_add frame true
+    ret false
+  end
+  put hkKeep mul sub get hkCount 0 1 2 1.0f64
+  put hkCurve mul sub get hkCount 0 1 3 0
+  ret hk_seen 99
+end
+
+note Keyframes for the end of a clip of n frames get their place
+fn hk_ends n ulong to void
+  for c ulong get hkCount 0 bound 32
+    r = mul c HC_REC
+    if and ne get hkRec add r 7 0 eq get hkRec add r 4 HC_END
+      long1 = ulong 1
+      if gt get hkRec add r 1 1
+        long1 = add 5 mul 17 div sub get hkRec add r 1 2 5
+      end
+      put hkRec add r 4 0
+      if gt n long1
+        put hkRec add r 4 sub n long1
+      end
+    end
+  end
+end
+
+note Time that latent frames 0..n take
+fn hk_span n ulong to f64
+  t = f64 0.0
+  for f ulong n bound 4096
+    s = f64 4.0
+    if eq rem f 5 0
+      s = f64 1.0
+    end
+    t = add t mul s f64 1.6666666666666667
+  end
+  ret t
+end
+
+note Time that reference c takes before the clip starts
+fn hk_time c ulong to f64
+  r = mul c HC_REC
+  if ne get hkRec add r 7 0
+    ret 0.0f64
+  end
+  n = get hkRec add r 1
+  if eq get hkRec r HC_SOUND
+    ret f64 n
+  end
+  if eq n 1
+    ret 1.0f64
+  end
+  ret hk_span n
+end
+
+fn hk_all_time to f64
+  t = f64 0.0
+  for c ulong get hkCount 0 bound 32
+    t = add t hk_time c
+  end
+  ret t
+end
+
+note A number of a file as FP32, from its bits
+fn hk_number v uint kind ulong to f32
+  if eq kind ulong LO_F32
+    ret bitcast f32 v
+  end
+  if eq kind ulong LO_BF16
+    ret bitcast f32 shl v 16
+  end
+  x = mul bitcast f32 shl and v 32767 13 bitcast f32 uint 0x77800000
+  if gt v 32767
+    ret neg x
+  end
+  ret x
+end

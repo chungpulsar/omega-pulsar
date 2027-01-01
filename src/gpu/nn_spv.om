@@ -1,0 +1,424 @@
+note Kernels for small networks such as detectors, in FP32 on tensors [C, H, W]. Composes after: spv_asm.om, spv_diff_a.om,
+note spv_dit.om, h3_spv.om. Offsets in push constants are in u32 words. WORK is binding 15, WT binding 16.
+note All have LocalSize(256, 1, 1) and do one number of the result, or one row, per thread.
+
+fn nv_div a uint b uint to uint
+  ret hv_2 134 6 a b
+end
+
+fn nv_mod a uint b uint to uint
+  ret hv_2 137 6 a b
+end
+
+note The thread's number among all
+fn nv_index to uint
+  ret hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+end
+
+note For each place of a filter of k x k that is on y, x: whether it is inside of the input and, if so, where
+fn nv_places k ulong y uint x uint pcs ulong off edit uint * inside edit uint * to void
+  h = hv_pc uint pcs
+  w = hv_pc uint add pcs 1
+  xs = new uint 8 0
+  xin = new uint 8 0
+  for j ulong k bound 7
+    put xs j hv_iadd x hv_k uint j
+    put xin j hv_lt get xs j w
+  end
+  for i ulong k bound 7
+    line = hv_iadd y hv_k uint i
+    yin = hv_lt line h
+    from = hv_imul line w
+    for j ulong k bound 7
+      both = hv_2 167 9 yin get xin j
+      t = add mul i k j
+      put inside t both
+      put off t hv_sel_u both hv_iadd from get xs j 27
+    end
+  end
+end
+
+note =========================================================================
+note Convolution with filters of k x k, zeros around the input, and SiLU if pc[13] is 1
+note Push constants: pc[0]=X, pc[1]=Y, pc[2]=weight (WT, [out, in of a group, k, k]), pc[3]=bias (WT), pc[4]=in of a group,
+note pc[5]=out of a group, pc[6]=H of X, pc[7]=W of X, pc[8]=H of Y, pc[9]=W of Y, pc[10]=step, pc[11]=edge, pc[12]=numbers of Y
+note dispatch gx = (numbers + 255) / 256
+note =========================================================================
+fn emit_nn_conv k ulong to ulong
+  hv_begin 256 0
+  hv_main
+  sv = hv_var
+  cv = hv_var
+  i = nv_index
+  on = hv_if hv_lt i hv_pc 12
+  x = nv_mod i hv_pc 9
+  r = nv_div i hv_pc 9
+  y = nv_mod r hv_pc 8
+  c = nv_div r hv_pc 8
+  y0 = hv_isub hv_imul y hv_pc 10 hv_pc 11
+  x0 = hv_isub hv_imul x hv_pc 10 hv_pc 11
+  off = new uint 32 0
+  inside = new uint 32 0
+  nv_places k y0 x0 6 off inside
+  cin = hv_pc 4
+  taps = mul k k
+  w0 = hv_iadd hv_pc 2 hv_imul hv_imul c cin hv_k uint taps
+  plane = hv_imul hv_pc 6 hv_pc 7
+  a0 = hv_iadd hv_pc 0 hv_imul hv_imul nv_div c hv_pc 5 cin plane
+  hv_set sv hv_load 16 hv_iadd hv_pc 3 c false
+  hv_set cv 27
+  top = hv_loop cv cin
+  ci = hv_get cv
+  a = hv_iadd a0 hv_imul ci plane
+  w = hv_iadd w0 hv_imul ci hv_k uint taps
+  s = hv_asf hv_get sv
+  for t ulong taps bound 25
+    v = hv_asf hv_load 15 hv_iadd a get off t false
+    u = hv_asf hv_load 16 hv_iadd w hv_k uint t false
+    s = hv_fadd s hv_fmul hv_sel get inside t v 31 u
+  end
+  hv_set sv hv_asu s
+  hv_next cv top
+  s = hv_asf hv_get sv
+  e = hv_id
+  spv_glsl1 e 27 hv_fsub 31 s
+  act = hv_2 136 8 s hv_fadd 32 e
+  hv_store hv_iadd hv_pc 1 i hv_asu hv_sel hv_lt 27 hv_pc 13 act s
+  hv_endif on
+  ret hv_finish
+end
+
+note Largest number of the 5 x 5 places around each. pc[0]=X, pc[1]=Y, pc[2]=H, pc[3]=W, pc[4]=numbers
+fn emit_nn_pool to ulong
+  hv_begin 256 0
+  low = vt_const 0xff000000
+  hv_main
+  i = nv_index
+  on = hv_if hv_lt i hv_pc 4
+  x = nv_mod i hv_pc 3
+  r = nv_div i hv_pc 3
+  y = nv_mod r hv_pc 2
+  a = hv_iadd hv_pc 0 hv_imul nv_div r hv_pc 2 hv_imul hv_pc 2 hv_pc 3
+  off = new uint 32 0
+  inside = new uint 32 0
+  nv_places 5 hv_isub y 30 hv_isub x 30 2 off inside
+  m = low
+  for t ulong 25 bound 25
+    m = hv_fmax m hv_sel get inside t hv_asf hv_load 15 hv_iadd a get off t false low
+  end
+  hv_store hv_iadd hv_pc 1 i hv_asu m
+  hv_endif on
+  ret hv_finish
+end
+
+note Twice as high and wide. pc[0]=X, pc[1]=Y, pc[2]=H of X, pc[3]=W of X, pc[4]=numbers of Y. With a weight (WT, [out, 4, in])
+note for each of the 4 places that a number of X becomes: pc[5]=weight, pc[6]=bias, pc[7]=in, and SiLU is not applied
+fn emit_nn_double learned bool to ulong
+  hv_begin 256 0
+  hv_main
+  sv = hv_var
+  cv = hv_var
+  i = nv_index
+  on = hv_if hv_lt i hv_pc 4
+  w = hv_pc 3
+  w2 = hv_shl w 1
+  x = nv_mod i w2
+  r = nv_div i w2
+  h2 = hv_shl hv_pc 2 1
+  y = nv_mod r h2
+  c = nv_div r h2
+  place = hv_iadd hv_imul hv_shr y 1 w hv_shr x 1
+  plane = hv_imul hv_pc 2 w
+  if learned
+    cin = hv_pc 7
+    corner = hv_iadd hv_shl hv_and y 1 1 hv_and x 1
+    w0 = hv_iadd hv_pc 5 hv_imul hv_iadd hv_shl c 2 corner cin
+    hv_set sv hv_load 16 hv_iadd hv_pc 6 c false
+    hv_set cv 27
+    top = hv_loop cv cin
+    ci = hv_get cv
+    v = hv_asf hv_load 15 hv_iadd hv_pc 0 hv_iadd hv_imul ci plane place false
+    u = hv_asf hv_load 16 hv_iadd w0 ci false
+    hv_set sv hv_asu hv_fadd hv_asf hv_get sv hv_fmul v u
+    hv_next cv top
+    hv_store hv_iadd hv_pc 1 i hv_get sv
+  else
+    hv_store hv_iadd hv_pc 1 i hv_load 15 hv_iadd hv_pc 0 hv_iadd hv_imul c plane place false
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+note Y = A + B. pc[0]=A, pc[1]=Y, pc[2]=B, pc[3]=numbers
+fn emit_nn_add to ulong
+  hv_begin 256 0
+  hv_main
+  i = nv_index
+  on = hv_if hv_lt i hv_pc 3
+  a = hv_asf hv_load 15 hv_iadd hv_pc 0 i false
+  b = hv_asf hv_load 15 hv_iadd hv_pc 2 i false
+  hv_store hv_iadd hv_pc 1 i hv_asu hv_fadd a b
+  hv_endif on
+  ret hv_finish
+end
+
+note Products of matrices: Y[b, i, j] = scale * sum over d of A[b, i, d] * B[b, d, j], with steps of their own in A and B
+note pc[0]=A, pc[1]=Y, pc[2]=B, pc[3]=I, pc[4]=J, pc[5]=D, pc[6..8]=steps of b, i, d in A, pc[9..11]=steps of b, d, j in B,
+note pc[12]=scale (FP32), pc[13]=numbers of Y
+fn emit_nn_mm to ulong
+  hv_begin 256 0
+  hv_main
+  sv = hv_var
+  dv = hv_var
+  n = nv_index
+  on = hv_if hv_lt n hv_pc 13
+  j = nv_mod n hv_pc 4
+  r = nv_div n hv_pc 4
+  i = nv_mod r hv_pc 3
+  b = nv_div r hv_pc 3
+  a0 = hv_iadd hv_pc 0 hv_iadd hv_imul b hv_pc 6 hv_imul i hv_pc 7
+  b0 = hv_iadd hv_pc 2 hv_iadd hv_imul b hv_pc 9 hv_imul j hv_pc 11
+  hv_set sv hv_asu 31
+  hv_set dv 27
+  top = hv_loop dv hv_pc 5
+  d = hv_get dv
+  u = hv_asf hv_load 15 hv_iadd a0 hv_imul d hv_pc 8 false
+  v = hv_asf hv_load 15 hv_iadd b0 hv_imul d hv_pc 10 false
+  hv_set sv hv_asu hv_fadd hv_asf hv_get sv hv_fmul u v
+  hv_next dv top
+  hv_store hv_iadd hv_pc 1 n hv_asu hv_fmul hv_asf hv_get sv hv_asf hv_pc 12
+  hv_endif on
+  ret hv_finish
+end
+
+note Softmax of rows, in place. pc[0]=X, pc[1]=numbers of a row, pc[2]=rows. dispatch gx = (rows + 255) / 256
+fn emit_nn_softmax to ulong
+  hv_begin 256 0
+  low = vt_const 0xff000000
+  hv_main
+  mv = hv_var
+  sv = hv_var
+  av = hv_var
+  bv = hv_var
+  cv = hv_var
+  i = nv_index
+  on = hv_if hv_lt i hv_pc 2
+  x0 = hv_iadd hv_pc 0 hv_imul i hv_pc 1
+  hv_set mv hv_asu low
+  hv_set av 27
+  top = hv_loop av hv_pc 1
+  hv_set mv hv_asu hv_fmax hv_asf hv_get mv hv_asf hv_load 15 hv_iadd x0 hv_get av false
+  hv_next av top
+  m = hv_asf hv_get mv
+  hv_set sv hv_asu 31
+  hv_set bv 27
+  top = hv_loop bv hv_pc 1
+  at_b = hv_iadd x0 hv_get bv
+  e = hv_id
+  spv_glsl1 e 27 hv_fsub hv_asf hv_load 15 at_b false m
+  hv_store at_b hv_asu e
+  hv_set sv hv_asu hv_fadd hv_asf hv_get sv e
+  hv_next bv top
+  s = hv_asf hv_get sv
+  hv_set cv 27
+  top = hv_loop cv hv_pc 1
+  at_c = hv_iadd x0 hv_get cv
+  hv_store at_c hv_asu hv_2 136 8 hv_asf hv_load 15 at_c false s
+  hv_next cv top
+  hv_endif on
+  ret hv_finish
+end
+
+note Names of numbers in the kernels below: 0..4 constants, 5 x, 6 y, 7 colour, 10 and 11 widths of the filter, 12 and 13 the
+note place, 14 and 15 where the filter starts, 16..21 variables: byte, word, line, tap, sum, weights
+global nvId uint 24
+
+note To the nearest whole number, for 0 <= x < 2^23
+fn nv_round x uint to uint
+  ret hv_and hv_asu hv_fadd x hv_asf hv_k 0x4b000000 0x7fffff
+end
+
+note The weight of Catmull-Rom for the distance d >= 0
+fn nv_curve d uint to uint
+  near = hv_fadd 32 hv_fmul hv_fmul d d hv_fsub hv_fmul get nvId 1 d get nvId 2
+  far = hv_fadd get nvId 3 hv_fmul d hv_fsub hv_fmul d hv_fsub get nvId 2 hv_fmul get nvId 0 d get nvId 4
+  ret hv_sel hv_fge d get nvId 3 31 hv_sel hv_fge d 32 far near
+end
+
+note Place first + (i + 0.5) * step - 0.5 of the source, and where the filter starts
+fn nv_start way ulong first uint to void
+  step = hv_asf hv_pc add 7 mul uint way 2
+  wide = hv_fmax 32 step
+  f = hv_1 112 8 get nvId add 5 way
+  p = hv_fsub hv_fadd hv_asf first hv_fmul hv_fadd f get nvId 0 step get nvId 0
+  put nvId add 10 way wide
+  put nvId add 12 way p
+  put nvId add 14 way nv_round hv_fmax 31 hv_fsub p hv_fmul wide get nvId 3
+end
+
+note Distance of place k from the one in the middle, in widths of the filter, and from that the weight
+fn nv_weight way ulong k uint to uint
+  d = hv_fsub hv_1 112 8 k get nvId add 12 way
+  d = hv_2 136 8 hv_fmax d hv_fsub 31 d get nvId add 10 way
+  ret nv_curve d
+end
+
+note Byte i after word base, as a number
+fn nv_byte base uint i uint to uint
+  word = hv_load 15 hv_iadd base hv_shr i 2 false
+  ret hv_1 112 8 hv_and hv_2 194 6 word hv_shl hv_and i 3 3 255
+end
+
+note The mask at place k of line, 0..255: it has a quarter of the picture's size
+fn nv_mask line uint k uint to uint
+  xs = new uint 3 0
+  ys = new uint 3 0
+  nv_quarter k hv_pc 14 xs
+  nv_quarter line hv_pc 15 ys
+  row0 = hv_imul get ys 0 hv_pc 14
+  row1 = hv_imul get ys 1 hv_pc 14
+  m = hv_pc 13
+  a = nv_between nv_byte m hv_iadd row0 get xs 0 nv_byte m hv_iadd row0 get xs 1 get xs 2
+  b = nv_between nv_byte m hv_iadd row1 get xs 0 nv_byte m hv_iadd row1 get xs 1 get xs 2
+  ret nv_between a b get ys 2
+end
+
+fn nv_between a uint b uint share uint to uint
+  ret hv_fadd a hv_fmul hv_fsub b a share
+end
+
+note The two places around (2 k - 3) / 8 of n, and the share of the second
+fn nv_quarter k uint n uint got edit uint * to void
+  k2 = hv_shl k 1
+  u = hv_isub hv_sel_u hv_lt k2 hv_k 3 hv_k 3 k2 hv_k 3
+  a = hv_shr u 3
+  b = hv_iadd a 28
+  put got 0 a
+  put got 1 hv_sel_u hv_lt b n b a
+  put got 2 hv_fmul hv_1 112 8 hv_and u 7 hv_asf hv_k 0x3e000000
+end
+
+note Number of the source at place k of line, in colour 7
+fn nv_taken line uint k uint changed bool to uint
+  o = hv_iadd hv_imul line hv_pc 2 k
+  o3 = hv_iadd hv_imul o hv_k 3 get nvId 7
+  if not changed
+    ret nv_byte hv_pc 0 o3
+  end
+  a = nv_mask line k
+  last = hv_2 170 9 get nvId 7 hv_k 3
+  o3 = hv_sel_u last 27 o3
+  d = hv_fsub nv_byte hv_pc 0 o3 nv_byte hv_pc 12 o3
+  ret hv_fmul a hv_sel last 32 d
+end
+
+note Adds one line of the filter
+fn nv_line changed bool to void
+  line = hv_iadd get nvId 15 hv_get get nvId 18
+  inside = hv_lt line hv_pc 3
+  wy = hv_sel inside nv_weight 1 line 31
+  line = hv_sel_u inside line 27
+  hv_set get nvId 19 27
+  top = hv_loop get nvId 19 hv_pc 10
+  k = hv_iadd get nvId 14 hv_get get nvId 19
+  ok = hv_lt k hv_pc 2
+  w = hv_fmul wy hv_sel ok nv_weight 0 k 31
+  v = nv_taken line hv_sel_u ok k 27 changed
+  hv_set get nvId 20 hv_asu hv_fadd hv_asf hv_get get nvId 20 hv_fmul w v
+  hv_set get nvId 21 hv_asu hv_fadd hv_asf hv_get get nvId 21 w
+  hv_next get nvId 19 top
+end
+
+note The sum over all lines
+fn nv_sum changed bool to uint
+  nv_start 0 hv_pc 6
+  nv_start 1 hv_pc 8
+  hv_set get nvId 20 hv_asu 31
+  hv_set get nvId 21 hv_asu 31
+  hv_set get nvId 18 27
+  top = hv_loop get nvId 18 hv_pc 11
+  nv_line changed
+  hv_next get nvId 18 top
+  ret hv_2 136 8 hv_asf hv_get get nvId 20 hv_asf hv_get get nvId 21
+end
+
+note The same within 0..255
+fn nv_colour to uint
+  v = hv_fmax 31 nv_sum false
+  ret hv_sel hv_fge v get nvId 23 get nvId 23 v
+end
+
+note =========================================================================
+note A picture of bytes, 3 a pixel and one after the other, in another size. Gets softer where it shrinks, so nothing flickers
+note Push constants: pc[0]=source, pc[1]=result, pc[2]=W and pc[3]=H of the source, pc[4]=W of the result, pc[5]=words of it,
+note FP32 pc[6]=first x, pc[7]=step in x, pc[8]=first y, pc[9]=step in y, pc[10]=taps in x, pc[11]=taps in y
+note dispatch gx = (words + 255) / 256
+note kind 0: the result is bytes too
+note kind 1: FP32 [3, side, side] in 0..1 with grey around it: pc[4] x pc[12] in size from pc[13], pc[14] on; pc[15] is the side
+note kind 2: FP32 [H, W, 4] of (source - pc[12]) * mask, and the mask, 0..255: bytes from pc[13] on, pc[14] x pc[15]
+note =========================================================================
+fn emit_nn_bring kind ulong to ulong
+  hv_begin 256 0
+  put nvId 0 vt_const 0x3f000000
+  put nvId 1 vt_const 0x3fc00000
+  put nvId 2 vt_const 0x40200000
+  put nvId 3 vt_const 0x40000000
+  put nvId 4 vt_const 0x40800000
+  put nvId 23 vt_const 0x437f0000
+  grey = vt_const 0x3ee4e4e5
+  hv_const 6 255
+  hv_const 6 0x7fffff
+  hv_const 6 0x4b000000
+  hv_const 6 0x3e000000
+  hv_main
+  for i ulong 6 bound 6
+    put nvId add 16 i hv_var
+  end
+  n = nv_index
+  on = hv_if hv_lt n hv_pc 5
+  if eq kind 0
+    nv_bytes n
+  end
+  if eq kind 1
+    nv_planar n grey
+  end
+  if eq kind 2
+    p = hv_shr n 2
+    put nvId 7 hv_and n 3
+    put nvId 5 nv_mod p hv_pc 4
+    put nvId 6 nv_div p hv_pc 4
+    hv_store hv_iadd hv_pc 1 n hv_asu nv_sum true
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+fn nv_planar n uint grey uint to void
+  side = hv_pc 15
+  put nvId 5 hv_isub nv_mod n side hv_pc 13
+  r = nv_div n side
+  put nvId 6 hv_isub nv_mod r side hv_pc 14
+  put nvId 7 nv_div r side
+  good = hv_2 167 9 hv_lt get nvId 5 hv_pc 4 hv_lt get nvId 6 hv_pc 12
+  hv_set get nvId 17 hv_asu grey
+  on = hv_if good
+  hv_set get nvId 17 hv_asu hv_2 136 8 nv_colour get nvId 23
+  hv_endif on
+  hv_store hv_iadd hv_pc 1 n hv_get get nvId 17
+end
+
+note The 4 bytes of word n one after the other
+fn nv_bytes n uint to void
+  hv_set get nvId 17 27
+  hv_set get nvId 16 27
+  top = hv_loop get nvId 16 hv_k 4
+  b = hv_iadd hv_shl n 2 hv_get get nvId 16
+  p = nv_div b hv_k 3
+  put nvId 7 nv_mod b hv_k 3
+  put nvId 5 nv_mod p hv_pc 4
+  put nvId 6 nv_div p hv_pc 4
+  v = hv_2 196 6 nv_round nv_colour hv_shl hv_get get nvId 16 3
+  hv_set get nvId 17 hv_or hv_get get nvId 17 v
+  hv_next get nvId 16 top
+  hv_store hv_iadd hv_pc 1 n hv_get get nvId 17
+end

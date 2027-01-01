@@ -1,0 +1,531 @@
+note What a RefMod may ask for, beside its latents: how strong it is (retention), and a curve of the strength over its frames.
+note Weaker means: mixed with a copy of itself that is blurred. Composes after: h3_file.om, h3_steps.om.
+
+note The setting that is being read, as letters
+global rvText uchar 256
+global rvTextN ulong 1
+note Strength, and the curve: whether there is one, direction 0..4, shape 0..10, and how high it goes
+global rvKeep f64 1
+global rvOn ulong 1
+global rvWay ulong 1
+global rvShape ulong 1
+global rvHigh f64 1
+
+fn rv_get m long base ulong i ulong to f64
+  ret f64 bitcast f32 uint mapget m add base mul i 4 4
+end
+
+fn rv_set m long base ulong i ulong v f64 to void
+  ign = mapset m add base mul i 4 4 ulong bitcast uint f32 v
+end
+
+fn rv_abs x f64 to f64
+  if lt x 0.0f64
+    ret neg x
+  end
+  ret x
+end
+
+fn rv_unit x f64 to f64
+  if lt x 0.0f64
+    ret 0.0f64
+  end
+  if gt x 1.0f64
+    ret 1.0f64
+  end
+  ret x
+end
+
+note ---- Names ----
+text rvS0 "linear"
+text rvS1 "ease"
+text rvS2 "sigmoid"
+text rvS3 "tanh"
+text rvS4 "quadratic"
+text rvS5 "cubic"
+text rvS6 "exponential"
+text rvS7 "stair"
+text rvS8 "elastic"
+text rvS9 "bump"
+text rvS10 "dip"
+text rvD0 "constant"
+text rvD1 "concept_at_start"
+text rvD2 "concept_at_middle"
+text rvD3 "concept_at_end"
+text rvD4 "concept_at_ends"
+text rvN0 "fade_in"
+text rvN1 "fade_out"
+text rvN2 "none"
+text rvP0 "fully_preserved"
+text rvP1 "partially_preserved"
+text rvP2 "attribute_transfer"
+text rvP3 "weak_reference"
+
+note Whether the word from place from on is name; a word ends at a comma
+fn rv_word from ulong name view uchar * to bool
+  n = get rvTextN 0
+  if gt add from len name n
+    ret false
+  end
+  for i ulong len name bound 64
+    if ne get rvText add from i get name i
+      ret false
+    end
+  end
+  if eq add from len name n
+    ret true
+  end
+  ret eq get rvText add from len name 44
+end
+
+fn rv_shape_of from ulong to ulong
+  s = ulong 99
+  if rv_word from rvS0
+    s = 0
+  end
+  if rv_word from rvS1
+    s = 1
+  end
+  if rv_word from rvS2
+    s = 2
+  end
+  if rv_word from rvS3
+    s = 3
+  end
+  if rv_word from rvS4
+    s = 4
+  end
+  if rv_word from rvS5
+    s = 5
+  end
+  if rv_word from rvS6
+    s = 6
+  end
+  if rv_word from rvS7
+    s = 7
+  end
+  if rv_word from rvS8
+    s = 8
+  end
+  if rv_word from rvS9
+    s = 9
+  end
+  if rv_word from rvS10
+    s = 10
+  end
+  ret s
+end
+
+fn rv_way_of from ulong to ulong
+  s = ulong 99
+  if rv_word from rvD0
+    s = 0
+  end
+  if rv_word from rvD1
+    s = 1
+  end
+  if rv_word from rvD2
+    s = 2
+  end
+  if rv_word from rvD3
+    s = 3
+  end
+  if rv_word from rvD4
+    s = 4
+  end
+  ret s
+end
+
+note Number at place from; -1 if there is none
+fn rv_number from ulong to f64
+  v = 0.0f64
+  part_of = 0.0f64
+  for i ulong sub get rvTextN 0 from bound 256
+    c = get rvText add from i
+    if eq c 46
+      part_of = 1.0f64
+      continue
+    end
+    if or lt c 48 gt c 57
+      if eq i 0
+        ret -1.0f64
+      end
+      break
+    end
+    v = add mul v 10.0f64 f64 sub c 48
+    part_of = mul part_of 10.0f64
+  end
+  if gt part_of 0.0f64
+    v = div v part_of
+  end
+  ret v
+end
+
+fn rv_after_comma from ulong to ulong
+  for i ulong sub get rvTextN 0 from bound 256
+    if eq get rvText add from i 44
+      ret add add from i 1
+    end
+  end
+  ret get rvTextN 0
+end
+
+fn rv_set_curve way ulong shape ulong high f64 to void
+  put rvOn 0 1
+  put rvWay 0 way
+  put rvShape 0 shape
+  put rvHigh 0 high
+end
+
+note A curve from its text: a name, or direction,shape,height. False if it is none of these
+fn rv_curve to bool
+  put rvOn 0 0
+  if rv_word 0 rvN2
+    ret true
+  end
+  a = rv_after_comma 0
+  if lt a get rvTextN 0
+    way = rv_way_of 0
+    shape = rv_shape_of a
+    high = rv_number rv_after_comma a
+    if or or eq way 99 eq shape 99 lt high 0.0f64
+      ret false
+    end
+    rv_set_curve way shape rv_unit high
+    ret true
+  end
+  if rv_word 0 rvN0
+    rv_set_curve 3 0 1.0f64
+  end
+  if rv_word 0 rvN1
+    rv_set_curve 1 0 1.0f64
+  end
+  if rv_word 0 rvS9
+    rv_set_curve 3 9 1.0f64
+  end
+  if rv_word 0 rvS10
+    rv_set_curve 0 10 1.0f64
+  end
+  ret ne get rvOn 0 0
+end
+
+note Strength from its text: a number or a name
+fn rv_strength to bool
+  v = rv_number 0
+  if rv_word 0 rvP0
+    v = 1.0f64
+  end
+  if rv_word 0 rvP1
+    v = 0.7f64
+  end
+  if rv_word 0 rvP2
+    v = 0.4f64
+  end
+  if rv_word 0 rvP3
+    v = 0.15f64
+  end
+  put rvKeep 0 rv_unit v
+  ret ge v 0.0f64
+end
+
+note ---- From the header of a RefMod ----
+text rvMembers "members"
+text rvKKeep "retention"
+text rvKCurve "curve"
+
+note The value of key between places a and b of the header to rvText. It may be a text, a number or a list
+fn rv_find key view uchar * a ulong b ulong to bool
+  put rvTextN 0 0
+  p = a
+  for tries ulong 64 bound 64
+    put hfPatLen 0 0
+    hf_add key
+    p = hf_seek p
+    if ge p b
+      ret false
+    end
+    if and eq get hfHdr sub sub p len key 1 34 or eq get hfHdr p 34 eq get hfHdr p 92
+      ret rv_value p b
+    end
+  end
+  ret false
+end
+
+fn rv_value from ulong b ulong to bool
+  list = false
+  n = ulong 0
+  p = from
+  note Past the end of the key
+  while and lt p b ne get hfHdr p 58 bound 64
+    p = add p 1
+  end
+  p = add p 1
+  while and lt p b lt n 255 bound 1024
+    c = get hfHdr p
+    p = add p 1
+    if eq c 91
+      list = true
+    end
+    if or eq c 125 or and eq c 93 list and eq c 44 not list
+      break
+    end
+    if and not list and eq c 34 gt n 0
+      break
+    end
+    if or or eq c 34 eq c 92 or eq c 32 eq c 91
+      continue
+    end
+    put rvText n c
+    n = add n 1
+  end
+  put rvTextN 0 n
+  ret gt n 0
+end
+
+note What the file that is open asks for its member i
+fn rv_config i ulong to void
+  put rvKeep 0 1.0f64
+  put rvOn 0 0
+  put hfPatLen 0 0
+  hf_add rvMembers
+  a = ulong 0
+  b = get hfLen 0
+  p = hf_seek 0
+  if lt p b
+    note The braces of each member are in pairs, also those in its texts
+    depth = ulong 0
+    k = ulong 0
+    end_all = b
+    while lt p end_all bound 4194304
+      c = get hfHdr p
+      if eq c 123
+        if and eq depth 0 eq k i
+          a = p
+        end
+        depth = add depth 1
+      end
+      if eq c 125
+        if eq depth 0
+          break
+        end
+        depth = sub depth 1
+        if eq depth 0
+          if eq k i
+            b = p
+            break
+          end
+          k = add k 1
+        end
+      end
+      p = add p 1
+    end
+    if eq a 0
+      ret
+    end
+  end
+  if rv_find rvKKeep a b
+    if not rv_strength
+      put rvKeep 0 1.0f64
+    end
+  end
+  if rv_find rvKCurve a b
+    ign = rv_curve
+  end
+end
+
+note ---- Curves ----
+
+note sin of x, 0 <= x < 64
+fn rv_sin x f64 to f64
+  turns = f64 ulong div x 6.283185307179586f64
+  y = sub x mul turns 6.283185307179586f64
+  s = 1.0f64
+  if gt y 3.141592653589793f64
+    y = sub y 3.141592653589793f64
+    s = -1.0f64
+  end
+  if gt y 1.5707963267948966f64
+    y = sub 3.141592653589793f64 y
+  end
+  z = mul y y
+  t = y
+  all = y
+  for k ulong 10 bound 10
+    d = f64 add mul k 2 2
+    t = neg div mul t z mul d add d 1.0f64
+    all = add all t
+  end
+  ret mul s all
+end
+
+fn rv_shaped s ulong x f64 to f64
+  if eq s 1
+    ret mul mul x x sub 3.0f64 mul 2.0f64 x
+  end
+  if eq s 2
+    ret div 1.0f64 add 1.0f64 hs_exp mul -12.0f64 sub x 0.5f64
+  end
+  if eq s 3
+    ret div 1.0f64 add 1.0f64 hs_exp mul -16.0f64 sub x 0.5f64
+  end
+  if eq s 4
+    ret mul x x
+  end
+  if eq s 5
+    ret mul mul x x x
+  end
+  if eq s 6
+    ret sub hs_exp mul 0.6931471805599453f64 x 1.0f64
+  end
+  if eq s 7
+    ret rv_unit div f64 ulong mul x 4.0f64 3.0f64
+  end
+  if eq s 8
+    if or le x 0.0f64 ge x 1.0f64
+      ret rv_unit x
+    end
+    note The sine's argument is moved by a full turn, so that it is not below 0
+    a = add mul sub mul x 10.0f64 0.75f64 2.0943951023931953f64 6.283185307179586f64
+    ret add 1.0f64 mul hs_exp mul -6.931471805599453f64 x rv_sin a
+  end
+  if eq s 9
+    ret sub 1.0f64 rv_abs sub mul 2.0f64 x 1.0f64
+  end
+  if eq s 10
+    ret rv_abs sub mul 2.0f64 x 1.0f64
+  end
+  ret x
+end
+
+note The curve's height at x, 0..1
+fn rv_high x f64 to f64
+  high = get rvHigh 0
+  way = get rvWay 0
+  if and eq way 0 eq get rvShape 0 0
+    ret high
+  end
+  y = rv_shaped get rvShape 0 x
+  if eq way 1
+    y = sub 1.0f64 y
+  end
+  if eq way 2
+    y = sub 1.0f64 rv_abs sub mul 2.0f64 y 1.0f64
+  end
+  if eq way 4
+    y = rv_abs sub mul 2.0f64 y 1.0f64
+  end
+  ret rv_unit mul high y
+end
+
+note Strength of frame k of n
+fn rv_frame k ulong n ulong to f64
+  if eq get rvOn 0 0
+    ret get rvKeep 0
+  end
+  if le n 1
+    if eq get rvWay 0 0
+      ret get rvKeep 0
+    end
+    if lt get rvHigh 0 get rvKeep 0
+      ret get rvHigh 0
+    end
+    ret get rvKeep 0
+  end
+  ret rv_unit mul get rvKeep 0 rv_high div f64 k f64 sub n 1
+end
+
+fn rv_whole to bool
+  ret and eq get rvOn 0 0 ge get rvKeep 0 1.0f64
+end
+
+note ---- Blur ----
+
+note A plane as means of gh x gw parts of it
+global rvPool f64 16384
+
+fn rv_pool m long base ulong h ulong w ulong gh ulong gw ulong to void
+  for i ulong mul gh gw bound 16384
+    gy = div i gw
+    gx = rem i gw
+    y0 = div mul gy h gh
+    y1 = div sub add mul add gy 1 h gh 1 gh
+    x0 = div mul gx w gw
+    x1 = div sub add mul add gx 1 w gw 1 gw
+    s = 0.0f64
+    for j ulong mul sub y1 y0 sub x1 x0 bound 65536
+      y = add y0 div j sub x1 x0
+      s = add s rv_get m base add mul y w add x0 rem j sub x1 x0
+    end
+    put rvPool i div s f64 mul sub y1 y0 sub x1 x0
+  end
+end
+
+note Place i of n between the g means: the lower one, and the share of the next
+fn rv_between i ulong n ulong g ulong to f64
+  p = sub div mul add f64 i 0.5f64 f64 g f64 n 0.5f64
+  if lt p 0.0f64
+    ret 0.0f64
+  end
+  if gt p f64 sub g 1
+    ret f64 sub g 1
+  end
+  ret p
+end
+
+fn rv_soft fy f64 x ulong w ulong gh ulong gw ulong to f64
+  fx = rv_between x w gw
+  iy = ulong fy
+  ix = ulong fx
+  jy = add iy 1
+  if ge jy gh
+    jy = iy
+  end
+  jx = add ix 1
+  if ge jx gw
+    jx = ix
+  end
+  sx = sub fx f64 ix
+  a = add mul get rvPool add mul iy gw ix sub 1.0f64 sx mul get rvPool add mul iy gw jx sx
+  b = add mul get rvPool add mul jy gw ix sub 1.0f64 sx mul get rvPool add mul jy gw jx sx
+  sy = sub fy f64 iy
+  ret add mul a sub 1.0f64 sy mul b sy
+end
+
+fn rv_eighth n ulong to ulong
+  if lt n 8
+    ret 1
+  end
+  ret div n 8
+end
+
+note Mixes the plane at byte base with its blurred copy: strength of it all, or of each column if along is true
+fn rv_mix m long base ulong h ulong w ulong strength f64 along bool to void
+  gh = rv_eighth h
+  gw = rv_eighth w
+  rv_pool m base h w gh gw
+  for y ulong h bound 4096
+    fy = rv_between y h gh
+    for x ulong w bound 4096
+      k = strength
+      if along
+        k = rv_frame x w
+      end
+      i = add mul y w x
+      rv_set m base i add mul k rv_get m base i mul sub 1.0f64 k rv_soft fy x w gh gw
+    end
+  end
+end
+
+note A whole tensor, as rvKeep and the curve say: pictures [24, t, h, w], or a sound [32, 2, 1, w]
+fn rv_weaken m long base ulong t ulong h ulong w ulong sound bool to void
+  if rv_whole
+    ret
+  end
+  planes = mul 24 t
+  if sound
+    planes = 64
+  end
+  for p ulong planes bound 32768
+    rv_mix m add base mul mul mul p h w 4 h w rv_frame rem p t t sound
+  end
+end

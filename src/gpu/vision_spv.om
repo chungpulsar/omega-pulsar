@@ -1,0 +1,191 @@
+note Kernels of the vision tower of Qwen3-VL, in FP32. Composes after: spv_asm.om, h3_spv.om, sol_spv.om.
+note Offsets in push constants are in u32 words. WORK is binding 15, WT binding 16.
+
+note =========================================================================
+note BF16 to FP32 within WT. pc[0]=offS, pc[1]=offD, pc[2]=numbers (an even one). LocalSize(256, 1, 1), gx = (numbers+511)/512
+note =========================================================================
+fn emit_vt_widen to ulong
+  hv_begin 256 0
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_shr hv_pc 2 1
+  w = hv_load 16 hv_iadd hv_pc 0 i false
+  o = hv_iadd hv_pc 1 hv_shl i 1
+  spv_store_u32 16 hv_id o hv_shl w 16
+  spv_store_u32 16 hv_id hv_iadd o 28 hv_asu hv_hi w
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note Layer norm of rows: Y = (X - mean) / sqrt(var + eps) * w + b
+note Push constants: pc[0]=offX, pc[1]=offW (WT), pc[2]=offB (WT), pc[3]=offY, pc[4]=columns (a multiple of 4),
+note   pc[5]=1 / columns (f32), pc[6]=eps (f32). LocalSize(128, 1, 1), dispatch gx = rows
+note =========================================================================
+fn emit_vt_norm to ulong
+  hv_begin 128 32
+  hv_const 6 127
+  hv_main
+  av = hv_var
+  jv = hv_var
+  tid = hv_builtin 33 0
+  n = hv_pc 4
+  row = hv_imul hv_builtin 34 0 n
+  x = hv_iadd hv_pc 0 row
+  quads = hv_shr n 2
+  turns = hv_shr hv_iadd quads hv_k 127 7
+  mean = vt_sum 31 x av jv turns
+  var = vt_sum mean x av jv turns
+  rt = hv_id
+  spv_glsl1 rt 31 hv_fadd var hv_asf hv_pc 6
+  inv = hv_2 136 8 32 rt
+  hv_set jv 27
+  top = hv_loop jv turns
+  q = hv_iadd hv_shl hv_get jv 7 tid
+  on = hv_if hv_lt q quads
+  c = hv_shl q 2
+  xs = new uint 4 0
+  ws = new uint 4 0
+  bs = new uint 4 0
+  hv_load_run 15 hv_iadd x c 4 xs 0
+  hv_load_run 16 hv_iadd hv_pc 1 c 4 ws 0
+  hv_load_run 16 hv_iadd hv_pc 2 c 4 bs 0
+  o = hv_iadd hv_iadd hv_pc 3 row c
+  for j ulong 4 bound 4
+    v = hv_fmul hv_fsub hv_asf get xs j mean inv
+    hv_store hv_iadd o hv_k uint j hv_asu hv_fadd hv_fmul v hv_asf get ws j hv_asf get bs j
+  end
+  hv_endif on
+  hv_next jv top
+  ret hv_finish
+end
+
+note Mean of a row, if mean is 0.0, or else of the squares of the distances from it
+fn vt_sum mean uint x uint av uint jv uint turns uint to uint
+  first = eq mean 31
+  tid = hv_builtin 33 0
+  hv_set av 27
+  hv_set jv 27
+  top = hv_loop jv turns
+  q = hv_iadd hv_shl hv_get jv 7 tid
+  on = hv_if hv_lt q hv_shr hv_pc 4 2
+  xs = new uint 4 0
+  hv_load_run 15 hv_iadd x hv_shl q 2 4 xs 0
+  s = hv_asf hv_get av
+  for j ulong 4 bound 4
+    v = hv_asf get xs j
+    if not first
+      v = hv_fsub v mean
+      v = hv_fmul v v
+    end
+    s = hv_fadd s v
+  end
+  hv_set av hv_asu s
+  hv_endif on
+  hv_next jv top
+  slot = uint 0
+  if not first
+    slot = 8
+  end
+  ret hv_fmul hv_reduce false hv_asf hv_get av tid 4 slot hv_asf hv_pc 5
+end
+
+note =========================================================================
+note One head of 72 numbers from X [rows, 3456], with zeros up to 128; with pc[4] = 1 the rotary embedding (split halves)
+note Push constants: pc[0]=offX (of the first head), pc[1]=offRope (cos [rows, 36], then sin [rows, 36]), pc[2]=rows,
+note   pc[3]=offY [rows, 16, 128]. LocalSize(128, 1, 1), dispatch gx = rows, gy = 16
+note =========================================================================
+fn emit_vt_heads to ulong
+  hv_begin 128 0
+  hv_const 6 72
+  hv_const 6 36
+  hv_const 6 3456
+  hv_main
+  i = hv_builtin 33 0
+  row = hv_builtin 34 0
+  head = hv_builtin 34 1
+  inside = hv_lt i hv_k 72
+  low = hv_lt i hv_k 36
+  pair = hv_sel_u low i hv_isub i hv_k 36
+  other = hv_sel_u low hv_iadd i hv_k 36 pair
+  base = hv_iadd hv_iadd hv_pc 0 hv_imul row hv_k 3456 hv_imul head hv_k 72
+  a = hv_asf hv_load 15 hv_iadd base hv_sel_u inside i 27 false
+  b = hv_asf hv_load 15 hv_iadd base hv_sel_u inside other 27 false
+  cs = hv_iadd hv_iadd hv_pc 1 hv_imul row hv_k 36 hv_sel_u inside pair 27
+  use = hv_2 171 9 hv_pc 4 27
+  c = hv_sel use hv_asf hv_load 15 cs false 32
+  s = hv_sel use hv_asf hv_load 15 hv_iadd cs hv_imul hv_pc 2 hv_k 36 false 31
+  s = hv_sel low hv_fsub 31 s s
+  v = hv_sel inside hv_fadd hv_fmul a c hv_fmul b s 31
+  hv_store hv_iadd hv_iadd hv_pc 3 hv_shl hv_iadd hv_shl row 4 head 7 i hv_asu v
+  ret hv_finish
+end
+
+note =========================================================================
+note The heads beside each other again: X [rows, 16, 128] to Y [rows, 1152]
+note Push constants: pc[0]=offX, pc[1]=offY. LocalSize(128, 1, 1), dispatch gx = rows, gy = 16
+note =========================================================================
+fn emit_vt_join to ulong
+  hv_begin 128 0
+  hv_const 6 72
+  hv_const 6 1152
+  hv_main
+  i = hv_builtin 33 0
+  row = hv_builtin 34 0
+  head = hv_builtin 34 1
+  on = hv_if hv_lt i hv_k 72
+  v = hv_load 15 hv_iadd hv_iadd hv_pc 0 hv_shl hv_iadd hv_shl row 4 head 7 i false
+  hv_store hv_iadd hv_iadd hv_pc 1 hv_iadd hv_imul row hv_k 1152 hv_imul head hv_k 72 i v
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note The activation GELU in place, by way of tanh or, with exact, of the error function (to about 1e-7)
+note Push constants: pc[0]=offX, pc[1]=numbers. LocalSize(256, 1, 1), dispatch gx = (numbers+255)/256
+note =========================================================================
+fn emit_vt_gelu exact bool to ulong
+  hv_begin 256 0
+  half = vt_const 0x3f000000
+  a = vt_const 0x3d372713
+  b = vt_const 0x3f4c422a
+  r2 = vt_const 0x3f3504f3
+  p = vt_const 0x3ea7ba05
+  k1 = vt_const 0x3e827906
+  k2 = vt_const 0xbe91a98e
+  k3 = vt_const 0x3fb5f0e3
+  k4 = vt_const 0xbfba00e3
+  top = vt_const 0x41a00000
+  k5 = vt_const 0x3f87dc22
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 1
+  o = hv_iadd hv_pc 0 i
+  x = hv_asf hv_load 15 o false
+  f = uint 0
+  if exact
+    z = hv_fmul x r2
+    m = hv_fmax z hv_fsub 31 z
+    t = hv_2 136 8 32 hv_fadd 32 hv_fmul p m
+    q = hv_fadd k4 hv_fmul t k5
+    q = hv_fadd k3 hv_fmul t q
+    q = hv_fadd k2 hv_fmul t q
+    q = hv_fadd k1 hv_fmul t q
+    e = hv_id
+    spv_glsl1 e 27 hv_fsub 31 hv_fmul m m
+    q = hv_fsub 32 hv_fmul hv_fmul q t e
+    pos = hv_fge x 31
+    f = hv_sel pos q hv_fsub 31 q
+  else
+    note tanh(z) = 1 - 2 / (exp(2 z) + 1); beyond 20 it makes no difference
+    z = hv_fmul b hv_fadd x hv_fmul hv_fmul hv_fmul x x x a
+    z = hv_fadd z z
+    zc = hv_fsub 31 hv_fmax hv_fsub 31 z hv_fsub 31 top
+    e = hv_id
+    spv_glsl1 e 27 zc
+    f = hv_fsub 32 hv_2 136 8 hv_fadd 32 32 hv_fadd e 32
+  end
+  hv_store o hv_asu hv_fmul hv_fmul half x hv_fadd 32 f
+  hv_endif on
+  ret hv_finish
+end

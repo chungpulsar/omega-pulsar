@@ -1,0 +1,526 @@
+note Qwen3-VL 32B as the text encoder of MiniMax H3: the text states after 50 layers, without a final norm.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_i8.om, spv_dit.om, h3_spv.om, amaf_spv.om,
+note h3_block.om, h3_file.om, h3_dit.om, qv_spv.om.
+note
+note The 4-bit weights of a layer (256 MB) are read while the GPU works on the layer before. There they become BF16
+note weights with the low-rank part and the smoothing worked in, so inputs need no rounding to 8 bits.
+
+const QV_LAYERS ulong 50
+const QV_HID ulong 5120
+const QV_FFN ulong 25600
+const QV_QDIM ulong 8192
+const QV_QKV ulong 10240
+note Rows of the feed-forward part that are computed together
+const QV_PART ulong 2048
+note Rows that a product goes through at once, so that they fit the cache
+const QV_STRIP ulong 512
+const QV_EPS ulong 0x358637bd
+
+note WT: the 4 matrices of a layer, then the norms of all layers
+const QV_NORMS ulong 975175680
+const QV_NSTEP ulong 20992
+const QV_WT ulong 976225280
+
+const QVB_H ulong 0
+const QVB_ROPE ulong 1
+const QVB_IN ulong 2
+const QVB_WIDE ulong 3
+const QVB_Q ulong 4
+const QVB_K ulong 5
+const QVB_V ulong 6
+const QVB_PACK ulong 7
+note What is added for pictures after the first 3 layers, FP32 [3, all their tokens, 5120]
+const QVB_DEEP ulong 8
+const QVB_END ulong 9
+global qvBuf ulong 10
+
+const QVP_UNPACK ulong 0
+const QVP_NORM ulong 1
+const QVP_ADD ulong 2
+const QVP_HEAD ulong 3
+const QVP_ATTN ulong 4
+const QVP_BF16 ulong 5
+const QVP_SWIGLU ulong 6
+const QVP_MM ulong 7
+const QVP_EMBED ulong 8
+const QVP_MIX ulong 9
+global qvPipe ulong 10
+
+note Rows and columns of the matrices, and where they are in WT
+global qvN ulong 4
+global qvK ulong 4
+global qvAt ulong 4
+note Places of a layer's 20 packed tensors: codes, scales, up, down and smoothing of each matrix
+global qvPlace ulong 21
+global qvHost long 2
+global qvIds ulong 8192
+note Tokens that are a picture, by span: the first, how many, how many are beside each other, file, and offset in it of
+note [4, tokens, 5120]: their embeddings, and what is added after the first 3 layers
+global qvSpans ulong 1
+global qvSpan ulong 320
+global qvSeen ulong 1
+global qvRow uchar 5120
+
+text qvEmb "model.embed_tokens.weight"
+text qvEmbS "model.embed_tokens.weight_scale"
+text qvLay "model.layers."
+text qvN1 ".input_layernorm.weight"
+text qvN2 ".post_attention_layernorm.weight"
+text qvQn ".self_attn.q_norm.weight"
+text qvKn ".self_attn.k_norm.weight"
+text qvM0 ".self_attn.qkv_proj."
+text qvM1 ".self_attn.o_proj."
+text qvM2 ".mlp.gate_up_proj."
+text qvM3 ".mlp.down_proj."
+text qvT0 "q_weight"
+text qvT1 "w_scale"
+text qvT2 "lora_up"
+text qvT3 "lora_down"
+text qvT4 "smooth_scale"
+
+fn qv_matrix m ulong n ulong k ulong wt ulong to void
+  put qvN m n
+  put qvK m k
+  put qvAt m wt
+  i = mul m 5
+  qv_place i div mul n k 2
+  qv_place add i 1 div mul n k 128
+  qv_place add i 2 mul n 64
+  qv_place add i 3 mul k 64
+  qv_place add i 4 mul k 2
+end
+
+fn qv_place i ulong size ulong to void
+  put qvPlace add i 1 mul div add add get qvPlace i size 255 256 256
+end
+
+fn qv_buf i ulong n ulong to void
+  put qvBuf add i 1 mul div add add get qvBuf i n 255 256 256
+end
+
+note Sizes for a number of tokens. Returns the size of WORK
+fn qv_layout rows ulong to ulong
+  put qvPlace 0 0
+  qv_matrix 0 QV_QKV QV_HID 0
+  qv_matrix 1 QV_HID QV_QDIM 104857600
+  qv_matrix 2 mul QV_FFN 2 QV_HID 188743680
+  qv_matrix 3 QV_HID QV_FFN 713031680
+  few = rows
+  if gt few QV_PART
+    few = QV_PART
+  end
+  in = mul rows mul QV_QDIM 2
+  if lt in mul few mul QV_FFN 2
+    in = mul few mul QV_FFN 2
+  end
+  wide = mul rows mul QV_QDIM 4
+  if lt wide mul few mul QV_FFN 4
+    wide = mul few mul QV_FFN 4
+  end
+  put qvBuf 0 0
+  qv_buf QVB_H mul rows mul QV_HID 4
+  qv_buf QVB_ROPE mul rows 512
+  qv_buf QVB_IN in
+  qv_buf QVB_WIDE wide
+  qv_buf QVB_Q mul rows mul QV_QDIM 4
+  qv_buf QVB_K mul rows 4096
+  qv_buf QVB_V mul rows 4096
+  qv_buf QVB_PACK mul 2 get qvPlace 20
+  qv_buf QVB_DEEP mul get qvSeen 0 61440
+  ret get qvBuf QVB_END
+end
+
+fn qv_make i ulong bytes ulong to bool
+  p = vk_create_pipeline SPV_BASE bytes
+  put qvPipe i p
+  ret ne p 0
+end
+
+fn qv_pipes to bool
+  ok = qv_make QVP_UNPACK emit_qv_unpack
+  ok = and ok qv_make QVP_NORM emit_qv_norm
+  ok = and ok qv_make QVP_ADD emit_qv_add
+  ok = and ok qv_make QVP_HEAD emit_qv_head
+  ok = and ok qv_make QVP_ATTN emit_dit_attn_hd128
+  ok = and ok qv_make QVP_BF16 emit_h3_quant H3_F32 8192 H3_TO_BF16
+  ok = and ok qv_make QVP_SWIGLU emit_h3_quant H3_SWIGLU 25600 H3_TO_BF16
+  ok = and ok qv_make QVP_EMBED emit_qv_embed
+  ok = and ok qv_make QVP_MIX emit_va_mix
+  ret and ok qv_make QVP_MM emit_wide_mm 2
+end
+
+fn qv_run pipe ulong gx ulong gy ulong to void
+  vk_cmd_dispatch get qvPipe pipe 3072 64 gx gy 1
+end
+
+note Word offset of a working buffer
+fn qv_word b ulong to ulong
+  ret div get qvBuf b 4
+end
+
+fn qv_mm rows ulong m ulong a ulong c ulong to void
+  h3_pc 0 rows
+  h3_pc 1 get qvN m
+  h3_pc 2 div get qvK m 2
+  h3_pc 4 a
+  h3_pc 5 div get qvAt m 4
+  h3_pc 6 c
+  qv_run QVP_MM div add rows 127 128 div add get qvN m 127 128
+end
+
+note The product in parts that fit the cache
+fn qv_mm_all rows ulong m ulong a ulong c ulong to void
+  r = ulong 0
+  while lt r rows bound 4096
+    n = sub rows r
+    if gt n QV_STRIP
+      n = QV_STRIP
+    end
+    qv_mm n m add a mul r div get qvK m 2 add c mul r div get qvN m 2
+    r = add r n
+  end
+end
+
+fn qv_name b ulong m ulong t view uchar * to void
+  if eq m 0
+    hf_name qvLay b qvM0
+  end
+  if eq m 1
+    hf_name qvLay b qvM1
+  end
+  if eq m 2
+    hf_name qvLay b qvM2
+  end
+  if eq m 3
+    hf_name qvLay b qvM3
+  end
+  n = get hfNameLen 0
+  for i ulong len t bound 16
+    put hfName add n i get t i
+  end
+  put hfNameLen 0 add n len t
+end
+
+fn qv_tensor b ulong m ulong t ulong to bool
+  if eq t 0
+    qv_name b m qvT0
+  end
+  if eq t 1
+    qv_name b m qvT1
+  end
+  if eq t 2
+    qv_name b m qvT2
+  end
+  if eq t 3
+    qv_name b m qvT3
+  end
+  if eq t 4
+    qv_name b m qvT4
+  end
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  i = add mul m 5 t
+  if gt get hfSize 0 sub get qvPlace add i 1 get qvPlace i
+    ret false
+  end
+  ret vk_read_file get hfFd 0 get hfOff 0 add mapaddr get qvHost rem b 2 get qvPlace i get hfSize 0
+end
+
+note Room for two layers in main memory, and the norms of all layers to the GPU
+fn qv_load to bool
+  for i ulong 2 bound 2
+    h = vk_host_alloc get qvPlace 20
+    put qvHost i h
+    if eq h 0
+      ret false
+    end
+  end
+  for b ulong QV_LAYERS bound 50
+    dst = add QV_NORMS mul b QV_NSTEP
+    hf_name qvLay b qvN1
+    ok = hf_plain dst
+    hf_name qvLay b qvN2
+    ok = and ok hf_plain add dst 10240
+    hf_name qvLay b qvQn
+    ok = and ok hf_plain add dst 20480
+    hf_name qvLay b qvKn
+    ok = and ok hf_plain add dst 20736
+    if not ok
+      ret false
+    end
+  end
+  ret true
+end
+
+note Rows of the embedding table for the tokens in qvIds: codes and scales to the GPU, which multiplies them
+fn qv_embed rows ulong to bool
+  hf_name qvEmbS 0 hdNone
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  soff = get hfOff 0
+  hf_name qvEmb 0 hdNone
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  io = get hdIo 0
+  sb = new uchar 4 0
+  codes = mul rows QV_HID
+  for r ulong rows bound 8192
+    id = get qvIds r
+    if ge id div get hfSize 0 QV_HID
+      ret false
+    end
+    if ne pread get hfFd 0 sb 0 4 long add soff mul id 4 4
+      ret false
+    end
+    ign1 = mapwrite io add codes mul r 4 sb 0 4
+    if ne pread get hfFd 0 qvRow 0 5120 long add get hfOff 0 mul id QV_HID 5120
+      ret false
+    end
+    ign2 = mapwrite io mul r QV_HID qvRow 0 5120
+  end
+  if not hd_send get qvBuf QVB_WIDE add codes mul rows 4
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 qv_word QVB_WIDE
+  h3_pc 1 add qv_word QVB_WIDE div codes 4
+  h3_pc 2 qv_word QVB_H
+  qv_run QVP_EMBED rows 5
+  ret vk_cmd_submit_wait
+end
+
+note The pictures: in place of the embeddings of their tokens, and to QVB_DEEP
+fn qv_pictures to bool
+  done = ulong 0
+  for i ulong get qvSpans 0 bound 64
+    s = mul i 5
+    n = get qvSpan add s 1
+    size = mul n 20480
+    for part4 ulong 4 bound 4
+      dst = add get qvBuf QVB_H mul get qvSpan s 20480
+      if gt part4 0
+        dst = add get qvBuf QVB_DEEP mul add mul sub part4 1 get qvSeen 0 done 20480
+      end
+      if not hw_read int get qvSpan add s 3 add get qvSpan add s 4 mul part4 size 0 size
+        ret false
+      end
+      if not hd_send dst size
+        ret false
+      end
+    end
+    done = add done n
+  end
+  ret true
+end
+
+note Adds what belongs after layer b
+fn qv_deep b ulong to void
+  done = ulong 0
+  for i ulong get qvSpans 0 bound 64
+    s = mul i 5
+    n = get qvSpan add s 1
+    h3_pc 0 add qv_word QVB_DEEP mul add mul b get qvSeen 0 done QV_HID
+    h3_pc 1 add qv_word QVB_H mul get qvSpan s QV_HID
+    h3_pc 2 mul n QV_HID
+    h3_pc 3 0x3f800000
+    qv_run QVP_MIX div add mul n QV_HID 255 256 1
+    done = add done n
+  end
+end
+
+note Places of token r along 3 axes (order, height, width). A picture counts as many places as its longer side has tokens
+global qvPos ulong 24576
+
+fn qv_places rows ulong to void
+  next = ulong 0
+  i = ulong 0
+  r = ulong 0
+  while lt r rows bound 8192
+    s = mul i 5
+    if and lt i get qvSpans 0 eq r get qvSpan s
+      n = get qvSpan add s 1
+      w = get qvSpan add s 2
+      for k ulong n bound 8192
+        o = mul add r k 3
+        put qvPos o next
+        put qvPos add o 1 add next div k w
+        put qvPos add o 2 add next rem k w
+      end
+      side = div n w
+      if lt side w
+        side = w
+      end
+      next = add next side
+      r = add r n
+      i = add i 1
+    else
+      for a ulong 3 bound 3
+        put qvPos add mul r 3 a next
+      end
+      next = add next 1
+      r = add r 1
+    end
+  end
+end
+
+note Angle of pair j at position r: r * 5000000^(-j/64). Of each 3 pairs one has the order, one the height, one the width;
+note the last 4 have the order
+fn qv_rope rows ulong to bool
+  io = get hdIo 0
+  f = 1.0f64
+  qv_places rows
+  for j ulong 64 bound 64
+    axis = rem j 3
+    if gt j 59
+      axis = 0
+    end
+    for r ulong rows bound 8192
+      a = mul f64 get qvPos add mul r 3 axis f
+      ign1 = mapset io mul add mul r 64 j 4 4 ulong bitcast uint f32 hd_trig a 0
+      ign2 = mapset io mul add mul add r rows 64 j 4 4 ulong bitcast uint f32 hd_trig a 1
+    end
+    f = mul f 0.7858299804196346f64
+  end
+  ret hd_send get qvBuf QVB_ROPE mul rows 512
+end
+
+fn qv_unpack b ulong m ulong to void
+  room = add get qvBuf QVB_PACK mul rem b 2 get qvPlace 20
+  p = mul m 5
+  for t ulong 5 bound 5
+    h3_pc t div add room get qvPlace add p t 4
+  end
+  h3_pc 5 div get qvAt m 4
+  h3_pc 6 get qvK m
+  qv_run QVP_UNPACK div get qvK m 256 div get qvN m 4
+end
+
+fn qv_norm rows ulong first ulong w ulong to void
+  h3_pc 0 add qv_word QVB_H mul first QV_HID
+  h3_pc 1 div w 4
+  h3_pc 2 qv_word QVB_IN
+  h3_pc 3 QV_EPS
+  qv_run QVP_NORM rows 1
+end
+
+fn qv_add rows ulong first ulong y ulong to void
+  h3_pc 0 add qv_word QVB_H mul first QV_HID
+  h3_pc 1 qv_word y
+  qv_run QVP_ADD rows 5
+end
+
+note Heads that start at word src of each token's row; w = 0 for the values, which have neither norm nor positions
+fn qv_heads rows ulong heads ulong src ulong w ulong dst ulong to void
+  h3_pc 0 add qv_word QVB_WIDE src
+  h3_pc 1 div QV_QKV 2
+  h3_pc 2 div w 4
+  h3_pc 3 qv_word QVB_ROPE
+  h3_pc 4 rows
+  h3_pc 5 heads
+  h3_pc 6 qv_word dst
+  h3_pc 7 1
+  if eq w 0
+    h3_pc 7 0
+  end
+  h3_pc 8 QV_EPS
+  qv_run QVP_HEAD rows heads
+end
+
+fn qv_layer b ulong rows ulong to void
+  nb = add QV_NORMS mul b QV_NSTEP
+  qv_norm rows 0 nb
+  qv_mm_all rows 0 qv_word QVB_IN qv_word QVB_WIDE
+  qv_heads rows 64 0 add nb 20480 QVB_Q
+  qv_heads rows 8 4096 add nb 20736 QVB_K
+  qv_heads rows 8 4608 0 QVB_V
+  note Causal attention, into the room of the wide buffer
+  h3_pc 0 qv_word QVB_Q
+  h3_pc 1 qv_word QVB_K
+  h3_pc 2 qv_word QVB_V
+  h3_pc 3 qv_word QVB_WIDE
+  h3_pc 4 rows
+  h3_pc 5 0
+  h3_pc 6 64
+  h3_pc 7 8
+  h3_pc 8 0x3db504f3
+  qv_run QVP_ATTN div add rows 63 64 64
+  h3_pc 0 qv_word QVB_WIDE
+  h3_pc 5 qv_word QVB_IN
+  qv_run QVP_BF16 rows 1
+  qv_mm_all rows 1 qv_word QVB_IN qv_word QVB_Q
+  qv_add rows 0 QVB_Q
+  r = ulong 0
+  while lt r rows bound 1024
+    n = sub rows r
+    if gt n QV_PART
+      n = QV_PART
+    end
+    qv_norm n r add nb 10240
+    qv_mm_all n 2 qv_word QVB_IN qv_word QVB_WIDE
+    h3_pc 0 qv_word QVB_WIDE
+    h3_pc 5 qv_word QVB_IN
+    qv_run QVP_SWIGLU n 1
+    qv_mm_all n 3 qv_word QVB_IN qv_word QVB_Q
+    qv_add n r QVB_Q
+    r = add r n
+  end
+end
+
+note The text states of the tokens in qvIds, FP32 [rows, 5120] at the start of WORK. qv_layout, qv_pipes, and
+note hf_open of the encoder come first
+fn qv_encode rows ulong to bool
+  if eq get qvHost 0 0
+    if not qv_load
+      ret false
+    end
+  end
+  if not qv_embed rows
+    ret false
+  end
+  if not qv_rope rows
+    ret false
+  end
+  if not qv_pictures
+    ret false
+  end
+  if not vk_signals 4
+    ret false
+  end
+  ign = vk_cmd_begin
+  for b ulong QV_LAYERS bound 50
+    h = rem b 2
+    if not vk_reach_signal h
+      ret false
+    end
+    for m ulong 4 bound 4
+      for t ulong 5 bound 5
+        if not qv_tensor b m t
+          ret false
+        end
+      end
+    end
+    note Copied while the GPU works on the layer before. This layer takes the room of the one before that
+    ok = vk_wait_signal add 2 h 1
+    dst = add get vkBufH VK_BUF_WORK add get qvBuf QVB_PACK mul h get qvPlace 20
+    ok = and ok vk_queue_copy dst mapaddr get qvHost h get qvPlace 20 1
+    ok = and ok vk_signal h 1
+    ok = and ok vk_wait_signal h 0
+    if not ok
+      ret false
+    end
+    for m ulong 4 bound 4
+      qv_unpack b m
+    end
+    if not vk_signal add 2 h 0
+      ret false
+    end
+    qv_layer b rows
+    if lt b 3
+      qv_deep b
+    end
+  end
+  ret vk_cmd_submit_wait
+end

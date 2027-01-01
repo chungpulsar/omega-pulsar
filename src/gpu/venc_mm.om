@@ -1,0 +1,293 @@
+note The convolutions of the picture encoder on the tensor cores: BF16 factors, FP32 sums. A convolution is a product of
+note the pixels of Y by the taps and columns of X; the taps are found by their distance in a copy of X with its edges.
+note Composes after: spv_asm.om, h3_spv.om, spv_wide.om, venc_spv.om.
+
+note The FP32 constant with bits v
+fn vt_const v uint to uint
+  i = hv_id
+  spv_i3 43 8 i v
+  ret i
+end
+
+note =========================================================================
+note The copy of X: BF16 [T + before, H + edge, W + edge, Cin], zeros in the first frames, mirrored at the sides
+note Push constants: pc[0]=offX (FP32), pc[1]=offD (words), pc[2]=H, pc[3]=W, pc[4]=Cin (a multiple of 32), pc[5]=edge (0 or 2),
+note   pc[6]=rows and columns of the edge that are before X. LocalSize(256, 1, 1),
+note dispatch gx = ((W + edge) * Cin / 8 + 255) / 256, gy = H + edge, gz = T + edge
+note =========================================================================
+fn emit_ve_pad to ulong
+  hv_begin 256 0
+  hv_const 6 2147483647
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  each = hv_shr hv_pc 4 3
+  across = hv_iadd hv_pc 3 hv_pc 5
+  xp = hv_2 134 6 i each
+  c = hv_shl hv_isub i hv_imul xp each 3
+  on = hv_if hv_lt xp across
+  tp = hv_builtin 34 2
+  yp = hv_builtin 34 1
+  there = hv_2 174 9 tp hv_pc 5
+  t = hv_sel_u there hv_isub tp hv_pc 5 27
+  y = vk_mirror hv_isub yp hv_pc 6 hv_pc 2
+  x = vk_mirror hv_isub xp hv_pc 6 hv_pc 3
+  src = hv_imul hv_iadd hv_imul hv_iadd hv_imul t hv_pc 2 y hv_pc 3 x hv_pc 4
+  q = new uint 8 0
+  hv_load_run 15 hv_iadd hv_iadd hv_pc 0 src c 8 q 0
+  dst = hv_imul hv_iadd hv_imul hv_iadd hv_imul tp hv_iadd hv_pc 2 hv_pc 5 yp across xp hv_shl each 2
+  dst = hv_iadd hv_iadd hv_pc 1 dst hv_shr c 1
+  w = new uint 4 0
+  for j ulong 4 bound 4
+    put w j hv_sel_u there hv_pack hv_asf get q mul j 2 hv_asf get q add mul j 2 1 27
+  end
+  for j uint 4 bound 4
+    a = dst
+    if gt j 0
+      a = hv_iadd dst hv_k j
+    end
+    hv_store a get w ulong j
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note The FP16 weight [o, c, tap] in WT to BF16 [o, tap, c]
+note Push constants: pc[0]=offS, pc[1]=offD, pc[2]=taps, pc[3]=Cin, pc[4]=words of D
+note LocalSize(256, 1, 1), dispatch gx = (words + 255) / 256
+note =========================================================================
+fn ve_half s uint to uint
+  w = hv_load 16 hv_iadd hv_pc 0 hv_shr s 1 false
+  h = hv_and hv_2 194 6 w hv_shl hv_and s 1 4 65535
+  x = hv_fmul hv_asf hv_shl hv_and h 32767 13 hv_asf hv_k 0x77800000
+  ret hv_asf hv_or hv_asu x hv_shl hv_shr h 15 31
+end
+
+fn emit_ve_turn_bf to ulong
+  hv_begin 256 0
+  hv_const 6 65535
+  hv_const 6 32767
+  hv_const 6 0x77800000
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 4
+  half = hv_shr hv_pc 3 1
+  a = hv_2 134 6 i half
+  c = hv_shl hv_isub i hv_imul a half 1
+  o = hv_2 134 6 a hv_pc 2
+  k = hv_isub a hv_imul o hv_pc 2
+  s = hv_iadd hv_imul hv_iadd hv_imul o hv_pc 3 c hv_pc 2 k
+  spv_store_u32 16 hv_id hv_iadd hv_pc 1 i hv_pack ve_half s ve_half hv_iadd s hv_pc 2
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note Y[t, y, x, o] = bias[o] + sum X'[ts t + kt, s y + ky, s x + kx, c] * W[o, kt, ky, kx, c], on top of the old Y with plus
+note Push constants (offsets in words): pc[0]=H * W of Y, pc[1]=Cout (even), pc[2]=words in a row of the weight (taps * Cin / 2),
+note   pc[3]=W of Y, pc[4]=offX', pc[5]=offW (WT), pc[6]=offY (FP32), pc[7]=offBias (WT, FP32), pc[8]=W of X', pc[9]=H of X',
+note   pc[10]=Cin / 2 (a multiple of 16), pc[11]=s, pc[12]=ts, pc[13]=K
+note LocalSize(256, 1, 1), dispatch gx = (pc[0] + 127) / 128, gy = (Cout + 127) / 128, gz = T of Y
+note =========================================================================
+fn emit_ve_mm plus bool to ulong
+  hv_begin 256 0
+  spv_i3 23 41 8 4
+  spv_i3 23 42 6 4
+  spv_i3 32 43 7 41
+  spv_i3 32 40 4 6
+  len_id = hv_id
+  spv_i3 43 6 len_id 8192
+  arr_id = hv_id
+  spv_i3 28 arr_id 6 len_id
+  ptr_id = hv_id
+  spv_i3 32 ptr_id 4 arr_id
+  sm = hv_id
+  spv_i3 59 ptr_id sm 4
+  put wmVar 0 sm
+  hv_const 6 32
+  hv_const 6 48
+  hv_const 6 64
+  hv_const 6 40
+  hv_const 6 56
+  hv_const 6 512
+  hv_const 6 768
+  hv_const 6 1024
+  hv_const 6 2048
+  hv_const 6 4096
+  hv_const 6 5120
+  hv_main
+  acc = get hvNext 0
+  for i ulong 16 bound 16
+    spv_i3 59 43 hv_id 7
+  end
+  bv = hv_var
+  for i uint 16 bound 16
+    spv_quad_zero hv_id add acc i
+  end
+  ve_mm_body acc bv
+  ve_mm_finish acc plus
+  ret hv_finish
+end
+
+note Words of part p of a row of the product: the tap's place in X', then 16 words for each part of a tap
+fn ve_mm_tap p uint to uint
+  each = hv_shr hv_pc 10 4
+  k = hv_pc 13
+  tap = hv_2 134 6 p each
+  q = hv_isub p hv_imul tap each
+  line = hv_2 134 6 tap k
+  kx = hv_isub tap hv_imul line k
+  kt = hv_2 134 6 line k
+  ky = hv_isub line hv_imul kt k
+  place = hv_iadd hv_imul hv_iadd hv_imul kt hv_pc 9 ky hv_pc 8 kx
+  ret hv_iadd hv_imul place hv_pc 10 hv_shl q 4
+end
+
+fn ve_mm_load base view uint * p uint arr edit uint * to void
+  a = ve_mm_tap p
+  b = hv_shl p 4
+  for i ulong 4 bound 4
+    buf_id = uint 15
+    off = a
+    if ge i 2
+      buf_id = 16
+      off = b
+    end
+    hv_load_run buf_id hv_iadd get base i off 4 arr mul i 4
+  end
+end
+
+fn ve_mm_body acc uint bv uint to void
+  tid = hv_builtin 33 0
+  row = hv_shr tid 2
+  c4 = hv_and tid 3
+  shw = hv_iadd hv_shl row 4 hv_shl hv_2 198 6 c4 hv_and hv_shr row 1 3 2
+  base = new uint 4 0
+  kw = hv_pc 2
+  across = hv_pc 3
+  first = hv_imul hv_imul hv_builtin 34 2 hv_pc 12 hv_pc 9
+  for i uint 4 bound 4
+    side = shr i 1
+    r = wm_add hv_iadd hv_shl hv_builtin 34 side 7 row mul and i 1 64
+    r = hv_sel_u hv_lt r hv_pc side r 27
+    if eq side 0
+      y = hv_2 134 6 r across
+      x = hv_isub r hv_imul y across
+      s = hv_pc 11
+      r = hv_imul hv_iadd hv_imul hv_iadd first hv_imul y s hv_pc 8 hv_imul x s hv_pc 10
+    else
+      r = hv_imul r kw
+    end
+    put base ulong i hv_iadd hv_iadd hv_pc add 4 side r hv_shl c4 2
+  end
+  lane = hv_and tid 31
+  warp = hv_shr tid 5
+  ra = hv_iadd hv_shl hv_shr warp 1 5 hv_and lane 15
+  pa = hv_iadd hv_shl ra 4 hv_shl hv_2 198 6 hv_shr lane 4 hv_and hv_shr ra 1 3 2
+  rb = hv_iadd hv_iadd hv_shl hv_and warp 1 6 hv_and lane 7 hv_shl hv_shr lane 4 3
+  pb = hv_shl hv_2 198 6 hv_and hv_shr lane 3 1 hv_and hv_shr rb 1 3 2
+  pb = hv_iadd hv_iadd hv_shl rb 4 pb hv_k 4096
+  arr = new uint 16 0
+  ve_mm_load base 27 arr
+  wm_stage arr 27 shw
+  spv_wg_barrier
+  note As in emit_wide_mm
+  parts = hv_shr kw 4
+  hv_set bv 28
+  top = hv_loop bv hv_iadd parts 28
+  b = hv_get bv
+  half = hv_shl hv_and hv_isub b 28 1 11
+  xa = hv_iadd pa half
+  xb = hv_iadd pb half
+  wm_slice 2 acc xa xb
+  wm_slice 2 acc hv_2 198 6 xa hv_k 8 hv_2 198 6 xb hv_k 8
+  ve_mm_load base hv_sel_u hv_lt b parts b 27 arr
+  wm_stage arr hv_2 198 6 half hv_k 2048 shw
+  spv_wg_barrier
+  hv_next bv top
+end
+
+fn ve_mm_finish acc uint plus bool to void
+  tid = hv_builtin 33 0
+  lane = hv_and tid 31
+  warp = hv_shr tid 5
+  m0 = hv_iadd hv_shl hv_builtin 34 0 7 hv_iadd hv_shl hv_shr warp 1 5 hv_shr lane 2
+  n0 = hv_iadd hv_shl hv_builtin 34 1 7 hv_shl hv_iadd hv_shl hv_and warp 1 5 hv_and lane 3 1
+  n = hv_pc 1
+  y0 = hv_iadd hv_pc 6 hv_imul hv_imul hv_builtin 34 2 hv_pc 0 n
+  b = new uint 2 0
+  old = new uint 8 0
+  place = new uint 4 0
+  ok = new uint 4 0
+  for z uint 8 bound 8
+    note Two columns of 8 rows each time: the 4 quads q = z and z + 8 have the same columns
+    p = wm_add n0 mul z 8
+    wide = hv_if hv_lt p n
+    hv_load_run 16 hv_iadd hv_pc 7 p 2 b 0
+    for g uint 4 bound 4
+      r = wm_add m0 mul g 8
+      put ok ulong g hv_lt r hv_pc 0
+      put place ulong g hv_iadd hv_iadd y0 hv_imul hv_sel_u get ok ulong g r 27 n p
+      if plus
+        hv_load_run 15 get place ulong g 2 old mul ulong g 2
+      end
+    end
+    for g uint 4 bound 4
+      quad = hv_id
+      spv_i3 61 41 quad add acc add z mul shr g 1 8
+      in_y = hv_if get ok ulong g
+      for c uint 2 bound 2
+        v = hv_id
+        spv_i4 81 8 v quad add mul and g 1 2 c
+        v = hv_fadd v hv_asf get b ulong c
+        if plus
+          v = hv_fadd v hv_asf get old add mul ulong g 2 ulong c
+        end
+        a = get place ulong g
+        if gt c 0
+          a = hv_iadd a 28
+        end
+        hv_store a hv_asu v
+      end
+      hv_endif in_y
+    end
+    hv_endif wide
+  end
+end
+
+note =========================================================================
+note Pixels of a tile as the network takes them: of S [rows, W, 3] in 0..255 the columns from x0 on, to D [rows, w, 4]
+note Push constants: pc[0]=offS, pc[1]=offD, pc[2]=W, pc[3]=x0, pc[4]=w, pc[5]=rows * w
+note LocalSize(256, 1, 1), dispatch gx = (pc[5] + 255) / 256
+note =========================================================================
+fn emit_ve_pick to ulong
+  hv_begin 256 0
+  mean = new uint 3 0
+  each = new uint 3 0
+  note 255 * (0.485, 0.456, 0.406), and 1 / (255 * (0.229, 0.224, 0.225))
+  put mean 0 vt_const 0x42f7599a
+  put mean 1 vt_const 0x42e88f5c
+  put mean 2 vt_const 0x42cf0f5c
+  put each 0 vt_const 0x3c8c4936
+  put each 1 vt_const 0x3c8f6ad9
+  put each 2 vt_const 0x3c8ec7ab
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 5
+  y = hv_2 134 6 i hv_pc 4
+  x = hv_isub i hv_imul y hv_pc 4
+  s = hv_iadd hv_pc 0 hv_imul hv_iadd hv_iadd hv_imul y hv_pc 2 hv_pc 3 x hv_k 3
+  d = hv_iadd hv_pc 1 hv_shl i 2
+  for c uint 3 bound 3
+    a = s
+    b = d
+    if gt c 0
+      a = hv_iadd s hv_k c
+      b = hv_iadd d hv_k c
+    end
+    hv_store b hv_asu hv_fmul hv_fsub hv_asf hv_load 15 a false get mean ulong c get each ulong c
+  end
+  hv_store hv_iadd d hv_k 3 27
+  hv_endif on
+  ret hv_finish
+end

@@ -1,0 +1,171 @@
+note Unpacks every tensor of a .amaf file on the GPU and compares its CRC-32 with the one that the file has for it.
+note amaf-test <file.amaf> [most bytes of a tensor]. With a third argument one bit of each result is turned first: all must differ
+text htOk "AMAF_FILE_TEST PASS "
+text htTrue ".true"
+text htBad "AMAF_FILE_TEST FAIL "
+text htOf " of "
+text htDiff " differ: "
+text htCrc "\"crc32\":"
+global htMap long 1
+
+note No network here
+fn hw_evaluate k ulong n ulong s f64 to bool
+  ret false
+end
+
+fn ht_crc n ulong to uint
+  m = get htMap 0
+  c = uint 0xffffffff
+  for i ulong div n 4 bound 33554432
+    w = uint mapget m mul i 4 4
+    for k ulong 4 bound 4
+      c = xor shr c 8 get g_crc_tab ulong and xor c shr w uint mul k 8 255
+    end
+  end
+  ret xor c 0xffffffff
+end
+
+fn ht_turned word view uchar * to bool
+  ret eq get word 0 116
+end
+
+note Packed tensors of a safetensors file, in which x.true holds what x.weight has to be. Arguments from 4 on: every x
+fn ht_named turn bool to int
+  bad = ulong 0
+  n = sub ulong argcnt 4
+  m = get htMap 0
+  for k ulong n bound 64
+    put hfPatLen 0 0
+    hf_add argview add 4 k
+    hf_add htTrue
+    for i ulong get hfPatLen 0 bound 160
+      put hfName i get hfPat i
+    end
+    put hfNameLen 0 get hfPatLen 0
+    ok = hf_locate hfKQ hfKObj
+    size = get hfSize 0
+    ok = and ok hf_upload VK_BUF_WT 0
+    ok = and ok vk_queue_copy mapaddr m get vkBufH VK_BUF_WT size 0
+    ok = and ok vk_cmd_submit_wait
+    even = mul div size 4 4
+    behind = mul div add size 3 4 4
+    want = ht_crc even
+    put hfPatLen 0 0
+    hf_add argview add 4 k
+    hf_add hnWeight
+    for i ulong get hfPatLen 0 bound 160
+      put hfName i get hfPat i
+    end
+    put hfNameLen 0 get hfPatLen 0
+    ok = and ok hf_locate hfKQ hfKObj
+    ok = and ok ne get hnPacked 0 0
+    ok = and ok eq size get hfSize 0
+    note What lies behind it must stay as it is
+    ign = mapset m 0 8 0x1122334455667788
+    ok = and ok vk_queue_copy add get vkBufH VK_BUF_WT behind mapaddr m 8 0
+    ok = and ok hf_upload VK_BUF_WT 0
+    ok = and ok vk_queue_copy mapaddr m get vkBufH VK_BUF_WT add behind 8 0
+    ok = and ok vk_cmd_submit_wait
+    ok = and ok eq mapget m behind 4 0x55667788
+    if turn
+      ign2 = mapset m 0 4 xor mapget m 0 4 1
+    end
+    if or not ok ne want ht_crc even
+      bad = add bad 1
+      hw_add htBad
+      hw_add argview add 4 k
+      hw_add hwNl
+    end
+  end
+  if eq bad 0
+    hw_add htOk
+  else
+    hw_add htBad
+    hw_num bad
+    hw_add htDiff
+  end
+  hw_num n
+  hw_add hwNl
+  hw_print
+  if or gt bad 0 eq n 0
+    ret 3
+  end
+  ret 0
+end
+
+fn main to int
+  most = ulong 4194304
+  if gt ulong argcnt 2
+    most = hw_whole argview 2
+  end
+  turn = false
+  if gt ulong argcnt 3
+    turn = ht_turned argview 3
+  end
+  if not vk_init 1048576 134217728 1048576 134217728
+    ret 1
+  end
+  put hfRoom 0 vk_host_alloc 134217728
+  put hfRoomSize 0 134217728
+  put htMap 0 vk_host_alloc 134217728
+  crc32_init
+  if not hf_open argview 1
+    ret 2
+  end
+  if eq get hnOn 0 0
+    ret ht_named turn
+  end
+  tried = ulong 0
+  bad = ulong 0
+  for s ulong 8192 bound 8192
+    if eq get hnKey s 0
+      continue
+    end
+    e = get hnAt s
+    p = e
+    while ne get hfHdr sub p 1 34 bound 200
+      p = sub p 1
+    end
+    for i ulong sub e p bound 160
+      put hfName i get hfHdr add p i
+    end
+    put hfNameLen 0 sub e p
+    if or not hn_locate or gt get hfSize 0 most ne rem get hfSize 0 4 0
+      continue
+    end
+    size = get hfSize 0
+    put hfPos 0 e
+    want = uint hn_after htCrc
+    ign = hn_locate
+    ok = hf_upload VK_BUF_WT 0
+    ok = and ok vk_queue_copy mapaddr get htMap 0 get vkBufH VK_BUF_WT size 0
+    ok = and ok vk_cmd_submit_wait
+    if turn
+      ign2 = mapset get htMap 0 0 4 xor mapget get htMap 0 0 4 1
+    end
+    tried = add tried 1
+    if or not ok ne ht_crc size want
+      bad = add bad 1
+      if lt bad 12
+        ign3 = write 1 htBad 0 20
+        put hfHdr e 10
+        ign4 = write 1 hfHdr p add sub e p 1
+        put hfHdr e 34
+      end
+    end
+  end
+  if eq bad 0
+    hw_add htOk
+  else
+    hw_add htBad
+    hw_num bad
+    hw_add htDiff
+  end
+  hw_num tried
+  hw_add hwNl
+  hw_print
+  if or gt bad 0 eq tried 0
+    ret 3
+  end
+  ret 0
+end

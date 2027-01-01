@@ -1,0 +1,716 @@
+note Follows faces or bodies through a clip, for omega-refine: joins what a detector finds in single frames to tracks, makes
+note their boxes steady, and lays the part of the picture around each that is made anew.
+note Boxes are centre, width and height in pixels. Composes after: h3_steps.om (hs_exp, hs_ln, hs_root), h3_run.om.
+
+const RT_MOST ulong 1024
+const RT_DETS ulong 32
+const RT_TRACKS ulong 48
+note Found in each frame: [RT_DETS, 6] of centre, size, how sure, and the track that it belongs to + 1
+global rtDets long 1
+global rtDetN ulong 1024
+note Tracks [RT_TRACKS, RT_MOST, 5]: centre, size, and the number of the find + 1, or 0 where there is none
+global rtBoxes long 1
+note Of each: first and last frame, how many finds, whether it goes on, or is dropped
+const RT_INFO ulong 5
+global rtInfo ulong 240
+global rtCount ulong 1
+note Whether frame f starts a new scene
+global rtCut ulong 1025
+note What the caller wants: see rf_defaults
+const RO_SURE ulong 0
+const RO_PAD ulong 1
+const RO_CANVAS ulong 2
+const RO_DILATE ulong 3
+const RO_FEATHER ulong 4
+const RO_MAX ulong 5
+const RO_LEAST ulong 6
+const RO_SMOOTH ulong 7
+const RO_KIND ulong 8
+global roOf f64 9
+const RO_FACE ulong 0
+const RO_FEATURES ulong 1
+const RO_BODY ulong 2
+
+fn ro_is kind ulong to bool
+  ret eq ulong get roOf RO_KIND kind
+end
+
+fn mg m long i ulong to f64
+  ret f64 bitcast f32 uint mapget m mul i 4 4
+end
+
+fn mp m long i ulong v f64 to void
+  ign = mapset m mul i 4 4 ulong bitcast uint f32 v
+end
+
+fn rt_abs x f64 to f64
+  if lt x 0.0f64
+    ret neg x
+  end
+  ret x
+end
+
+fn rt_min a f64 b f64 to f64
+  if lt a b
+    ret a
+  end
+  ret b
+end
+
+fn rt_max a f64 b f64 to f64
+  if gt a b
+    ret a
+  end
+  ret b
+end
+
+fn rt_clamp x f64 low f64 high f64 to f64
+  ret rt_max low rt_min x high
+end
+
+fn rt_det f ulong k ulong i ulong to f64
+  ret mg get rtDets 0 add mul add mul f RT_DETS k 6 i
+end
+
+fn rt_at t ulong f ulong i ulong to ulong
+  ret add mul add mul t RT_MOST f 5 i
+end
+
+fn rt_box t ulong f ulong i ulong to f64
+  ret mg get rtBoxes 0 rt_at t f i
+end
+
+fn rt_info t ulong i ulong to ulong
+  ret get rtInfo add mul t RT_INFO i
+end
+
+fn rt_tell t ulong i ulong v ulong to void
+  put rtInfo add mul t RT_INFO i v
+end
+
+note Share of two boxes that both have; a has centre ax, ay and size aw, ah
+fn rt_shared ax f64 aw f64 bx f64 bw f64 to f64
+  low = rt_max sub ax mul aw 0.5f64 sub bx mul bw 0.5f64
+  high = rt_min add ax mul aw 0.5f64 add bx mul bw 0.5f64
+  ret rt_max 0.0f64 sub high low
+end
+
+fn rt_overlap t ulong f ulong x f64 y f64 w f64 h f64 to f64
+  a = mul rt_shared rt_box t f 0 rt_box t f 2 x w rt_shared rt_box t f 1 rt_box t f 3 y h
+  ret div a sub add mul w h mul rt_box t f 2 rt_box t f 3 a
+end
+
+note The last find of track t in frames before f; the track has one
+fn rt_last t ulong f ulong to ulong
+  n = sub f 1
+  while and gt n rt_info t 0 eq rt_box t n 4 0.0f64 bound 1024
+    n = sub n 1
+  end
+  ret n
+end
+
+note Movement of track t in direction i for each frame, from its last finds
+fn rt_speed t ulong last ulong i ulong to f64
+  if le last rt_info t 0
+    ret 0.0f64
+  end
+  one = rt_last t last
+  v = div sub rt_box t last i rt_box t one i f64 sub last one
+  most = mul rt_box t last 3 0.5f64
+  ret rt_clamp v neg most most
+end
+
+note How well find k of frame f goes on from track t, or -1 if it cannot be the same
+fn rt_match t ulong f ulong k ulong to f64
+  last = rt_last t f
+  gap = f64 sub f last
+  w = rt_box t last 2
+  h = rt_box t last 3
+  keep = rt_min gap 4.0f64
+  px = add rt_box t last 0 mul rt_speed t last 0 keep
+  py = add rt_box t last 1 mul rt_speed t last 1 keep
+  ratio = div mul rt_det f k 2 rt_det f k 3 mul w h
+  note Sides may become 0.6 to 1.65 times as long
+  if or lt ratio 0.36f64 gt ratio 2.7225f64
+    ret -1.0f64
+  end
+  size = hs_root mul w h
+  dx = sub rt_det f k 0 px
+  dy = sub rt_det f k 1 py
+  far = div hs_root add mul dx dx mul dy dy size
+  reach = add 0.6f64 mul 0.1f64 keep
+  if gt far reach
+    ret -1.0f64
+  end
+  ret sub 2.0f64 add div far reach mul 0.25f64 rt_abs sub ratio 1.0f64
+end
+
+fn rt_put t ulong f ulong k ulong to void
+  for i ulong 4 bound 4
+    mp get rtBoxes 0 rt_at t f i rt_det f k i
+  end
+  mp get rtBoxes 0 rt_at t f 4 f64 add k 1
+  mp get rtDets 0 add mul add mul f RT_DETS k 6 5 f64 add t 1
+  rt_tell t 2 add rt_info t 2 1
+end
+
+note Joins the finds of frame f that are at least as sure as least to the tracks that go on, the best pairs first
+fn rt_join f ulong least f64 to void
+  for round ulong RT_DETS bound 32
+    best = -1.0f64
+    bt = ulong 0
+    bk = ulong 0
+    for t ulong get rtCount 0 bound 48
+      if or eq rt_info t 3 0 ne rt_box t f 4 0.0f64
+        continue
+      end
+      for k ulong get rtDetN f bound 32
+        if or lt rt_det f k 4 least ne rt_det f k 5 0.0f64
+          continue
+        end
+        v = rt_match t f k
+        if gt v best
+          best = v
+          bt = t
+          bk = k
+        end
+      end
+    end
+    if lt best 0.0f64
+      break
+    end
+    rt_put bt f bk
+    rt_tell bt 1 f
+  end
+end
+
+note Frames that a track may go without a find
+const RT_GAP ulong 24
+
+fn rt_follow frames ulong to void
+  put rtCount 0 0
+  for f ulong frames bound 1024
+    for t ulong get rtCount 0 bound 48
+      if or ne get rtCut f 0 gt sub f rt_info t 1 RT_GAP
+        rt_tell t 3 0
+      end
+    end
+    if gt f 0
+      rt_join f get roOf RO_SURE
+      rt_join f 0.0f64
+    end
+    for k ulong get rtDetN f bound 32
+      t = get rtCount 0
+      if or or ne rt_det f k 5 0.0f64 lt rt_det f k 4 get roOf RO_SURE ge t RT_TRACKS
+        continue
+      end
+      put rtCount 0 add t 1
+      rt_tell t 0 f
+      rt_tell t 1 f
+      rt_tell t 2 0
+      rt_tell t 3 1
+      rt_tell t 4 0
+      rt_put t f k
+    end
+  end
+  for t ulong get rtCount 0 bound 48
+    rt_back t
+  end
+end
+
+note The start of a track, where the detector was not sure yet: up to 6 frames in a row without a find
+fn rt_back t ulong to void
+  f = rt_info t 0
+  from = f
+  missed = ulong 0
+  while and gt f 0 lt missed 6 bound 1024
+    if ne get rtCut f 0
+      break
+    end
+    f = sub f 1
+    best = ulong RT_DETS
+    far = 0.6f64
+    for k ulong get rtDetN f bound 32
+      if ne rt_det f k 5 0.0f64
+        continue
+      end
+      size = hs_root mul rt_box t from 2 rt_box t from 3
+      dx = sub rt_det f k 0 rt_box t from 0
+      dy = sub rt_det f k 1 rt_box t from 1
+      d = div hs_root add mul dx dx mul dy dy size
+      ratio = div rt_det f k 3 rt_box t from 3
+      if and lt d far and gt ratio 0.6f64 lt ratio 1.65f64
+        far = d
+        best = k
+      end
+    end
+    if eq best RT_DETS
+      missed = add missed 1
+      continue
+    end
+    missed = 0
+    rt_put t f best
+    rt_tell t 0 f
+    from = f
+  end
+end
+
+note ---- Which tracks to take ----
+
+note Mean area of the finds of a track
+fn rt_area t ulong to f64
+  s = 0.0f64
+  for f ulong RT_MOST bound 1024
+    if and and ge f rt_info t 0 le f rt_info t 1 ne rt_box t f 4 0.0f64
+      s = add s mul rt_box t f 2 rt_box t f 3
+    end
+  end
+  ret div s rt_max 1.0f64 f64 rt_info t 2
+end
+
+note Whether the two are the same one, found twice
+fn rt_same a ulong b ulong to bool
+  both = ulong 0
+  s = 0.0f64
+  for f ulong RT_MOST bound 1024
+    if or eq rt_box a f 4 0.0f64 eq rt_box b f 4 0.0f64
+      continue
+    end
+    both = add both 1
+    s = add s rt_overlap a f rt_box b f 0 rt_box b f 1 rt_box b f 2 rt_box b f 3
+  end
+  ret and gt both 0 gt s mul 0.5f64 f64 both
+end
+
+global rtPick ulong 48
+global rtPicks ulong 1
+
+note The tracks by size, without those that are too short or double
+fn rt_choose to void
+  n = get rtCount 0
+  put rtPicks 0 0
+  for t ulong n bound 48
+    if lt f64 rt_info t 2 get roOf RO_LEAST
+      rt_tell t 4 1
+    end
+  end
+  for a ulong n bound 48
+    for b ulong n bound 48
+      if or or eq a b ne rt_info a 4 0 ne rt_info b 4 0
+        continue
+      end
+      if rt_same a b
+        if ge rt_info a 2 rt_info b 2
+          rt_tell b 4 1
+        else
+          rt_tell a 4 1
+        end
+      end
+    end
+  end
+  for round ulong n bound 48
+    best = 0.0f64
+    pick = ulong RT_TRACKS
+    for t ulong n bound 48
+      if ne rt_info t 4 0
+        continue
+      end
+      a = rt_area t
+      if gt a best
+        best = a
+        pick = t
+      end
+    end
+    p = get rtPicks 0
+    if or eq pick RT_TRACKS and gt get roOf RO_MAX 0.0f64 ge f64 p get roOf RO_MAX
+      break
+    end
+    rt_tell pick 4 2
+    put rtPick p pick
+    put rtPicks 0 add p 1
+  end
+end
+
+note ---- Steady boxes ----
+
+note Rows of RT_MOST numbers: centre x and y, logarithms of width and height, room for two more, and the centres as they were found
+global rsOf f64 8192
+
+fn rs_at i ulong f ulong to f64
+  ret get rsOf add mul i RT_MOST f
+end
+
+fn rs_put i ulong f ulong v f64 to void
+  put rsOf add mul i RT_MOST f v
+end
+
+note Row i from frame a to b: in frames without a find on the line between their neighbours
+fn rs_fill t ulong i ulong a ulong b ulong to void
+  seen = a
+  for f ulong add b 1 bound 1024
+    if lt f a
+      continue
+    end
+    if eq rt_box t f 4 0.0f64
+      continue
+    end
+    v = rt_box t f i
+    if ge i 2
+      v = hs_ln rt_max v 1.0f64
+    end
+    rs_put i f v
+    for g ulong f bound 1024
+      if gt g seen
+        share = div f64 sub g seen f64 sub f seen
+        rs_put i g add rs_at i seen mul share sub v rs_at i seen
+      end
+    end
+    seen = f
+  end
+end
+
+fn rs_middle a f64 b f64 c f64 to f64
+  ret rt_max rt_min a b rt_min rt_max a b c
+end
+
+note Single frames that jump out of line
+fn rs_median i ulong a ulong b ulong to void
+  for f ulong b bound 1024
+    rs_put 4 f rs_at i f
+    if gt f a
+      rs_put 4 f rs_middle rs_at i sub f 1 rs_at i f rs_at i add f 1
+    end
+  end
+  for f ulong b bound 1024
+    if gt f a
+      rs_put i f rs_at 4 f
+    end
+  end
+end
+
+note Share of a new number in a low pass that lets c turns per frame through
+fn rs_share c f64 to f64
+  ret div 1.0f64 add 1.0f64 div 1.0f64 mul 6.283185307179586f64 c
+end
+
+note One-Euro filter of row i into row 4 (forth) or 5 (back): the faster it changes, the less it is smoothed
+fn rs_pass i ulong a ulong b ulong least f64 beta f64 back bool to void
+  v = 0.0f64
+  d = 0.0f64
+  for k ulong add sub b a 1 bound 1024
+    f = add a k
+    row = ulong 4
+    if back
+      f = sub b k
+      row = 5
+    end
+    x = rs_at i f
+    if eq k 0
+      v = x
+    else
+      d = add d mul 0.4f64 sub sub x v d
+      v = add v mul rs_share add least mul beta rt_abs d sub x v
+    end
+    rs_put row f v
+  end
+end
+
+note How much row i grows for each frame, over all of them
+fn rs_slope i ulong a ulong b ulong to f64
+  if le b a
+    ret 0.0f64
+  end
+  middle = mul 0.5f64 f64 add a b
+  s = 0.0f64
+  n = 0.0f64
+  for f ulong add b 1 bound 1024
+    if ge f a
+      x = sub f64 f middle
+      s = add s mul x rs_at i f
+      n = add n mul x x
+    end
+  end
+  ret div s n
+end
+
+fn rs_tilt i ulong a ulong b ulong slope f64 to void
+  for f ulong add b 1 bound 1024
+    if ge f a
+      rs_put i f add rs_at i f mul slope f64 f
+    end
+  end
+end
+
+note In both directions, so that it does not lag behind, and without the movement that all frames share: that is no shaking
+fn rs_steady i ulong a ulong b ulong least f64 beta f64 to void
+  slope = rs_slope i a b
+  rs_tilt i a b neg slope
+  rs_pass i a b least beta false
+  rs_pass i a b least beta true
+  for f ulong add b 1 bound 1024
+    if ge f a
+      rs_put i f mul 0.5f64 add rs_at 4 f rs_at 5 f
+    end
+  end
+  rs_tilt i a b slope
+end
+
+fn rs_range i ulong a ulong b ulong to f64
+  low = rs_at i a
+  high = low
+  for f ulong add b 1 bound 1024
+    if ge f a
+      low = rt_min low rs_at i f
+      high = rt_max high rs_at i f
+    end
+  end
+  ret sub high low
+end
+
+fn rs_hold i ulong a ulong b ulong to void
+  s = 0.0f64
+  for f ulong add b 1 bound 1024
+    if ge f a
+      s = add s rs_at i f
+    end
+  end
+  s = div s f64 add sub b a 1
+  for f ulong add b 1 bound 1024
+    if ge f a
+      rs_put i f s
+    end
+  end
+end
+
+note Makes the boxes of track t steady, in rsOf
+fn rs_track t ulong to void
+  a = rt_info t 0
+  b = rt_info t 1
+  for i ulong 4 bound 4
+    rs_fill t i a b
+    rs_median i a b
+  end
+  h = hs_exp rs_mean 3 a b
+  least = div 1.0f64 rt_max 1.0f64 get roOf RO_SMOOTH
+  note Who stands still gets one place and size
+  still = and lt rs_range 0 a b mul h 0.12f64 lt rs_range 1 a b mul h 0.12f64
+  if and still and lt rs_range 2 a b 0.08f64 lt rs_range 3 a b 0.08f64
+    for i ulong 4 bound 4
+      rs_hold i a b
+    end
+    ret
+  end
+  for i ulong 2 bound 2
+    for f ulong add b 1 bound 1024
+      rs_put add i 6 f rs_at i f
+    end
+    rs_steady i a b least rt_clamp div 2.56f64 h 0.025f64 0.22f64
+  end
+  rs_steady 2 a b mul least 0.5f64 1.5f64
+  rs_steady 3 a b mul least 0.5f64 1.5f64
+  note The centre stays near to where it was found
+  for i ulong 2 bound 2
+    for f ulong add b 1 bound 1024
+      if ge f a
+        raw = rs_at add i 6 f
+        most = mul 0.08f64 hs_exp rs_at 3 f
+        rs_put i f rt_clamp rs_at i f sub raw most add raw most
+      end
+    end
+  end
+end
+
+fn rs_mean i ulong a ulong b ulong to f64
+  s = 0.0f64
+  for f ulong add b 1 bound 1024
+    if ge f a
+      s = add s rs_at i f
+    end
+  end
+  ret div s f64 add sub b a 1
+end
+
+note ---- The parts of the picture that are made anew ----
+
+note Of each picked track: first frame, how many frames (5 + 17 k), width and height of the new picture, then for every frame
+note left, top, width and height of the part, centre and size of the face in it, and how much counts
+const RL_REC ulong 9
+global rlHead ulong 192
+global rlFrame long 1
+
+fn rl_at p ulong k ulong i ulong to ulong
+  ret add mul add mul p RT_MOST k RL_REC i
+end
+
+fn rl_of p ulong k ulong i ulong to f64
+  ret mg get rlFrame 0 rl_at p k i
+end
+
+fn rl_put p ulong k ulong i ulong v f64 to void
+  mp get rlFrame 0 rl_at p k i v
+end
+
+note To a multiple of 32
+fn rl_round v f64 low ulong high ulong to ulong
+  n = mul ulong add div v 32.0f64 0.5f64 32
+  if lt n low
+    ret low
+  end
+  if gt n high
+    ret high
+  end
+  ret n
+end
+
+note The inner part of a face: eyes to chin
+fn rl_core a ulong b ulong to void
+  for f ulong add b 1 bound 1024
+    if ge f a
+      w = rs_at 2 f
+      h = rs_at 3 f
+      keep = 0.8f64
+      if lt sub w h -0.35667f64
+        keep = 0.9f64
+      end
+      rs_put 1 f add rs_at 1 f mul 0.01f64 hs_exp h
+      rs_put 2 f add w hs_ln keep
+      rs_put 3 f add h hs_ln 0.74f64
+    end
+  end
+end
+
+note Size of the new picture of pick p, whose mean width and height are w and h; first: mean height of the largest
+fn rl_canvas p ulong w f64 h f64 first f64 to void
+  o = mul p 4
+  canvas = get roOf RO_CANVAS
+  if not ro_is RO_BODY
+    c = canvas
+    if gt p 0
+      c = mul c div h first
+    end
+    most = ulong canvas
+    low = ulong 320
+    if gt low most
+      low = most
+    end
+    n = rl_round c low most
+    put rlHead add o 2 n
+    put rlHead add o 3 n
+    ret
+  end
+  ratio = rt_clamp div w h 0.4f64 2.5f64
+  area = mul mul mul h h ratio mul get roOf RO_PAD get roOf RO_PAD
+  area = rt_clamp mul area 2.25f64 262144.0f64 1048576.0f64
+  if gt canvas 0.0f64
+    area = mul canvas canvas
+  end
+  high = hs_root div area ratio
+  put rlHead add o 3 rl_round high 256 1536
+  put rlHead add o 2 rl_round mul high ratio 256 1536
+end
+
+note First frame and length of pick p of a clip
+fn rl_span p ulong t ulong frames ulong to void
+  a = rt_info t 0
+  n = add sub rt_info t 1 a 1
+  long_n = ulong 5
+  while lt long_n n bound 64
+    long_n = add long_n 17
+  end
+  if gt add a long_n frames
+    a = ulong 0
+    if gt frames long_n
+      a = sub frames long_n
+    end
+  end
+  put rlHead mul p 4 a
+  put rlHead add mul p 4 1 long_n
+end
+
+note How much of the new picture frame f of track t takes: it comes and goes in 4 frames, except at the ends of a scene
+fn rl_gate t ulong f ulong frames ulong high f64 to f64
+  a = rt_info t 0
+  b = rt_info t 1
+  if or or lt f a gt f b ge f frames
+    ret 0.0f64
+  end
+  g = 1.0f64
+  if and gt a 0 eq get rtCut a 0
+    g = rt_min g mul 0.2f64 f64 add sub f a 1
+  end
+  if and lt add b 1 frames eq get rtCut add b 1 0
+    g = rt_min g mul 0.2f64 f64 add sub b f 1
+  end
+  if ro_is RO_BODY
+    ret g
+  end
+  note Large faces need it less
+  ret mul g rt_clamp div sub 0.6f64 div hs_exp rs_at 3 f high 0.25f64 0.0f64 1.0f64
+end
+
+note Lays the part of frame f of a picture of wide x high for pick p, as its record k
+fn rl_part p ulong k ulong f ulong wide f64 high f64 to void
+  w = hs_exp rs_at 2 f
+  h = hs_exp rs_at 3 f
+  shape = div f64 get rlHead add mul p 4 2 f64 get rlHead add mul p 4 3
+  ch = mul get roOf RO_PAD rt_max h div w shape
+  ch = rt_min ch rt_min high div wide shape
+  cw = mul ch shape
+  x = rs_at 0 f
+  y = rs_at 1 f
+  rl_put p k 0 rt_clamp sub x mul cw 0.5f64 0.0f64 sub wide cw
+  rl_put p k 1 rt_clamp sub y mul ch 0.5f64 0.0f64 sub high ch
+  rl_put p k 2 cw
+  rl_put p k 3 ch
+  rl_put p k 4 x
+  rl_put p k 5 y
+  rl_put p k 6 w
+  rl_put p k 7 h
+end
+
+note Everything for the picks, in a clip of frames frames of wide x high
+fn rl_all frames ulong wide ulong high ulong to void
+  first = 1.0f64
+  for p ulong get rtPicks 0 bound 48
+    t = get rtPick p
+    a = rt_info t 0
+    b = rt_info t 1
+    rs_track t
+    for f ulong frames bound 1024
+      rl_put p f 8 rl_gate t f frames f64 high
+    end
+    if ro_is RO_FEATURES
+      rl_core a b
+    end
+    w = hs_exp rs_mean 2 a b
+    h = hs_exp rs_mean 3 a b
+    if eq p 0
+      first = h
+    end
+    rl_canvas p w h first
+    rl_span p t frames
+    from = get rlHead mul p 4
+    for k ulong get rlHead add mul p 4 1 bound 1024
+      f = add from k
+      g = 0.0f64
+      if lt f frames
+        g = rl_of p f 8
+      end
+      put rsOf add 4096 k g
+      rl_part p k rt_near f a b f64 wide f64 high
+    end
+    for k ulong get rlHead add mul p 4 1 bound 1024
+      rl_put p k 8 get rsOf add 4096 k
+    end
+  end
+end
+
+fn rt_near f ulong a ulong b ulong to ulong
+  if lt f a
+    ret a
+  end
+  if gt f b
+    ret b
+  end
+  ret f
+end

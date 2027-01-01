@@ -1,0 +1,175 @@
+note Kernels of h3_spv.om and amaf_spv.om against the same sums on the CPU, with made-up numbers.
+note Composes after: the GPU runtime, spv_diff_a.om, spv_i8.om, h3_spv.om, amaf_spv.om.
+
+const HT_ROWS ulong 3
+const HT_COLS ulong 7168
+const HT_AF ulong 40
+global htX f32 21504
+global htY f32 7168
+global htBuf uchar 131072
+text htOk "PURE_OMEGA_VK_H3 PASS\n"
+
+fn ht_die code int to void
+  exit code
+end
+
+fn ht_rand i ulong to ulong
+  x = and mul add i 12345 2654435761 0xffffffff
+  x = xor x shr x 15
+  ret and mul x 2246822519 0xffffffff
+end
+
+fn ht_abs x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+fn ht_word i ulong v uint to void
+  for b ulong 4 bound 4
+    put htBuf add mul i 4 b uchar and shr v uint mul b 8 255
+  end
+end
+
+fn ht_send dst ulong n ulong to void
+  if not vk_stage_batch_append_buf htBuf 0 VK_BUF_WORK dst n
+    ht_die 2
+  end
+  if not vk_stage_batch_flush
+    ht_die 2
+  end
+end
+
+fn ht_run pipe ulong gx ulong gy ulong to void
+  ign = vk_cmd_begin
+  vk_cmd_dispatch pipe 3072 64 gx gy 1
+  if not vk_cmd_submit_wait
+    ht_die 3
+  end
+end
+
+fn ht_pc i ulong v ulong to void
+  vk_w32 add 3072 mul i 4 uint v
+end
+
+note One value of a rotated group of 256: the sum over all inputs of the product of the 4 factors of R
+fn ht_rotated base ulong o ulong to f32
+  s = 0.0f32
+  for i ulong 256 bound 256
+    f = get htX add base i
+    for d ulong 4 bound 4
+      a = and shr o mul d 2 3
+      b = and shr i mul d 2 3
+      if eq add a b 3
+        f = mul f -0.5f32
+      else
+        f = mul f 0.5f32
+      end
+    end
+    s = add s f
+  end
+  ret s
+end
+
+fn ht_quant to void
+  pipe = vk_create_pipeline SPV_BASE emit_h3_quant H3_F32 7168 H3_TO_S8
+  if eq pipe 0
+    ht_die 4
+  end
+  for i ulong mul HT_ROWS HT_COLS bound 21504
+    v = div f32 sub long rem ht_rand i 20001 10000 1000.0f32
+    put htX i v
+    ht_word i bitcast uint v
+  end
+  ht_send 0 mul mul HT_ROWS HT_COLS 4
+  ht_pc 0 0
+  ht_pc 5 32768
+  ht_pc 6 65536
+  ht_run pipe HT_ROWS 1
+  for r ulong HT_ROWS bound 3
+    peak = 0.0f32
+    for g ulong 28 bound 28
+      for o ulong 256 bound 256
+        y = ht_rotated add mul r HT_COLS mul g 256 o
+        put htY add mul g 256 o y
+        if gt ht_abs y peak
+          peak = ht_abs y
+        end
+      end
+    end
+    if not vk_download add ADA_IO_TAG 16384 VK_BUF_WORK add 262144 mul r 4 4
+      ht_die 5
+    end
+    s = bitcast f32 vk_r32 16384
+    if gt ht_abs sub mul s 127.0f32 peak mul peak 0.0001f32
+      ht_die 6
+    end
+    if not vk_download add ADA_IO_TAG 16384 VK_BUF_WORK add 131072 mul r HT_COLS HT_COLS
+      ht_die 5
+    end
+    for c ulong HT_COLS bound 7168
+      w = and shr vk_r32 add 16384 mul div c 4 4 uint mul rem c 4 8 255
+      q = f32 w
+      if ge w 128
+        q = sub q 256.0f32
+      end
+      if gt ht_abs sub q div get htY c s 0.51f32
+        ht_die 7
+      end
+    end
+  end
+end
+
+note Every code is 8 bits long, so that each lane's stream is its values with the first one on top
+fn ht_unpack to void
+  pipe = vk_create_pipeline SPV_BASE emit_af_s8 15 16
+  if eq pipe 0
+    ht_die 8
+  end
+  for i ulong 2048 bound 2048
+    lo = or shl uint div mul i 2 16 8 8
+    hi = or shl uint div add mul i 2 1 16 8 8
+    ht_word i or lo shl hi 16
+  end
+  ht_send 0 8192
+  note Two slices of 20 rows
+  ht_word 0 0
+  ht_word 1 1280
+  ht_send 8192 8
+  for i ulong mul HT_AF 64 bound 2560
+    ht_word i uint ht_rand i
+  end
+  ht_send 16384 mul HT_AF 256
+  ht_pc 0 4096
+  ht_pc 1 2048
+  ht_pc 2 0
+  ht_pc 3 0
+  ht_pc 4 2
+  ht_pc 5 HT_AF
+  ht_run pipe 1 1
+  if not vk_download add ADA_IO_TAG 16384 VK_BUF_WT 0 mul HT_AF 256
+    ht_die 9
+  end
+  for r ulong HT_AF bound 40
+    for l ulong 32 bound 32
+      for w ulong 2 bound 2
+        v = uint ht_rand add mul add mul r 2 w 32 l
+        want = or or shl v 24 shl and v 0xff00 8 or and shr v 8 0xff00 shr v 24
+        if ne vk_r32 add 16384 add mul r 256 add mul l 8 mul w 4 want
+          ht_die 10
+        end
+      end
+    end
+  end
+end
+
+fn main to int
+  if not vk_init 4194304 4194304 65536 1048576
+    ret 1
+  end
+  ht_quant
+  ht_unpack
+  ign = write 1 htOk 0 len htOk
+  ret 0
+end

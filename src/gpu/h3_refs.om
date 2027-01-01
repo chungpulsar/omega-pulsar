@@ -1,0 +1,1463 @@
+note Makes a RefMod of pictures, clips and sounds: reads PNG files, PPM files with one frame after another, or WAV files,
+note brings them to size, encodes them and writes the latents. One input gives the tensor "latent", more give "ref_0", "ref_1", ...
+note Composes after: src/img/{01_io,03_png}.om, h3_venc.om, h3_vision.om, h3_aenc.om, h3_wav.om, h3_dit_main.om.
+
+const HR_MAX ulong 32
+note Of each input: its frames, then frames, height and width of its latents, their offset in the file, and what the text
+note encoder sees: offset, pairs of frames, and whether the last pair is one frame twice. A sound has 0 frames
+global hrRec ulong 256
+global hrSee ulong 1
+global hrHear ulong 1
+global hrCount ulong 1
+global hrFd int 1
+global hrAt ulong 1
+note Header of the file, which has a fixed room in front of the latents
+const HR_HEAD ulong 32768
+note Room for the larger one of refmod
+const HR_ROOM ulong 262144
+global hrHead uchar 262144
+global hrHeadN ulong 1
+
+note What there is of the input: frames, size, and place of the next frame in g_in; 0 if it is in g_rgba
+global hrFrames ulong 1
+global hrSW ulong 1
+global hrSH ulong 1
+global hrPos ulong 1
+note Size in pixels to bring it to, and the part of the source that is taken
+global hrW ulong 1
+global hrH ulong 1
+global hrCrop f64 4
+
+note Frames of a group at that size, FP32 [17, H, W, 3] in 0..255, and room for one that is as wide but not yet as high
+note and then the latents of the input, [24, all, H, W] with room for all frames
+const HRM_PIX ulong 0
+const HRM_MID ulong 1
+const HRM_LAT ulong 2
+note Two frames for the text encoder
+const HRM_SEE ulong 3
+global hrMap long 4
+global hrMapN ulong 4
+note Weights of the filter: for each place of the result the first of the source, how many, and the weights
+global hrTap f32 262144
+global hrTap0 ulong 4096
+global hrTapN ulong 4096
+global hrTaps ulong 1
+
+note Tiles of each axis as in h3_vae.om, here with 64 pixels or more in common
+global hrTiles ulong 2
+global hrSide ulong 2
+global hrStart ulong 128
+global hrOver ulong 128
+
+note ---- Reading ----
+
+note Next number of a PPM header at hrPos, past spaces and comments
+fn hr_ppm_num to ulong
+  p = get hrPos 0
+  n = get g_in_len 0
+  while lt p n bound 65536
+    c = get g_in p
+    if eq c 35
+      while and lt p n ne get g_in p 10 bound 65536
+        p = add p 1
+        if ge p n
+          break
+        end
+      end
+      continue
+    end
+    if gt c 32
+      break
+    end
+    p = add p 1
+  end
+  v = ulong 0
+  while lt p n bound 10
+    c = get g_in p
+    if or lt c 48 gt c 57
+      break
+    end
+    v = add mul v 10 ulong sub c 48
+    p = add p 1
+  end
+  put hrPos 0 p
+  ret v
+end
+
+note The header of a frame at hrPos, which ends up at its first pixel
+fn hr_ppm_head to bool
+  p = get hrPos 0
+  if gt add p 11 get g_in_len 0
+    ret false
+  end
+  if or ne get g_in p 80 ne get g_in add p 1 54
+    ret false
+  end
+  put hrPos 0 add p 2
+  put hrSW 0 hr_ppm_num
+  put hrSH 0 hr_ppm_num
+  top = hr_ppm_num
+  put hrPos 0 add get hrPos 0 1
+  w = get hrSW 0
+  h = get hrSH 0
+  if or ne top 255 or lt w 8 or lt h 8 or gt w 16384 gt h 16384
+    ret false
+  end
+  ret le add get hrPos 0 mul mul w h 3 get g_in_len 0
+end
+
+note Reads the file whose name is letters 0..n of s
+fn hr_open s view uchar * n ulong to bool
+  if or eq n 0 gt n 4095
+    ret false
+  end
+  for i ulong n bound 4096
+    put g_path1 i get s i
+  end
+  put g_path1_n 0 n
+  if lt file_read_all 1 0
+    ret false
+  end
+  put hrPos 0 0
+  put hrFrames 0 0
+  if wav_look
+    ret wav_open
+  end
+  while hr_ppm_head bound 4096
+    w = get hrSW 0
+    h = get hrSH 0
+    if and gt get hrFrames 0 0 or ne w get g_w 0 ne h get g_h 0
+      ret false
+    end
+    put g_w 0 w
+    put g_h 0 h
+    put hrPos 0 add get hrPos 0 mul mul w h 3
+    put hrFrames 0 add get hrFrames 0 1
+  end
+  if gt get hrFrames 0 0
+    put hrPos 0 0
+    ret true
+  end
+  if lt png_decode 0
+    ret false
+  end
+  put hrFrames 0 1
+  put hrSW 0 get g_w 0
+  put hrSH 0 get g_h 0
+  put hrPos 0 1099511627776
+  ret and ge get hrSW 0 8 ge get hrSH 0 8
+end
+
+note Channel c of pixel x, y of the frame. A picture that lets light through stands on white
+fn hr_pixel x ulong y ulong c ulong to f32
+  i = add mul y get hrSW 0 x
+  if lt get hrPos 0 1099511627776
+    ret f32 get g_in add add get hrPos 0 mul i 3 c
+  end
+  v = f32 get g_rgba add mul i 4 c
+  a = f32 get g_rgba add mul i 4 3
+  ret add div mul v a 255.0f32 sub 255.0f32 a
+end
+
+note ---- Size ----
+
+note sin(pi x) / (pi x)
+fn hr_sinc x f64 to f64
+  if and lt x 0.000001f64 gt x -0.000001f64
+    ret 1.0f64
+  end
+  a = mul x 3.141592653589793f64
+  ret div hd_trig a 1 a
+end
+
+note Filter from size pixels from place first on, of n, to out_n pixels: Lanczos with 3 lobes, wider where it shrinks
+fn hr_filter first f64 size f64 n ulong out_n ulong to bool
+  step = div size f64 out_n
+  wide = step
+  if lt wide 1.0f64
+    wide = 1.0f64
+  end
+  reach = mul wide 3.0f64
+  most = add ulong mul reach 2.0f64 2
+  put hrTaps 0 most
+  if gt mul most out_n 262144
+    ret false
+  end
+  for i ulong out_n bound 4096
+    c = sub add first mul add f64 i 0.5f64 step 0.5f64
+    a = sub c reach
+    k0 = ulong 0
+    if gt a 0.0f64
+      k0 = add ulong a 1
+    end
+    if ge k0 n
+      k0 = sub n 1
+    end
+    put hrTap0 i k0
+    s = 0.0f64
+    m = ulong 0
+    for j ulong most bound 4096
+      k = add k0 j
+      d = div sub f64 k c wide
+      if or ge k n gt d 3.0f64
+        break
+      end
+      v = 0.0f64
+      if gt d -3.0f64
+        v = mul hr_sinc d hr_sinc div d 3.0f64
+      end
+      put hrTap add mul i most j f32 v
+      s = add s v
+      m = add m 1
+    end
+    put hrTapN i m
+    for j ulong m bound 4096
+      o = add mul i most j
+      put hrTap o div get hrTap o f32 s
+    end
+  end
+  ret true
+end
+
+note Room of at least n bytes in mapping i
+fn hr_room i ulong n ulong to bool
+  if ge get hrMapN i n
+    ret true
+  end
+  a = mapnew -1 0 n 3 34
+  if le a 0
+    ret false
+  end
+  put hrMap i a
+  put hrMapN i n
+  ret true
+end
+
+note The frame at its new size to place f of the group
+fn hr_resize f ulong to bool
+  w = get hrW 0
+  h = get hrH 0
+  sh = get hrSH 0
+  if and eq w get hrSW 0 eq h sh
+    hr_same f
+    ret true
+  end
+  if not hr_room HRM_MID mul mul sh w 12
+    ret false
+  end
+  if not hr_filter get hrCrop 0 get hrCrop 2 get hrSW 0 w
+    ret false
+  end
+  most = get hrTaps 0
+  for y ulong sh bound 16384
+    for x ulong w bound 4096
+      for c ulong 3 bound 3
+        s = 0.0f32
+        for j ulong get hrTapN x bound 4096
+          s = add s mul get hrTap add mul x most j hr_pixel add get hrTap0 x j y c
+        end
+        ign = mapset get hrMap HRM_MID mul add mul add mul y w x 3 c 4 4 ulong bitcast uint s
+      end
+    end
+  end
+  if not hr_filter get hrCrop 1 get hrCrop 3 sh h
+    ret false
+  end
+  hr_down f
+  ret true
+end
+
+note A frame that has the right size already
+fn hr_same f ulong to void
+  w = get hrW 0
+  h = get hrH 0
+  o = mul mul mul f h w 12
+  for y ulong h bound 4096
+    for x ulong w bound 4096
+      for c ulong 3 bound 3
+        ign = mapset get hrMap HRM_PIX o 4 ulong bitcast uint hr_pixel x y c
+        o = add o 4
+      end
+    end
+  end
+end
+
+fn hr_down f ulong to void
+  w = mul get hrW 0 3
+  h = get hrH 0
+  most = get hrTaps 0
+  for y ulong h bound 4096
+    for x ulong w bound 16384
+      s = 0.0f32
+      for j ulong get hrTapN y bound 4096
+        s = add s mul get hrTap add mul y most j bitcast f32 uint mapget get hrMap HRM_MID mul add mul add get hrTap0 y j w x 4 4
+      end
+      if lt s 0.0f32
+        s = 0.0f32
+      end
+      if gt s 255.0f32
+        s = 255.0f32
+      end
+      ign = mapset get hrMap HRM_PIX mul add mul add mul f h y w x 4 4 ulong bitcast uint s
+    end
+  end
+end
+
+note Nearest multiple of 32, at least 64
+fn hr_round v f64 to ulong
+  n = mul ulong add div v 32.0f64 0.5f64 32
+  if lt n 64
+    ret 64
+  end
+  if gt n 2048
+    ret 2048
+  end
+  ret n
+end
+
+note The size to bring the input to. With want_w and want_h that, and the sides that stick out are cut off; otherwise its
+note own shape with at most area pixels
+fn hr_fit want_w ulong want_h ulong area f64 to void
+  sw = f64 get hrSW 0
+  sh = f64 get hrSH 0
+  w = want_w
+  h = want_h
+  if eq w 0
+    f = hd_sqrt div area mul sw sh
+    if gt f 1.0f64
+      f = 1.0f64
+    end
+    w = hr_round mul sw f
+    h = hr_round mul sh f
+  end
+  put hrW 0 w
+  put hrH 0 h
+  note The largest part of the source with the shape of the result
+  f = div sw f64 w
+  g = div sh f64 h
+  if gt f g
+    f = g
+  end
+  put hrCrop 2 mul f f64 w
+  put hrCrop 3 mul f f64 h
+  put hrCrop 0 div sub sw get hrCrop 2 2.0f64
+  put hrCrop 1 div sub sh get hrCrop 3 2.0f64
+end
+
+note ---- Encoding ----
+
+fn hr_axis a ulong px ulong to void
+  base = mul a 64
+  n = ulong 1
+  put hrStart base 0
+  put hrSide a 256
+  if le px 256
+    put hrTiles a 1
+    put hrSide a px
+    ret
+  end
+  while lt add mul n 192 64 px bound 64
+    n = add n 1
+  end
+  put hrTiles a n
+  rest = div sub add mul n 192 64 px 16
+  for i ulong sub n 1 bound 63
+    o = add 64 mul div rest sub n 1 16
+    if lt i rem rest sub n 1
+      o = add o 16
+    end
+    put hrOver add base i o
+    put hrStart add add base i 1 sub add get hrStart add base i 256 o
+  end
+end
+
+note The tile's rows of all t frames to buffer 1, and from there its pixels to buffer 0, as the network takes them
+fn hr_gather t ulong y0 ulong x0 ulong to bool
+  h = get hrSide 0
+  w = get hrSide 1
+  across = get hrW 0
+  size = mul mul h across 12
+  work = add get vkBufH VK_BUF_WORK mul ve_at 1 4
+  for f ulong t bound 17
+    from = mul mul add mul f get hrH 0 y0 across 12
+    if not vk_queue_copy add work mul f size add mapaddr get hrMap HRM_PIX from size 0
+      ret false
+    end
+  end
+  n = mul mul t h w
+  h3_pc 0 ve_at 1
+  h3_pc 1 ve_at 0
+  h3_pc 2 across
+  h3_pc 3 x0
+  h3_pc 4 w
+  h3_pc 5 n
+  ve_run VEP_PICK div add n 255 256 1
+  ret vk_cmd_submit_wait
+end
+
+note Where the host has the latents of tile i, after the pixels of one: [T, 16, 16, 48] in FP32, at most 5 frames
+const HR_TILES ulong 18874368
+const HR_TILE ulong 245760
+
+note Copies n bytes and waits for them
+fn hr_copy to_va ulong from_va ulong n ulong to bool
+  if not vk_queue_copy to_va from_va n 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+note Encodes tile i, j of the t frames of the group; its latents are in hdIo then
+fn hr_tile t ulong i ulong j ulong to bool
+  h = get hrSide 0
+  w = get hrSide 1
+  size = mul mul mul div add t 3 4 div h 16 div w 16 192
+  work = get vkBufH VK_BUF_WORK
+  a = mapaddr get hdIo 0
+  if not hr_gather t get hrStart i get hrStart add 64 j
+    ret false
+  end
+  if not ve_tile t h w
+    ret false
+  end
+  k = add mul i get hrTiles 1 j
+  ret hr_copy add add a HR_TILES mul k HR_TILE add work mul ve_at 1 4 size
+end
+
+fn hr_group t ulong to bool
+  across = get hrTiles 1
+  for k ulong mul get hrTiles 0 across bound 256
+    if not hr_tile t div k across rem k across
+      ret false
+    end
+  end
+  ret true
+end
+
+note The tile that place p of the latents of axis a belongs to
+fn hr_tile_of a ulong p ulong to ulong
+  n = ulong 0
+  for i ulong get hrTiles a bound 64
+    if le get hrStart add mul a 64 i mul p 16
+      n = i
+    end
+  end
+  ret n
+end
+
+note Share that tile i has in place p of axis a, where it overlaps the one before
+fn hr_share a ulong i ulong p ulong to f32
+  if eq i 0
+    ret 1.0f32
+  end
+  b = mul a 64
+  d = sub mul p 16 get hrStart add b i
+  o = get hrOver sub add b i 1
+  if ge d o
+    ret 1.0f32
+  end
+  ret div f32 d f32 o
+end
+
+fn hr_value i ulong j ulong f ulong y ulong x ulong c ulong to f32
+  k = add mul i get hrTiles 1 j
+  a = sub y div get hrStart i 16
+  b = sub x div get hrStart add 64 j 16
+  o = add mul add mul add mul f div get hrSide 0 16 a div get hrSide 1 16 b 48 c
+  ret bitcast f32 uint mapget get hdIo 0 add add HR_TILES mul k HR_TILE mul o 4 4
+end
+
+note Number c of place f, y, x: first the tiles above and below are mixed, then those to the left and right
+fn hr_mixed f ulong y ulong x ulong c ulong to f32
+  i = hr_tile_of 0 y
+  j = hr_tile_of 1 x
+  v = hr_value i j f y x c
+  s = hr_share 0 i y
+  if lt s 1.0f32
+    v = add mul v s mul hr_value sub i 1 j f y x c sub 1.0f32 s
+  end
+  s = hr_share 1 j x
+  if lt s 1.0f32
+    v = add mul v s mul hr_value i sub j 1 f y x c sub 1.0f32 s
+  end
+  ret v
+end
+
+note The n latent frames of a group to those of the input, from frame first on
+
+fn hr_collect first ulong n ulong all ulong to void
+  h = div get hrH 0 16
+  w = div get hrW 0 16
+  for c ulong 24 bound 24
+    for f ulong n bound 5
+      for y ulong h bound 128
+        for x ulong w bound 128
+          v = div sub hr_mixed f y x c get veStat c get veStat add 24 c
+          o = add mul add mul add mul c all add first f h y w x
+          ign = mapset get hrMap HRM_LAT mul o 4 4 ulong bitcast uint v
+        end
+      end
+    end
+  end
+end
+
+note Encodes the input that is open and writes its latents
+fn hr_encode to bool
+  c = get hrCount 0
+  if ge c HR_MAX
+    ret false
+  end
+  r = mul c 8
+  put hrRec add r 5 get hrAt 0
+  put hrRec add r 6 0
+  frames = get hrFrames 0
+  w = get hrW 0
+  h = get hrH 0
+  hr_axis 0 h
+  hr_axis 1 w
+  groups = div add frames 16 17
+  each = ulong 17
+  all = ulong 1
+  if eq frames 1
+    each = 1
+  else
+    all = sub mul groups 5 3
+  end
+  size = mul mul mul mul all div h 16 div w 16 24 4
+  if not hr_room HRM_PIX mul mul mul each h w 12
+    ret false
+  end
+  if not hr_room HRM_LAT size
+    ret false
+  end
+  for g ulong groups bound 256
+    for f ulong each bound 17
+      if lt add mul g 17 f frames
+        if not hr_take g f
+          ret false
+        end
+      else
+        hr_repeat f
+      end
+    end
+    if not hr_group each
+      ret false
+    end
+    take = ulong 5
+    if eq g sub groups 1
+      take = sub all mul g 5
+    end
+    hr_collect mul g 5 take all
+  end
+  put hrRec add r 0 frames
+  put hrRec add r 1 all
+  put hrRec add r 2 div h 16
+  put hrRec add r 3 div w 16
+  put hrRec add r 4 get hrAt 0
+  put hrCount 0 add c 1
+  ret hr_write get hrMap HRM_LAT size
+end
+
+note Encodes the sound that is open: for each of both channels [T, 32], which is written as [32, 2, T]
+fn hr_sound to bool
+  c = get hrCount 0
+  if ge c HR_MAX
+    ret false
+  end
+  n = wav_moments
+  t = div add n 799 800
+  if or not wav_filter not hr_room HRM_LAT mul t 256
+    ret false
+  end
+  for way ulong 2 bound 2
+    for i ulong mul t 800 bound 2097152
+      v = f32 0.0
+      if lt i n
+        v = wav_at i way
+      end
+      ign = mapset get hdIo 0 mul i 16 4 ulong bitcast uint v
+      for k ulong 3 bound 3
+        ign = mapset get hdIo 0 add mul i 16 mul add k 1 4 4 0
+      end
+    end
+    if not hd_send AE_LEAD mul t 12800
+      ret false
+    end
+    if not ae_encode t
+      ret false
+    end
+    if not hr_copy mapaddr get hdIo 0 add get vkBufH VK_BUF_WORK mul ae_word 1 4 mul t 128
+      ret false
+    end
+    for i ulong mul t 32 bound 2097152
+      k = rem i 32
+      v = bitcast f32 uint mapget get hdIo 0 mul i 4 4
+      v = div sub v get aeStat k get aeStat add k 32
+      o = add mul add mul k 2 way t div i 32
+      ign = mapset get hrMap HRM_LAT mul o 4 4 ulong bitcast uint v
+    end
+  end
+  r = mul c 8
+  put hrRec r 0
+  put hrRec add r 1 t
+  put hrRec add r 2 2
+  put hrRec add r 3 32
+  put hrRec add r 4 get hrAt 0
+  put hrRec add r 6 0
+  put hrCount 0 add c 1
+  ret hr_write get hrMap HRM_LAT mul t 256
+end
+
+note The next frame, which is also shown to the text encoder twice a second; it takes them in pairs
+fn hr_take g ulong f ulong to bool
+  if not hr_next f
+    ret false
+  end
+  n = add mul g 17 f
+  if or eq get hrSee 0 0 ne rem n 12 0
+    ret true
+  end
+  slot = rem div n 12 2
+  size = mul mul get hrW 0 get hrH 0 12
+  if not hr_room HRM_SEE mul size 2
+    ret false
+  end
+  last = ge add n 12 get hrFrames 0
+  for i ulong div size 4 bound 16777216
+    v = mapget get hrMap HRM_PIX add mul f size mul i 4 4
+    i1 = mapset get hrMap HRM_SEE add mul slot size mul i 4 4 v
+    if and last eq slot 0
+      i2 = mapset get hrMap HRM_SEE add size mul i 4 4 v
+    end
+  end
+  r = mul get hrCount 0 8
+  put hrRec add r 7 0
+  if and last eq slot 0
+    put hrRec add r 7 1
+  end
+  if or last eq slot 1
+    put hrRec add r 6 add get hrRec add r 6 1
+    ret hr_look
+  end
+  ret true
+end
+
+note Shows the pair of frames to the vision tower and writes what it says
+fn hr_look to bool
+  h = div get hrH 0 16
+  w = div get hrW 0 16
+  n = mul h w
+  if gt n VT_MOST
+    ret false
+  end
+  for p ulong n bound 16384
+    c = vt_place p w
+    hr_patch mul p 6144 mul shr c 32 16 mul and c 4294967295 16
+  end
+  if not vt_look h w
+    ret false
+  end
+  a = mapaddr get hdIo 0
+  if not hr_copy a add get vkBufH VK_BUF_WORK get vtBuf VTB_OUT mul n 20480
+    ret false
+  end
+  ret hr_write get hdIo 0 mul n 20480
+end
+
+note The patch at y0, x0 to byte offset dst of hdIo, in -1..1: 3 colours of 2 frames
+fn hr_patch dst ulong y0 ulong x0 ulong to void
+  w = get hrW 0
+  size = mul w get hrH 0
+  for i ulong 1536 bound 1536
+    f = rem div i 256 2
+    at_px = add add mul f size mul add y0 rem div i 16 16 w add x0 rem i 16
+    v = bitcast f32 uint mapget get hrMap HRM_SEE mul add mul at_px 3 div i 512 4 4
+    ign = mapset get hdIo 0 add dst mul i 4 4 ulong bitcast uint sub div v 127.5f32 1.0f32
+  end
+end
+
+note The next frame of the input to place f of the group
+fn hr_next f ulong to bool
+  if lt get hrPos 0 1099511627776
+    if not hr_ppm_head
+      ret false
+    end
+  end
+  if not hr_resize f
+    ret false
+  end
+  if lt get hrPos 0 1099511627776
+    put hrPos 0 add get hrPos 0 mul mul get hrSW 0 get hrSH 0 3
+  end
+  ret true
+end
+
+note Place f of the group as the one before
+fn hr_repeat f ulong to void
+  n = mul mul get hrW 0 get hrH 0 12
+  for i ulong div n 4 bound 16777216
+    v = mapget get hrMap HRM_PIX add mul sub f 1 n mul i 4 4
+    ign = mapset get hrMap HRM_PIX add mul f n mul i 4 4 v
+  end
+end
+
+note ---- The file ----
+
+note n bytes from the start of mapping m
+fn hr_write m long n ulong to bool
+  done = ulong 0
+  while lt done n bound 65536
+    k = sub n done
+    if gt k 1048576
+      k = 1048576
+    end
+    for i ulong div k 4 bound 262144
+      v = mapget m add done mul i 4 4
+      for b ulong 4 bound 4
+        put hwBuf add mul i 4 b uchar and shr v mul b 8 255
+      end
+    end
+    if ne pwrite get hrFd 0 hwBuf 0 k long add HR_HEAD add get hrAt 0 done long k
+      ret false
+    end
+    done = add done k
+  end
+  put hrAt 0 add get hrAt 0 n
+  ret true
+end
+
+fn hr_say s view uchar * to void
+  n = get hrHeadN 0
+  for i ulong len s bound 1024
+    if lt add n i HR_ROOM
+      put hrHead add n i get s i
+    end
+  end
+  put hrHeadN 0 add n len s
+end
+
+global hrDigit uchar 24
+
+fn hr_say_num v ulong to void
+  k = ulong 24
+  x = v
+  for i ulong 20 bound 20
+    k = sub k 1
+    put hrDigit k uchar add 48 rem x 10
+    x = div x 10
+    if eq x 0
+      break
+    end
+  end
+  n = get hrHeadN 0
+  for i ulong sub 24 k bound 24
+    if lt add n i HR_ROOM
+      put hrHead add n i get hrDigit add k i
+    end
+  end
+  put hrHeadN 0 add n sub 24 k
+end
+
+text hrA0 "{\"__metadata__\":{\"refmod_meta\":\""
+text hrA1 "{\\\"_format_version\\\":5,\\\"family\\\":\\\"h3\\\",\\\"kind\\\":\\\"bundle\\\",\\\"name\\\":\\\"omega\\\",\\\"concept_type\\\":\\\"identity\\\",\\\"members\\\":["
+text hrA2 "{\\\"_format_version\\\":4,\\\"family\\\":\\\"h3\\\",\\\"mode\\\":\\\"encode\\\",\\\"pool\\\":\\\"\\\",\\\"optimize_steps\\\":0,\\\"tags\\\":[],\\\"description\\\":\\\"\\\",\\\"concept_type\\\":\\\"identity\\\",\\\"sample_rate\\\":32000,\\\"name\\\":\\\"ref-"
+text hrA3 "\\\",\\\"kind\\\":\\\""
+text hrA4 "\\\",\\\"source\\\":\\\""
+text hrA5 "\\\",\\\"latent_t\\\":"
+text hrA6 ",\\\"latent_h\\\":"
+text hrA7 ",\\\"latent_w\\\":"
+text hrA8 ",\\\"source_shape\\\":\\\""
+text hrA9 "\\\"}"
+text hrImage "image"
+text hrVideo "video"
+text hrSoundN "audio"
+text hrB8 "\":{\"dtype\":\"F32\",\"shape\":[1,32,2,"
+text hrX "x"
+text hrComma ","
+text hrB0 "]}"
+text hrB1 "\"}"
+text hrB2 ",\"ref_"
+text hrB3 ",\"latent"
+text hrB4 "\":{\"dtype\":\"F32\",\"shape\":[1,24,"
+text hrB5 "],\"data_offsets\":["
+text hrB6 "]}"
+text hrB7 "}"
+text hrC0 ",\"vision"
+text hrC1 "_"
+text hrC2 "\":{\"dtype\":\"F32\",\"shape\":["
+text hrC3 ",4,"
+text hrC4 ",5120"
+text hrC5 ",1"
+
+fn hr_say_kind r ulong to void
+  if eq get hrRec r 0
+    hr_say hrSoundN
+    ret
+  end
+  if eq get hrRec r 1
+    hr_say hrImage
+  else
+    hr_say hrVideo
+  end
+end
+
+note The entry for what the text encoder sees: [pairs, 4, tokens, 5120], with a 1 at the end if the last pair is one frame
+fn hr_say_seen i ulong n ulong r ulong to void
+  hr_say hrC0
+  if gt n 1
+    hr_say hrC1
+    hr_say_num i
+  end
+  hr_say hrC2
+  hr_say_num get hrRec add r 6
+  hr_say hrC3
+  tokens = div mul get hrRec add r 2 get hrRec add r 3 4
+  hr_say_num tokens
+  hr_say hrC4
+  if gt get hrRec add r 7 0
+    hr_say hrC5
+  end
+  hr_say hrB5
+  a = get hrRec add r 5
+  hr_say_num a
+  hr_say hrComma
+  hr_say_num add a mul mul get hrRec add r 6 tokens 81920
+  hr_say hrB6
+end
+
+note Writes the header in front of the latents
+fn hr_finish to bool
+  n = get hrCount 0
+  put hrHeadN 0 8
+  hr_say hrA0
+  if gt n 1
+    hr_say hrA1
+  end
+  for i ulong n bound 32
+    r = mul i 8
+    if gt i 0
+      hr_say hrComma
+    end
+    hr_say hrA2
+    hr_say_num i
+    hr_say hrA3
+    hr_say_kind r
+    hr_say hrA4
+    hr_say_kind r
+    hr_say hrA5
+    hr_say_num get hrRec add r 1
+    hr_say hrA6
+    hr_say_num get hrRec add r 2
+    hr_say hrA7
+    hr_say_num get hrRec add r 3
+    hr_say hrA8
+    for k ulong 3 bound 3
+      if gt k 0
+        hr_say hrX
+      end
+      hr_say_num get hrRec add add r 1 k
+    end
+    hr_say hrA9
+  end
+  if gt n 1
+    hr_say hrB0
+  end
+  hr_say hrB1
+  for i ulong n bound 32
+    r = mul i 8
+    if eq n 1
+      hr_say hrB3
+    else
+      hr_say hrB2
+      hr_say_num i
+    end
+    if eq get hrRec r 0
+      hr_say hrB8
+      t = get hrRec add r 1
+      hr_say_num t
+      hr_say hrB5
+      a = get hrRec add r 4
+      hr_say_num a
+      hr_say hrComma
+      hr_say_num add a mul t 256
+      hr_say hrB6
+      continue
+    end
+    hr_say hrB4
+    for k ulong 3 bound 3
+      if gt k 0
+        hr_say hrComma
+      end
+      hr_say_num get hrRec add add r 1 k
+    end
+    hr_say hrB5
+    a = get hrRec add r 4
+    hr_say_num a
+    hr_say hrComma
+    hr_say_num add a mul mul mul get hrRec add r 1 get hrRec add r 2 get hrRec add r 3 96
+    hr_say hrB6
+    if gt get hrRec add r 6 0
+      hr_say_seen i n r
+    end
+  end
+  hr_say hrB7
+  if gt get hrHeadN 0 HR_HEAD
+    ret false
+  end
+  for i ulong sub HR_HEAD get hrHeadN 0 bound 32768
+    put hrHead add get hrHeadN 0 i 32
+  end
+  for i ulong 8 bound 8
+    put hrHead i uchar and shr sub HR_HEAD 8 mul i 8 255
+  end
+  ret eq pwrite get hrFd 0 hrHead 0 HR_HEAD 0 long HR_HEAD
+end
+
+note ---- Masks for --mask ----
+
+note The most that a frame asks for of each place counts for the latent frame that it belongs to
+fn hw_mask s view uchar * nv ulong na ulong to bool
+  for i ulong sub len s len hwMas bound 4095
+    put hwBuf i get s add len hwMas i
+  end
+  if not hr_open hwBuf sub len s len hwMas
+    ret false
+  end
+  there = get hrFrames 0
+  frames = ulong 1
+  if gt get hwT 0 1
+    frames = add mul div get hwT 0 5 17 5
+  end
+  if or eq there 0 and ne there 1 ne there frames
+    ret false
+  end
+  hh = get hwH 0
+  ww = get hwW 0
+  put hrW 0 ww
+  put hrH 0 hh
+  put hrCrop 0 0.0f64
+  put hrCrop 1 0.0f64
+  put hrCrop 2 f64 get hrSW 0
+  put hrCrop 3 f64 get hrSH 0
+  if not hr_room HRM_PIX mul mul hh ww 12
+    ret false
+  end
+  n = add nv na
+  plane = mul hh ww
+  m = get hdIo 0
+  hw_exchange_mask n
+  for i ulong mul plane get hwT 0 bound 268435456
+    ign = mapset m mul i 4 4 0
+  end
+  for f ulong there bound 4096
+    if not hr_next 0
+      ret false
+    end
+    r = rem f 17
+    lat = mul div f 17 5
+    if gt r 0
+      lat = add lat add 1 div sub r 1 4
+    end
+    for i ulong plane bound 65536
+      v = div bitcast f32 uint mapget get hrMap HRM_PIX mul i 12 4 255.0f32
+      o = mul add mul lat plane i 4
+      if gt v bitcast f32 uint mapget m o 4
+        ign = mapset m o 4 ulong bitcast uint v
+      end
+    end
+  end
+  note The same for all 24 numbers of a place, and for all frames if there was one only
+  all = mul plane get hwT 0
+  if eq there 1
+    for i ulong all bound 268435456
+      if ge i plane
+        ign = mapset m mul i 4 4 mapget m mul rem i plane 4 4
+      end
+    end
+  end
+  for i ulong mul all 24 bound 268435456
+    if ge i all
+      ign = mapset m mul i 4 4 mapget m mul rem i all 4 4
+    end
+  end
+  for i ulong na bound 268435456
+    ign = mapset m mul add nv i 4 4 1065353216
+    if ne get hdHold 0 0
+      i2 = mapset m mul add nv i 4 4 0
+    end
+  end
+  hw_rows 0 true
+  hw_exchange_mask n
+  ret true
+end
+
+note ---- --extend=latents[@frames] ----
+note A clip of 5 + 17 k frames ends with the same 5 frames in 2 latent frames that every clip begins with, so that its last
+note 5 + 17 j frames can be the first ones of another clip as they are, without a way through the decoder
+note Sound frames of n frames of the clip, halves to the even number
+fn hw_sound_of n ulong to ulong
+  x = mul n 5
+  a = div x 3
+  if eq rem x 3 2
+    a = add a 1
+  end
+  ret a
+end
+
+note Copies n numbers of the open file from number a on to number dst of hdIo
+fn hw_numbers a ulong dst ulong n ulong to bool
+  ret hw_read get hfFd 0 a mul dst 4 mul n 4
+end
+
+fn hw_extend s view uchar * nv ulong na ulong to bool
+  end_at = len s
+  for i ulong len s bound 4096
+    if and eq get s i 64 le sub len s i 6
+      end_at = i
+    end
+  end
+  given = ulong 0
+  if lt end_at len s
+    put hwBad 0 0
+    v = hw_decimal s add end_at 1 len s
+    if ne get hwBad 0 0
+      ret false
+    end
+    given = ulong v
+  end
+  if not hf_open_part s len hwExtF sub end_at len hwExtF
+    ret false
+  end
+  ok = and hw_pictures eq get hwDim 0 24
+  t1 = get hwDim 1
+  ok = and ok and eq get hwDim 2 get hwH 0 eq get hwDim 3 get hwW 0
+  if or not ok ne rem t1 5 2
+    ret false
+  end
+  frames = add mul div t1 5 17 5
+  if eq given 0
+    given = 22
+    if le frames 22
+      given = 5
+    end
+  end
+  tp = add mul div given 17 5 2
+  if or ne rem given 17 5 or ge tp t1 ge tp get hwT 0
+    ret false
+  end
+  n = add nv na
+  h = mapnew -1 0 mul n 8 3 34
+  if le h 0
+    ret false
+  end
+  put hwInit 0 h
+  for i ulong n bound 268435456
+    ign = mapset h mul add n i 4 4 1065353216
+  end
+  hw_exchange n
+  for i ulong n bound 268435456
+    ign = mapset get hdIo 0 mul i 4 4 0
+  end
+  plane = mul get hwH 0 get hwW 0
+  for c ulong 24 bound 24
+    from = add get hwOff 0 mul mul add mul c t1 sub t1 tp plane 4
+    ok = and ok hw_numbers from mul mul c get hwT 0 plane mul tp plane
+  end
+  ap = ulong 0
+  if hw_sound
+    there = get hwDim 2
+    a0 = hw_sound_of sub frames given
+    ap = hw_sound_of given
+    if gt add a0 ap there
+      ap = sub there a0
+    end
+    ok = and ok and le a0 there and eq get hwDim 0 32 eq get hwDim 1 2
+    if not ok
+      ret false
+    end
+    for r ulong 64 bound 64
+      ok = and ok hw_numbers add get hwOff 1 mul add mul r there a0 4 add nv mul r get hwA 0 ap
+    end
+  end
+  hw_rows 0 true
+  hw_exchange n
+  note What may change: all but these
+  hw_exchange_mask n
+  for i ulong nv bound 268435456
+    v1 = ulong 1065353216
+    if lt rem div i plane get hwT 0 tp
+      v1 = 0
+    end
+    ign = mapset get hdIo 0 mul i 4 4 v1
+  end
+  for i ulong na bound 268435456
+    v1 = ulong 1065353216
+    if lt rem i get hwA 0 ap
+      v1 = 0
+    end
+    ign = mapset get hdIo 0 mul add nv i 4 4 v1
+  end
+  hw_rows 0 true
+  hw_exchange_mask n
+  put hdPast 0 tp
+  put hdPast 1 ap
+  ret ok
+end
+
+note ---- join <first> <second> <latents> [frames] ---- one clip of two, of which the second extends the first
+text hjE "the clips are not readable, have different sizes, or do not overlap like this"
+text hjDone "joined "
+text hjFr " frames\n"
+
+fn hw_join to int
+  n_arg = ulong argcnt
+  if or lt n_arg 5 gt n_arg 6
+    ret hw_fail hjE
+  end
+  given = ulong 22
+  if eq n_arg 6
+    given = hw_whole argview 5
+  end
+  note Room for the whole clip, and both parts behind it
+  put hdIo 0 mapnew -1 0 1073741824 3 34
+  if le get hdIo 0 0
+    ret hw_fail hwE3
+  end
+  if not hw_open_latents argview 2
+    ret hw_fail hjE
+  end
+  plane = mul get hwH 0 get hwW 0
+  high = get hwH 0
+  t1 = get hwT 0
+  a1 = get hwA 0
+  if and lt n_arg 6 le t1 7
+    note As --extend does it with a clip of 22 frames or less
+    given = 5
+  end
+  p1 = ulong 134217728
+  s1 = add p1 mul mul 24 t1 plane
+  ok = hw_numbers get hwOff 0 p1 mul mul 24 t1 plane
+  ok = and ok hw_numbers get hwOff 1 s1 mul 64 a1
+  p2 = add s1 mul 64 a1
+  ok = and ok hw_open_latents argview 3
+  t2 = get hwT 0
+  a2 = get hwA 0
+  tp = add mul div given 17 5 2
+  ok = and ok and eq get hwH 0 high eq mul get hwH 0 get hwW 0 plane
+  ok = and ok and eq rem given 17 5 and lt tp t1 lt tp t2
+  ok = and ok and gt a1 0 and gt a2 0 le add t1 t2 600
+  if not ok
+    ret hw_fail hjE
+  end
+  s2 = add p2 mul mul 24 t2 plane
+  ok = hw_numbers get hwOff 0 p2 mul mul 24 t2 plane
+  ok = and ok hw_numbers get hwOff 1 s2 mul 64 a2
+  t = sub add t1 t2 tp
+  frames = add mul div t 5 17 5
+  a = hw_sound_of frames
+  a0 = hw_sound_of sub add mul div t1 5 17 5 given
+  put hwT 0 t
+  put hwA 0 a
+  nv = mul mul 24 t plane
+  io = get hdIo 0
+  for i ulong nv bound 268435456
+    k = div i plane
+    c = div k t
+    f = rem k t
+    from = add add p1 mul add mul c t1 f plane rem i plane
+    if ge f t1
+      from = add add p2 mul add mul c t2 add sub f t1 tp plane rem i plane
+    end
+    ign = mapset io mul i 4 4 mapget io mul from 4 4
+  end
+  for i ulong mul 64 a bound 268435456
+    r = div i a
+    f = rem i a
+    from = add add s1 mul r a1 f
+    if ge f a1
+      f = sub f a0
+      if ge f a2
+        f = sub a2 1
+      end
+      from = add add s2 mul r a2 f
+    end
+    ign = mapset io mul add nv i 4 4 mapget io mul from 4 4
+  end
+  hw_shapes nv mul 64 a
+  fo = hw_create argview 4
+  if lt fo 0
+    ret hw_fail hwE9
+  end
+  if not hw_write int fo mul add nv mul 64 a 4
+    ret hw_fail hwE9
+  end
+  hw_add hjDone
+  hw_num frames
+  hw_add hjFr
+  hw_print
+  ret 0
+end
+
+note ---- encode <picture encoder> <out.safetensors> [--area=pixels] [--vision=<text encoder>] [--sound=<sound encoder>]
+note <input>[@WxH[+x+y+w+h]] ... ---- where x, y, w, h is the part of a picture that is taken
+text hrArea "--area="
+text hrEyes "--vision="
+text hrEars "--sound="
+text hrE4 "the weights of the sound encoder are missing: --sound=<file>"
+text hrSecs " hundredths of a second,"
+text hrE3 "the weights of the vision tower are not in this file"
+text hrE0 "an input is not a PNG, PPM or WAV file that can be read, or its size is out of range"
+text hrE1 "the encoder's weights are not in this file"
+text hrE2 "the file for the latents could not be written"
+text hrDone "encoded "
+
+fn hr_input s view uchar * area f64 to bool
+  n = len s
+  cut = n
+  for i ulong n bound 4096
+    if eq get s i 64
+      cut = i
+    end
+  end
+  w = ulong 0
+  h = ulong 0
+  whole = n
+  if lt cut n
+    for i ulong n bound 4096
+      if and and gt i cut eq whole n eq get s i 43
+        n = i
+      end
+    end
+    x = n
+    for i ulong n bound 4096
+      if and gt i cut eq get s i 120
+        x = i
+      end
+    end
+    if or eq x n or gt sub x cut 6 gt sub n x 6
+      ret false
+    end
+    w = ulong hw_decimal s add cut 1 x
+    bad = get hwBad 0
+    h = ulong hw_decimal s add x 1 n
+    if or ne bad 0 or ne get hwBad 0 0 or ne rem w 32 0 ne rem h 32 0
+      ret false
+    end
+    if or lt w 64 or lt h 64 or gt w 2048 gt h 2048
+      ret false
+    end
+  end
+  if not hr_open s cut
+    ret false
+  end
+  if eq get hrFrames 0 0
+    ret le wav_moments 1920000
+  end
+  note A clip has 5 + 17 k frames
+  f = get hrFrames 0
+  if gt f 1
+    if lt f 5
+      ret false
+    end
+    put hrFrames 0 add 5 mul 17 div sub f 5 17
+  end
+  hr_fit w h area
+  if lt n whole
+    ret hr_part s n whole
+  end
+  ret true
+end
+
+note The part +x+y+w+h of the picture, from letter a to b of s
+fn hr_part s view uchar * a ulong b ulong to bool
+  p = a
+  for k ulong 4 bound 4
+    e = add p 1
+    while lt e b bound 8
+      if eq get s e 43
+        break
+      end
+      e = add e 1
+    end
+    if or eq e add p 1 gt e b
+      ret false
+    end
+    put hrCrop k hw_decimal s add p 1 e
+    if ne get hwBad 0 0
+      ret false
+    end
+    p = e
+  end
+  ok = and eq p b and ge get hrCrop 2 1.0f64 ge get hrCrop 3 1.0f64
+  ok = and ok le add get hrCrop 0 get hrCrop 2 f64 get hrSW 0
+  ret and ok le add get hrCrop 1 get hrCrop 3 f64 get hrSH 0
+end
+
+fn hr_area s view uchar * to f64
+  ret hw_decimal s len hrArea len s
+end
+
+fn hr_open_eyes s view uchar * to bool
+  if not hf_open_part s len hrEyes sub len s len hrEyes
+    ret false
+  end
+  ret and vt_pipes vt_load
+end
+
+fn hr_open_ears s view uchar * base ulong to bool
+  if not hf_open_part s len hrEars sub len s len hrEars
+    ret false
+  end
+  ret and ae_pipes ae_load base
+end
+
+fn hr_main to int
+  first = ulong 4
+  area = 589824.0f64
+  put hrSee 0 0
+  put hrHear 0 0
+  while lt first ulong argcnt bound 4
+    if hw_starts argview first hrArea
+      area = hr_area argview first
+      if or ne get hwBad 0 0 or lt area 4096.0f64 gt area 4194304.0f64
+        ret hw_fail hrE0
+      end
+      first = add first 1
+      continue
+    end
+    if hw_starts argview first hrEars
+      put hrHear 0 first
+      first = add first 1
+      continue
+    end
+    if not hw_starts argview first hrEyes
+      break
+    end
+    put hrSee 0 first
+    first = add first 1
+  end
+  if le ulong argcnt first
+    ret hw_fail hrE0
+  end
+  t0 = monons
+  note What is asked for is looked at first, since that is quick
+  most = ulong 1
+  patches = ulong 0
+  moments = ulong 0
+  for i ulong sub ulong argcnt first bound 32
+    if not hr_input argview add first i area
+      ret hw_fail hrE0
+    end
+    if eq get hrFrames 0 0
+      if gt wav_moments moments
+        moments = wav_moments
+      end
+      continue
+    end
+    if gt get hrFrames 0 1
+      most = 17
+    end
+    n = div mul get hrW 0 get hrH 0 256
+    if gt n patches
+      patches = n
+    end
+  end
+  if not hf_open argview 2
+    ret hw_fail hrE1
+  end
+  work = ve_layout most
+  wt = ulong VE_WT
+  io = add HR_TILES mul HR_TILE 256
+  if ne get hrSee 0 0
+    if gt patches VT_MOST
+      ret hw_fail hrE0
+    end
+    wt = add VE_WT VT_WT
+    if lt work vt_layout patches
+      work = vt_layout patches
+    end
+    if lt io mul patches 20480
+      io = mul patches 20480
+    end
+  end
+  hear = wt
+  if gt moments 0
+    if eq get hrHear 0 0
+      ret hw_fail hrE4
+    end
+    t = div add moments 799 800
+    wt = add wt AE_WT
+    if lt work ae_layout t
+      work = ae_layout t
+    end
+    if lt io mul t 12800
+      io = mul t 12800
+    end
+  end
+  if not vk_init work wt 1048576 134217728
+    ret hw_fail hwE3
+  end
+  put hdIo 0 vk_host_alloc io
+  put hfRoom 0 vk_host_alloc 134217728
+  if or eq get hdIo 0 0 eq get hfRoom 0 0
+    ret hw_fail hwE3
+  end
+  put hfRoomSize 0 134217728
+  if or not ve_pipes not ve_load
+    ret hw_fail hrE1
+  end
+  if ne get hrSee 0 0
+    if not hr_open_eyes argview get hrSee 0
+      ret hw_fail hrE3
+    end
+  end
+  if gt moments 0
+    if not hr_open_ears argview get hrHear 0 hear
+      ret hw_fail hrE4
+    end
+  end
+  fo = hw_create argview 3
+  if lt fo 0
+    ret hw_fail hrE2
+  end
+  put hrFd 0 int fo
+  hw_add hwLoad
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  for i ulong sub ulong argcnt first bound 32
+    t1 = monons
+    if not hr_input argview add first i area
+      ret hw_fail hrE0
+    end
+    if eq get hrFrames 0 0
+      if not hr_sound
+        ret hw_fail hrE2
+      end
+      hw_add hrDone
+      hw_num div wav_moments 320
+      hw_add hrSecs
+      hw_num hw_lap t1
+      hw_add hwMs
+      hw_print
+      continue
+    end
+    if not hr_encode
+      ret hw_fail hrE2
+    end
+    hw_add hrDone
+    hw_num get hrW 0
+    hw_add hrX
+    hw_num get hrH 0
+    hw_add hrX
+    hw_num get hrFrames 0
+    hw_add hrComma
+    hw_num hw_lap t1
+    hw_add hwMs
+    hw_print
+  end
+  if not hr_finish
+    ret hw_fail hrE2
+  end
+  ret 0
+end

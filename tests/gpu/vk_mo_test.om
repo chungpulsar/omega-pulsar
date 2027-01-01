@@ -1,0 +1,668 @@
+note The kernels of the picture models (moss_spv.om, anima_spv.om and what h3_spv.om has for them) against the same sums on the
+note CPU, with made-up numbers.
+note Composes after: the GPU runtime, spv_diff_a.om, h3_spv.om, anima_spv.om, moss_spv.om.
+
+note Places in words; the last one is for numbers that come back
+const MT_A ulong 1024
+const MT_B ulong 300000
+const MT_C ulong 600000
+const MT_D ulong 800000
+const MT_Y ulong 1000000
+const MT_Z ulong 1300000
+global mtX f32 262144
+global mtY f32 262144
+global mtS f32 16384
+global mtBuf uchar 65536
+text mtOk "PURE_OMEGA_VK_PICTURES PASS\n"
+
+fn mt_rand i ulong to f32
+  x = and mul add i 12345 2654435761 0xffffffff
+  x = xor x shr x 15
+  x = and mul x 2246822519 0xffffffff
+  x = xor x shr x 13
+  ret div f32 sub long rem x 101 50 64.0f32
+end
+
+fn mt_pc i ulong v ulong to void
+  vk_w32 add 3072 mul i 4 uint v
+end
+
+fn mt_pf i ulong v f32 to void
+  vk_w32 add 3072 mul i 4 bitcast uint v
+end
+
+fn mt_exp x f32 to f32
+  y = div f64 x 1024.0f64
+  s = f64 1.0
+  for i ulong 7 bound 7
+    s = add 1.0f64 div mul s y f64 sub 7 i
+  end
+  for i ulong 10 bound 10
+    s = mul s s
+  end
+  ret f32 s
+end
+
+fn mt_sigm x f32 to f32
+  ret div 1.0f32 add 1.0f32 mt_exp neg x
+end
+
+fn mt_root x f32 to f32
+  r = 1.0f32
+  for i ulong 40 bound 40
+    r = mul 0.5f32 add r div x r
+  end
+  ret r
+end
+
+fn mt_tanh x f32 to f32
+  p = mt_exp mul 2.0f32 x
+  ret div sub p 1.0f32 add p 1.0f32
+end
+
+note n numbers of mtX from number from on to word dst of a buffer, as FP32 or BF16
+fn mt_send from ulong buf ulong dst ulong n ulong half bool to void
+  size = ulong 4
+  if half
+    size = 2
+  end
+  for p ulong div add n 4095 4096 bound 512
+    a = mul p 4096
+    m = sub n a
+    if gt m 4096
+      m = 4096
+    end
+    for i ulong m bound 4096
+      v = bitcast uint get mtX add from add a i
+      if half
+        v = shr v 16
+      end
+      for b ulong size bound 4
+        put mtBuf add mul i size b uchar and shr v uint mul b 8 255
+      end
+    end
+    if or not vk_stage_batch_append_buf mtBuf 0 buf add mul dst 4 mul a size mul m size not vk_stage_batch_flush
+      exit 2
+    end
+  end
+end
+
+note Whether the n numbers from word src of a buffer on are those of mtY, each to within limit
+fn mt_same buf ulong src ulong n ulong half bool limit f32 to bool
+  size = ulong 4
+  if half
+    size = 2
+  end
+  for p ulong div add n 4095 4096 bound 512
+    a = mul p 4096
+    m = sub n a
+    if gt m 4096
+      m = 4096
+    end
+    if not vk_download add ADA_IO_TAG 16384 buf add mul src 4 mul a size mul m size
+      exit 4
+    end
+    for i ulong m bound 4096
+      v = vk_r32 add 16384 mul div mul i size 4 4
+      if half
+        if eq rem i 2 0
+          v = shl v 16
+        else
+          v = and v 0xffff0000
+        end
+      end
+      e = sub bitcast f32 v get mtY add a i
+      if lt e 0.0f32
+        e = neg e
+      end
+      if not lt e limit
+        ret false
+      end
+    end
+  end
+  ret true
+end
+
+fn mt_run bytes ulong gx ulong gy ulong to void
+  pipe = vk_create_pipeline SPV_BASE bytes
+  ign = vk_cmd_begin
+  vk_cmd_dispatch pipe 3072 64 gx gy 1
+  if not vk_cmd_submit_wait
+    exit 3
+  end
+end
+
+note ---- MOSS ----
+
+fn mt_mix_want kind uint a f32 b f32 to f32
+  if eq kind MO_ADD
+    ret add a b
+  end
+  if eq kind MO_SILU
+    ret mul mul a b mt_sigm b
+  end
+  if eq kind MO_SIGM
+    ret mul a mt_sigm b
+  end
+  if eq kind MO_WIDE
+    ret b
+  end
+  if eq kind MO_ACT
+    ret mul a mt_sigm a
+  end
+  ret mt_situ a b
+end
+
+fn mt_situ h f32 g f32 to f32
+  ret mul mul mul 4.0f32 mt_tanh div g 4.0f32 mt_sigm g mul 25.0f32 mt_tanh div h 25.0f32
+end
+
+fn mt_mix kind uint to bool
+  n = ulong 514
+  mt_send 0 VK_BUF_WORK MT_A n false
+  mt_send 7000 VK_BUF_WORK MT_B n ne kind MO_SITU
+  for i ulong n bound 1024
+    put mtY i mt_mix_want kind get mtX i get mtX add i 7000
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 MT_B
+  mt_pc 2 MT_Y
+  mt_pc 3 n
+  mt_run emit_mo_mix kind 2 1
+  ret mt_same VK_BUF_WORK MT_Y n false 0.00001f32
+end
+
+fn mt_conv to bool
+  mt_send 0 VK_BUF_WORK MT_A 2560 true
+  mt_send 9000 VK_BUF_WT 0 2048 false
+  for t ulong 5 bound 5
+    for c ulong 512 bound 512
+      s = 0.0f32
+      for k ulong 4 bound 4
+        if ge add t k 3
+          s = add s mul get mtX add mul sub add t k 3 512 c get mtX add 9000 add mul c 4 k
+        end
+      end
+      put mtY add mul t 512 c mul s mt_sigm s
+    end
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 0
+  mt_pc 2 MT_Y
+  mt_pc 3 512
+  mt_run emit_mo_conv 1 5
+  ret mt_same VK_BUF_WORK MT_Y 2560 false 0.00001f32
+end
+
+const MT_ROWS ulong 6
+
+note 1 / the length of the 128 numbers from p on
+fn mt_inv p ulong to f32
+  s = 0.0f32
+  for i ulong 128 bound 128
+    s = add s mul get mtX add p i get mtX add p i
+  end
+  ret div 1.0f32 mt_root s
+end
+
+fn mt_delta to bool
+  n = mul MT_ROWS 8192
+  for i ulong mul MT_ROWS 64 bound 4096
+    put mtX add n i add 0.75f32 mul 0.25f32 get mtX add n i
+  end
+  mt_send 0 VK_BUF_WORK MT_A n false
+  mt_send n VK_BUF_WORK MT_B mul MT_ROWS 64 false
+  for h ulong 32 bound 32
+    for i ulong 16384 bound 16384
+      put mtS i 0.0f32
+    end
+    for t ulong MT_ROWS bound 6
+      q = add mul t 8192 mul div h 2 128
+      k = add q 2048
+      v = add mul t 8192 add 4096 mul h 128
+      iq = mt_inv q
+      ik = mt_inv k
+      g = add n add mul t 64 mul h 2
+      decay = get mtX g
+      beta = get mtX add g 1
+      for c ulong 128 bound 128
+        was = 0.0f32
+        for i ulong 128 bound 128
+          put mtS add mul c 128 i mul decay get mtS add mul c 128 i
+          was = add was mul mul ik get mtX add k i get mtS add mul c 128 i
+        end
+        miss = mul beta sub get mtX add v c was
+        o = 0.0f32
+        for i ulong 128 bound 128
+          s = add get mtS add mul c 128 i mul miss mul ik get mtX add k i
+          put mtS add mul c 128 i s
+          o = add o mul s mul iq get mtX add q i
+        end
+        put mtY add mul t 4096 add mul h 128 c mul o 0.08838834764831845f32
+      end
+    end
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 MT_B
+  mt_pc 2 MT_Y
+  mt_pc 3 MT_ROWS
+  mt_run emit_mo_delta 4096 1
+  ret mt_same VK_BUF_WORK MT_Y mul MT_ROWS 4096 false 0.00001f32
+end
+
+fn mt_head to bool
+  rows = ulong 3
+  heads = ulong 4
+  mt_send 0 VK_BUF_WORK MT_A mul mul rows heads 512 true
+  mt_send 20000 VK_BUF_WT 0 256 false
+  mt_send 30000 VK_BUF_WORK MT_B mul rows 64 false
+  for r ulong mul rows heads bound 12
+    x = mul r 512
+    s = 0.0f32
+    for i ulong 256 bound 256
+      s = add s mul get mtX add x i get mtX add x i
+    end
+    inv = div 1.0f32 mt_root add 0.000001f32 div s 256.0f32
+    for i ulong 256 bound 256
+      v = mul inv mul get mtX add x i get mtX add 20000 i
+      if lt i 64
+        j = xor i 32
+        u = mul inv mul get mtX add x j get mtX add 20000 j
+        ro = add 30000 add mul div r heads 32 rem i 32
+        sn = get mtX add ro mul rows 32
+        if lt i 32
+          sn = neg sn
+        end
+        v = add mul v get mtX ro mul u sn
+      end
+      put mtY add mul r 256 i v
+    end
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 256
+  mt_pc 2 0
+  mt_pc 3 MT_B
+  mt_pc 4 MT_Y
+  mt_pc 5 heads
+  mt_pc 6 rows
+  mt_pf 7 0.000001f32
+  mt_run emit_mo_head rows heads
+  ret mt_same VK_BUF_WORK MT_Y mul mul rows heads 256 false 0.00001f32
+end
+
+fn mt_look to bool
+  rows = ulong 20
+  mt_send 0 VK_BUF_WORK MT_A mul rows 4096 false
+  mt_send 90000 VK_BUF_WORK MT_B mul rows 1024 false
+  mt_send 120000 VK_BUF_WORK MT_C mul rows 1024 true
+  mt_send 50000 VK_BUF_WORK MT_D mul rows 8192 true
+  for r ulong mul rows 16 bound 320
+    row = div r 16
+    kh = div rem r 16 4
+    sum = 0.0f32
+    for i ulong 256 bound 256
+      put mtY add mul r 256 i 0.0f32
+    end
+    for j ulong add row 1 bound 20
+      at_k = mul add mul j 4 kh 256
+      s = 0.0f32
+      for i ulong 256 bound 256
+        s = add s mul get mtX add mul r 256 i get mtX add add 90000 at_k i
+      end
+      p = mt_exp div s 16.0f32
+      sum = add sum p
+      for i ulong 256 bound 256
+        o = add mul r 256 i
+        put mtY o add get mtY o mul p get mtX add add 120000 at_k i
+      end
+    end
+    for i ulong 256 bound 256
+      o = add mul r 256 i
+      put mtY o mul div get mtY o sum mt_sigm get mtX add 50000 add mul r 512 add 256 i
+    end
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 MT_B
+  mt_pc 2 MT_C
+  mt_pc 3 MT_D
+  mt_pc 4 MT_Y
+  mt_pc 5 rows
+  mt_run emit_mo_look rows 16
+  ret mt_same VK_BUF_WORK MT_Y mul rows 4096 false 0.00002f32
+end
+
+note ---- ANIMA ----
+
+fn mt_gate more bool cols ulong to bool
+  mt_send 0 VK_BUF_WORK MT_A mul cols 2 false
+  mt_send 20000 VK_BUF_WORK MT_B mul cols 2 true
+  mt_send 40000 VK_BUF_WORK MT_C cols false
+  mt_send 50000 VK_BUF_WORK MT_D 2 false
+  mt_send 60000 VK_BUF_WORK MT_Z cols true
+  for i ulong mul cols 2 bound 8192
+    y = get mtX add 20000 i
+    if more
+      y = add y mul get mtX add 50000 div i cols get mtX add 60000 rem i cols
+    end
+    put mtY i add get mtX i mul y get mtX add 40000 rem i cols
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 MT_B
+  mt_pc 2 MT_C
+  mt_pc 3 MT_D
+  mt_pc 4 MT_Z
+  mt_run emit_an_gate more uint cols 2 1
+  ret mt_same VK_BUF_WORK MT_A mul cols 2 false 0.00001f32
+end
+
+fn mt_spread to bool
+  mt_send 0 VK_BUF_WORK MT_A 320 false
+  for i ulong 640 bound 640
+    v = 0.0f32
+    if lt rem i 64 32
+      v = get mtX add mul div i 64 32 rem i 64
+    end
+    put mtY i v
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 MT_B
+  mt_pc 2 320
+  mt_run emit_an_spread false 2 1
+  if not mt_same VK_BUF_WORK MT_B 640 false 0.00001f32
+    ret false
+  end
+  for i ulong 320 bound 320
+    put mtY i get mtX i
+  end
+  mt_pc 0 MT_B
+  mt_pc 1 MT_Y
+  mt_run emit_an_spread true 2 1
+  ret mt_same VK_BUF_WORK MT_Y 320 false 0.00001f32
+end
+
+fn mt_soft to bool
+  mt_send 0 VK_BUF_WORK MT_A 1800 true
+  for r ulong 3 bound 3
+    s = 0.0f32
+    for i ulong 600 bound 600
+      s = add s mt_exp mul 9.0f32 get mtX add mul r 600 i
+    end
+    for i ulong 600 bound 600
+      o = add mul r 600 i
+      put mtY o div mt_exp mul 9.0f32 get mtX o s
+    end
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 MT_Y
+  mt_pc 2 300
+  mt_pf 3 9.0f32
+  mt_run emit_an_soft 3 1
+  ret mt_same VK_BUF_WORK MT_Y 1800 true 0.0001f32
+end
+
+fn mt_pick to bool
+  mt_send 0 VK_BUF_WORK MT_A 2000 false
+  for i ulong 600 bound 600
+    put mtY i get mtX add mul div i 20 3 mul rem i 20 40
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 MT_Y
+  mt_pc 2 20
+  mt_pc 3 3
+  mt_pc 4 40
+  mt_pc 5 300
+  mt_run emit_an_pick 2 1
+  ret mt_same VK_BUF_WORK MT_Y 600 true 0.00001f32
+end
+
+fn mt_pixnorm act bool to bool
+  mt_send 0 VK_BUF_WORK MT_A 120 false
+  mt_send 5000 VK_BUF_WT 0 24 false
+  for p ulong 5 bound 5
+    s = 0.0f32
+    for i ulong 24 bound 24
+      v = get mtX add mul p 24 i
+      s = add s mul v v
+    end
+    inv = div 1.0f32 mt_root div s 24.0f32
+    for i ulong 24 bound 24
+      v = mul inv mul get mtX add mul p 24 i get mtX add 5000 i
+      if act
+        v = mul v mt_sigm v
+      end
+      put mtY add mul p 24 i v
+    end
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 0
+  mt_pc 2 MT_Y
+  mt_pc 3 24
+  mt_pf 4 div 1.0f32 24.0f32
+  mt_pc 5 5
+  mt_run emit_an_pixnorm act 1 1
+  ret mt_same VK_BUF_WORK MT_Y 120 false 0.00001f32
+end
+
+note A picture of 4 x 6 with 16 columns, twice as large or as it is, with an edge
+fn mt_pad twice ulong to bool
+  h = mul 4 twice
+  w = mul 6 twice
+  mt_send 0 VK_BUF_WORK MT_A 384 false
+  for y ulong add h 2 bound 10
+    for x ulong add w 2 bound 14
+      for c ulong 16 bound 16
+        v = 0.0f32
+        if and and gt y 0 le y h and gt x 0 le x w
+          v = get mtX add mul add mul div sub y 1 twice 6 div sub x 1 twice 16 c
+        end
+        put mtY add mul add mul y add w 2 x 16 c v
+      end
+    end
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 MT_Y
+  mt_pc 2 h
+  mt_pc 3 w
+  mt_pc 4 16
+  mt_pc 5 2
+  mt_pc 6 sub twice 1
+  mt_run emit_an_pad 1 add h 2
+  ret mt_same VK_BUF_WORK MT_Y mul mul add h 2 add w 2 16 true 0.00001f32
+end
+
+note Weights [6, 10, 9] of which the last 3 taps count, to [8, 3, 12]
+fn mt_turn to bool
+  mt_send 0 VK_BUF_WT 0 540 false
+  for o ulong 8 bound 8
+    for k ulong 3 bound 3
+      for c ulong 12 bound 12
+        v = 0.0f32
+        if and lt o 6 lt c 10
+          v = get mtX add mul add mul o 10 c 9 add 6 k
+        end
+        put mtY add mul add mul o 3 k 12 c v
+      end
+    end
+  end
+  mt_pc 0 0
+  mt_pc 1 4096
+  mt_pc 2 3
+  mt_pc 3 12
+  mt_pc 4 144
+  mt_pc 5 10
+  mt_pc 6 9
+  mt_pc 7 6
+  mt_run emit_an_turn 1 1
+  ret mt_same VK_BUF_WT 4096 288 true 0.00001f32
+end
+
+note Codes [3, 64] with a scale for each row
+fn mt_codes wide bool to bool
+  for i ulong 192 bound 192
+    put mtBuf i uchar and mul i 37 255
+  end
+  if or not vk_stage_batch_append_buf mtBuf 0 VK_BUF_WORK mul MT_A 4 192 not vk_stage_batch_flush
+    exit 2
+  end
+  mt_send 100 VK_BUF_WORK MT_B 3 false
+  for i ulong 192 bound 192
+    v = f32 and mul i 37 255
+    if ge v 128.0f32
+      v = sub v 256.0f32
+    end
+    put mtY i mul v get mtX add 100 div i 64
+  end
+  mt_pc 0 MT_A
+  mt_pc 1 MT_B
+  mt_pc 2 MT_Y
+  mt_pc 3 16
+  mt_pc 4 48
+  mt_run emit_an_codes wide 1 1
+  if wide
+    ret mt_same VK_BUF_WORK MT_Y 192 false 0.0001f32
+  end
+  ret mt_same VK_BUF_WT MT_Y 192 true 0.4f32
+end
+
+note ---- What h3_spv.om has for them ----
+
+fn mt_quant_pc out_w ulong to void
+  mt_pc 0 MT_A
+  mt_pc 1 0
+  mt_pc 3 MT_B
+  mt_pc 4 1
+  mt_pc 5 out_w
+  mt_pc 6 MT_D
+  mt_pf 7 0.000001f32
+end
+
+fn mt_adaln to bool
+  n = ulong 3072
+  mt_send 0 VK_BUF_WORK MT_A mul n 2 false
+  mt_send 10000 VK_BUF_WT 0 n true
+  mt_send 20000 VK_BUF_WORK MT_B mul n 3 false
+  for r ulong 2 bound 2
+    s = 0.0f32
+    for i ulong n bound 3072
+      v = get mtX add mul r n i
+      s = add s mul v v
+    end
+    inv = div 1.0f32 mt_root add 0.000001f32 div s f32 n
+    for i ulong n bound 3072
+      v = mul inv mul get mtX add mul r n i get mtX add 10000 i
+      up = add 1.0f32 get mtX add 20000 add mul n 2 i
+      put mtY add mul r n i add mul v up get mtX add 20000 add n i
+    end
+  end
+  mt_quant_pc MT_Y
+  mt_run emit_h3_quant H3_ADALNF 3072 H3_TO_F32 2 1
+  ret mt_same VK_BUF_WORK MT_Y mul n 2 false 0.00002f32
+end
+
+fn mt_rows_situ to bool
+  n = ulong 1024
+  mt_send 0 VK_BUF_WORK MT_A mul n 4 true
+  for r ulong 2 bound 2
+    for i ulong n bound 1024
+      a = add mul r mul n 2 i
+      put mtY add mul r n i mt_situ get mtX a get mtX add a n
+    end
+  end
+  mt_quant_pc MT_Y
+  mt_run emit_h3_quant H3_SITU 1024 H3_TO_F32 2 1
+  ret mt_same VK_BUF_WORK MT_Y mul n 2 false 0.00002f32
+end
+
+note Turned twice is as it was; turned once it is sum_j h(i, j) x_j, with h from 4 x 4 blocks of 1 / 2, and -1 / 2 on the other
+note diagonal
+fn mt_rotate to bool
+  n = ulong 1024
+  mt_send 0 VK_BUF_WORK MT_A mul n 2 false
+  for i ulong mul n 2 bound 2048
+    s = 0.0f32
+    base = and i 0xffffff00
+    for j ulong 256 bound 256
+      v = get mtX add base j
+      for d ulong 4 bound 4
+        sh = mul d 2
+        if eq and shr i sh 3 sub 3 and shr j sh 3
+          v = neg v
+        end
+      end
+      s = add s v
+    end
+    put mtY i div s 16.0f32
+  end
+  mt_quant_pc MT_Y
+  mt_run emit_h3_quant H3_F32 1024 H3_TO_RF32 2 1
+  if not mt_same VK_BUF_WORK MT_Y mul n 2 false 0.00001f32
+    ret false
+  end
+  mt_quant_pc MT_Z
+  mt_run emit_h3_quant H3_F32 1024 H3_TO_RBF16 2 1
+  ret mt_same VK_BUF_WORK MT_Z mul n 2 true 0.01f32
+end
+
+fn main to int
+  if not vk_init 8388608 4194304 65536 1048576
+    ret 1
+  end
+  for i ulong 262144 bound 262144
+    put mtX i mt_rand i
+  end
+  for k uint 6 bound 6
+    if not mt_mix k
+      ret 10
+    end
+  end
+  if not mt_conv
+    ret 11
+  end
+  if not mt_head
+    ret 12
+  end
+  if not mt_look
+    ret 13
+  end
+  if not mt_gate false 2048
+    ret 14
+  end
+  if not mt_gate true 3072
+    ret 15
+  end
+  if not mt_spread
+    ret 16
+  end
+  if not mt_soft
+    ret 17
+  end
+  if not mt_pick
+    ret 18
+  end
+  if or not mt_pixnorm true not mt_pixnorm false
+    ret 19
+  end
+  if or not mt_pad 1 not mt_pad 2
+    ret 20
+  end
+  if not mt_turn
+    ret 21
+  end
+  if or not mt_codes false not mt_codes true
+    ret 22
+  end
+  if not mt_adaln
+    ret 23
+  end
+  if not mt_rows_situ
+    ret 24
+  end
+  if not mt_rotate
+    ret 25
+  end
+  if not mt_delta
+    ret 26
+  end
+  ign = write 1 mtOk 0 len mtOk
+  ret 0
+end

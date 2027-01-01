@@ -1,0 +1,559 @@
+note One transformer block of MiniMax H3 with 8-bit weights.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_i8.om, attn_i8.om, h3_spv.om, sol_spv.om.
+
+const H3_HID ulong 5376
+const H3_INNER ulong 7168
+const H3_FFN ulong 14336
+const H3_HEADS ulong 56
+const H3_TAB ulong 32256
+
+
+const H3P_ADALN ulong 0
+const H3P_QMOD ulong 1
+const H3P_QF32 ulong 2
+const H3P_QSWI ulong 3
+const H3P_MM ulong 4
+const H3P_QKV ulong 5
+const H3P_GATE ulong 7
+note The same for layers whose weights are BF16
+const H3P_BMOD ulong 8
+const H3P_BF32 ulong 9
+const H3P_BSWI ulong 10
+const H3P_BMM ulong 11
+note Text refiner and output layer
+const H3P_BRMS ulong 12
+const H3P_ADD ulong 13
+const H3P_FMOD ulong 14
+const H3P_LINB ulong 15
+const H3P_LINF ulong 16
+note Sparse attention
+const H3P_MEAN ulong 17
+const H3P_ROUTE ulong 18
+const H3P_SPARSE ulong 19
+const H3P_QMEAN ulong 20
+note Attention in 8 bits: images of the tiles of Q, K and V, and the product
+const H3P_PACK ulong 21
+const H3P_ATTN8 ulong 24
+global h3Pipe ulong 25
+
+note Kind of attention, and whether it is used at this step
+const H3A_DENSE ulong 0
+const H3A_SPARK ulong 1
+const H3A_SOL ulong 2
+const H3A_SOL2 ulong 3
+const H3A_SPARK2 ulong 4
+note Means of a tile, for the queries that do not need its rows
+const H3_PARTS ulong 1
+global h3Attn ulong 1
+note Sol 2: how many deviations above the mean score a tile has to be. Set for every step
+global h3Devs f32 1
+global h3Now uint 1
+note Tiles of 64 rows, set by h3_tiles. Text and audio are in the first h3Sinks; empty rows in front of them let the
+note video start with a tile of its own. h3Slab: tiles of video from one layer of cubes to the next
+global h3Tiles ulong 1
+global h3Sinks ulong 1
+global h3Front ulong 1
+global h3Slab ulong 1
+
+note A block's weights are in two parts of WT. Byte offsets of the 4 matrices from h3Big (twice that for BF16):
+const H3W_QKV ulong 0
+const H3W_OUT ulong 115605504
+const H3W_FC1 ulong 154140672
+const H3W_FC2 ulong 308281344
+const H3W_BIG ulong 385351680
+note and of the rest from h3Small. Every part starts on a multiple of 256
+const H3W_SQKV ulong 0
+const H3W_SOUT ulong 86016
+const H3W_SFC1 ulong 107520
+const H3W_SFC2 ulong 222208
+const H3W_NORM1 ulong 243712
+const H3W_NORM2 ulong 254464
+const H3W_QN ulong 265216
+const H3W_KN ulong 265472
+const H3W_ADW ulong 265728
+const H3W_ADB ulong 1814528
+const H3W_SMALL ulong 2201600
+global h3Big ulong 1
+global h3Small ulong 1
+note Whether the block's matrices are BF16, and whether it is a refiner block (no modulation, no positions)
+global h3Bf uint 1
+global h3Plain uint 1
+
+fn h3_small off ulong to ulong
+  ret add get h3Small 0 off
+end
+
+note Byte offsets of the working buffers in WORK, set by h3_layout for a number of tokens
+const H3B_H ulong 0
+const H3B_ROW ulong 1
+const H3B_ROPE ulong 2
+const H3B_CURVE ulong 3
+const H3B_TAB ulong 4
+const H3B_CODES ulong 5
+const H3B_SA ulong 6
+const H3B_WIDE ulong 7
+const H3B_Q ulong 8
+const H3B_K ulong 9
+const H3B_V ulong 10
+const H3B_LIST ulong 11
+const H3B_END ulong 12
+const H3B_O ulong 13
+const H3B_Y ulong 14
+global h3Buf ulong 15
+
+fn h3_buf i ulong n ulong to void
+  put h3Buf add i 1 mul div add add get h3Buf i n 255 256 256
+end
+
+note Rows are first tokens of text and audio, and then the video
+fn h3_tiles first ulong rows ulong to void
+  s = div add first 63 64
+  put h3Sinks 0 s
+  put h3Front 0 sub mul s 64 first
+  put h3Tiles 0 div add add rows get h3Front 0 63 64
+  if gt get h3Tiles 0 SA_TILES
+    put h3Attn 0 H3A_DENSE
+  end
+end
+
+note Bytes that the images of a tile take for all heads
+const H3_IMAGES ulong 1447936
+
+note Images of Q, K and V, for the rows from first to stop, and for K and V with the means behind them if there are any
+fn h3_images first ulong stop ulong means ulong to void
+  tiles = div add stop 63 64
+  h3_pc 3 H3_HEADS
+  kv = add div get h3Buf H3B_O 4 mul mul tiles H3_HEADS AI_Q_WORDS
+  for i ulong 3 bound 3
+    h3_pcb 0 add H3B_Q i
+    h3_pcb 1 H3B_O
+    h3_pc 2 AI_Q_WORDS
+    h3_pc 4 first
+    h3_pc 5 stop
+    h3_pc 6 0x3f800000
+    if gt i 0
+      h3_pc 1 kv
+      h3_pc 2 AI_KV_WORDS
+      h3_pc 6 0x3e0293ee
+    end
+    h3_run add H3P_PACK i tiles H3_HEADS
+    if and gt i 0 gt means 0
+      note They follow the rows of all tiles
+      h3_pc 0 add div get h3Buf add H3B_Q i 4 mul mul tiles 64 div H3_INNER 2
+      h3_pc 1 add kv mul mul tiles H3_HEADS AI_KV_WORDS
+      h3_pc 4 0
+      h3_pc 5 means
+      h3_run add H3P_PACK i div add means 63 64 H3_HEADS
+    end
+  end
+  h3_pcb 0 H3B_O
+  h3_pc 1 kv
+  h3_pcb 2 H3B_Q
+  h3_pc 4 tiles
+  h3_pc 5 stop
+  h3_pc 6 tiles
+end
+
+note Rows that do not change much from step to step: images of their K and V can be kept in main memory (1), and take their
+note place later (2), when the rows themselves are not there any more. Which rows, and where the block's images are
+global h3Kept uint 1
+global h3KeptAt ulong 1
+global h3KeptN ulong 1
+global h3KeptVa ulong 1
+global h3KeptBad uint 1
+
+fn h3_kept_tiles to ulong
+  ret div add get h3KeptN 0 63 64
+end
+
+note Bytes of these images for a block
+fn h3_kept_bytes to ulong
+  ret mul mul mul h3_kept_tiles H3_HEADS AI_KV_WORDS 4
+end
+
+note They follow the images of the rows that are there. Changes the push constants if it makes them
+fn h3_kept tiles ulong to void
+  kv = add div get h3Buf H3B_O 4 mul mul tiles H3_HEADS AI_Q_WORDS
+  to_w = add kv mul mul tiles H3_HEADS AI_KV_WORDS
+  there = add get vkBufH VK_BUF_WORK mul to_w 4
+  ok = true
+  if eq get h3Kept 0 1
+    for i ulong 2 bound 2
+      h3_pc 0 add div get h3Buf add H3B_K i 4 mul get h3KeptAt 0 div H3_INNER 2
+      h3_pc 1 to_w
+      h3_pc 2 AI_KV_WORDS
+      h3_pc 3 H3_HEADS
+      h3_pc 4 0
+      h3_pc 5 get h3KeptN 0
+      h3_pc 6 0x3e0293ee
+      h3_run add add H3P_PACK 1 i h3_kept_tiles H3_HEADS
+    end
+    ok = vk_queue_copy get h3KeptVa 0 there h3_kept_bytes 0
+  else
+    ok = vk_queue_copy there get h3KeptVa 0 h3_kept_bytes 0
+  end
+  if not ok
+    put h3KeptBad 0 1
+  end
+end
+
+note Dense attention from Q, K and V, in the place of Q. The images take the room of H3B_O
+fn h3_attn8 rows ulong to void
+  tiles = div add rows 63 64
+  if eq get h3Kept 0 1
+    h3_kept tiles
+  end
+  h3_images 0 rows 0
+  if eq get h3Kept 0 2
+    h3_kept tiles
+    h3_pc 4 add tiles h3_kept_tiles
+  end
+  h3_run H3P_ATTN8 div add div add rows 63 64 1 2 H3_HEADS
+end
+
+note The attention's output shares its room with H3B_WIDE, and the layer output with Q: they are never in use together
+fn h3_layout rows ulong steps ulong to ulong
+  put h3Buf 0 0
+  h3_buf H3B_H mul mul rows H3_HID 2
+  h3_buf H3B_ROW mul rows 4
+  h3_buf H3B_ROPE mul rows 384
+  h3_buf H3B_CURVE mul steps 32
+  h3_buf H3B_TAB mul mul steps 3 mul H3_TAB 4
+  h3_buf H3B_CODES mul mul rows H3_FFN 2
+  h3_buf H3B_SA mul rows 4
+  wide = mul mul rows H3_FFN 4
+  t = div add rows 63 64
+  if ne get h3Attn 0 H3A_DENSE
+    t = add get h3Tiles 0 div add get h3Tiles 0 63 64
+  end
+  least = mul t H3_IMAGES
+  if lt wide least
+    wide = least
+  end
+  h3_buf H3B_WIDE wide
+  n = rows
+  list = ulong 0
+  if ne get h3Attn 0 H3A_DENSE
+    t = get h3Tiles 0
+    n = mul t add 65 H3_PARTS
+    list = mul mul mul H3_HEADS t add SA_HEAD t 4
+  end
+  h3_buf H3B_Q mul mul n H3_INNER 4
+  note BF16
+  h3_buf H3B_K mul mul n H3_INNER 2
+  h3_buf H3B_V mul mul n H3_INNER 2
+  h3_buf H3B_LIST list
+  put h3Buf H3B_O get h3Buf H3B_WIDE
+  put h3Buf H3B_Y get h3Buf H3B_Q
+  ret get h3Buf H3B_END
+end
+
+fn h3_make i ulong bytes ulong to bool
+  p = vk_create_pipeline SPV_BASE bytes
+  put h3Pipe i p
+  ret ne p 0
+end
+
+fn h3_pipes to bool
+  ok = h3_make H3P_ADALN emit_h3_adaln
+  ok = and ok h3_make H3P_QMOD emit_h3_quant H3_ADALN 5376 H3_TO_S8
+  ok = and ok h3_make H3P_QF32 emit_h3_quant H3_F32 7168 H3_TO_S8
+  ok = and ok h3_make H3P_QSWI emit_h3_quant H3_SWIGLU 14336 H3_TO_S8
+  ok = and ok h3_make H3P_MM emit_wide_mm 1
+  ok = and ok h3_make H3P_QKV emit_h3_qkv
+  ok = and ok h3_make H3P_PACK emit_ai_pack AI_IS_Q
+  ok = and ok h3_make add H3P_PACK 1 emit_ai_pack AI_IS_K
+  ok = and ok h3_make add H3P_PACK 2 emit_ai_pack AI_IS_V
+  ok = and ok h3_make H3P_ATTN8 emit_attn_i8 2
+  ok = and ok h3_make H3P_GATE emit_h3_gate_add true
+  ok = and ok h3_make H3P_BMOD emit_h3_quant H3_ADALN 5376 H3_TO_BF16
+  ok = and ok h3_make H3P_BF32 emit_h3_quant H3_F32 7168 H3_TO_BF16
+  ok = and ok h3_make H3P_BSWI emit_h3_quant H3_SWIGLU 14336 H3_TO_BF16
+  ok = and ok h3_make H3P_BMM emit_wide_mm 2
+  ok = and ok h3_make H3P_BRMS emit_h3_quant H3_RMS 5376 H3_TO_BF16
+  ok = and ok h3_make H3P_ADD emit_h3_gate_add false
+  ok = and ok h3_make H3P_FMOD emit_h3_quant H3_ADALN 5376 H3_TO_F32
+  ok = and ok h3_make H3P_LINF emit_h3_linear false
+  ok = and ok h3_make H3P_LINB emit_h3_linear true
+  if ne get h3Attn 0 H3A_DENSE
+    ok = and ok h3_make H3P_MEAN emit_sa_mean uint H3_PARTS true
+    ok = and ok h3_make H3P_QMEAN emit_sa_mean uint H3_PARTS false
+    ok = and ok h3_make H3P_ROUTE emit_sa_route_two
+    ok = and ok h3_make H3P_SPARSE emit_attn_i8_sparse
+  end
+  ret ok
+end
+
+fn h3_pc i ulong v ulong to void
+  vk_w32 add 3072 mul i 4 uint v
+end
+
+note Push constant i = word offset of working buffer b
+fn h3_pcb i ulong b ulong to void
+  h3_pc i div get h3Buf b 4
+end
+
+fn h3_run pipe ulong gx ulong gy ulong to void
+  vk_cmd_dispatch get h3Pipe pipe 3072 64 gx gy 1
+end
+
+note Rows of A to multiply at a time
+fn h3_part k ulong to ulong
+  if gt k 8192
+    ret 1024
+  end
+  if gt k 6000
+    ret 2048
+  end
+  ret 2048
+end
+
+note C = A * B with the output of the input step as A. mat and scale are where B and its scales are in the
+note block's weights. Goes through A in parts that fit the cache together with the columns being worked on
+fn h3_mm rows ulong n ulong k ulong mat ulong scale ulong c ulong to void
+  bf = ne get h3Bf 0 0
+  pipe = ulong H3P_MM
+  b = add get h3Big 0 mat
+  kw = div k 4
+  if bf
+    pipe = H3P_BMM
+    b = add b mat
+    kw = div k 2
+  end
+  h3_pc 1 n
+  h3_pc 2 kw
+  h3_pc 5 div b 4
+  h3_pc 7 div h3_small scale 4
+  chunk = h3_part k
+  for i ulong div add rows sub chunk 1 chunk bound 1024
+    r = mul i chunk
+    m = sub rows r
+    if gt m chunk
+      m = chunk
+    end
+    h3_pc 0 m
+    h3_pc 4 add div get h3Buf H3B_CODES 4 mul r kw
+    h3_pc 6 div add get h3Buf c mul mul r n 2 4
+    h3_pc 8 add div get h3Buf H3B_SA 4 r
+    h3_run pipe div add m 127 128 div add n 127 128
+  end
+end
+
+note Norm and, for blocks with one, modulation with the shift and scale from slot on
+fn h3_in_mod rows ulong norm ulong slot ulong to void
+  pipe = ulong H3P_QMOD
+  if ne get h3Bf 0 0
+    pipe = H3P_BMOD
+  end
+  if ne get h3Plain 0 0
+    pipe = H3P_BRMS
+  end
+  h3_pcb 0 H3B_H
+  h3_pc 1 div h3_small norm 4
+  h3_pcb 2 H3B_ROW
+  h3_pcb 3 H3B_TAB
+  h3_pc 4 slot
+  h3_pcb 5 H3B_CODES
+  h3_pcb 6 H3B_SA
+  h3_pc 7 0x3727c5ac
+  h3_run pipe rows 1
+end
+
+note Input step without a norm; pipe is the one for S8 weights
+fn h3_in pipe ulong rows ulong x ulong to void
+  h3_pcb 0 x
+  h3_in_at pipe rows
+end
+
+note The same, from where push constant 0 says
+fn h3_in_at pipe ulong rows ulong to void
+  p = pipe
+  if ne get h3Bf 0 0
+    p = add pipe sub H3P_BF32 H3P_QF32
+  end
+  h3_pcb 5 H3B_CODES
+  h3_pcb 6 H3B_SA
+  h3_run p rows 1
+end
+
+fn h3_gate rows ulong slot ulong to void
+  h3_pcb 0 H3B_H
+  h3_pcb 1 H3B_Y
+  h3_pcb 2 H3B_ROW
+  h3_pcb 3 H3B_TAB
+  h3_pc 4 slot
+  if eq get h3Plain 0 0
+    h3_run H3P_GATE rows 3
+  else
+    h3_run H3P_ADD rows 3
+  end
+end
+
+note Word offset of Q, K, V or O, behind the empty rows in front
+fn h3_front i ulong b ulong to void
+  size = ulong 28672
+  if or eq b H3B_K eq b H3B_V
+    size = 14336
+  end
+  h3_pc i div add get h3Buf b mul get h3Front 0 size 4
+end
+
+fn h3_pcf i ulong v f32 to void
+  h3_pc i ulong bitcast uint v
+end
+
+note Attention where only the tiles of 64 rows that matter most to a tile of queries count row by row
+fn h3_sparse rows ulong to void
+  tiles = get h3Tiles 0
+  c0 = mul tiles 64
+  stop = add get h3Front 0 rows
+  words = add SA_HEAD tiles
+  for b ulong 3 bound 3
+    h3_pcb 0 add H3B_Q b
+    h3_pc 1 H3_HEADS
+    h3_pc 2 get h3Front 0
+    h3_pc 3 stop
+    h3_pc 4 c0
+    h3_pc 5 add c0 tiles
+    if eq b 0
+      h3_run H3P_QMEAN tiles H3_HEADS
+    else
+      h3_run H3P_MEAN tiles H3_HEADS
+    end
+  end
+  note The numbers of Tela for a target of 20 %. Spark: as many tiles for every head
+  n = f32 sub sub tiles get h3Sinks 0 1
+  share = 0.0f32
+  devs = 100000.0f32
+  least = mul n 0.2f32
+  most = least
+  far = ulong 0
+  kind = get h3Attn 0
+  note Spark 2: few for a head that looks at few places, more for one that looks at many
+  if eq kind H3A_SPARK2
+    share = 0.9f32
+    least = mul n 0.09f32
+    most = mul n 0.5f32
+  end
+  if eq kind H3A_SOL
+    share = 0.9f32
+    devs = 1.0f32
+    most = mul n 0.5f32
+    least = mul n 0.1f32
+    far = get h3Slab 0
+  end
+  if eq kind H3A_SOL2
+    share = 0.0f32
+    devs = get h3Devs 0
+    least = 0.0f32
+    most = n
+    far = get h3Slab 0
+  end
+  h3_pcb 0 H3B_Q
+  h3_pcb 1 H3B_K
+  h3_pc 2 c0
+  h3_pc 3 H3_HEADS
+  h3_pc 4 tiles
+  h3_pc 5 get h3Sinks 0
+  h3_pcb 6 H3B_LIST
+  h3_pc 7 words
+  h3_pcf 8 share
+  h3_pcf 9 devs
+  h3_pcf 10 least
+  h3_pcf 11 most
+  note 1 / (ln 2 * sqrt(128))
+  h3_pc 12 0x3e0293ef
+  h3_pc 13 far
+  pairs = div add tiles 1 2
+  h3_run H3P_ROUTE pairs H3_HEADS
+
+  h3_images get h3Front 0 stop tiles
+  h3_pc 7 pairs
+  h3_pc 8 div get h3Buf H3B_LIST 4
+  h3_pc 9 words
+  h3_run H3P_SPARSE pairs H3_HEADS
+end
+
+fn h3_block_attn rows ulong to void
+  sparse = and ne get h3Now 0 0 eq get h3Plain 0 0
+  h3_in_mod rows H3W_NORM1 0
+  h3_mm rows 21504 H3_HID H3W_QKV H3W_SQKV H3B_WIDE
+  h3_pcb 0 H3B_WIDE
+  h3_pc 1 div h3_small H3W_QN 4
+  h3_pc 2 div h3_small H3W_KN 4
+  h3_pcb 3 H3B_ROPE
+  h3_pc 4 rows
+  h3_pc 5 H3_HEADS
+  h3_pcb 6 H3B_Q
+  h3_pcb 7 H3B_K
+  h3_pcb 8 H3B_V
+  h3_pc 9 0x3727c5ac
+  h3_pc 10 sub 1 ulong get h3Plain 0
+  if sparse
+    h3_front 6 H3B_Q
+    h3_front 7 H3B_K
+    h3_front 8 H3B_V
+  end
+  h3_run H3P_QKV rows H3_HEADS
+  if sparse
+    h3_sparse rows
+    h3_front 0 H3B_Q
+    h3_in_at H3P_QF32 rows
+  else
+    h3_attn8 rows
+    h3_in H3P_QF32 rows H3B_Q
+  end
+  h3_mm rows H3_HID H3_INNER H3W_OUT H3W_SOUT H3B_Y
+  h3_gate rows 2
+end
+
+fn h3_block_mlp rows ulong to void
+  h3_in_mod rows H3W_NORM2 3
+  h3_mm rows 28672 H3_HID H3W_FC1 H3W_SFC1 H3B_WIDE
+  h3_in H3P_QSWI rows H3B_WIDE
+  h3_mm rows H3_HID H3_FFN H3W_FC2 H3W_SFC2 H3B_Y
+  h3_gate rows 5
+end
+
+note Modulation table of the block for every distinct timestep
+fn h3_block_table steps ulong to void
+  h3_pcb 0 H3B_CURVE
+  h3_pc 1 div h3_small H3W_ADW 4
+  h3_pc 2 div h3_small H3W_ADB 4
+  h3_pcb 3 H3B_TAB
+  h3_pc 4 96768
+  h3_run H3P_ADALN 378 steps
+end
+
+note WT: room for one BF16 block, then the small weights of all blocks, the first and last layers, and the
+note blocks that stay
+const HD_SLOT ulong 770703360
+const HD_SMALLS ulong 110080000
+const HD_STAY ulong 883784192
+
+note Places of the block's 4 matrices, and of the scales that they have if they are S8
+fn hd_matrix_at m ulong to ulong
+  if eq m 1
+    ret H3W_OUT
+  end
+  if eq m 2
+    ret H3W_FC1
+  end
+  if eq m 3
+    ret H3W_FC2
+  end
+  ret H3W_QKV
+end
+
+fn hd_scale_at m ulong to ulong
+  if eq m 1
+    ret H3W_SOUT
+  end
+  if eq m 2
+    ret H3W_SFC1
+  end
+  if eq m 3
+    ret H3W_SFC2
+  end
+  ret H3W_SQKV
+end

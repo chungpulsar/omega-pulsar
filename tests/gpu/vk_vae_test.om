@@ -1,0 +1,636 @@
+note Kernels of spv_wide.om and vae_spv.om, and the attention of 64-wide heads, against the same sums on the CPU, with
+note made-up numbers. The exit code tells which kernel is wrong.
+note Composes after: the GPU runtime, spv_diff_a.om, spv_i8.om, spv_dit.om, h3_spv.om, spv_wide.om, vae_spv.om.
+
+const TX_PC ulong 3072
+global txBuf uchar 131072
+text txOk "PURE_OMEGA_VK_VAE PASS\n"
+
+fn tx_rand i ulong to ulong
+  x = and mul add i 12345 2654435761 0xffffffff
+  x = xor x shr x 15
+  ret and mul x 2246822519 0xffffffff
+end
+
+fn tx_abs x f64 to f64
+  if lt x 0.0f64
+    ret neg x
+  end
+  ret x
+end
+
+note A number between -1 and 1 that BF16 holds exactly
+fn tx_small i ulong to f32
+  ret div f32 sub long rem shr tx_rand i 8 255 127 128.0f32
+end
+
+fn tx_code i ulong to long
+  ret sub long rem shr tx_rand i 9 255 127
+end
+
+fn tx_send buf ulong dst ulong n ulong to void
+  ok = vk_stage_batch_append_buf txBuf 0 buf dst n
+  if not and ok vk_stage_batch_flush
+    exit 2
+  end
+end
+
+note n numbers in FP32, or BF16 if half, to byte offset dst; those of a seed of 0 are 0
+fn tx_fill buf ulong dst ulong n ulong seed ulong half bool to void
+  size = ulong 4
+  if half
+    size = 2
+  end
+  done = ulong 0
+  while lt done n bound 1024
+    m = sub n done
+    if gt m 16384
+      m = 16384
+    end
+    for i ulong m bound 16384
+      v = ulong 0
+      if ne seed 0
+        v = ulong bitcast uint tx_small add add seed done i
+      end
+      if half
+        v = shr v 16
+      end
+      for b ulong size bound 4
+        put txBuf add mul i size b uchar and shr v mul b 8 255
+      end
+    end
+    tx_send buf add dst mul done size mul m size
+    done = add done m
+  end
+end
+
+note 4 bytes at byte offset dst
+fn tx_word buf ulong dst ulong v uint to void
+  for b ulong 4 bound 4
+    put txBuf b uchar and shr v uint mul b 8 255
+  end
+  tx_send buf dst 4
+end
+
+fn tx_codes buf ulong dst ulong n ulong seed ulong to void
+  for i ulong n bound 131072
+    put txBuf i uchar and ulong add 256 tx_code add seed i 255
+  end
+  tx_send buf dst n
+end
+
+fn tx_pc i ulong v ulong to void
+  vk_w32 add TX_PC mul i 4 uint v
+end
+
+fn tx_run spv ulong gx ulong gy ulong to void
+  pipe = vk_create_pipeline SPV_BASE spv
+  if eq pipe 0
+    exit 3
+  end
+  ign = vk_cmd_begin
+  vk_cmd_dispatch pipe TX_PC 64 gx gy 1
+  if not vk_cmd_submit_wait
+    exit 4
+  end
+end
+
+note At most 49152 bytes
+fn tx_fetch buf ulong src ulong n ulong to void
+  if not vk_download add ADA_IO_TAG 16384 buf src n
+    exit 5
+  end
+end
+
+fn tx_f32 i ulong to f64
+  ret f64 bitcast f32 vk_r32 add 16384 mul i 4
+end
+
+fn tx_bf16 i ulong to f64
+  v = vk_r32 add 16384 mul div i 2 4
+  if eq rem i 2 0
+    ret f64 bitcast f32 shl and v 0xffff 16
+  end
+  ret f64 bitcast f32 and v 0xffff0000
+end
+
+fn tx_near a f64 b f64 rel f64 room f64 code int to void
+  if not le tx_abs sub a b add mul tx_abs b rel room
+    exit code
+  end
+end
+
+fn tx_d i ulong to f64
+  ret f64 tx_small i
+end
+
+note By halving the argument 8 times
+fn tx_exp x f64 to f64
+  y = div x 256.0f64
+  s = 1.0f64
+  t = 1.0f64
+  for i ulong 10 bound 10
+    t = div mul t y f64 add i 1
+    s = add s t
+  end
+  for i ulong 8 bound 8
+    s = mul s s
+  end
+  ret s
+end
+
+fn tx_sin x f64 to f64
+  q = long div x 6.283185307179586f64
+  r = sub x mul f64 q 6.283185307179586f64
+  s = r
+  t = r
+  for i ulong 20 bound 20
+    n = f64 add mul i 2 2
+    t = neg div mul t mul r r mul n add n 1.0f64
+    s = add s t
+  end
+  ret s
+end
+
+fn tx_sqrt x f64 to f64
+  r = add x 1.0f64
+  for i ulong 40 bound 40
+    r = mul 0.5f64 add r div x r
+  end
+  ret r
+end
+
+note 130 x 66 leaves part tiles; the rows have 5 steps
+fn tx_wide_s8 to void
+  tx_codes VK_BUF_WORK 0 41600 1000
+  tx_codes VK_BUF_WT 0 21120 90000
+  tx_fill VK_BUF_WORK 65536 130 200000 false
+  tx_fill VK_BUF_WT 65536 66 300000 false
+  tx_pc 0 130
+  tx_pc 1 66
+  tx_pc 2 80
+  tx_pc 4 0
+  tx_pc 5 0
+  tx_pc 6 32768
+  tx_pc 7 16384
+  tx_pc 8 16384
+  tx_run emit_wide_mm 1 2 1
+  tx_fetch VK_BUF_WORK 131072 17160
+  for m ulong 130 bound 130
+    for n ulong 66 bound 66
+      s = long 0
+      for k ulong 320 bound 320
+        s = add s mul tx_code add 1000 add mul m 320 k tx_code add 90000 add mul n 320 k
+      end
+      want = mul mul f64 s tx_d add 200000 m tx_d add 300000 n
+      tx_near tx_bf16 add mul m 66 n want 0.00393f64 0.0001f64 10
+    end
+  end
+end
+
+fn tx_wide_bf16 to void
+  tx_fill VK_BUF_WORK 0 20800 1000 true
+  tx_fill VK_BUF_WT 0 10560 90000 true
+  tx_run emit_wide_mm 2 2 1
+  tx_fetch VK_BUF_WORK 131072 17160
+  for m ulong 130 bound 130
+    for n ulong 66 bound 66
+      s = 0.0f64
+      for k ulong 160 bound 160
+        s = add s mul tx_d add 1000 add mul m 160 k tx_d add 90000 add mul n 160 k
+      end
+      tx_near tx_bf16 add mul m 66 n s 0.00393f64 0.0001f64 11
+    end
+  end
+end
+
+note Row r of X, whose rows 0 to have - 1 are not 0
+fn tx_x r long c ulong have long to f64
+  if or lt r 0 ge r have
+    ret 0.0f64
+  end
+  ret tx_d add 1000 add mul ulong r 8 c
+end
+
+note 6 rows, 8 to 70 columns, 3 taps 2 apart, added to what is there
+fn tx_conv to void
+  tx_fill VK_BUF_WORK 0 1024 0 false
+  tx_fill VK_BUF_WORK 64 48 1000 false
+  tx_fill VK_BUF_WT 0 1680 5000 false
+  tx_fill VK_BUF_WT 8192 70 9000 false
+  tx_fill VK_BUF_WORK 8192 420 12000 false
+  tx_pc 0 16
+  tx_pc 1 0
+  tx_pc 2 2048
+  tx_pc 3 2048
+  tx_pc 4 6
+  tx_pc 5 8
+  tx_pc 6 70
+  tx_pc 7 3
+  tx_pc 8 2
+  tx_pc 9 2
+  tx_pc 10 1
+  tx_pc 11 1
+  tx_run emit_va_conv 2 2
+  tx_fetch VK_BUF_WORK 8192 1680
+  for t ulong 6 bound 6
+    for o ulong 70 bound 70
+      s = add tx_d add 9000 o tx_d add 12000 add mul t 70 o
+      for k ulong 3 bound 3
+        for c ulong 8 bound 8
+          x = tx_x sub long add t mul k 2 2 c 6
+          s = add s mul x tx_d add 5000 add mul add mul o 3 k 8 c
+        end
+      end
+      tx_near tx_f32 add mul t 70 o s 0.00001f64 0.00001f64 12
+    end
+  end
+end
+
+note 9 rows out of 5, by 2 x 2 taps with a stride of 2
+fn tx_up to void
+  tx_fill VK_BUF_WORK 0 1024 0 false
+  tx_fill VK_BUF_WORK 64 40 1000 false
+  tx_fill VK_BUF_WT 0 2240 5000 false
+  tx_fill VK_BUF_WT 16384 70 9000 false
+  tx_pc 2 4096
+  tx_pc 4 9
+  tx_pc 7 2
+  tx_pc 9 1
+  tx_run emit_va_up 9 2
+  tx_fetch VK_BUF_WORK 8192 2520
+  for t ulong 9 bound 9
+    q = div add t 1 2
+    p = rem add t 1 2
+    for o ulong 70 bound 70
+      s = tx_d add 9000 o
+      for j ulong 2 bound 2
+        for c ulong 8 bound 8
+          w = tx_d add 5000 add mul add add mul o 4 p mul j 2 8 c
+          s = add s mul tx_x sub long q long j c 5 w
+        end
+      end
+      tx_near tx_f32 add mul t 70 o s 0.00001f64 0.00001f64 13
+    end
+  end
+end
+
+note [3 k, 4 c, 5 o] to [5 o, 4 k, 4 c]
+fn tx_turn to void
+  tx_fill VK_BUF_WT 0 60 1000 false
+  tx_pc 0 0
+  tx_pc 1 1024
+  tx_pc 2 4
+  tx_pc 3 4
+  tx_pc 4 1
+  tx_pc 5 20
+  tx_pc 6 5
+  tx_pc 7 3
+  tx_pc 8 80
+  tx_run emit_va_turn 1 1
+  tx_fetch VK_BUF_WT 4096 320
+  for i ulong 80 bound 80
+    k = rem div i 4 4
+    want = 0.0f64
+    if lt k 3
+      want = tx_d add 1000 add add div i 16 mul k 20 mul rem i 4 5
+    end
+    tx_near tx_f32 i want 0.0f64 0.0f64 14
+  end
+end
+
+fn tx_mix to void
+  tx_fill VK_BUF_WORK 0 300 1000 false
+  tx_fill VK_BUF_WORK 4096 300 2000 false
+  tx_pc 0 0
+  tx_pc 1 1024
+  tx_pc 2 300
+  tx_pc 3 ulong bitcast uint 0.25f32
+  tx_run emit_va_mix 2 1
+  tx_fetch VK_BUF_WORK 4096 1200
+  for i ulong 300 bound 300
+    want = add tx_d add 2000 i mul 0.25f64 tx_d add 1000 i
+    tx_near tx_f32 i want 0.000001f64 0.000001f64 15
+  end
+end
+
+fn tx_clamp i long most long to ulong
+  if lt i 0
+    ret 0
+  end
+  if gt i most
+    ret ulong most
+  end
+  ret ulong i
+end
+
+note 9 rows of 70: the samples are doubled, bent and halved again
+fn tx_act to void
+  tx_fill VK_BUF_WORK 0 630 1000 false
+  tx_fill VK_BUF_WT 0 70 2000 false
+  tx_fill VK_BUF_WT 1024 70 3000 false
+  tx_fill VK_BUF_WT 2048 12 4000 false
+  tx_fill VK_BUF_WT 3072 12 5000 false
+  tx_pc 0 0
+  tx_pc 1 1024
+  tx_pc 2 0
+  tx_pc 3 256
+  tx_pc 4 512
+  tx_pc 5 768
+  tx_pc 6 9
+  tx_pc 7 70
+  tx_run emit_va_act 3 2
+  tx_fetch VK_BUF_WORK 4096 2520
+  u = new f64 18 0.0f64
+  for c ulong 70 bound 70
+    a = tx_exp tx_d add 2000 c
+    b = add tx_exp tx_d add 3000 c 0.000000001f64
+    for n ulong 18 bound 18
+      s = 0.0f64
+      for i ulong 19 bound 19
+        tap = sub long add n 15 long mul i 2
+        if and ge tap 0 lt tap 12
+          r = tx_clamp sub long i 5 8
+          s = add s mul tx_d add 1000 add mul r 70 c tx_d add 4000 ulong tap
+        end
+      end
+      s = mul s 2.0f64
+      w = tx_sin mul a s
+      put u n add s div mul w w b
+    end
+    for t ulong 9 bound 9
+      s = 0.0f64
+      for j ulong 12 bound 12
+        s = add s mul get u tx_clamp sub long add mul t 2 j 5 17 tx_d add 5000 j
+      end
+      tx_near tx_f32 add mul t 70 c s 0.0001f64 0.0001f64 16
+    end
+  end
+end
+
+note 3 rows of 2 heads
+fn tx_heads to void
+  tx_fill VK_BUF_WORK 0 1152 1000 true
+  tx_fill VK_BUF_WT 0 384 3000 false
+  tx_fill VK_BUF_WORK 4096 144 5000 false
+  tx_pc 0 0
+  tx_pc 1 0
+  tx_pc 2 1024
+  tx_pc 3 3
+  tx_pc 4 2
+  tx_pc 5 2048
+  tx_pc 6 2240
+  tx_pc 7 2432
+  tx_pc 8 ulong bitcast uint 0.00001f32
+  tx_run emit_vv_heads 3 2
+  tx_fetch VK_BUF_WORK 8192 2304
+  for i ulong 18 bound 18
+    tx_head div i 6 rem div i 3 2 rem i 3
+  end
+end
+
+fn tx_head row ulong h ulong w ulong to void
+  x = new f64 64 0.0f64
+  s = 0.0f64
+  for c ulong 64 bound 64
+    b = add mul add mul h 3 w 64 c
+    v = add tx_d add 1000 add mul row 384 b tx_d add 3000 b
+    put x c v
+    s = add s mul v v
+  end
+  s = tx_sqrt add div s 64.0f64 0.00001f64
+  for c ulong 64 bound 64
+    v = get x c
+    if lt w 2
+      if lt c 48
+        k = add 5000 add mul row 24 rem c 24
+        y = mul get x rem add c 24 48 tx_d add k 72
+        if lt c 24
+          y = neg y
+        end
+        v = add mul v tx_d k y
+      end
+      v = div v s
+    end
+    got = tx_bf16 add add mul w 384 mul add mul row 2 h 64 c
+    tx_near got v 0.004f64 0.00001f64 17
+  end
+end
+
+note 2 rows
+fn tx_add to void
+  tx_fill VK_BUF_WORK 0 4096 1000 false
+  tx_fill VK_BUF_WORK 32768 4096 10000 true
+  tx_fill VK_BUF_WT 0 2048 20000 false
+  tx_fill VK_BUF_WT 8192 2048 30000 false
+  tx_pc 0 0
+  tx_pc 1 8192
+  tx_pc 2 0
+  tx_pc 3 2048
+  tx_run emit_vv_add 2 2
+  tx_fetch VK_BUF_WORK 0 16384
+  for i ulong 4096 bound 4096
+    c = rem i 2048
+    y = mul add tx_d add 10000 i tx_d add 20000 c tx_d add 30000 c
+    tx_near tx_f32 i add tx_d add 1000 i y 0.000001f64 0.000001f64 18
+  end
+end
+
+fn tx_norm to void
+  tx_fill VK_BUF_WORK 0 4096 1000 false
+  tx_pc 0 0
+  tx_pc 1 0
+  tx_pc 2 2048
+  tx_pc 3 8192
+  tx_pc 4 ulong bitcast uint 0.00001f32
+  tx_run emit_vv_norm 2 1
+  tx_fetch VK_BUF_WORK 32768 16384
+  for r ulong 2 bound 2
+    mean = 0.0f64
+    sq = 0.0f64
+    for c ulong 2048 bound 2048
+      x = tx_d add 1000 add mul r 2048 c
+      mean = add mean div x 2048.0f64
+      sq = add sq div mul x x 2048.0f64
+    end
+    s = tx_sqrt add sub sq mul mean mean 0.00001f64
+    for c ulong 2048 bound 2048
+      i = add mul r 2048 c
+      x = div sub tx_d add 1000 i mean s
+      want = add mul x tx_d add 20000 c tx_d add 30000 c
+      tx_near tx_f32 i want 0.00001f64 0.00001f64 19
+    end
+  end
+end
+
+note A tile of 2 x 2 tokens and 7 latent frames at (8, 4) of a picture of 40 x 40
+fn tx_place to void
+  tx_fill VK_BUF_WORK 0 86016 1000 false
+  tx_fill VK_BUF_WORK 524288 105600 0 false
+  tx_fill VK_BUF_WORK 1048576 32 200000 false
+  tx_fill VK_BUF_WORK 1049600 32 300000 false
+  tx_pc 0 0
+  tx_pc 1 131072
+  tx_pc 2 2
+  tx_pc 3 2
+  tx_pc 4 40
+  tx_pc 5 40
+  tx_pc 6 4
+  tx_pc 7 8
+  tx_pc 8 262144
+  tx_pc 9 262400
+  tx_run emit_vv_place 28 12
+  for plane ulong 66 bound 66
+    tx_fetch VK_BUF_WORK add 524288 mul plane 6400 6400
+    f = div plane 3
+    if lt f 17
+      f = add f 3
+    else
+      f = add f 6
+    end
+    for i ulong 1600 bound 1600
+      y = div i 40
+      x = rem i 40
+      want = 0.0f64
+      if and and ge y 4 lt y 36 ge x 8
+        y = sub y 4
+        x = sub x 8
+        tok = add add mul div f 4 4 mul div y 16 2 div x 16
+        at_p = add add mul tok 3072 mul add mul rem plane 3 4 rem f 4 256 add mul rem y 16 16 rem x 16
+        want = mul tx_d add 1000 at_p mul tx_d add 200000 y tx_d add 300000 x
+      end
+      tx_near tx_f32 i want 0.00001f64 0.00001f64 20
+    end
+  end
+end
+
+note Colour k of pixel i of a frame of 24 x 6, a quarter of one and the rest of the other, between 0 and 1
+fn tx_colour k ulong i ulong to f64
+  p = add mul k 144 i
+  v = add mul 0.25f64 tx_d add 1000 p mul 0.75f64 tx_d add 2000 p
+  std = 0.229f64
+  mean = 0.485f64
+  if eq k 1
+    std = 0.224f64
+    mean = 0.456f64
+  end
+  if eq k 2
+    std = 0.225f64
+    mean = 0.406f64
+  end
+  v = add mul v std mean
+  if lt v 0.0f64
+    ret 0.0f64
+  end
+  if gt v 1.0f64
+    ret 1.0f64
+  end
+  ret v
+end
+
+fn tx_byte i ulong want f64 to void
+  v = and shr vk_r32 add 16384 mul div i 4 4 uint mul rem i 4 8 255
+  tx_near f64 v want 0.0f64 0.51f64 21
+end
+
+fn tx_yuv to void
+  tx_fill VK_BUF_WORK 0 432 1000 false
+  tx_fill VK_BUF_WORK 4096 432 2000 false
+  tx_pc 0 0
+  tx_pc 1 1024
+  tx_pc 2 ulong bitcast uint 0.25f32
+  tx_pc 3 2048
+  tx_pc 4 24
+  tx_pc 5 6
+  tx_run emit_vv_yuv 1 1
+  tx_fetch VK_BUF_WORK 8192 216
+  for i ulong 144 bound 144
+    y = add mul tx_colour 0 i 46.5594f64 mul tx_colour 1 i 156.6288f64
+    tx_byte i add add y mul tx_colour 2 i 15.8118f64 16.0f64
+  end
+  tx_pc 3 4096
+  m = new f64 3 0.0f64
+  for i ulong 36 bound 36
+    p = add mul div i 12 48 mul rem i 12 2
+    for k ulong 3 bound 3
+      s = add tx_colour k p tx_colour k add p 1
+      s = add add s tx_colour k add p 24 tx_colour k add p 25
+      put m k div s 4.0f64
+    end
+    u = sub mul 112.0f64 get m 2 add mul 25.6642f64 get m 0 mul 86.3358f64 get m 1
+    v = sub mul 112.0f64 get m 0 add mul 101.7303f64 get m 1 mul 10.2697f64 get m 2
+    tx_byte add 144 i add u 128.0f64
+    tx_byte add 180 i add v 128.0f64
+  end
+end
+
+note The same frame as red, green and blue
+fn tx_rgb to void
+  tx_run emit_vv_rgb 1 1
+  tx_fetch VK_BUF_WORK 16384 432
+  for i ulong 432 bound 432
+    v = and shr vk_r32 add 16384 mul div i 4 4 uint mul rem i 4 8 255
+    tx_near f64 v mul tx_colour rem i 3 div i 3 255.0f64 0.0f64 0.51f64 23
+  end
+end
+
+note 70 rows of 2 heads
+fn tx_attention to void
+  tx_fill VK_BUF_WORK 0 8960 1000 true
+  tx_fill VK_BUF_WORK 32768 8960 20000 true
+  tx_fill VK_BUF_WORK 65536 8960 40000 true
+  tx_pc 0 0
+  tx_pc 1 8192
+  tx_pc 2 16384
+  tx_pc 3 32768
+  tx_pc 4 70
+  tx_pc 5 70
+  tx_pc 6 2
+  tx_pc 7 2
+  tx_pc 8 0x3e000000
+  tx_run emit_dit_attn_hd64 2 2
+  tx_fetch VK_BUF_WORK 131072 35840
+  p = new f64 70 0.0f64
+  for i ulong 140 bound 140
+    h = rem i 2
+    all = 0.0f64
+    for k ulong 70 bound 70
+      s = 0.0f64
+      for c ulong 64 bound 64
+        s = add s mul tx_d add 1000 add mul i 64 c tx_d add 20000 add mul add mul k 2 h 64 c
+      end
+      e = tx_exp div s 8.0f64
+      put p k e
+      all = add all e
+    end
+    for c ulong 64 bound 64
+      s = 0.0f64
+      for k ulong 70 bound 70
+        s = add s mul get p k tx_d add 40000 add mul add mul k 2 h 64 c
+      end
+      tx_near tx_f32 add mul i 64 c div s all 0.01f64 0.002f64 22
+    end
+  end
+end
+
+fn main to int
+  if not vk_init 4194304 4194304 65536 1048576
+    ret 1
+  end
+  tx_wide_s8
+  tx_wide_bf16
+  tx_conv
+  tx_up
+  tx_turn
+  tx_mix
+  tx_act
+  tx_heads
+  tx_add
+  tx_norm
+  tx_place
+  tx_yuv
+  tx_rgb
+  tx_attention
+  ign = write 1 txOk 0 len txOk
+  ret 0
+end

@@ -1,0 +1,309 @@
+note From one noise level to the next. A sampler is a weighted sum: of the clip x, of the estimates x0 of the finished clip
+note from this step and the two before, and of new noise. Sound has noise levels of its own and so its own weights.
+note Composes after: h3_dit.om.
+
+const HS_EULER ulong 0
+const HS_LCM ulong 1
+const HS_EULER_A ulong 2
+const HS_RES_MULTI ulong 3
+const HS_DPM2 ulong 4
+const HS_DPM2_SDE ulong 5
+const HS_DPM3_SDE ulong 6
+const HS_ER_SDE ulong 7
+note The only one that runs the network twice a step
+const HS_RES_2S ulong 8
+const HS_UNIPC ulong 9
+note Euler, with noise levels whose last step is half as long
+const HS_PIFLOW ulong 10
+global hsKind ulong 1
+
+note Noise levels of the picture
+global hwSigma f32 128
+note Weights: of x, x0, the one before, the one before that, and noise; first those of the picture, then those of the sound
+global hsC f64 10
+
+fn hs_exp x f64 to f64
+  y = div x 4096.0f64
+  s = f64 1.0
+  for i ulong 7 bound 7
+    s = add 1.0f64 div mul s y f64 sub 7 i
+  end
+  for i ulong 12 bound 12
+    s = mul s s
+  end
+  ret s
+end
+
+note Natural logarithm of x > 0
+fn hs_ln x f64 to f64
+  k = long 0
+  y = x
+  while gt y 1.4142135623730951f64 bound 1100
+    y = div y 2.0f64
+    k = add k 1
+  end
+  while lt y 0.7071067811865476f64 bound 1100
+    y = mul y 2.0f64
+    k = sub k 1
+  end
+  z = div sub y 1.0f64 add y 1.0f64
+  s = f64 0.0
+  for i ulong 14 bound 14
+    s = add div 1.0f64 f64 add mul 2 sub 13 i 1 mul s mul z z
+  end
+  ret add mul mul 2.0f64 z s mul f64 k 0.6931471805599453f64
+end
+
+note Square root of x >= 0
+fn hs_root x f64 to f64
+  if le x 0.0f64
+    ret 0.0f64
+  end
+  ret hs_exp mul 0.5f64 hs_ln x
+end
+
+note Noise level k of the picture, or with q = 1 of the sound
+fn hs_level q ulong k ulong to f64
+  s = f64 get hwSigma k
+  if eq q 1
+    ret hd_audio_sigma s
+  end
+  ret s
+end
+
+note Just below 1, where the logarithm of signal over noise still is a number
+fn hs_below s f64 to f64
+  if gt s 0.9999f64
+    ret 0.9999f64
+  end
+  ret s
+end
+
+note Logarithm of signal over noise at level k
+fn hs_lambda q ulong k ulong to f64
+  s = hs_below hs_level q k
+  ret hs_ln div sub 1.0f64 s s
+end
+
+fn hs_set q ulong i ulong v f64 to void
+  put hsC add mul q 5 i v
+end
+
+fn hs_grow q ulong i ulong v f64 to void
+  o = add mul q 5 i
+  put hsC o add get hsC o v
+end
+
+note Weights for step k, which has the estimates of have steps before it
+fn hs_weights k ulong have ulong to void
+  for q ulong 2 bound 2
+    s = hs_level q k
+    e = hs_level q add k 1
+    for i ulong 5 bound 5
+      hs_set q i 0.0f64
+    end
+    hs_set q 0 div e s
+    hs_set q 1 sub 1.0f64 div e s
+    note The last step, and the first of those that look back, are the same for all
+    if eq e 0.0f64
+      continue
+    end
+    kind = get hsKind 0
+    if eq kind HS_LCM
+      hs_set q 0 0.0f64
+      hs_set q 1 sub 1.0f64 e
+      hs_set q 4 e
+    end
+    if eq kind HS_EULER_A
+      hs_ancestral q s e
+    end
+    if and gt have 0 or eq kind HS_RES_MULTI or eq kind HS_DPM2 eq kind HS_UNIPC
+      hs_two q k hs_ln div s e
+    end
+    if or eq kind HS_DPM2_SDE eq kind HS_DPM3_SDE
+      hs_sde q k have
+    end
+    if eq kind HS_ER_SDE
+      hs_er q k have
+    end
+  end
+end
+
+note Further down than asked, and noise back up
+fn hs_ancestral q ulong s f64 e f64 to void
+  down = div mul e e s
+  a = div sub 1.0f64 e sub 1.0f64 down
+  hs_set q 0 mul a div down s
+  hs_set q 1 mul a sub 1.0f64 div down s
+  hs_set q 4 hs_root sub mul e e mul mul down a mul down a
+end
+
+note Second order from the estimate before; h is the step on a logarithmic scale
+fn hs_two q ulong k ulong h f64 to void
+  s = hs_level q k
+  e = hs_level q add k 1
+  last = hs_ln div hs_level q sub k 1 s
+  if le last 0.0f64
+    ret
+  end
+  r = div last h
+  p1 = sub 1.0f64 div e s
+  c = div p1 mul 2.0f64 r
+  if eq get hsKind 0 HS_UNIPC
+    note Counted from signal and noise, as its second half is
+    now = hs_lambda q k
+    g = sub hs_lambda q add k 1 now
+    a = sub 1.0f64 e
+    b = mul a sub 1.0f64 hs_exp neg g
+    c = mul mul 0.5f64 b div g sub now hs_lambda q sub k 1
+    hs_set q 0 div e hs_below s
+    p1 = b
+  end
+  if eq get hsKind 0 HS_RES_MULTI
+    note h phi2(-h) over the distance to the estimate before
+    c = div div add sub div e s 1.0f64 h h r
+  end
+  hs_set q 1 add p1 c
+  hs_set q 2 neg c
+end
+
+note Solvers that take away all noise and put new in, of second and third order
+fn hs_sde q ulong k ulong have ulong to void
+  e = hs_level q add k 1
+  s = hs_below hs_level q k
+  a = sub 1.0f64 e
+  l = hs_lambda q k
+  h = sub hs_lambda q add k 1 l
+  g = mul h 2.0f64
+  whole = mul a sub 1.0f64 hs_exp neg g
+  hs_set q 0 mul div e s hs_exp neg h
+  hs_set q 1 whole
+  hs_set q 4 mul e hs_root sub 1.0f64 hs_exp neg g
+  if eq have 0
+    ret
+  end
+  r0 = div sub l hs_lambda q sub k 1 h
+  if eq get hsKind 0 HS_DPM2_SDE
+    c = div mul 0.5f64 whole r0
+    hs_grow q 1 c
+    hs_grow q 2 neg c
+    ret
+  end
+  p2 = add div sub hs_exp neg g 1.0f64 g 1.0f64
+  if eq have 1
+    c = div mul a p2 r0
+    hs_grow q 1 c
+    hs_grow q 2 neg c
+    ret
+  end
+  r1 = div sub hs_lambda q sub k 1 hs_lambda q sub k 2 h
+  p3 = sub div p2 g 0.5f64
+  note Weights of the two differences d0 = (now - before) / r0 and d1 = (before - the one before) / r1
+  both = add r0 r1
+  d0 = sub mul mul a p2 add 1.0f64 div r0 both div mul a p3 both
+  d1 = sub div mul a p3 both mul mul a p2 div r0 both
+  hs_grow q 1 div d0 r0
+  hs_grow q 2 sub div d1 r1 div d0 r0
+  hs_grow q 3 neg div d1 r1
+end
+
+note How much of the way noise is taken out and put back, for noise over signal x
+fn hs_scaler x f64 to f64
+  ret mul x add 10.0f64 hs_exp hs_exp mul 0.3f64 hs_ln x
+end
+
+note Extended reverse-time solver (ER-SDE, arXiv 2309.06169), of third order
+fn hs_er q ulong k ulong have ulong to void
+  a = sub 1.0f64 hs_level q add k 1
+  ls = hs_exp neg hs_lambda q k
+  lt1 = hs_exp neg hs_lambda q add k 1
+  nt = hs_scaler lt1
+  r = div nt hs_scaler ls
+  hs_set q 0 mul r div a sub 1.0f64 hs_below hs_level q k
+  hs_set q 1 mul a sub 1.0f64 r
+  hs_set q 4 mul a hs_root sub mul lt1 lt1 mul mul ls r mul ls r
+  if eq have 0
+    ret
+  end
+  note Integrals over 200 parts of the way
+  dt = sub lt1 ls
+  part1 = div neg dt 200.0f64
+  s1 = f64 0.0
+  s2 = f64 0.0
+  for i ulong 200 bound 200
+    p = add lt1 mul f64 i part1
+    w = div part1 hs_scaler p
+    s1 = add s1 w
+    s2 = add s2 mul w sub p ls
+  end
+  l1 = hs_exp neg hs_lambda q sub k 1
+  g1 = sub ls l1
+  c = mul a add dt mul s1 nt
+  hs_grow q 1 div c g1
+  hs_grow q 2 neg div c g1
+  if eq have 1
+    ret
+  end
+  l2 = hs_exp neg hs_lambda q sub k 2
+  g2 = sub l1 l2
+  c = div mul a add div mul dt dt 2.0f64 mul s2 nt div sub ls l2 2.0f64
+  hs_grow q 1 div c g1
+  hs_grow q 2 neg div c g1
+  hs_grow q 2 neg div c g2
+  hs_grow q 3 div c g2
+end
+
+note UniPC (arXiv 2302.04867, B(h) = exp(h) - 1, second order) takes the step to level k once more when the estimate there is
+note known. Weights of the clip at level k - 1, of the estimates now, one before and two before; no noise
+fn hs_correct k ulong have ulong to void
+  for q ulong 2 bound 2
+    s = hs_below hs_level q sub k 1
+    e = hs_level q k
+    now = hs_lambda q sub k 1
+    h = sub hs_lambda q k now
+    a = sub 1.0f64 e
+    b = mul a sub 1.0f64 hs_exp neg h
+    hs_set q 0 div e s
+    hs_set q 3 0.0f64
+    hs_set q 4 0.0f64
+    if lt have 2
+      hs_set q 1 mul 0.5f64 b
+      hs_set q 2 mul 0.5f64 b
+      continue
+    end
+    note The two weights solve [1 1; r 1] w = [b1; b2]
+    r = div sub hs_lambda q sub k 2 now h
+    g = neg h
+    em = sub hs_exp g 1.0f64
+    f1 = sub div em g 1.0f64
+    f2 = sub div f1 g 0.5f64
+    b1 = div f1 em
+    b2 = div mul 2.0f64 f2 em
+    w0 = div sub b1 b2 sub 1.0f64 r
+    w1 = sub b1 w0
+    c0 = mul b div w0 r
+    c1 = mul b w1
+    hs_set q 1 c1
+    hs_set q 2 sub sub b c0 c1
+    hs_set q 3 c0
+  end
+end
+
+note Weights of the second half of a step with a stop at level m: of x, the estimate at its start, and the one at m
+fn hs_middle k ulong m f64 to void
+  for q ulong 2 bound 2
+    s = hs_level q k
+    e = hs_level q add k 1
+    mid = m
+    if eq q 1
+      mid = hd_audio_sigma m
+    end
+    h = hs_ln div s e
+    c = div div add sub div e s 1.0f64 h h div hs_ln div s mid h
+    hs_set q 0 div e s
+    hs_set q 1 sub sub 1.0f64 div e s c
+    hs_set q 2 c
+    hs_set q 3 0.0f64
+    hs_set q 4 0.0f64
+  end
+end
