@@ -1,6 +1,6 @@
 <div align="center">
 
-<img alt="omegapulsar" src="docs/banner-dark.svg" width="640">
+<img alt="omegapulsar" src="docs/banner-dark.svg" width="100%">
 
 <br/>
 
