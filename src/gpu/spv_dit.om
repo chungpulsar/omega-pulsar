@@ -2011,3 +2011,157 @@ spv_op 1 253
 spv_op 1 56
 ret spv_bytes
 end
+
+note =========================================================================
+note Fused QKV Split + QK-RMSNorm + Interleaved RoPE128 (replaces 3 QKV GEMMs + 4 Norm/RoPE -> 1 QKV GEMM + 1 dispatch!)
+note Push constants:
+note   pc[0]=offQKV (F32 [T, 3*H*128]), pc[1]=offQ, pc[2]=offK, pc[3]=offV,
+note   pc[4]=offWq(WT0), pc[5]=offWk(WT0), pc[6]=offCos, pc[7]=offSin,
+note   pc[8]=T, pc[9]=H, pc[10]=epsBits
+note LocalSize(64, 1, 1), dispatch gx=T, gy=H, gz=3 (wgid.z: 0=Q, 1=K, 2=V)
+note =========================================================================
+fn emit_dit_qkv_norm_rope128 to ulong
+spv_preamble 200 64 1 1
+spv_i3 43 6 44 64
+spv_i3 28 40 8 44
+spv_i3 32 41 4 40
+spv_i3 32 42 4 8
+spv_i3 59 41 43 4
+spv_i3 43 6 45 3
+spv_i3 43 6 46 4
+spv_i3 43 6 47 5
+spv_i3 43 6 48 6
+spv_i3 43 6 49 7
+spv_i3 43 6 50 8
+spv_i3 43 6 51 9
+spv_i3 43 6 52 10
+spv_i3 43 6 53 128
+spv_i3 43 6 54 32
+spv_i3 43 8 55 0x43000000
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note i=%57 (lid.x), t=%59 (wgid.x), h=%61 (wgid.y), qkv=%63 (wgid.z: 0=Q, 1=K, 2=V)
+spv_i4 65 24 56 33 27
+spv_i3 61 6 57 56
+spv_i4 65 24 58 34 27
+spv_i3 61 6 59 58
+spv_i4 65 24 60 34 28
+spv_i3 61 6 61 60
+spv_i4 65 24 62 34 30
+spv_i3 61 6 63 62
+
+note offQKV=%65, offQ=%67, offK=%69, offV=%71, offWq=%73, offWk=%75, offCos=%77, offSin=%79, T=%81, H=%83, epsBits=%85
+spv_load_pc 64 65 27
+spv_load_pc 66 67 28
+spv_load_pc 68 69 30
+spv_load_pc 70 71 45
+spv_load_pc 72 73 46
+spv_load_pc 74 75 47
+spv_load_pc 76 77 48
+spv_load_pc 78 79 49
+spv_load_pc 80 81 50
+spv_load_pc 82 83 51
+spv_load_pc 84 85 52
+
+note D = H * 128 (%86), srcBase = offQKV + (t*3 + qkv)*D + h*128 (%92)
+spv_i4 132 6 86 83 53
+spv_i4 132 6 87 59 45
+spv_i4 128 6 88 87 63
+spv_i4 132 6 89 88 86
+spv_i4 132 6 90 61 53
+spv_i4 128 6 91 89 90
+spv_i4 128 6 92 65 91
+
+note dstOff = (qkv==0 ? offQ : (qkv==1 ? offK : offV)) (%96), dstBase = dstOff + (t*H + h)*128 (%100)
+spv_i4 170 9 93 63 27
+spv_i4 170 9 94 63 28
+spv_i5 169 6 95 94 69 71
+spv_i5 169 6 96 93 67 95
+spv_i4 132 6 97 59 83
+spv_i4 128 6 98 97 61
+spv_i4 132 6 99 98 53
+spv_i4 128 6 100 96 99
+
+note c0 = 2*i (%101), c1 = c0+1 (%102), load x0 (%107) and x1 (%110) from srcBase
+spv_i4 196 6 101 57 28
+spv_i4 128 6 102 101 28
+spv_i4 128 6 103 92 101
+spv_i4 128 6 104 92 102
+spv_load_f32 15 105 106 107 103
+spv_load_f32 15 108 109 110 104
+
+note dst0 = dstBase + c0 (%111), dst1 = dstBase + c1 (%112)
+spv_i4 128 6 111 100 101
+spv_i4 128 6 112 100 102
+
+note If qkv == 2 (V), direct copy without RMSNorm/RoPE!
+spv_i4 170 9 113 63 30
+spv_i2 247 190 0
+spv_i3 250 113 114 120
+
+spv_i1 248 114
+spv_store_f32 15 115 116 111 107
+spv_store_f32 15 117 118 112 110
+spv_i1 249 190
+
+note Q (qkv==0) or K (qkv==1): RMSNorm + WT0 scale + Interleaved RoPE128
+spv_i1 248 120
+spv_i5 169 6 121 94 75 73
+spv_i4 133 8 122 107 107
+spv_i4 133 8 123 110 110
+spv_i4 129 8 124 122 123
+spv_shfl_xor 8 125 45 124 29
+spv_i4 129 8 126 124 125
+spv_shfl_xor 8 127 45 126 50
+spv_i4 129 8 128 126 127
+spv_shfl_xor 8 129 45 128 46
+spv_i4 129 8 130 128 129
+spv_shfl_xor 8 131 45 130 30
+spv_i4 129 8 132 130 131
+spv_shfl_xor 8 133 45 132 28
+spv_i4 129 8 134 132 133
+spv_i4 65 42 135 43 57
+spv_i2 62 135 134
+spv_wg_barrier
+spv_i4 65 42 136 43 27
+spv_i3 61 8 137 136
+spv_i4 65 42 138 43 54
+spv_i3 61 8 139 138
+spv_i4 129 8 140 137 139
+spv_i4 136 8 141 140 55
+spv_i3 124 8 142 85
+spv_i4 129 8 143 141 142
+spv_glsl1 144 31 143
+spv_i4 136 8 145 32 144
+
+spv_i4 128 6 146 121 101
+spv_load_f32 16 147 148 149 146
+spv_i4 128 6 150 121 102
+spv_load_f32 16 151 152 153 150
+spv_i4 133 8 154 107 145
+spv_i4 133 8 155 154 149
+spv_i4 133 8 156 110 145
+spv_i4 133 8 157 156 153
+
+spv_i4 132 6 158 59 44
+spv_i4 128 6 159 158 57
+spv_i4 128 6 160 77 159
+spv_load_f32 15 161 162 163 160
+spv_i4 128 6 164 79 159
+spv_load_f32 15 165 166 167 164
+spv_i4 133 8 168 155 163
+spv_i4 133 8 169 157 167
+spv_i4 131 8 170 168 169
+spv_i4 133 8 171 155 167
+spv_i4 133 8 172 157 163
+spv_i4 129 8 173 171 172
+spv_store_f32 15 174 175 111 170
+spv_store_f32 15 176 177 112 173
+spv_i1 249 190
+
+spv_i1 248 190
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end

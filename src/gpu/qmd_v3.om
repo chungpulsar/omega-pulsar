@@ -3,6 +3,11 @@ note Public OmegaPulsar GPU Runtime API (100% Pure-Omega Direct Ada SM_89)
 note =========================================================================
 
 global adaDispErr ulong 1
+global adaNextNoBar uchar 1
+
+fn vk_cmd_nobar to void
+  put adaNextNoBar 0 1
+end
 
 fn vk_call_rt slot ulong to ulong
   if eq slot VK_MEMCPY
@@ -342,22 +347,23 @@ fn vk_cmd_begin to bool
   put adaCmdUsed 0 0
   put adaDispCnt 0 0
   put adaDispErr 0 0
+  put adaNextNoBar 0 0
   ada_cmd_mth 1 0x021c 1
   ada_cmd_w 0x1015
   ret true
 end
 
-fn vk_cmd_submit_wait to bool
+fn vk_cmd_submit_async to uint
   if ne get adaDispErr 0 0
     put adaCmdUsed 0 0
     put adaDispCnt 0 0
     put adaDispErr 0 0
-    ret false
+    ret 0
   end
   nd = get adaDispCnt 0
   if eq nd 0
     put adaCmdUsed 0 0
-    ret true
+    ret 1
   end
   mq = get adaMMap get adaSlot 2
   qbase = get adaMAddr get adaSlot 2
@@ -390,10 +396,24 @@ fn vk_cmd_submit_wait to bool
   nb = get adaCmdUsed 0
   ignw = mapwrite get adaMMap cslot 0 adaCmd 0 nb
   ada_submit_fifo 0 cslot uint div nb 4
-  ok = ada_wait_sem 0 seq
   put adaCmdUsed 0 0
   put adaDispCnt 0 0
-  ret ok
+  ret seq
+end
+
+fn vk_cmd_wait_async seq uint to bool
+  if le seq 1
+    ret eq seq 1
+  end
+  ret ada_wait_sem 0 seq
+end
+
+fn vk_cmd_submit_wait to bool
+  seq = vk_cmd_submit_async
+  if eq seq 0
+    ret false
+  end
+  ret vk_cmd_wait_async seq
 end
 
 fn vk_cmd_barrier to void
@@ -450,19 +470,23 @@ fn vk_cmd_dispatch pipe ulong pc_off ulong pc_sz ulong gx ulong gy ulong gz ulon
   mcb = get adaMMap get adaSlot 1
   ignb = mapwrite mcb cb_off adaCbBuf 0 512
 
-  note Build 256-byte NVC9C0_QMDV03_00
+  note Build 256-byte NVC9C0_QMDV03_00 (#21: skip L1/L2/I$/T$ flush on guaranteed-independent dispatches)
+  noBar = get adaNextNoBar 0
+  put adaNextNoBar 0 0
   for z ulong 64 bound 64
     put adaQmd z 0
   end
   ada_qmd_set 133 128 0x3f
   ada_qmd_set 134 134 1
-  ada_qmd_set 186 186 1
-  ada_qmd_set 187 187 1
-  ada_qmd_set 188 188 1
-  ada_qmd_set 189 189 1
-  ada_qmd_set 190 190 1
+  if or eq noBar 0 eq di 0
+    ada_qmd_set 186 186 1
+    ada_qmd_set 187 187 1
+    ada_qmd_set 188 188 1
+    ada_qmd_set 189 189 1
+    ada_qmd_set 190 190 1
+    ada_qmd_set 369 368 1
+  end
   ada_qmd_set 191 191 1
-  ada_qmd_set 369 368 1
   ada_qmd_set 378 378 1
   ada_qmd_set 382 382 1
   ada_qmd_set 415 384 gx

@@ -44,10 +44,12 @@ const F3_M_FINAL ulong 0xdd040000
 const F3_M_EIMG0 ulong 0xdd050000
 const F3_M_SIMG0 ulong 0xdd060000
 
-global f3Pipes ulong 14
+global f3Pipes ulong 15
 global f3TensorOff ulong 1024
 global f3TensorArena ulong 1024
 global f3TensorType uint 1024
+global f3QkvPacked uchar 48
+global f3SkipLoad uchar 1024
 global f3LoraOffA ulong 1024
 global f3LoraOffB ulong 1024
 global f3LoraRank ulong 1024
@@ -217,7 +219,8 @@ put f3Pipes 10 vk_create_pipeline SPV_BASE emit_k12_silu
 put f3Pipes 11 vk_create_pipeline SPV_BASE emit_k9_res_add
 put f3Pipes 12 vk_create_pipeline SPV_BASE emit_dit_qknorm_rope128
 put f3Pipes 13 vk_create_pipeline SPV_BASE emit_dit_res_gate_add
-for i ulong 14
+put f3Pipes 14 vk_create_pipeline SPV_BASE emit_dit_qkv_norm_rope128
+for i ulong 15
 if eq get f3Pipes i 0
 ret false
 end
@@ -237,9 +240,104 @@ nt = get ggTensorCount 0
 db = get ggDataBase 0
 put f3WtPos0 0 33554432
 put f3WtPos1 0 0
+for i ulong 1024
+put f3SkipLoad i 0
+end
+for i ulong 48
+put f3QkvPacked i 0
+end
+note Pre-resolve all 43 block tensor indices FIRST so Q, K, V can be packed contiguously in VRAM (#7)
+for bi ulong F3_DEPTH
+bb0 = mul bi 8
+put f3BlkTi bb0 f3_find_blk f3PfxImg bi f3SufQ
+put f3BlkTi add bb0 1 f3_find_blk f3PfxImg bi f3SufK
+put f3BlkTi add bb0 2 f3_find_blk f3PfxImg bi f3SufV
+put f3BlkTi add bb0 3 f3_find_blk f3PfxImg bi f3SufO
+put f3BlkTi add bb0 4 f3_find_blk f3PfxImg bi f3SufM1
+put f3BlkTi add bb0 5 f3_find_blk f3PfxImg bi f3SufM2
+put f3BlkTi add bb0 6 f3_find_blk f3PfxImg bi f3SufQn
+put f3BlkTi add bb0 7 f3_find_blk f3PfxImg bi f3SufKn
+bb1 = mul add bi 5 8
+put f3BlkTi bb1 f3_find_blk f3PfxCond bi f3SufQ
+put f3BlkTi add bb1 1 f3_find_blk f3PfxCond bi f3SufK
+put f3BlkTi add bb1 2 f3_find_blk f3PfxCond bi f3SufV
+put f3BlkTi add bb1 3 f3_find_blk f3PfxCond bi f3SufO
+put f3BlkTi add bb1 4 f3_find_blk f3PfxCond bi f3SufM1
+put f3BlkTi add bb1 5 f3_find_blk f3PfxCond bi f3SufM2
+put f3BlkTi add bb1 6 f3_find_blk f3PfxCond bi f3SufQn
+put f3BlkTi add bb1 7 f3_find_blk f3PfxCond bi f3SufKn
+bb2 = mul add bi 10 8
+put f3BlkTi bb2 f3_find_blk f3PfxTxt bi f3SufQ
+put f3BlkTi add bb2 1 f3_find_blk f3PfxTxt bi f3SufK
+put f3BlkTi add bb2 2 f3_find_blk f3PfxTxt bi f3SufV
+put f3BlkTi add bb2 3 f3_find_blk f3PfxTxt bi f3SufO
+put f3BlkTi add bb2 4 f3_find_blk f3PfxTxt bi f3SufM1
+put f3BlkTi add bb2 5 f3_find_blk f3PfxTxt bi f3SufM2
+put f3BlkTi add bb2 6 f3_find_blk f3PfxTxt bi f3SufQn
+put f3BlkTi add bb2 7 f3_find_blk f3PfxTxt bi f3SufKn
+end
+for bi ulong F3_SDEPTH
+bb3 = mul add bi 15 8
+put f3BlkTi bb3 f3_find_blk f3PfxSgl bi f3SufQ
+put f3BlkTi add bb3 1 f3_find_blk f3PfxSgl bi f3SufK
+put f3BlkTi add bb3 2 f3_find_blk f3PfxSgl bi f3SufV
+put f3BlkTi add bb3 3 f3_find_blk f3PfxSgl bi f3SufO
+put f3BlkTi add bb3 4 f3_find_blk f3PfxSgl bi f3SufM1
+put f3BlkTi add bb3 5 f3_find_blk f3PfxSgl bi f3SufM2
+put f3BlkTi add bb3 6 f3_find_blk f3PfxSgl bi f3SufQn
+put f3BlkTi add bb3 7 f3_find_blk f3PfxSgl bi f3SufKn
+end
 vk_stage_batch_reset
+for bi ulong 43 bound 43
+bb = mul bi 8
+tq = get f3BlkTi bb
+tk = get f3BlkTi add bb 1
+tv = get f3BlkTi add bb 2
+if and lt tq nt and lt tk nt lt tv nt
+if and eq get ggType tq GGML_TYPE_Q8_0 and eq get ggType tk GGML_TYPE_Q8_0 and eq get ggType tv GGML_TYPE_Q8_0 and eq get ggD0 tq F3_DIM and eq get ggD1 tq F3_DIM and eq get ggD0 tk F3_DIM and eq get ggD1 tk F3_DIM and eq get ggD0 tv F3_DIM eq get ggD1 tv F3_DIM
+nb = f3_tensor_bytes tq
+totNb = mul nb 3
+p0 = and add get f3WtPos0 0 255 not ulong 255
+ar = ulong VK_BUF_WT
+p = p0
+if le add p0 totNb 3758096384
+put f3WtPos0 0 add p0 totNb
+else
+p1 = and add get f3WtPos1 0 255 not ulong 255
+if gt add p1 totNb 3758096384
+vk_stage_batch_reset
+ret false
+end
+ar = ulong VK_BUF_LORA
+p = p1
+put f3WtPos1 0 add p1 totNb
+end
+if or not vk_stage_batch_append_file fd add db get ggOff tq ar p nb or not vk_stage_batch_append_file fd add db get ggOff tk ar add p nb nb not vk_stage_batch_append_file fd add db get ggOff tv ar add p mul nb 2 nb
+vk_stage_batch_reset
+ret false
+end
+put f3TensorType tq GGML_TYPE_Q8_0
+put f3TensorType tk GGML_TYPE_Q8_0
+put f3TensorType tv GGML_TYPE_Q8_0
+put f3TensorOff tq p
+put f3TensorOff tk add p nb
+put f3TensorOff tv add p mul nb 2
+put f3TensorArena tq ar
+put f3TensorArena tk ar
+put f3TensorArena tv ar
+put f3SkipLoad tq 1
+put f3SkipLoad tk 1
+put f3SkipLoad tv 1
+put f3QkvPacked bi 1
+end
+end
+end
 ti = ulong 0
 while lt ti nt bound 1024
+if ne get f3SkipLoad ti 0
+ti = add ti 1
+continue
+end
 gty = get ggType ti
 put f3TensorType ti gty
 if and eq get ggNdims ti 1 eq gty GGML_TYPE_BF16
@@ -291,47 +389,6 @@ put f3WtPos1 0 add p1 nb
 end
 end
 ti = add ti 1
-end
-note Pre-resolve all 43 block tensor indices once (img 0..4, cond 5..9, txt 10..14, sgl 15..42)
-for bi ulong F3_DEPTH
-bb0 = mul bi 8
-put f3BlkTi bb0 f3_find_blk f3PfxImg bi f3SufQ
-put f3BlkTi add bb0 1 f3_find_blk f3PfxImg bi f3SufK
-put f3BlkTi add bb0 2 f3_find_blk f3PfxImg bi f3SufV
-put f3BlkTi add bb0 3 f3_find_blk f3PfxImg bi f3SufO
-put f3BlkTi add bb0 4 f3_find_blk f3PfxImg bi f3SufM1
-put f3BlkTi add bb0 5 f3_find_blk f3PfxImg bi f3SufM2
-put f3BlkTi add bb0 6 f3_find_blk f3PfxImg bi f3SufQn
-put f3BlkTi add bb0 7 f3_find_blk f3PfxImg bi f3SufKn
-bb1 = mul add bi 5 8
-put f3BlkTi bb1 f3_find_blk f3PfxCond bi f3SufQ
-put f3BlkTi add bb1 1 f3_find_blk f3PfxCond bi f3SufK
-put f3BlkTi add bb1 2 f3_find_blk f3PfxCond bi f3SufV
-put f3BlkTi add bb1 3 f3_find_blk f3PfxCond bi f3SufO
-put f3BlkTi add bb1 4 f3_find_blk f3PfxCond bi f3SufM1
-put f3BlkTi add bb1 5 f3_find_blk f3PfxCond bi f3SufM2
-put f3BlkTi add bb1 6 f3_find_blk f3PfxCond bi f3SufQn
-put f3BlkTi add bb1 7 f3_find_blk f3PfxCond bi f3SufKn
-bb2 = mul add bi 10 8
-put f3BlkTi bb2 f3_find_blk f3PfxTxt bi f3SufQ
-put f3BlkTi add bb2 1 f3_find_blk f3PfxTxt bi f3SufK
-put f3BlkTi add bb2 2 f3_find_blk f3PfxTxt bi f3SufV
-put f3BlkTi add bb2 3 f3_find_blk f3PfxTxt bi f3SufO
-put f3BlkTi add bb2 4 f3_find_blk f3PfxTxt bi f3SufM1
-put f3BlkTi add bb2 5 f3_find_blk f3PfxTxt bi f3SufM2
-put f3BlkTi add bb2 6 f3_find_blk f3PfxTxt bi f3SufQn
-put f3BlkTi add bb2 7 f3_find_blk f3PfxTxt bi f3SufKn
-end
-for bi ulong F3_SDEPTH
-bb3 = mul add bi 15 8
-put f3BlkTi bb3 f3_find_blk f3PfxSgl bi f3SufQ
-put f3BlkTi add bb3 1 f3_find_blk f3PfxSgl bi f3SufK
-put f3BlkTi add bb3 2 f3_find_blk f3PfxSgl bi f3SufV
-put f3BlkTi add bb3 3 f3_find_blk f3PfxSgl bi f3SufO
-put f3BlkTi add bb3 4 f3_find_blk f3PfxSgl bi f3SufM1
-put f3BlkTi add bb3 5 f3_find_blk f3PfxSgl bi f3SufM2
-put f3BlkTi add bb3 6 f3_find_blk f3PfxSgl bi f3SufQn
-put f3BlkTi add bb3 7 f3_find_blk f3PfxSgl bi f3SufKn
 end
 ret vk_stage_batch_flush
 end
@@ -669,12 +726,14 @@ ret false
 end
 if gt T2 0
 s1B = mul mul T1 F3_DIM 4
+vk_cmd_nobar
 if not f3_adaln add offX s1B offM2 add F3_W_XMOD s1B T2
 ret false
 end
 end
 if gt T3 0
 s12B = mul mul add T1 T2 F3_DIM 4
+vk_cmd_nobar
 if not f3_adaln add offX s12B offM3 add F3_W_XMOD s12B T3
 ret false
 end
@@ -690,7 +749,36 @@ t_m2 = get f3BlkTi add bb 5
 t_qn = get f3BlkTi add bb 6
 t_kn = get f3BlkTi add bb 7
 
-note 2. Q, K, V projections (Q8_0)
+note 2+3+4. Fused QKV GEMM (1x XMOD read, N=9216) + Fused QKV-Split-RMSNorm-RoPE128 (#7: 2 dispatches replace 7!)
+if and ne get f3QkvPacked slotBase 0 and eq get f3LoraRank t_q 0 and eq get f3LoraRank t_k 0 eq get f3LoraRank t_v 0
+vk_w32 3072 uint T
+vk_w32 3076 uint mul F3_DIM 3
+vk_w32 3080 uint div F3_DIM 32
+vk_w32 3084 uint shr F3_W_XMOD 2
+vk_w32 3088 uint get f3TensorOff t_q
+vk_w32 3092 uint shr F3_W_MLP1 2
+qkvPid = ulong 0
+if eq get f3TensorArena t_q VK_BUF_LORA
+qkvPid = ulong 1
+end
+if not f3_disp qkvPid 6 div add mul F3_DIM 3 63 64 div add T 63 64 1
+ret false
+end
+vk_w32 3072 uint shr F3_W_MLP1 2
+vk_w32 3076 uint shr F3_W_Q 2
+vk_w32 3080 uint shr F3_W_K 2
+vk_w32 3084 uint shr F3_W_V 2
+vk_w32 3088 uint shr get f3TensorOff t_qn 2
+vk_w32 3092 uint shr get f3TensorOff t_kn 2
+vk_w32 3096 uint shr offCos 2
+vk_w32 3100 uint shr offSin 2
+vk_w32 3104 uint T
+vk_w32 3108 uint F3_HEADS
+vk_w32 3112 F3_EPS
+if not f3_disp 14 11 T F3_HEADS 3
+ret false
+end
+else
 if not f3_linear t_q T F3_W_XMOD F3_W_Q
 ret false
 end
@@ -700,8 +788,6 @@ end
 if not f3_linear t_v T F3_W_XMOD F3_W_V
 ret false
 end
-
-note 3+4. Fused QK-RMSNorm + Interleaved RoPE128 (1 dispatch replaces 4!)
 vk_w32 3072 uint shr F3_W_Q 2
 vk_w32 3076 uint shr F3_W_K 2
 vk_w32 3080 uint shr get f3TensorOff t_qn 2
@@ -713,6 +799,7 @@ vk_w32 3100 uint F3_HEADS
 vk_w32 3104 F3_EPS
 if not f3_disp 12 9 T F3_HEADS 2
 ret false
+end
 end
 
 note 5. Full FlashAttention (hd=128, Hq=Hkv=24, Nkv=T)
@@ -733,6 +820,7 @@ note 6. Attn out + SwiGLU MLP (parallel DiT block: update = attn_out(O) + mlp_ou
 if not f3_linear t_o T F3_W_O F3_W_UPD
 ret false
 end
+vk_cmd_nobar
 if not f3_linear t_m1 T F3_W_XMOD F3_W_MLP1
 ret false
 end
@@ -754,12 +842,14 @@ ret false
 end
 if gt T2 0
 s1B = mul mul T1 F3_DIM 4
+vk_cmd_nobar
 if not f3_res_gate_add add offX s1B add F3_W_UPD s1B add F3_W_O s1B offM2 T2
 ret false
 end
 end
 if gt T3 0
 s12B = mul mul add T1 T2 F3_DIM 4
+vk_cmd_nobar
 if not f3_res_gate_add add offX s12B add F3_W_UPD s12B add F3_W_O s12B offM3 T3
 ret false
 end

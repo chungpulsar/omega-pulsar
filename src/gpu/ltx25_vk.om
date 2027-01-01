@@ -125,7 +125,7 @@ const LTX_TOP_VAG2_B   ulong 56
 const LTX_TOP_VAGL_W   ulong 57
 const LTX_TOP_VAGL_B   ulong 58
 
-global ltxPipes      ulong 22
+global ltxPipes      ulong 24
 global ltxWtPos      ulong 1
 global ltxEncPos     ulong 1
 global ltxDitLoaded  ulong 1
@@ -143,14 +143,11 @@ global vcBlkTi       ulong 128
 global g4ChunkTi     ulong 128
 global g4ChunkLSc    uint 16
 global g4ChunkHasLSc uchar 16
+global g4ChunkOnesOff ulong 2
+global g4ChunkFinNorm ulong 2
 global ltxFrGrid     f64 2048
 global ltxRopeCos    f32 8388608
 global ltxRopeSin    f32 8388608
-global g4QHost       f32 2097152
-global g4KHost       f32 524288
-global g4VHost       f32 524288
-global g4OHost       f32 2097152
-global g4Scrs        f32 256
 global ltxCondToks   ulong 1
 
 text g4Emb    "model.embed_tokens.weight"
@@ -812,6 +809,354 @@ spv_op 1 56
 ret spv_bytes
 end
 
+note GPU Gemma-4 NeoX RoPE (sliding hd=256 rot=128; global hd=512 rot=64)
+note Push constants: pc[0]=offX, pc[1]=offCos, pc[2]=offSin, pc[3]=H, pc[4]=hd, pc[5]=rotPairs
+note LocalSize(128, 1, 1), dispatch gx=T, gy=H
+fn emit_g4_rope to ulong
+spv_preamble 110 128 1 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 5
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+note k=%44(lid.x), t=%46(wgid.x), h=%48(wgid.y)
+spv_i4 65 24 43 33 27
+spv_i3 61 6 44 43
+spv_i4 65 24 45 34 27
+spv_i3 61 6 46 45
+spv_i4 65 24 47 34 28
+spv_i3 61 6 48 47
+
+note offX=%50, offCos=%52, offSin=%54, H=%56, hd=%58, rotPairs=%60
+spv_load_pc 49 50 27
+spv_load_pc 51 52 28
+spv_load_pc 53 54 30
+spv_load_pc 55 56 40
+spv_load_pc 57 58 41
+spv_load_pc 59 60 42
+
+spv_i4 176 9 61 44 60
+spv_i2 247 100 0
+spv_i3 250 61 62 100
+spv_i1 248 62
+note base = offX + (t * H + h) * hd (%66), halfHd = hd >> 1 (%67)
+spv_i4 132 6 63 46 56
+spv_i4 128 6 64 63 48
+spv_i4 132 6 65 64 58
+spv_i4 128 6 66 50 65
+spv_i4 194 6 67 58 28
+spv_i4 128 6 68 66 44
+spv_i4 128 6 69 68 67
+spv_load_f32 15 70 71 72 68
+spv_load_f32 15 73 74 75 69
+note csIdx = t * rotPairs + k (%77)
+spv_i4 132 6 76 46 60
+spv_i4 128 6 77 76 44
+spv_i4 128 6 78 52 77
+spv_load_f32 15 79 80 81 78
+spv_i4 128 6 82 54 77
+spv_load_f32 15 83 84 85 82
+spv_i4 133 8 86 72 81
+spv_i4 133 8 87 75 85
+spv_i4 131 8 88 86 87
+spv_i4 133 8 89 72 85
+spv_i4 133 8 90 75 81
+spv_i4 129 8 91 89 90
+spv_store_f32 15 92 93 68 88
+spv_store_f32 15 94 95 69 91
+spv_i1 249 100
+spv_i1 248 100
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+note GPU Gemma-4 Unscaled Causal GQA (hd=256 or 512, scale=1.0, T<=256)
+note Push constants: pc[0]=offQ, pc[1]=offK, pc[2]=offV, pc[3]=offO, pc[4]=nQh, pc[5]=nKVh, pc[6]=hd, pc[7]=gMul
+note LocalSize(256, 1, 1), dispatch gx=T, gy=nQh
+fn emit_g4_attn to ulong
+spv_preamble 290 256 1 1
+spv_i3 43 6 40 512
+spv_i3 28 41 8 40
+spv_i3 32 42 4 41
+spv_i3 32 43 4 8
+spv_i3 59 42 44 4
+spv_i3 43 6 45 3
+spv_i3 43 6 46 4
+spv_i3 43 6 47 5
+spv_i3 43 6 48 6
+spv_i3 43 6 49 7
+spv_i3 43 6 50 8
+spv_i3 43 6 51 32
+spv_i3 43 6 52 64
+spv_i3 43 6 53 96
+spv_i3 43 6 54 128
+spv_i3 43 6 55 160
+spv_i3 43 6 56 192
+spv_i3 43 6 57 224
+spv_i3 43 8 58 0x3fb8aa3b
+spv_i3 43 8 59 0xf11e1a30
+
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i3 59 38 60 7
+spv_i3 59 37 61 7
+spv_i3 59 37 62 7
+spv_i3 59 37 63 7
+spv_i3 59 37 64 7
+
+note tid=%66, t=%68, h=%70
+spv_i4 65 24 65 33 27
+spv_i3 61 6 66 65
+spv_i4 65 24 67 34 27
+spv_i3 61 6 68 67
+spv_i4 65 24 69 34 28
+spv_i3 61 6 70 69
+
+note offQ=%72, offK=%74, offV=%76, offO=%78, nQh=%80, nKVh=%82, hd=%84, gMul=%86
+spv_load_pc 71 72 27
+spv_load_pc 73 74 28
+spv_load_pc 75 76 30
+spv_load_pc 77 78 45
+spv_load_pc 79 80 46
+spv_load_pc 81 82 47
+spv_load_pc 83 84 48
+spv_load_pc 85 86 49
+
+note kh = h / gMul (%87), kvStride = nKVh * hd (%88), is512 = (hd > 256) (%89)
+spv_i4 134 6 87 70 86
+spv_i4 132 6 88 82 84
+spv_i4 172 9 89 84 35
+note qBase = offQ + (t * nQh + h) * hd (%93), oBase = offO + (t * nQh + h) * hd (%94)
+spv_i4 132 6 90 68 80
+spv_i4 128 6 91 90 70
+spv_i4 132 6 92 91 84
+spv_i4 128 6 93 72 92
+spv_i4 128 6 94 78 92
+note Load q0 (%98) and optional q1 into %61 (0.0 if hd==256)
+spv_i4 128 6 95 93 66
+spv_load_f32 15 96 97 98 95
+spv_i2 62 61 31
+spv_i2 247 105 0
+spv_i3 250 89 100 105
+spv_i1 248 100
+spv_i4 128 6 101 95 35
+spv_load_f32 15 102 103 104 101
+spv_i2 62 61 104
+spv_i1 249 105
+spv_i1 248 105
+spv_i3 61 8 106 61
+
+note Pass 1: for s = 0..t, dot(Q[t], K[s]) -> sh[256 + s], track mx in %62
+spv_i2 62 60 27
+spv_i2 62 62 59
+spv_i4 128 6 107 68 28
+spv_i1 249 110
+spv_i1 248 110
+spv_i3 246 185 182 0
+spv_i1 249 111
+spv_i1 248 111
+spv_i3 61 6 112 60
+spv_i4 176 9 113 112 107
+spv_i3 250 113 114 185
+spv_i1 248 114
+note kBase = offK + s * kvStride + kh * hd + tid (%119)
+spv_i4 132 6 115 112 88
+spv_i4 132 6 116 87 84
+spv_i4 128 6 117 115 116
+spv_i4 128 6 118 74 117
+spv_i4 128 6 119 118 66
+spv_load_f32 15 120 121 122 119
+spv_i4 133 8 123 98 122
+spv_i2 62 63 123
+spv_i2 247 132 0
+spv_i3 250 89 125 132
+spv_i1 248 125
+spv_i4 128 6 126 119 35
+spv_load_f32 15 127 128 129 126
+spv_i4 133 8 130 106 129
+spv_i4 129 8 131 123 130
+spv_i2 62 63 131
+spv_i1 249 132
+spv_i1 248 132
+spv_i3 61 8 133 63
+note 5x SHFL.BFLY + 8-warp sh[0..224] combine -> score (%168)
+spv_shfl_xor 8 134 45 133 29
+spv_i4 129 8 135 133 134
+spv_shfl_xor 8 136 45 135 50
+spv_i4 129 8 137 135 136
+spv_shfl_xor 8 138 45 137 46
+spv_i4 129 8 139 137 138
+spv_shfl_xor 8 140 45 139 30
+spv_i4 129 8 141 139 140
+spv_shfl_xor 8 142 45 141 28
+spv_i4 129 8 143 141 142
+spv_i4 65 43 144 44 66
+spv_i2 62 144 143
+spv_wg_barrier
+spv_i4 65 43 145 44 27
+spv_i3 61 8 146 145
+spv_i4 65 43 147 44 51
+spv_i3 61 8 148 147
+spv_i4 65 43 149 44 52
+spv_i3 61 8 150 149
+spv_i4 65 43 151 44 53
+spv_i3 61 8 152 151
+spv_i4 65 43 153 44 54
+spv_i3 61 8 154 153
+spv_i4 65 43 155 44 55
+spv_i3 61 8 156 155
+spv_i4 65 43 157 44 56
+spv_i3 61 8 158 157
+spv_i4 65 43 159 44 57
+spv_i3 61 8 160 159
+spv_i4 129 8 161 146 148
+spv_i4 129 8 162 150 152
+spv_i4 129 8 163 154 156
+spv_i4 129 8 164 158 160
+spv_i4 129 8 165 161 162
+spv_i4 129 8 166 163 164
+spv_i4 129 8 168 165 166
+note Update mx (%62) and store sh[256+s] = score (from tid==0)
+spv_i3 61 8 169 62
+spv_i4 184 9 170 168 169
+spv_i5 169 8 171 170 168 169
+spv_i2 62 62 171
+spv_i4 170 9 172 66 27
+spv_i2 247 177 0
+spv_i3 250 172 173 177
+spv_i1 248 173
+spv_i4 128 6 174 35 112
+spv_i4 65 43 175 44 174
+spv_i2 62 175 168
+spv_i1 249 177
+spv_i1 248 177
+spv_wg_barrier
+spv_i1 249 182
+spv_i1 248 182
+spv_i4 128 6 183 112 28
+spv_i2 62 60 183
+spv_i1 249 110
+
+note Pass 2: Parallel Softmax over s = 0..t in sh[256..256+t]
+spv_i1 248 185
+spv_i3 61 8 186 62
+spv_i2 62 63 31
+spv_i4 176 9 187 66 107
+spv_i2 247 196 0
+spv_i3 250 187 188 196
+spv_i1 248 188
+spv_i4 128 6 189 35 66
+spv_i4 65 43 190 44 189
+spv_i3 61 8 191 190
+spv_i4 131 8 192 191 186
+spv_i4 133 8 193 192 58
+spv_glsl1 194 29 193
+spv_i2 62 190 194
+spv_i2 62 63 194
+spv_i1 249 196
+spv_i1 248 196
+spv_i3 61 8 197 63
+spv_shfl_xor 8 198 45 197 29
+spv_i4 129 8 199 197 198
+spv_shfl_xor 8 200 45 199 50
+spv_i4 129 8 201 199 200
+spv_shfl_xor 8 202 45 201 46
+spv_i4 129 8 203 201 202
+spv_shfl_xor 8 204 45 203 30
+spv_i4 129 8 205 203 204
+spv_shfl_xor 8 206 45 205 28
+spv_i4 129 8 207 205 206
+spv_i4 65 43 208 44 66
+spv_i2 62 208 207
+spv_wg_barrier
+spv_i4 65 43 209 44 27
+spv_i3 61 8 210 209
+spv_i4 65 43 211 44 51
+spv_i3 61 8 212 211
+spv_i4 65 43 213 44 52
+spv_i3 61 8 214 213
+spv_i4 65 43 215 44 53
+spv_i3 61 8 216 215
+spv_i4 65 43 217 44 54
+spv_i3 61 8 218 217
+spv_i4 65 43 219 44 55
+spv_i3 61 8 220 219
+spv_i4 65 43 221 44 56
+spv_i3 61 8 222 221
+spv_i4 65 43 223 44 57
+spv_i3 61 8 224 223
+spv_i4 129 8 225 210 212
+spv_i4 129 8 226 214 216
+spv_i4 129 8 227 218 220
+spv_i4 129 8 228 222 224
+spv_i4 129 8 229 225 226
+spv_i4 129 8 230 227 228
+spv_i4 129 8 231 229 230
+spv_i4 136 8 232 32 231
+
+note Pass 3: O[t, h, tid (+256)] = sum_{s=0..t} (sh[256+s] * invS) * V[s, kh, tid (+256)]
+spv_i2 62 60 27
+spv_i2 62 63 31
+spv_i2 62 64 31
+spv_i1 249 235
+spv_i1 248 235
+spv_i3 246 270 267 0
+spv_i1 249 236
+spv_i1 248 236
+spv_i3 61 6 237 60
+spv_i4 176 9 238 237 107
+spv_i3 250 238 239 270
+spv_i1 248 239
+spv_i4 128 6 240 35 237
+spv_i4 65 43 241 44 240
+spv_i3 61 8 242 241
+spv_i4 133 8 243 242 232
+spv_i4 132 6 244 237 88
+spv_i4 132 6 245 87 84
+spv_i4 128 6 246 244 245
+spv_i4 128 6 247 76 246
+spv_i4 128 6 248 247 66
+spv_load_f32 15 249 250 251 248
+spv_i4 133 8 252 243 251
+spv_i3 61 8 253 63
+spv_i4 129 8 254 253 252
+spv_i2 62 63 254
+spv_i2 247 265 0
+spv_i3 250 89 256 265
+spv_i1 248 256
+spv_i4 128 6 257 248 35
+spv_load_f32 15 258 259 260 257
+spv_i4 133 8 261 243 260
+spv_i3 61 8 262 64
+spv_i4 129 8 263 262 261
+spv_i2 62 64 263
+spv_i1 249 265
+spv_i1 248 265
+spv_i1 249 267
+spv_i1 248 267
+spv_i4 128 6 268 237 28
+spv_i2 62 60 268
+spv_i1 249 235
+
+spv_i1 248 270
+spv_i3 61 8 271 63
+spv_i4 128 6 272 94 66
+spv_store_f32 15 273 274 272 271
+spv_i2 247 282 0
+spv_i3 250 89 276 282
+spv_i1 248 276
+spv_i3 61 8 277 64
+spv_i4 128 6 278 272 35
+spv_store_f32 15 279 280 278 277
+spv_i1 249 282
+spv_i1 248 282
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
 fn ltx_build_pipes to bool
 put ltxPipes 0 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
 put ltxPipes 1 vk_create_pipeline SPV_BASE emit_gguf_q4_k_gemm
@@ -835,7 +1180,9 @@ put ltxPipes 18 vk_create_pipeline SPV_BASE emit_dit_adaln
 put ltxPipes 19 vk_create_pipeline SPV_BASE emit_ltx_rope_split64
 put ltxPipes 20 vk_create_pipeline SPV_BASE emit_gguf_q6_k_gemm_bias
 put ltxPipes 21 vk_create_pipeline SPV_BASE emit_g4_save_layer_t
-for i ulong 22
+put ltxPipes 22 vk_create_pipeline SPV_BASE emit_g4_rope
+put ltxPipes 23 vk_create_pipeline SPV_BASE emit_g4_attn
+for i ulong 24
 if eq get ltxPipes i 0
 ret false
 end
@@ -1788,7 +2135,7 @@ if lt emb_ti 0
 ret false
 end
 base_off = add get ggDataBase 0 get ggOff ulong emb_ti
-stg = add get vkState 14 16384
+vk_stage_batch_reset
 t = ulong 0
 while lt t T bound 256
 tid = get toks t
@@ -1807,12 +2154,56 @@ end
 vk_w32 add 16384 mul add mul b 32 j 4 bitcast uint mul mul f32 bv sc 61.967733f32
 end
 end
-if not vk_upload VK_BUF_WORK add LTX_W_VX mul t 15360 stg 15360
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add LTX_W_VX mul t 15360 15360
+vk_stage_batch_reset
 ret false
 end
 t = add t 1
 end
-ret true
+note Precompute Gemma-4 sliding (hd=256, rot=128) & global (hd=512, rot=64) NeoX RoPE tables into LTX_W_COS / LTX_W_SIN
+lnSl = f64 9.210340371976184
+for ti ulong T bound 256
+for k ulong 128
+ang = mul f64 ti dm_exp div mul neg lnSl mul f64 2.0 f64 k f64 256.0
+vk_w32 add 16384 mul k 4 bitcast uint f32 dm_cos ang
+end
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add LTX_W_COS mul ti 512 512
+vk_stage_batch_reset
+ret false
+end
+end
+for ti ulong T bound 256
+for k ulong 128
+ang = mul f64 ti dm_exp div mul neg lnSl mul f64 2.0 f64 k f64 256.0
+vk_w32 add 16384 mul k 4 bitcast uint f32 dm_sin ang
+end
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add LTX_W_SIN mul ti 512 512
+vk_stage_batch_reset
+ret false
+end
+end
+lnGl = f64 13.815510557964274
+for ti ulong T bound 256
+for k ulong 64
+ang = mul f64 ti dm_exp div mul neg lnGl mul f64 2.0 f64 k f64 512.0
+vk_w32 add 16384 mul k 4 bitcast uint f32 dm_cos ang
+end
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add add LTX_W_COS 1048576 mul ti 256 256
+vk_stage_batch_reset
+ret false
+end
+end
+for ti ulong T bound 256
+for k ulong 64
+ang = mul f64 ti dm_exp div mul neg lnGl mul f64 2.0 f64 k f64 512.0
+vk_w32 add 16384 mul k 4 bitcast uint f32 dm_sin ang
+end
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WORK add add LTX_W_SIN 1048576 mul ti 256 256
+vk_stage_batch_reset
+ret false
+end
+end
+ret vk_stage_batch_flush
 end
 
 fn g4_save_layer layerIdx ulong T ulong to bool
@@ -1865,27 +2256,45 @@ if not vk_stage_batch_flush
 ret false
 end
 encBase = get vkBufH VK_BUF_LORA
-note Stream 8 tiles of 512 output rows (512 * 188160 * 2 = 192,675,840 B) via 32 MiB double-buffered async STAGE DMA into VK_BUF_LORA
+note Stream 8 tiles of 512 output rows (192,675,840 B) double-buffered across LORA[0] & LORA[512 MiB] (#8 async Copy+Compute overlap)
+nb = ulong 192675840
+if not vk_upload_file_direct fd wBase VK_BUF_LORA 0 nb
+ret false
+end
 tile = ulong 0
 while lt tile 8 bound 8
 row0 = mul tile 512
-nb = ulong 192675840
-if not vk_upload_file_direct fd add wBase mul tile nb VK_BUF_LORA 0 nb
-ret false
+tBase = ulong 0
+if ne and tile 1 0
+tBase = ulong 536870912
 end
 vk_w32 3072 uint T
 vk_w32 3076 512
 vk_w32 3080 94080
 vk_w32 3084 769
 vk_w32 3088 uint shr LTX_W_SCR 2
-vk_w32 3092 0
+vk_w32 3092 uint shr tBase 2
 vk_w32 3096 uint shr LTX_W_BROW 2
 vk_w32 3100 uint shr add 268435456 mul row0 4 2
 vk_w32 3104 0
 if not vko_disp_wt encBase get ltxPipes 13 9 8 div add T 63 64 1
 ret false
 end
-if not vko_flush
+seq = vko_flush_async
+if eq seq 0
+ret false
+end
+if lt add tile 1 8
+nBase = ulong 536870912
+if ne and tile 1 0
+nBase = ulong 0
+end
+if not vk_upload_file_direct fd add wBase mul add tile 1 nb VK_BUF_LORA nBase nb
+ign_w = vko_wait_async seq
+ret false
+end
+end
+if not vko_wait_async seq
 ret false
 end
 if not vk_stage_copy_from_buf 0 VK_BUF_WORK LTX_W_BROW mul T 2048
@@ -1931,26 +2340,44 @@ if not vk_stage_batch_flush
 ret false
 end
 encBase = get vkBufH VK_BUF_LORA
+nb = ulong 192675840
+if not vk_upload_file_direct fd wBase VK_BUF_LORA 0 nb
+ret false
+end
 tile = ulong 0
 while lt tile 4 bound 4
 row0 = mul tile 512
-nb = ulong 192675840
-if not vk_upload_file_direct fd add wBase mul tile nb VK_BUF_LORA 0 nb
-ret false
+tBase = ulong 0
+if ne and tile 1 0
+tBase = ulong 536870912
 end
 vk_w32 3072 uint T
 vk_w32 3076 512
 vk_w32 3080 94080
 vk_w32 3084 769
 vk_w32 3088 uint shr LTX_W_SCR 2
-vk_w32 3092 0
+vk_w32 3092 uint shr tBase 2
 vk_w32 3096 uint shr LTX_W_BROW 2
 vk_w32 3100 uint shr add 268435456 mul row0 4 2
 vk_w32 3104 0
 if not vko_disp_wt encBase get ltxPipes 13 9 8 div add T 63 64 1
 ret false
 end
-if not vko_flush
+seq = vko_flush_async
+if eq seq 0
+ret false
+end
+if lt add tile 1 4
+nBase = ulong 536870912
+if ne and tile 1 0
+nBase = ulong 0
+end
+if not vk_upload_file_direct fd add wBase mul add tile 1 nb VK_BUF_LORA nBase nb
+ign_w = vko_wait_async seq
+ret false
+end
+end
+if not vko_wait_async seq
 ret false
 end
 if not vk_stage_copy_from_buf 0 VK_BUF_WORK LTX_W_BROW mul T 2048
@@ -2237,106 +2664,48 @@ end
 ret T
 end
 
-note Host Causal GQA for Gemma-4 12B (sliding hd=256 theta=10000 rot=1.0; global hd=512 theta=1000000 rot=0.25; unscaled)
+note GPU Causal GQA + NeoX RoPE for Gemma-4 12B (#20: 0 CPU downloads, 0 GPU flushes!)
 fn g4_host_attn T ulong qDim ulong kvDim ulong vOff ulong isGlob ulong to bool
-if not vko_flush
-ret false
-end
 hd = ulong 256
-lnTh = f64 9.210340371976184
 rotPairs = ulong 128
+cosOff = LTX_W_COS
+sinOff = LTX_W_SIN
 if ne isGlob 0
 hd = ulong 512
-lnTh = f64 13.815510557964274
 rotPairs = ulong 64
+cosOff = add LTX_W_COS 1048576
+sinOff = add LTX_W_SIN 1048576
 end
 nQh = div qDim hd
 nKVh = div kvDim hd
 gMul = div nQh nKVh
-qNel = mul T qDim
-kvNel = mul T kvDim
-if not dm_download_f32 VK_BUF_WORK LTX_W_Q qNel
+vk_w32 3072 uint shr LTX_W_Q 2
+vk_w32 3076 uint shr cosOff 2
+vk_w32 3080 uint shr sinOff 2
+vk_w32 3084 uint nQh
+vk_w32 3088 uint hd
+vk_w32 3092 uint rotPairs
+if not vko_disp get ltxPipes 22 6 T nQh 1
 ret false
 end
-for k ulong qNel bound 2097152
-put g4QHost k get dmF32Buf k
-end
-if not dm_download_f32 VK_BUF_WORK LTX_W_K kvNel
+vk_w32 3072 uint shr LTX_W_K 2
+vk_w32 3076 uint shr cosOff 2
+vk_w32 3080 uint shr sinOff 2
+vk_w32 3084 uint nKVh
+vk_w32 3088 uint hd
+vk_w32 3092 uint rotPairs
+if not vko_disp get ltxPipes 22 6 T nKVh 1
 ret false
 end
-for k ulong kvNel bound 524288
-put g4KHost k get dmF32Buf k
-end
-if not dm_download_f32 VK_BUF_WORK vOff kvNel
-ret false
-end
-for k ulong kvNel bound 524288
-put g4VHost k get dmF32Buf k
-end
-note NeoX RoPE (sliding: theta=10000 rot=128/128; global: theta=1000000 rot=64/256)
-halfHd = div hd 2
-for t ulong T bound 256
-for h ulong nQh bound 32
-qb = add mul t qDim mul h hd
-for k ulong rotPairs bound 256
-ang = mul f64 t dm_exp div mul neg lnTh mul f64 2.0 f64 k f64 hd
-c = f32 dm_cos ang
-s = f32 dm_sin ang
-x0 = get g4QHost add qb k
-x1 = get g4QHost add qb add k halfHd
-put g4QHost add qb k sub mul x0 c mul x1 s
-put g4QHost add qb add k halfHd add mul x0 s mul x1 c
-end
-end
-for kh ulong nKVh bound 32
-kb = add mul t kvDim mul kh hd
-for k ulong rotPairs bound 256
-ang = mul f64 t dm_exp div mul neg lnTh mul f64 2.0 f64 k f64 hd
-c = f32 dm_cos ang
-s = f32 dm_sin ang
-x0 = get g4KHost add kb k
-x1 = get g4KHost add kb add k halfHd
-put g4KHost add kb k sub mul x0 c mul x1 s
-put g4KHost add kb add k halfHd add mul x0 s mul x1 c
-end
-end
-end
-note Causal GQA (Gemma-4 unscaled attention: scale = 1.0)
-for t ulong T bound 256
-for h ulong nQh bound 32
-kh = div h gMul
-qb = add mul t qDim mul h hd
-mx = f32 -1.0e30
-for s ulong add t 1 bound 256
-kb = add mul s kvDim mul kh hd
-dot = f32 0.0
-for i ulong hd bound 512
-dot = add dot mul get g4QHost add qb i get g4KHost add kb i
-end
-put g4Scrs s dot
-if gt dot mx
-mx = dot
-end
-end
-sm = f32 0.0
-for s ulong add t 1 bound 256
-w = f32 dm_exp f64 sub get g4Scrs s mx
-put g4Scrs s w
-sm = add sm w
-end
-invS = div 1.0f32 sm
-ob = add mul t qDim mul h hd
-for i ulong hd bound 512
-acc = f32 0.0
-for s ulong add t 1 bound 256
-vb = add mul s kvDim mul kh hd
-acc = add acc mul mul get g4Scrs s invS get g4VHost add vb i
-end
-put g4OHost add ob i acc
-end
-end
-end
-ret dm_upload_f32 VK_BUF_WORK LTX_W_O g4OHost qNel
+vk_w32 3072 uint shr LTX_W_Q 2
+vk_w32 3076 uint shr LTX_W_K 2
+vk_w32 3080 uint shr vOff 2
+vk_w32 3084 uint shr LTX_W_O 2
+vk_w32 3088 uint nQh
+vk_w32 3092 uint nKVh
+vk_w32 3096 uint hd
+vk_w32 3100 uint gMul
+ret vko_disp get ltxPipes 23 8 T nQh 1
 end
 
 fn g4_mark_ti k ulong slot ulong li ulong suf view uchar * to void
@@ -2347,33 +2716,33 @@ put ltxEncNeed ti 1
 end
 end
 
-fn g4_forward_chunk L0 ulong cnt ulong T ulong to bool
-if not vko_flush
-ret false
-end
+note Load 4 Gemma-4 layers into VK_BUF_LORA half (bufSlot=0 -> 0, bufSlot=1 -> 1 GiB) via Copy Engine 0xC7B5 (#8)
+fn g4_load_chunk bufSlot ulong L0 ulong cnt ulong to bool
 nt = get ggTensorCount 0
 for i ulong nt bound 8192
 put ltxEncNeed i 0
 end
-for k ulong cnt bound 8
+kBase = mul bufSlot 4
+for k ulong cnt bound 4
 li = add L0 k
-g4_mark_ti k 0 li g4InNorm
-g4_mark_ti k 1 li g4PoAttn
-g4_mark_ti k 2 li g4PreFfn
-g4_mark_ti k 3 li g4PoFfn
-g4_mark_ti k 4 li g4Q
-g4_mark_ti k 5 li g4K
-g4_mark_ti k 6 li g4V
-g4_mark_ti k 7 li g4O
-g4_mark_ti k 8 li g4Gate
-g4_mark_ti k 9 li g4Up
-g4_mark_ti k 10 li g4Down
-g4_mark_ti k 11 li g4Qn
-g4_mark_ti k 12 li g4Kn
-put g4ChunkHasLSc k 0
+kk = add kBase k
+g4_mark_ti kk 0 li g4InNorm
+g4_mark_ti kk 1 li g4PoAttn
+g4_mark_ti kk 2 li g4PreFfn
+g4_mark_ti kk 3 li g4PoFfn
+g4_mark_ti kk 4 li g4Q
+g4_mark_ti kk 5 li g4K
+g4_mark_ti kk 6 li g4V
+g4_mark_ti kk 7 li g4O
+g4_mark_ti kk 8 li g4Gate
+g4_mark_ti kk 9 li g4Up
+g4_mark_ti kk 10 li g4Down
+g4_mark_ti kk 11 li g4Qn
+g4_mark_ti kk 12 li g4Kn
+put g4ChunkHasLSc kk 0
 lsTi = vko_gguf_find_blk g4Pfx li g4LSc
 if lt lsTi 8192
-put g4ChunkHasLSc k 1
+put g4ChunkHasLSc kk 1
 lsBits = uint 0x3f800000
 lsTy = get ggType lsTi
 if eq lsTy GGML_TYPE_BF16
@@ -2387,7 +2756,7 @@ lsBits = or or uint get vkoIoBuf 0 shl uint get vkoIoBuf 1 8 or shl uint get vko
 end
 end
 end
-put g4ChunkLSc k lsBits
+put g4ChunkLSc kk lsBits
 end
 end
 finNormTi = ulong 999999
@@ -2398,7 +2767,9 @@ finNormTi = ulong fnr
 put ltxEncNeed finNormTi 1
 end
 end
-put ltxEncPos 0 0
+put g4ChunkFinNorm bufSlot finNormTi
+baseOff = mul bufSlot 1073741824
+put ltxEncPos 0 baseOff
 vk_stage_batch_reset
 for ti ulong nt bound 8192
 if ne get ltxEncNeed ti 0
@@ -2410,6 +2781,10 @@ end
 end
 note Unit weight vector [512] = 1.0 for weightless v_norm
 onesOff = and add get ltxEncPos 0 255 not ulong 255
+if and eq bufSlot 0 gt add onesOff 2048 1073741824
+vk_stage_batch_reset
+ret false
+end
 for d ulong 512
 vk_w32 add 16384 mul d 4 0x3f800000
 end
@@ -2417,15 +2792,20 @@ if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_LORA onesOff 2048
 vk_stage_batch_reset
 ret false
 end
-if not vk_stage_batch_flush
-ret false
+put g4ChunkOnesOff bufSlot onesOff
+ret vk_stage_batch_flush
 end
 
+note Dispatch 4 Gemma-4 layers from VK_BUF_LORA[bufSlot] asynchronously on Compute Engine 0xC9C0 (#8)
+fn g4_dispatch_chunk bufSlot ulong L0 ulong cnt ulong T ulong to uint
 encBase = get vkBufH VK_BUF_LORA
-onesVa = add encBase onesOff
-for k ulong cnt bound 8
+onesVa = add encBase get g4ChunkOnesOff bufSlot
+finNormTi = get g4ChunkFinNorm bufSlot
+kBase = mul bufSlot 4
+for k ulong cnt bound 4
 li = add L0 k
-cb = mul k 16
+kk = add kBase k
+cb = mul kk 16
 isGlob = ulong 0
 hd = ulong 256
 if eq rem li 6 5
@@ -2433,85 +2813,117 @@ isGlob = ulong 1
 hd = ulong 512
 end
 if not vko_rmsnorm_wt add encBase get ltxEncOff get g4ChunkTi cb get ltxPipes 3 LTX_W_VX LTX_W_XM LTX_G_DIM LTX_G_EPS T
-ret false
+ret 0
 end
 qti = get g4ChunkTi add cb 4
 kti = get g4ChunkTi add cb 5
 if or not ltx_linear_enc qti T LTX_W_XM LTX_W_Q not ltx_linear_enc kti T LTX_W_XM LTX_W_K
-ret false
+ret 0
 end
 vti = get g4ChunkTi add cb 6
 if lt vti 8192
 if not ltx_linear_enc vti T LTX_W_XM LTX_W_V
-ret false
+ret 0
 end
 if not vko_rmsnorm_wt onesVa get ltxPipes 3 LTX_W_V LTX_W_V hd LTX_G_EPS mul T div get ggD1 vti hd
-ret false
+ret 0
 end
 else
 note Global layer shared K=V: apply weightless v_norm from raw K -> V BEFORE k_norm clobbers K
 if not vko_rmsnorm_wt onesVa get ltxPipes 3 LTX_W_K LTX_W_V hd LTX_G_EPS mul T div get ggD1 kti hd
-ret false
+ret 0
 end
 end
 qnti = get g4ChunkTi add cb 11
 knti = get g4ChunkTi add cb 12
 if lt qnti 8192
 if not vko_rmsnorm_wt add encBase get ltxEncOff qnti get ltxPipes 3 LTX_W_Q LTX_W_Q hd LTX_G_EPS mul T div get ggD1 qti hd
-ret false
+ret 0
 end
 end
 if lt knti 8192
 if not vko_rmsnorm_wt add encBase get ltxEncOff knti get ltxPipes 3 LTX_W_K LTX_W_K hd LTX_G_EPS mul T div get ggD1 kti hd
-ret false
+ret 0
 end
 end
 if not g4_host_attn T get ggD1 qti get ggD1 kti LTX_W_V isGlob
-ret false
+ret 0
 end
 if or not ltx_linear_enc get g4ChunkTi add cb 7 T LTX_W_O LTX_W_TMP or not vko_rmsnorm_wt add encBase get ltxEncOff get g4ChunkTi add cb 1 get ltxPipes 3 LTX_W_TMP LTX_W_TMP LTX_G_DIM LTX_G_EPS T not vko_res_add get ltxPipes 11 LTX_W_VX LTX_W_TMP LTX_W_VX mul T LTX_G_DIM
-ret false
+ret 0
 end
 if not vko_rmsnorm_wt add encBase get ltxEncOff get g4ChunkTi add cb 2 get ltxPipes 3 LTX_W_VX LTX_W_XM LTX_G_DIM LTX_G_EPS T
-ret false
+ret 0
 end
 if or not ltx_linear_enc get g4ChunkTi add cb 8 T LTX_W_XM LTX_W_FFN not ltx_linear_enc get g4ChunkTi add cb 9 T LTX_W_XM LTX_W_UP
-ret false
+ret 0
 end
 if not vko_gelu get ltxPipes 10 LTX_W_FFN mul T LTX_G_FFN
-ret false
+ret 0
 end
 vk_w32 3072 uint shr LTX_W_FFN 2
 vk_w32 3076 uint shr LTX_W_UP 2
 vk_w32 3080 uint shr LTX_W_FFN 2
 vk_w32 3084 uint mul T LTX_G_FFN
 if not vko_disp get ltxPipes 9 4 div add mul T LTX_G_FFN 255 256 1 1
-ret false
+ret 0
 end
 if or not ltx_linear_enc get g4ChunkTi add cb 10 T LTX_W_FFN LTX_W_TMP or not vko_rmsnorm_wt add encBase get ltxEncOff get g4ChunkTi add cb 3 get ltxPipes 3 LTX_W_TMP LTX_W_TMP LTX_G_DIM LTX_G_EPS T not vko_res_add get ltxPipes 11 LTX_W_VX LTX_W_TMP LTX_W_VX mul T LTX_G_DIM
-ret false
+ret 0
 end
-if ne get g4ChunkHasLSc k 0
+if ne get g4ChunkHasLSc kk 0
 vk_w32 3072 uint shr LTX_W_VX 2
 vk_w32 3076 uint shr LTX_W_VX 2
 vk_w32 3080 uint shr LTX_W_VX 2
 vk_w32 3084 uint mul T LTX_G_DIM
-vk_w32 3088 get g4ChunkLSc k
+vk_w32 3088 get g4ChunkLSc kk
 vk_w32 3092 0
 if not vko_disp get ltxPipes 11 6 div add mul T LTX_G_DIM 255 256 1 1
-ret false
+ret 0
 end
 end
 if and eq li 47 lt finNormTi 8192
 if not vko_rmsnorm_wt add encBase get ltxEncOff finNormTi get ltxPipes 3 LTX_W_VX LTX_W_VX LTX_G_DIM LTX_G_EPS T
-ret false
+ret 0
 end
 end
 if not g4_save_layer add li 1 T
+ret 0
+end
+end
+ret vko_flush_async
+end
+
+note Run all 48 Gemma-4 layers with double-buffered async Copy (0xC7B5) + Compute (0xC9C0) overlap (#8)
+fn g4_forward_all T ulong to bool
+if not vko_flush
 ret false
 end
+if not g4_load_chunk 0 0 4
+ret false
 end
-ret vko_flush
+seq = g4_dispatch_chunk 0 0 4 T
+if eq seq 0
+ret false
+end
+ci = ulong 1
+while lt ci 12 bound 12
+slot = and ci 1
+c0 = mul ci 4
+if not g4_load_chunk slot c0 4
+ign_w = vko_wait_async seq
+ret false
+end
+if not vko_wait_async seq
+ret false
+end
+seq = g4_dispatch_chunk slot c0 4 T
+if eq seq 0
+ret false
+end
+ci = add ci 1
+end
+ret vko_wait_async seq
 end
 
 note Run all 48 resident LTX-2.5-22B Dual-Stream Video+Audio DiT blocks from VK_BUF_WT (zero disk I/O!)
@@ -2532,13 +2944,29 @@ note Video Self-Attn -> 3D RoPE -> Cross-Attn -> FFN (fused Q6_K+bias via ltx_li
 if not ltx_vid_adaln 0 1 Tv
 ret false
 end
-if or not ltx_linear_dit_b get ltxBlkTi bb get ltxBlkTi add bb 1 Tv LTX_W_XM LTX_W_Q or not ltx_linear_dit_b get ltxBlkTi add bb 2 get ltxBlkTi add bb 3 Tv LTX_W_XM LTX_W_K not ltx_linear_dit_b get ltxBlkTi add bb 4 get ltxBlkTi add bb 5 Tv LTX_W_XM LTX_W_V
+if not ltx_linear_dit_b get ltxBlkTi bb get ltxBlkTi add bb 1 Tv LTX_W_XM LTX_W_Q
 ret false
 end
-if or not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 8 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 9 get ltxPipes 3 LTX_W_K LTX_W_K LTX_V_DIM LTX_EPS_5 Tv
+vk_cmd_nobar
+if not ltx_linear_dit_b get ltxBlkTi add bb 2 get ltxBlkTi add bb 3 Tv LTX_W_XM LTX_W_K
 ret false
 end
-if or not ltx_rope128 LTX_W_Q Tv not ltx_rope128 LTX_W_K Tv
+vk_cmd_nobar
+if not ltx_linear_dit_b get ltxBlkTi add bb 4 get ltxBlkTi add bb 5 Tv LTX_W_XM LTX_W_V
+ret false
+end
+if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 8 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv
+ret false
+end
+vk_cmd_nobar
+if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 9 get ltxPipes 3 LTX_W_K LTX_W_K LTX_V_DIM LTX_EPS_5 Tv
+ret false
+end
+if not ltx_rope128 LTX_W_Q Tv
+ret false
+end
+vk_cmd_nobar
+if not ltx_rope128 LTX_W_K Tv
 ret false
 end
 if not ltx_attn128 Tv Tv LTX_V_HEADS LTX_V_HEADS LTX_W_V
@@ -2574,10 +3002,22 @@ ret false
 end
 vctxSrc = LTX_W_VCTX_M
 end
-if or not ltx_linear_dit_b get ltxBlkTi add bb 12 get ltxBlkTi add bb 13 Tv LTX_W_XM LTX_W_Q or not ltx_linear_dit_b get ltxBlkTi add bb 14 get ltxBlkTi add bb 15 Tctx vctxSrc LTX_W_K not ltx_linear_dit_b get ltxBlkTi add bb 16 get ltxBlkTi add bb 17 Tctx vctxSrc LTX_W_V
+if not ltx_linear_dit_b get ltxBlkTi add bb 12 get ltxBlkTi add bb 13 Tv LTX_W_XM LTX_W_Q
 ret false
 end
-if or not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 20 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 21 get ltxPipes 3 LTX_W_K LTX_W_K LTX_V_DIM LTX_EPS_5 Tctx
+vk_cmd_nobar
+if not ltx_linear_dit_b get ltxBlkTi add bb 14 get ltxBlkTi add bb 15 Tctx vctxSrc LTX_W_K
+ret false
+end
+vk_cmd_nobar
+if not ltx_linear_dit_b get ltxBlkTi add bb 16 get ltxBlkTi add bb 17 Tctx vctxSrc LTX_W_V
+ret false
+end
+if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 20 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv
+ret false
+end
+vk_cmd_nobar
+if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 21 get ltxPipes 3 LTX_W_K LTX_W_K LTX_V_DIM LTX_EPS_5 Tctx
 ret false
 end
 if not ltx_attn128 Tv Tctx LTX_V_HEADS LTX_V_HEADS LTX_W_V
@@ -2602,13 +3042,29 @@ note Audio Self-Attn (rows 0,1,2) with Q/K/V/O biases, Q/K RMSNorm, 1D Audio RoP
 if not vko_adaln get ltxPipes 4 LTX_W_AX LTX_W_ABMOD add LTX_W_ABMOD mul LTX_A_DIM 4 LTX_W_XM LTX_A_DIM LTX_EPS Ta
 ret false
 end
-if or not ltx_linear_dit_b get ltxBlkTi add bb 30 get ltxBlkTi add bb 31 Ta LTX_W_XM LTX_W_Q or not ltx_linear_dit_b get ltxBlkTi add bb 32 get ltxBlkTi add bb 33 Ta LTX_W_XM LTX_W_K not ltx_linear_dit_b get ltxBlkTi add bb 34 get ltxBlkTi add bb 35 Ta LTX_W_XM LTX_W_V
+if not ltx_linear_dit_b get ltxBlkTi add bb 30 get ltxBlkTi add bb 31 Ta LTX_W_XM LTX_W_Q
 ret false
 end
-if or not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 38 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 39 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Ta
+vk_cmd_nobar
+if not ltx_linear_dit_b get ltxBlkTi add bb 32 get ltxBlkTi add bb 33 Ta LTX_W_XM LTX_W_K
 ret false
 end
-if or not ltx_rope64 LTX_W_Q LTX_W_ACOS LTX_W_ASIN Ta not ltx_rope64 LTX_W_K LTX_W_ACOS LTX_W_ASIN Ta
+vk_cmd_nobar
+if not ltx_linear_dit_b get ltxBlkTi add bb 34 get ltxBlkTi add bb 35 Ta LTX_W_XM LTX_W_V
+ret false
+end
+if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 38 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta
+ret false
+end
+vk_cmd_nobar
+if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 39 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Ta
+ret false
+end
+if not ltx_rope64 LTX_W_Q LTX_W_ACOS LTX_W_ASIN Ta
+ret false
+end
+vk_cmd_nobar
+if not ltx_rope64 LTX_W_K LTX_W_ACOS LTX_W_ASIN Ta
 ret false
 end
 if not ltx_attn64 Ta Ta LTX_W_V

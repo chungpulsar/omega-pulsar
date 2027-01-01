@@ -719,6 +719,10 @@ ign1 = write 2 t_nl 0 1
 end
 
 fn stop_wrk to void
+if eq get g_use_dmn 0 1
+put g_use_dmn 0 0
+ret
+end
 wfd = get g_wfd 0
 if ge wfd 0
 ign = fclose wfd
@@ -769,18 +773,68 @@ format_id next
 ret 0
 end
 
-note Sends the built request to sd-worker and reads its reply line (trailing CR removed).
-note Returns 1 if the worker died; the error is already printed and the worker stopped.
-fn exchange to int
-if eq lora_fmt_ok 0
-fd = efd
-o = eoff t_efmt
-ign = write fd t_efmt o sub len t_efmt o
-ign2 = write fd g_lres 0 get g_lresn 0
-ign3 = write fd t_nl 0 1
+note Persistent warm-VRAM CLI daemon mailbox IPC (cache/daemon/<model>.{ready,lock,req,go,rsp,done}) (#6)
+fn dmn_path suf view uchar * to ulong
+p = ulong 0
+for i ulong len t_dmn_pfx bound 32
+put g_dmn_p p get t_dmn_pfx i
+p = add p 1
+end
+mn = get g_mbasen 0
+if eq mn 0
+mn = get g_modeln 0
+for i ulong mn bound 128
+b = get g_m add M_MODEL i
+if or eq b 47 or eq b 92 or eq b 32 eq b 46
+b = uchar 95
+end
+put g_dmn_p p b
+p = add p 1
+end
+else
+for i ulong mn bound 128
+b = get g_m add M_MBASE i
+if or eq b 47 or eq b 92 or eq b 32 eq b 46
+b = uchar 95
+end
+put g_dmn_p p b
+p = add p 1
+end
+end
+for i ulong len suf bound 16
+put g_dmn_p p get suf i
+p = add p 1
+end
+put g_dmn_pn 0 p
+ret p
+end
+
+fn dmn_unlink suf view uchar * to void
+pn = dmn_path suf
+ign = unlink g_dmn_p 0 pn
+end
+
+fn dmn_is_ready to int
+pn = dmn_path t_dmn_rdy
+fd = fopen g_dmn_p 0 pn O_RDONLY 0
+if lt fd 0
+ret 0
+end
+ign = fclose int fd
 ret 1
 end
-build_req
+
+fn dmn_touch suf view uchar * to int
+pn = dmn_path suf
+fd = fopen g_dmn_p 0 pn or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt fd 0
+ret 1
+end
+ign = fclose int fd
+ret 0
+end
+
+fn dmn_exchange_raw to int
 w = write_all get g_wfd 0 0 get g_reqn 0
 if ne w long get g_reqn 0
 ewrite t_edead
@@ -832,6 +886,204 @@ end
 end
 end
 ret 0
+end
+
+fn dmn_client_exchange to int
+got = int 0
+for w ulong 150000 bound 150000
+lpn = dmn_path t_dmn_lock
+lfd = fopen g_dmn_p 0 lpn or or O_WRONLY O_CREAT O_EXCL MODE_0644
+if ge lfd 0
+ign = fclose int lfd
+got = 1
+break
+end
+if eq dmn_is_ready 0
+ret 1
+end
+igns = sleepns NS_2MS
+end
+if eq got 0
+ret 1
+end
+dmn_unlink t_dmn_done
+dmn_unlink t_dmn_rsp
+rpn = dmn_path t_dmn_req
+rfd = fopen g_dmn_p 0 rpn or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt rfd 0
+dmn_unlink t_dmn_lock
+ret 1
+end
+wr = write_all int rfd 0 get g_reqn 0
+ignc = fclose int rfd
+if ne wr long get g_reqn 0
+dmn_unlink t_dmn_req
+dmn_unlink t_dmn_lock
+ret 1
+end
+if ne dmn_touch t_dmn_go 0
+dmn_unlink t_dmn_req
+dmn_unlink t_dmn_lock
+ret 1
+end
+done = int 0
+for w ulong 300000 bound 300000
+dpn = dmn_path t_dmn_done
+dfd = fopen g_dmn_p 0 dpn O_RDONLY 0
+if ge dfd 0
+ignc2 = fclose int dfd
+done = 1
+break
+end
+if eq dmn_is_ready 0
+break
+end
+igns2 = sleepns NS_2MS
+end
+dmn_unlink t_dmn_done
+if eq done 0
+dmn_unlink t_dmn_lock
+ewrite t_edead
+ret 1
+end
+spn = dmn_path t_dmn_rsp
+sfd = fopen g_dmn_p 0 spn O_RDONLY 0
+if lt sfd 0
+dmn_unlink t_dmn_lock
+ewrite t_edead
+ret 1
+end
+rn = read int sfd g_m M_RSP 511
+ignc3 = fclose int sfd
+dmn_unlink t_dmn_rsp
+dmn_unlink t_dmn_lock
+if le rn 0
+ewrite t_edead
+ret 1
+end
+uln = ulong rn
+while gt uln 0 bound 512
+b = get g_m add M_RSP sub uln 1
+if or eq b 10 eq b 13
+uln = sub uln 1
+else
+break
+end
+end
+put g_rlen 0 uln
+ret 0
+end
+
+fn run_daemon to int
+ignm0 = makedir t_cache 0 len t_cache MODE_0755
+ignm1 = makedir t_dmn_dir 0 len t_dmn_dir MODE_0755
+md = makedir t_out 0 len t_out MODE_0755
+if lt md 0
+if ne md EEXIST
+ret 1
+end
+end
+dmn_unlink t_dmn_rdy
+dmn_unlink t_dmn_go
+dmn_unlink t_dmn_done
+dmn_unlink t_dmn_req
+dmn_unlink t_dmn_rsp
+dmn_unlink t_dmn_lock
+sw = start_worker
+if ne sw 0
+ret 1
+end
+rpn = dmn_path t_dmn_rdy
+rfd = fopen g_dmn_p 0 rpn or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt rfd 0
+stop_wrk
+ret 1
+end
+ignw = write int rfd t_ready_nl 0 len t_ready_nl
+ignc = fclose int rfd
+ignw2 = write 1 t_ready_nl 0 len t_ready_nl
+while true bound 999999999
+gpn = dmn_path t_dmn_go
+gfd = fopen g_dmn_p 0 gpn O_RDONLY 0
+if lt gfd 0
+igns = sleepns NS_2MS
+continue
+end
+igncg = fclose int gfd
+dmn_unlink t_dmn_go
+qpn = dmn_path t_dmn_req
+qfd = fopen g_dmn_p 0 qpn O_RDONLY 0
+if lt qfd 0
+continue
+end
+qn = read int qfd g_m M_REQ 16384
+igncq = fclose int qfd
+dmn_unlink t_dmn_req
+if le qn 0
+continue
+end
+put g_reqn 0 ulong qn
+if and ge qn 4 and eq get g_m M_REQ 81 and eq get g_m add M_REQ 1 85 and eq get g_m add M_REQ 2 73 eq get g_m add M_REQ 3 84
+dmn_unlink t_dmn_rdy
+stop_wrk
+ret 0
+end
+xr = dmn_exchange_raw
+if ne xr 0
+dmn_unlink t_dmn_rdy
+ret 1
+end
+spn = dmn_path t_dmn_rsp
+sfd = fopen g_dmn_p 0 spn or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if ge sfd 0
+ignws = write int sfd g_m M_RSP get g_rlen 0
+ignwn = write int sfd t_nl 0 1
+igncs = fclose int sfd
+end
+ignt = dmn_touch t_dmn_done
+end
+dmn_unlink t_dmn_rdy
+stop_wrk
+ret 0
+end
+
+fn stop_daemon to int
+if eq dmn_is_ready 0
+ret 0
+end
+qpn = dmn_path t_dmn_req
+qfd = fopen g_dmn_p 0 qpn or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if ge qfd 0
+ignw = write int qfd t_dmn_quit 0 len t_dmn_quit
+ignc = fclose int qfd
+end
+ignt = dmn_touch t_dmn_go
+for w ulong 2500 bound 2500
+if eq dmn_is_ready 0
+ret 0
+end
+igns = sleepns NS_2MS
+end
+dmn_unlink t_dmn_rdy
+ret 0
+end
+
+note Sends the built request to sd-worker and reads its reply line (trailing CR removed).
+note Returns 1 if the worker died; the error is already printed and the worker stopped.
+fn exchange to int
+if eq lora_fmt_ok 0
+fd = efd
+o = eoff t_efmt
+ign = write fd t_efmt o sub len t_efmt o
+ign2 = write fd g_lres 0 get g_lresn 0
+ign3 = write fd t_nl 0 1
+ret 1
+end
+build_req
+if eq get g_use_dmn 0 1
+ret dmn_client_exchange
+end
+ret dmn_exchange_raw
 end
 
 note Milliseconds since t0 (at least 1), with its decimal text in the duration text.
@@ -1065,9 +1317,13 @@ if ne md EEXIST
 ret 1
 end
 end
+if eq dmn_is_ready 1
+put g_use_dmn 0 1
+else
 sw = start_worker
 if ne sw 0
 ret 1
+end
 end
 cnt = get g_cn 0
 base = get g_cz 0
