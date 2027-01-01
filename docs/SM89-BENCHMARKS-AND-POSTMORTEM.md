@@ -440,9 +440,11 @@ With Steps 1–10 landed on `main`, **`flux3-klein` (`2.85–2.99s` cold / `0.66
 2. ~~**Full Quality Audit (`Q1–Q7` + `#24` + `#25`):**~~ **`DONE` (`7/7` `VISUALLY_VERIFIED`)** — `flux3` 512-token exact BPE + `DPM++ 2M` + TPDF dithering; `ltx25` `--neg` + connector-matched video/audio CFG + temporal-tiled 3D VAE (`-672 MiB` VRAM) + 2-stage `1024×640` HD refine + autoregressive latent I2V chaining (`max_frames=256`).
 3. ~~**Warm compute fusion (`#7 + #19 + #21`):**~~ **`DONE`** (`flux3 512²` **`655–686 ms`**, `1024²` **`2.47s`**; `ltx25` warm 9f video **`2.25s`**).
 4. ~~**`LTX-2.5` prompt-encoder acceleration (`#20 + #8`) + warm CLI daemon (`#6`):**~~ **`DONE`** (`ltx25` cold **`13.71s → 8.46–8.70s`**, warm new-prompt **`7.12s → 4.75s`**, `--daemon` one-shot CLI **`0.66s` `flux3` / `2.28s` `ltx25`**).
-5. **Silicon ceiling & memory-bandwidth work (`#10 + #22 + #12 + #23`):** Remaining multi-day compiler/precision architecture upgrades (`BF16` activations, `Q8_0` `LDG.E.128` repacking, Ada uniform datapath, `FP16`-accum `HMMA`).
+5. **Remaining 100% lossless pure-win tuning (`#22 + #12`):** `Q8_0` aligned `LDG.E.128` scale repacking (`flux3` `512²` `0.66s → ~0.55s`, `1024²` `2.47s → ~2.1s`) + Ada Uniform Datapath `UR0..UR63` (`ltx25` 9f warm `2.25s → ~1.9s` sub-2s).
+6. **Seamless >5 s long-clip video upgrades (`Q8` → `Q9`):** Upgrade `#25` with multi-frame latent overlap conditioning (`Q8`: condition Segment 2 on the last `2–3` latent frames instead of `1` for motion/velocity continuity on 24 GB) and per-step overlapping temporal windows (`Q9`: MultiDiffusion / FreeNoise averaging overlapping 5 s windows at every denoising step for mathematically zero hard seams).
+7. **Deferred quality-tradeoff items (`#10`, `#15`, `#23`):** Intentionally deferred — `BF16` activations (`#10`), TeaCache block-skipping (`#15`), and `FP16`-accum `HMMA` (`#23`) trade away precision/quality on already-distilled models.
 
-### 8.1 Post-`1.0.0` Quality Audit & Fidelity Backlog (`Q1–Q7` — `7/7 DONE`)
+### 8.1 Post-`1.0.0` Quality Audit & Fidelity Backlog (`Q1–Q7 DONE`, `Q8–Q9 PROPOSED`)
 
 Direct code + checkpoint metadata audit (`ltx-2.5-video-vae-conv-bf16.safetensors` verified non-residual decoder, residual encoder, `timestep_conditioning: False`):
 
@@ -455,6 +457,8 @@ Direct code + checkpoint metadata audit (`ltx-2.5-video-vae-conv-bf16.safetensor
 | **`Q5`** | `ltx25-22b` | **2-stage spatial latent upscale / refine past `832×512`:** Stage-1 base motion pass + Catmull-Rom 2× spatial latent upsample (`lxw_upsample_lat2x`) + 3-step distilled HD refine (`0.421875 → 0.0`) + `288 MiB` `L2V_W_IM` (`WORK = 2,144 MiB`, still `-672 MiB` vs `1.0.0`); verified `1024×640` HD + zero warm HD→SD state bleed. | `src/gpu/ltx25_worker.om`, `models/ltx25-22b.tsv` | **HIGH** · Med–High | **`DONE` (`VISUALLY_VERIFIED`)** |
 | **`Q6`** | `ltx25-22b` | **Long-clip coherence via Autoregressive Latent I2V Chaining (`#25`):** Chains segments directly in latent space (conditioning each segment on the previous segment's final denoised latent frame + concatenated BigVGAN-v2 audio) up to `max_frames=256`; verified `145f` (`6.04s`) seamless clip. | `src/gpu/ltx25_worker.om`, `models/ltx25-22b.tsv` | **HIGH** *(>5s clips)* · Low | **`DONE` (`VISUALLY_VERIFIED`)** |
 | **`Q7`** | `ltx25-22b` | **Gemma-4 prompt formatting & pre-clamp `F32` temporal-tile blending:** Pre-clamp `F32` temporal-tile blending (`lxwTailF32`) landed; confirmed raw `<bos>` (`2`) matches LTX-2.5's official Gemma text-encoder conditioning. | `src/gpu/ltx25_worker.om` | **LOW–MED** · Low | **`DONE` (`VISUALLY_VERIFIED`)** |
+| **`Q8`** | `ltx25-22b` | **Multi-Frame Latent Overlap Conditioning (`>5 s` clips):** Extend `#25` clean conditioning (`ltxCondToks`, `sigma=0`) from `1` latent frame to the last **`2–3` latent frames** (`~0.7–1.0 s` of motion) so Segment 2 inherits velocity, camera trajectory, and lighting continuity on 24 GB VRAM. | `src/gpu/ltx25_worker.om`, `src/gpu/ltx25_vk.om` | **HIGH** *(>5s clips)* · Low–Med | `PROPOSED` |
+| **`Q9`** | `ltx25-22b` | **Per-Step Overlapping Temporal Windows (MultiDiffusion / FreeNoise):** Run overlapping 5 s windows (e.g., `0–5 s`, `2.5–7.5 s`, `5–10 s`) at every denoising step and average overlapping latent predictions before advancing `t`, yielding **mathematically zero hard seams** on 24 GB VRAM (`~1.5×` compute). | `src/gpu/ltx25_worker.om`, `src/gpu/ltx25_vk.om` | **HIGH** *(>5s clips)* · Medium | `PROPOSED` |
 
 ---
 
