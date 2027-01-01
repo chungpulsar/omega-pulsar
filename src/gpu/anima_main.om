@@ -1,0 +1,455 @@
+note omega-anima: a picture from a text with ANIMA.
+note
+note omega-anima [options] <network> <text encoder> <merges.txt> <t5 tokenizer.json> <text> <WxH> <steps> <seed> <decoder> <out.png>
+note   --sampler=er_sde --cfg=4 --negative=<text> --shift=3 --bits=16 (slower and a little closer to the exact result)
+note Parts on their own, with plain FP32 files:
+note omega-anima text <network> <text encoder> <merges.txt> <t5 tokenizer.json> <text> <out: rows of 1024>
+note omega-anima network <network> <text rows> <latents [16, H, W]> <WxH> <noise level in millionths> <out> [16]
+note omega-anima decode <decoder> <latents [16, H, W]> <WxH> <out [3, 8 H, 8 W]>
+note Composes after: pic_main.om.
+
+text amText "text"
+text amWhole "--bits=16"
+text amNet "network"
+text amDec "decode"
+text amUse "omega-anima [--sampler= --cfg= --negative= --shift=] network encoder merges.txt tokenizer.json text WxH steps seed decoder out.png\n"
+
+const AM_CTX_ONE ulong 4194304
+global amMean f32 16
+global amStd f32 16
+
+fn am_set i ulong m f32 s f32 to void
+  put amMean i m
+  put amStd i s
+end
+
+fn am_levels to void
+  am_set 0 -0.7571f32 2.8184f32
+  am_set 1 -0.7089f32 1.4541f32
+  am_set 2 -0.9113f32 2.3275f32
+  am_set 3 0.1075f32 2.6558f32
+  am_set 4 -0.1745f32 1.2196f32
+  am_set 5 0.9653f32 1.7708f32
+  am_set 6 -0.1517f32 2.6052f32
+  am_set 7 1.5508f32 2.0743f32
+  am_set 8 0.4134f32 3.2687f32
+  am_set 9 -0.0715f32 2.1526f32
+  am_set 10 0.5517f32 2.8652f32
+  am_set 11 -0.3632f32 1.5579f32
+  am_set 12 -0.1922f32 1.6382f32
+  am_set 13 -0.9497f32 1.1253f32
+  am_set 14 0.2503f32 2.8251f32
+  am_set 15 -0.2921f32 1.9160f32
+end
+
+fn am_start to bool
+  if not vk_init ANT_WORK ANW_WT 1048576 134217728
+    ret false
+  end
+  put hdIo 0 vk_host_alloc AM_IO
+  put hfRoom 0 vk_host_alloc 50331648
+  put hfRoomSize 0 50331648
+  ret and ne get hdIo 0 0 ne get hfRoom 0 0
+end
+
+note The prompt s from place from on, as what the network sees: rows of 1024 numbers at AM_CTX of hdIo
+fn am_encode p ulong s view uchar * from ulong net_f view uchar * words_f view uchar * to int
+  if not an_prompt s from
+    ret hw_fail amE6
+  end
+  keys = get qtCount 0
+  ok = hf_open words_f
+  ok = and ok an_qwen keys
+  if not ok
+    ret hw_fail amE7
+  end
+  ok = hf_open net_f
+  ok = and ok an_adapter keys
+  rows = get t5Count 0
+  to_at = add AM_CTX mul p AM_CTX_ONE
+  ok = and ok am_get ANT_X to_at mul rows 4096
+  if not ok
+    ret hw_fail amE7
+  end
+  m = get hdIo 0
+  n = rows
+  if lt n AN_LEAST
+    n = AN_LEAST
+  end
+  n = an_up n 64
+  for r ulong n bound 1088
+    w = f32 0.0
+    if lt r rows
+      w = get t5Weight r
+    end
+    if eq w 1.0f32
+      continue
+    end
+    for i ulong 1024 bound 1024
+      o = add to_at mul add mul r 1024 i 4
+      v = f32 0.0
+      if lt r rows
+        v = mul w bitcast f32 uint mapget m o 4
+      end
+      ign = mapset m o 4 ulong bitcast uint v
+    end
+  end
+  put amKeysOf p n
+  ret 0
+end
+
+note WORK for the network, its weights, the texts' keys and values and the tables for the noise levels in anLevel
+fn am_prepare net_f view uchar * times ulong to bool
+  rows = div mul get amH 0 get amW 0 4
+  keys = get amKeysOf 0
+  if gt get amKeysOf 1 keys
+    keys = get amKeysOf 1
+  end
+  need = an_layout rows times get amPrompts 0 keys
+  ok = vk_resize need an_weights
+  ok = and ok hf_open net_f
+  ok = and ok an_load
+  if not ok
+    ret false
+  end
+  for p ulong get amPrompts 0 bound 2
+    m = get hdIo 0
+    for i ulong mul get amKeysOf p 1024 bound 1048576
+      ign = mapset m mul i 4 4 mapget m add add AM_CTX mul p AM_CTX_ONE mul i 4 4
+    end
+    if not an_text p
+      ret false
+    end
+  end
+  ok = an_tables
+  ret and ok an_places div get amH 0 2 div get amW 0 2
+end
+
+note Place of number i of the network's rows (64 in each: 16 channels of 2 x 2) in [H, W, 16]; by_c: the channels come first
+fn am_place row ulong i ulong by_c bool to ulong
+  w = div get amW 0 2
+  c = rem i 16
+  q = div i 16
+  if by_c
+    c = div i 4
+    q = rem i 4
+  end
+  y = add mul div row w 2 div q 2
+  x = add mul rem row w 2 rem q 2
+  ret add mul add mul y get amW 0 x 16 c
+end
+
+note The velocity of the state at byte offset HW_STATE of hdIo, to its start
+fn am_network p ulong t ulong to bool
+  m = get hdIo 0
+  rows = get anRows 0
+  for r ulong rows bound 262144
+    for i ulong 64 bound 64
+      v = mapget m add HW_STATE mul am_place r i true 4 4
+      ign = mapset m mul add mul r 64 i 4 4 v
+    end
+  end
+  if not hd_send get anBuf ANB_LAT mul rows 256
+    ret false
+  end
+  ign = vk_cmd_begin
+  for q ulong p bound 2
+    an_network q t
+    if not vk_queue_copy add mapaddr m mul q 16777216 add get vkBufH VK_BUF_WORK get anBuf ANB_OUT mul rows 256 0
+      ret false
+    end
+  end
+  ret vk_cmd_submit_wait
+end
+
+fn hw_evaluate k ulong n ulong s f64 to bool
+  t = am_level k s
+  prompts = get amPrompts 0
+  if not am_network prompts t
+    ret false
+  end
+  note From here on the estimate is x + sigma v. The state has no room of its own for v in its order, so it goes by way of
+  note the second half of what was received
+  m = get hdIo 0
+  g = get amScale 0
+  tmp = ulong 33554432
+  for r ulong get anRows 0 bound 262144
+    for i ulong 64 bound 64
+      a = mul add mul r 64 i 4
+      v = bitcast f32 uint mapget m a 4
+      if gt prompts 1
+        u = bitcast f32 uint mapget m add 16777216 a 4
+        v = add u mul g sub v u
+      end
+      ign = mapset m add tmp mul am_place r i false 4 4 ulong bitcast uint neg v
+    end
+  end
+  for i ulong n bound 4194304
+    i2 = mapset m mul i 4 4 mapget m add tmp mul i 4 4
+  end
+  ret true
+end
+
+note The latents [H, W, 16] at the start of hdIo to pixels [8 H, 8 W, 4] there
+fn am_decode path view uchar * to bool
+  h = get amH 0
+  w = get amW 0
+  need = ae_layout h w
+  if lt need 33554432
+    need = 33554432
+  end
+  ok = vk_resize need ae_wt h w
+  ok = and ok hf_open path
+  ok = and ok ae_load
+  ok = and ok ae_decode h w
+  ret and ok am_get get aeBuf get aeLast 0 0 mul mul h w 1024
+end
+
+fn am_size s view uchar * to bool
+  if not hw_size s
+    ret false
+  end
+  put amW 0 mul get hwW 0 2
+  put amH 0 mul get hwH 0 2
+  put amCount 0 mul mul get amW 0 get amH 0 16
+  ret le get amCount 0 1048576
+end
+
+note ---- Parts on their own ----
+
+note Latents [16, H, W] of a file to [H, W, 16] at byte dst of hdIo
+fn am_latents path view uchar * dst ulong to bool
+  n = mul get amH 0 get amW 0
+  if not am_read path 33554432 mul n 16
+    ret false
+  end
+  m = get hdIo 0
+  for i ulong n bound 65536
+    for c ulong 16 bound 16
+      ign = mapset m add dst mul add mul i 16 c 4 4 mapget m add 33554432 mul add mul c n i 4 4
+    end
+  end
+  ret true
+end
+
+fn am_only_text to int
+  if or not qt_load argview 4 not t5_load argview 5
+    ret hw_fail amE5
+  end
+  r = am_encode 0 argview 6 0 argview 2 argview 3
+  if ne r 0
+    ret r
+  end
+  m = get hdIo 0
+  n = mul get amKeysOf 0 1024
+  for i ulong n bound 1048576
+    ign = mapset m mul i 4 4 mapget m add AM_CTX mul i 4 4
+  end
+  ret am_write argview 7 n
+end
+
+fn am_only_network to int
+  put amPrompts 0 1
+  if eq ulong argcnt 9
+    put anWhole 0 1
+  end
+  put amKeysOf 0 512
+  put hsKind 0 HS_EULER
+  put anLevel 0 div f32 hw_whole argview 6 1000000.0f32
+  n = mul mul get amH 0 get amW 0 16
+  if or not am_read argview 3 AM_CTX 524288 not am_latents argview 4 HW_STATE
+    ret hw_fail amE12
+  end
+  if not am_prepare argview 2 1
+    ret hw_fail amE8
+  end
+  if not hw_evaluate 0 n 1.0f64
+    ret hw_fail amE9
+  end
+  m = get hdIo 0
+  for i ulong div n 16 bound 65536
+    for c ulong 16 bound 16
+      v = bitcast f32 uint mapget m mul add mul i 16 c 4 4
+      ign = mapset m add 33554432 mul add mul c div n 16 i 4 4 ulong bitcast uint neg v
+    end
+  end
+  for i ulong n bound 1048576
+    i2 = mapset m mul i 4 4 mapget m add 33554432 mul i 4 4
+  end
+  ret am_write argview 7 n
+end
+
+fn am_only_decode to int
+  if not am_latents argview 3 0
+    ret hw_fail amE12
+  end
+  if not am_decode argview 2
+    ret hw_fail amE10
+  end
+  n = mul mul get amH 0 get amW 0 64
+  m = get hdIo 0
+  for i ulong n bound 4194304
+    for c ulong 3 bound 3
+      ign = mapset m add 67108864 mul add mul c n i 4 4 mapget m mul add mul i 4 c 4 4
+    end
+  end
+  for i ulong mul n 3 bound 12582912
+    i2 = mapset m mul i 4 4 mapget m add 67108864 mul i 4 4
+  end
+  ret am_write argview 5 mul n 3
+end
+
+fn am_mode s view uchar * to ulong
+  if hw_is s amText anNone
+    ret 1
+  end
+  if hw_is s amNet anNone
+    ret 2
+  end
+  if hw_is s amDec anNone
+    ret 3
+  end
+  ret 0
+end
+
+fn am_alone mode ulong to int
+  ok = true
+  if eq mode 1
+    ok = eq ulong argcnt 8
+  end
+  if eq mode 2
+    ok = or eq ulong argcnt 8 eq ulong argcnt 9
+    ok = and ok am_size argview 5
+  end
+  if eq mode 3
+    ok = eq ulong argcnt 6
+    ok = and ok am_size argview 4
+  end
+  if not ok
+    ret hw_fail amE2
+  end
+  if not am_start
+    ret hw_fail amE3
+  end
+  if not an_pipes
+    ret hw_fail amE4
+  end
+  if eq mode 1
+    ret am_only_text
+  end
+  if eq mode 2
+    ret am_only_network
+  end
+  ret am_only_decode
+end
+
+note The picture of the prompt in argument o + 5
+fn am_make o ulong times ulong to int
+  neg_arg = get amNegArg 0
+  if or not qt_load argview add 3 o not t5_load argview add 4 o
+    ret hw_fail amE5
+  end
+  if not am_start
+    ret hw_fail amE3
+  end
+  if not an_pipes
+    ret hw_fail amE4
+  end
+  t0 = monons
+  r = am_encode 0 argview add 5 o 0 argview add 1 o argview add 2 o
+  if and eq r 0 gt get amPrompts 0 1
+    if gt neg_arg 0
+      r = am_encode 1 argview neg_arg len amNeg argview add 1 o argview add 2 o
+    else
+      r = am_encode 1 anNone 0 argview add 1 o argview add 2 o
+    end
+  end
+  if ne r 0
+    ret r
+  end
+  hw_add hwText0
+  hw_num get t5Count 0
+  hw_add hwTok
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  t0 = monons
+  if not am_prepare argview add 1 o times
+    ret hw_fail amE8
+  end
+  hw_add amLoad
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  n = mul mul get amH 0 get amW 0 16
+  hw_noise HW_STATE n 0
+  r = am_denoise
+  if ne r 0
+    ret r
+  end
+  t0 = monons
+  m = get hdIo 0
+  am_levels
+  for i ulong n bound 1048576
+    c = rem i 16
+    v = bitcast f32 uint mapget m add HW_STATE mul i 4 4
+    ign = mapset m mul i 4 4 ulong bitcast uint add mul v get amStd c get amMean c
+  end
+  if not am_decode argview add 9 o
+    ret hw_fail amE10
+  end
+  if not am_png argview add 10 o
+    ret hw_fail amE11
+  end
+  hw_add amPic
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  ret 0
+end
+
+fn main to int
+  put hsKind 0 HS_ER_SDE
+  put hdShift 0 3.0f64
+  put hdShift 1 3.0f64
+  put amScale 0 4.0f32
+  if gt ulong argcnt 1
+    mode = am_mode argview 1
+    if gt mode 0
+      ret am_alone mode
+    end
+  end
+  o = ulong 0
+  while lt add o 1 ulong argcnt bound 16
+    i = add o 1
+    dash = am_dashes argview i
+    if not dash
+      break
+    end
+    whole = hw_is argview i amWhole anNone
+    if whole
+      put anWhole 0 1
+    else
+      if not am_option argview i i
+        ret hw_fail amE1
+      end
+    end
+    o = i
+  end
+  if ne ulong argcnt add o 11
+    i1 = write 2 amUse 0 len amUse
+    ret 2
+  end
+  ok = am_size argview add 6 o
+  steps = hw_whole argview add 7 o
+  put hwSteps 0 steps
+  put hwSeed 0 hw_whole argview add 8 o
+  if or not ok or ge get hwSeed 0 4294967296 or lt steps 1 gt steps 80
+    ret hw_fail amE2
+  end
+  put amPrompts 0 1
+  if gt get amScale 0 1.0f32
+    put amPrompts 0 2
+  end
+  ret am_make o am_times steps
+end

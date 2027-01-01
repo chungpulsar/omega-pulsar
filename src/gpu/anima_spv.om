@@ -1,0 +1,309 @@
+note Pure-Omega SPIR-V 1.3 kernels of the ANIMA picture model that the others do not have already.
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, h3_spv.om.
+note Offsets in push constants are in u32 words. WORK is binding 15, WT binding 16.
+
+note =========================================================================
+note S8 weights with a scale for each row, as BF16, or with wide as FP32 in WORK
+note Push constants: pc[0]=offCodes (WORK), pc[1]=offScale (WORK, f32), pc[2]=offD (WT), pc[3]=words in a row of codes, pc[4]=words
+note LocalSize(256, 1, 1), dispatch gx = (words + 255) / 256
+note =========================================================================
+fn emit_an_codes wide bool to ulong
+  hv_begin 256 0
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 4
+  w = hv_load 15 hv_iadd hv_pc 0 i false
+  s = hv_asf hv_load 15 hv_iadd hv_pc 1 hv_2 134 6 i hv_pc 3 false
+  v = new uint 4 0
+  for j uint 4 bound 4
+    c = w
+    if lt j 3
+      c = hv_shl w sub 24 mul j 8
+    end
+    put v ulong j hv_fmul hv_1 111 8 hv_2 195 6 c hv_k 24 s
+  end
+  if wide
+    for j ulong 4 bound 4
+      hv_store hv_iadd hv_iadd hv_pc 2 hv_shl i 2 hv_k uint j hv_asu get v j
+    end
+    hv_endif on
+    ret hv_finish
+  end
+  d = hv_iadd hv_pc 2 hv_shl i 1
+  spv_store_u32 16 hv_id d hv_pack get v 0 get v 1
+  spv_store_u32 16 hv_id hv_iadd d 28 hv_pack get v 2 get v 3
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note X_f32 += Y_bf16 * G, rows of cols numbers. With more, Y gets the row's number at pc[3] times the row Z_bf16 at pc[4]
+note Push constants: pc[0]=offX, pc[1]=offY, pc[2]=offG, pc[3]=offM (f32), pc[4]=offZ. LocalSize(cols / 8, 1, 1), dispatch gx = rows
+note =========================================================================
+fn emit_an_gate more bool cols uint to ulong
+  hv_begin div cols 8 0
+  hv_const 6 div cols 2
+  hv_const 6 cols
+  hv_main
+  row = hv_builtin 34 0
+  tid = hv_builtin 33 0
+  c = hv_shl tid 3
+  x = hv_iadd hv_iadd hv_pc 0 hv_imul row hv_k cols c
+  xs = new uint 8 0
+  gs = new uint 8 0
+  ys = new uint 4 0
+  hv_load_run 15 x 8 xs 0
+  hv_load_run 15 hv_iadd hv_pc 2 c 8 gs 0
+  hv_load_run 15 hv_iadd hv_iadd hv_pc 1 hv_imul row hv_k div cols 2 hv_shl tid 2 4 ys 0
+  zs = new uint 4 0
+  mean = uint 0
+  if more
+    mean = hv_asf hv_load 15 hv_iadd hv_pc 3 row false
+    hv_load_run 15 hv_iadd hv_pc 4 hv_shl tid 2 4 zs 0
+  end
+  for j ulong 8 bound 8
+    y = uint 0
+    if eq rem j 2 0
+      y = hv_lo get ys div j 2
+    else
+      y = hv_hi get ys div j 2
+    end
+    if more
+      z = hv_hi get zs div j 2
+      if eq rem j 2 0
+        z = hv_lo get zs div j 2
+      end
+      y = hv_fadd y hv_fmul mean z
+    end
+    a = x
+    if gt j 0
+      a = hv_iadd x hv_k uint j
+    end
+    hv_store a hv_asu hv_fadd hv_asf get xs j hv_fmul y hv_asf get gs j
+  end
+  ret hv_finish
+end
+
+note =========================================================================
+note Heads of 64 numbers, [rows, heads * 64], with room between their halves as heads of 128: numbers 0 to 31 and 32 to 63 go to
+note 0 to 31 and 64 to 95, the others are 0. That way they take the same rotary embedding and attention. back: the other way around
+note Push constants: pc[0]=offX, pc[1]=offY, pc[2]=numbers of the narrow side. LocalSize(256, 1, 1), gx = (numbers + 255) / 256
+note =========================================================================
+fn emit_an_spread back bool to ulong
+  hv_begin 256 0
+  hv_const 6 0xffffffe0
+  hv_const 6 32
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 2
+  note Every 32 numbers in front of it got 32 more
+  wide = hv_iadd i hv_and i 0xffffffe0
+  if back
+    hv_store hv_iadd hv_pc 1 i hv_load 15 hv_iadd hv_pc 0 wide false
+  else
+    o = hv_iadd hv_pc 1 wide
+    hv_store o hv_load 15 hv_iadd hv_pc 0 i false
+    hv_store hv_iadd o hv_k 32 27
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note One head over all pixels: P_bf16[row, n] = softmax(S_bf16[row, n] * scale)
+note Push constants: pc[0]=offS, pc[1]=offP, pc[2]=n / 2, pc[3]=scale (f32). LocalSize(256, 1, 1), dispatch gx = rows
+note =========================================================================
+fn emit_an_soft to ulong
+  hv_begin 256 16
+  hv_const 6 255
+  low = hv_id
+  spv_i3 43 8 low 0xff7fffff
+  hv_main
+  at_w = hv_var
+  acc = hv_var
+  words = hv_pc 2
+  tid = hv_builtin 33 0
+  from = hv_imul hv_builtin 34 0 words
+  s = hv_iadd hv_pc 0 from
+  k = hv_asf hv_pc 3
+  turns = hv_shr hv_iadd words hv_k 255 8
+  top = uint 0
+  inv = uint 0
+  for pass uint 3 bound 3
+    hv_set at_w 27
+    hv_set acc hv_asu low
+    if eq pass 1
+      hv_set acc 27
+    end
+    l = hv_loop at_w turns
+    w = hv_iadd hv_shl hv_get at_w 8 tid
+    on = hv_if hv_lt w words
+    r = hv_load 15 hv_iadd s w false
+    a = hv_fmul hv_lo r k
+    b = hv_fmul hv_hi r k
+    if eq pass 0
+      hv_set acc hv_asu hv_fmax hv_asf hv_get acc hv_fmax a b
+    else
+      ea = hv_id
+      spv_glsl1 ea 27 hv_fsub a top
+      eb = hv_id
+      spv_glsl1 eb 27 hv_fsub b top
+      if eq pass 1
+        hv_set acc hv_asu hv_fadd hv_asf hv_get acc hv_fadd ea eb
+      else
+        hv_store hv_iadd hv_iadd hv_pc 1 from w hv_pack hv_fmul ea inv hv_fmul eb inv
+      end
+    end
+    hv_endif on
+    hv_next at_w l
+    if eq pass 0
+      top = hv_reduce true hv_asf hv_get acc tid 8 0
+    end
+    if eq pass 1
+      inv = hv_2 136 8 32 hv_reduce false hv_asf hv_get acc tid 8 8
+    end
+  end
+  ret hv_finish
+end
+
+note =========================================================================
+note D_bf16[i] = S_f32[(i / cols) * step_row + (i % cols) * step_col], to get the queries, keys and values out of a wider table, or
+note turned over
+note Push constants: pc[0]=offS, pc[1]=offD, pc[2]=cols (even), pc[3]=step_row, pc[4]=step_col, pc[5]=words of D
+note LocalSize(256, 1, 1), dispatch gx = (words + 255) / 256
+note =========================================================================
+fn emit_an_pick to ulong
+  hv_begin 256 0
+  hv_main
+  w = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt w hv_pc 5
+  half = hv_shr hv_pc 2 1
+  row = hv_2 134 6 w half
+  c = hv_shl hv_isub w hv_imul row half 1
+  s = hv_iadd hv_iadd hv_pc 0 hv_imul row hv_pc 3 hv_imul c hv_pc 4
+  hv_store hv_iadd hv_pc 1 w hv_pack hv_asf hv_load 15 s false hv_asf hv_load 15 hv_iadd s hv_pc 4 false
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note Norm of the columns of a pixel, and the activation SiLU if act: Y = act(X / sqrt(mean(X^2)) * w)
+note Push constants: pc[0]=offX, pc[1]=offW (WT, f32), pc[2]=offY, pc[3]=columns (a multiple of 8), pc[4]=1 / columns (f32),
+note   pc[5]=pixels. LocalSize(256, 1, 1), dispatch gx = (pixels + 255) / 256
+note =========================================================================
+fn emit_an_pixnorm act bool to ulong
+  hv_begin 256 0
+  tiny = hv_id
+  spv_i3 43 8 tiny 0x1e3ce508
+  hv_main
+  at_c = hv_var
+  acc = hv_var
+  p = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt p hv_pc 5
+  from = hv_imul p hv_pc 3
+  x = hv_iadd hv_pc 0 from
+  y = hv_iadd hv_pc 2 from
+  eights = hv_shr hv_pc 3 3
+  q = new uint 8 0
+  g = new uint 8 0
+  hv_set at_c 27
+  hv_set acc 27
+  l = hv_loop at_c eights
+  hv_load_run 15 hv_iadd x hv_shl hv_get at_c 3 8 q 0
+  s = hv_asf hv_get acc
+  for j ulong 8 bound 8
+    s = hv_fadd s hv_fmul hv_asf get q j hv_asf get q j
+  end
+  hv_set acc hv_asu s
+  hv_next at_c l
+  rt = hv_id
+  spv_glsl1 rt 31 hv_fmax tiny hv_fmul hv_asf hv_get acc hv_asf hv_pc 4
+  inv = hv_2 136 8 32 rt
+  hv_set at_c 27
+  l = hv_loop at_c eights
+  c = hv_shl hv_get at_c 3
+  hv_load_run 15 hv_iadd x c 8 q 0
+  hv_load_run 16 hv_iadd hv_pc 1 c 8 g 0
+  for j uint 8 bound 8
+    v = hv_fmul hv_fmul hv_asf get q ulong j inv hv_asf get g ulong j
+    if act
+      e = hv_id
+      spv_glsl1 e 27 hv_fsub 31 v
+      v = hv_2 136 8 v hv_fadd 32 e
+    end
+    o = hv_iadd y c
+    if gt j 0
+      o = hv_iadd o hv_k j
+    end
+    hv_store o hv_asu v
+  end
+  hv_next at_c l
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note The copy of a picture X for emit_ve_mm: BF16 [H + edge, W + edge, C], zeros around it, and every pixel twice each way if pc[6] is 1
+note Push constants: pc[0]=offX (FP32), pc[1]=offD, pc[2]=H, pc[3]=W (of the copy, without the edge), pc[4]=C (a multiple of 8),
+note   pc[5]=edge (0 or 2, half of it in front), pc[6]=0 or 1
+note LocalSize(256, 1, 1), dispatch gx = ((W + edge) * C / 8 + 255) / 256, gy = H + edge
+note =========================================================================
+fn emit_an_pad to ulong
+  hv_begin 256 0
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  each = hv_shr hv_pc 4 3
+  across = hv_iadd hv_pc 3 hv_pc 5
+  xp = hv_2 134 6 i each
+  c = hv_shl hv_isub i hv_imul xp each 3
+  on = hv_if hv_lt xp across
+  yp = hv_builtin 34 1
+  before = hv_shr hv_pc 5 1
+  note In front of the picture these numbers wrap around and are too large as well
+  y = hv_isub yp before
+  x = hv_isub xp before
+  there = hv_2 167 9 hv_lt y hv_pc 2 hv_lt x hv_pc 3
+  y = hv_2 194 6 hv_sel_u there y 27 hv_pc 6
+  x = hv_2 194 6 hv_sel_u there x 27 hv_pc 6
+  src = hv_imul hv_iadd hv_imul y hv_2 194 6 hv_pc 3 hv_pc 6 x hv_pc 4
+  q = new uint 8 0
+  hv_load_run 15 hv_iadd hv_iadd hv_pc 0 src c 8 q 0
+  dst = hv_imul hv_iadd hv_imul yp across xp hv_shl each 2
+  dst = hv_iadd hv_iadd hv_pc 1 dst hv_shr c 1
+  for j uint 4 bound 4
+    a = dst
+    if gt j 0
+      a = hv_iadd dst hv_k j
+    end
+    k = ulong mul j 2
+    hv_store a hv_sel_u there hv_pack hv_asf get q k hv_asf get q add k 1 27
+  end
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note The FP32 weight [o, c, taps] of a convolution in WT to BF16 [o, tap, c], of its last pc[2] taps, with zeros from c = Cin and
+note o = Cout on
+note Push constants: pc[0]=offS, pc[1]=offD, pc[2]=taps, pc[3]=C (even), pc[4]=words of D, pc[5]=Cin, pc[6]=taps of S, pc[7]=Cout
+note LocalSize(256, 1, 1), dispatch gx = (words + 255) / 256
+note =========================================================================
+fn emit_an_turn to ulong
+  hv_begin 256 0
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 4
+  half = hv_shr hv_pc 3 1
+  a = hv_2 134 6 i half
+  c = hv_shl hv_isub i hv_imul a half 1
+  o = hv_2 134 6 a hv_pc 2
+  k = hv_isub a hv_imul o hv_pc 2
+  all = hv_pc 6
+  s = hv_iadd hv_imul hv_iadd hv_imul o hv_pc 5 c all hv_iadd hv_isub all hv_pc 2 k
+  there = hv_2 167 9 hv_lt c hv_pc 5 hv_lt o hv_pc 7
+  s = hv_iadd hv_pc 0 hv_sel_u there s 27
+  v = hv_pack hv_asf hv_load 16 s false hv_asf hv_load 16 hv_iadd s all false
+  spv_store_u32 16 hv_id hv_iadd hv_pc 1 i hv_sel_u there v 27
+  hv_endif on
+  ret hv_finish
+end

@@ -1,0 +1,427 @@
+note The picture decoder of Wan 2.1 and Qwen-Image, for a single frame: latents [16, H, W] to 8 times as many pixels each way.
+note Of its convolutions over 3 frames only the last frame's weights count, since there is nothing before the first.
+note Composes after: anima.om, h3_run.om.
+
+text aeMid0 "decoder.middle.0"
+text aeMid2 "decoder.middle.2"
+text aeUp "decoder.upsamples."
+text aeN1 ".residual.0.gamma"
+text aeC1 ".residual.2"
+text aeN2 ".residual.3.gamma"
+text aeC2 ".residual.6"
+text aeShort ".shortcut"
+text aeRes ".resample.1"
+text aeIn "conv2"
+text aeFirst "decoder.conv1"
+text aeQkv "decoder.middle.1.to_qkv"
+text aeProj "decoder.middle.1.proj"
+text aeAn "decoder.middle.1.norm.gamma"
+text aeHn "decoder.head.0.gamma"
+text aeHc "decoder.head.2"
+
+note Weights in WT: where tensors arrive, then each in its final form. aeOff has for every layer its weight and its bias
+const AE_RAW_SIZE ulong 33554432
+const AE_WT ulong 201326592
+global aeOff ulong 640
+global aeTop ulong 1
+global aeBad uint 1
+note Buffers in WORK, and the size of the picture at this point
+global aeBuf ulong 4
+global aeH ulong 1
+global aeW ulong 1
+global aeC ulong 1
+note The first layer, done by the host: [16, 16] and 16 more
+global aeMix f32 272
+
+fn ae_plain slot ulong n ulong to void
+  dst = get aeTop 0
+  put aeOff slot dst
+  put aeTop 0 add dst an_up add mul n 4 16 256
+  if or not hf_plain dst ne get hfSize 0 mul n 4
+    put aeBad 0 1
+  end
+end
+
+note A convolution's weight and bias to slot and slot + 1; taps: those of the file. Cin is made up to 32 columns, Cout to 4
+fn ae_conv_load slot ulong cin ulong cout ulong all ulong taps ulong to void
+  n = get hfNameLen 0
+  an_more anWeight
+  if or not hf_plain 0 ne get hfSize 0 mul mul mul cin cout all 4
+    put aeBad 0 1
+    ret
+  end
+  c = an_up cin 32
+  words = div mul mul c an_up cout 4 taps 2
+  dst = get aeTop 0
+  put aeOff slot dst
+  put aeTop 0 add dst an_up mul words 4 256
+  ign = vk_cmd_begin
+  h3_pc 0 0
+  h3_pc 1 div dst 4
+  h3_pc 2 taps
+  h3_pc 3 c
+  h3_pc 4 words
+  h3_pc 5 cin
+  h3_pc 6 all
+  h3_pc 7 cout
+  an_run ANP_TURN div add words 255 256 1
+  if not vk_cmd_submit_wait
+    put aeBad 0 1
+  end
+  put hfNameLen 0 n
+  an_more anBias
+  ae_plain add slot 1 cout
+end
+
+note The name so far, which the parts of a block have in common
+global aeKept ulong 1
+
+fn ae_part d view uchar * to void
+  put hfNameLen 0 get aeKept 0
+  an_more d
+end
+
+note The 4 layers of a block, and its short cut if it has one: 10 slots from slot on
+fn ae_block_load slot ulong cin ulong cout ulong to void
+  put aeKept 0 get hfNameLen 0
+  ae_part aeN1
+  ae_plain slot cin
+  ae_part aeC1
+  ae_conv_load add slot 1 cin cout 27 9
+  ae_part aeN2
+  ae_plain add slot 3 cout
+  ae_part aeC2
+  ae_conv_load add slot 4 cout cout 27 9
+  if ne cin cout
+    ae_part aeShort
+    ae_conv_load add slot 6 cin cout 1 1
+  end
+end
+
+note Columns that come out of stage i of the way up. Every fourth one doubles the picture's size
+fn ae_wide i ulong to ulong
+  if ge i 11
+    ret 96
+  end
+  if or eq i 3 ge i 7
+    ret 192
+  end
+  ret 384
+end
+
+fn ae_is_up i ulong to bool
+  ret eq rem i 4 3
+end
+
+fn ae_up_name i ulong to void
+  put hfPatLen 0 0
+  hf_add aeUp
+  hf_add_num i
+  n = get hfPatLen 0
+  for k ulong n bound 160
+    put hfName k get hfPat k
+  end
+  put hfNameLen 0 n
+end
+
+const AE_FIRST ulong 0
+const AE_MID0 ulong 2
+const AE_ATTN ulong 10
+const AE_MID2 ulong 16
+const AE_HEAD ulong 24
+const AE_UPS ulong 28
+
+note The weights, whose file is open
+fn ae_load to bool
+  put aeTop 0 AE_RAW_SIZE
+  put aeBad 0 0
+  put anLong 0 0
+  an_name aeIn 0 anNone anWeight
+  ok = hf_locate hfKQ hfKObj
+  ok = and ok eq pread get hfFd 0 hdRaw 0 1024 long get hfOff 0 1024
+  for i ulong 256 bound 256
+    put aeMix i hd_f32 i
+  end
+  an_name aeIn 0 anNone anBias
+  ok = and ok hf_locate hfKQ hfKObj
+  ok = and ok eq pread get hfFd 0 hdRaw 0 64 long get hfOff 0 64
+  for i ulong 16 bound 16
+    put aeMix add 256 i hd_f32 i
+  end
+  an_name aeFirst 0 anNone anNone
+  ae_conv_load AE_FIRST 16 384 27 9
+  an_name aeMid0 0 anNone anNone
+  ae_block_load AE_MID0 384 384
+  an_name aeAn 0 anNone anNone
+  ae_plain AE_ATTN 384
+  an_name aeQkv 0 anNone anNone
+  ae_conv_load add AE_ATTN 1 384 1152 1 1
+  an_name aeProj 0 anNone anNone
+  ae_conv_load add AE_ATTN 3 384 384 1 1
+  an_name aeMid2 0 anNone anNone
+  ae_block_load AE_MID2 384 384
+  was = ulong 384
+  for i ulong 15 bound 15
+    ae_up_name i
+    c = ae_wide i
+    if ae_is_up i
+      an_more aeRes
+      ae_conv_load add AE_UPS mul i 8 was c 9 9
+    else
+      ae_block_load add AE_UPS mul i 8 was c
+    end
+    was = c
+  end
+  an_name aeHn 0 anNone anNone
+  ae_plain AE_HEAD 96
+  an_name aeHc 0 anNone anNone
+  ae_conv_load add AE_HEAD 1 96 3 27 9
+  ret and ok eq get aeBad 0 0
+end
+
+note Rows of the attention at a time
+const AE_LOOK ulong 1024
+
+note Sizes for latents of h x w: two buffers for pictures, the copy with edges, and the attention's. Returns the size of WORK
+fn ae_layout h ulong w ulong to ulong
+  px = mul mul h w 64
+  a = an_up mul px 384 256
+  first = mul mul mul h w 1152 4
+  if lt a first
+    a = first
+  end
+  put aeBuf 0 0
+  put aeBuf 1 a
+  put aeBuf 2 mul a 2
+  put aeBuf 3 mul a 3
+  note The largest copy is that of 192 columns at full size
+  wide = mul mul add mul h 8 2 add mul w 8 2 384
+  tokens = mul h w
+  look = add mul AE_LOOK mul tokens 4 mul tokens 4096
+  if lt wide look
+    wide = look
+  end
+  ret add mul a 3 an_up wide 256
+end
+
+fn ae_word b ulong to ulong
+  ret div get aeBuf b 4
+end
+
+note Convolution of buffer x to buffer y with the layer at slot, k x k; up: of the picture at twice the size; plus: on top of y
+fn ae_conv x ulong y ulong slot ulong cout ulong k ulong how ulong to void
+  up = and how 1
+  c = get aeC 0
+  put aeH 0 shl get aeH 0 up
+  put aeW 0 shl get aeW 0 up
+  h = get aeH 0
+  w = get aeW 0
+  edge = sub k 1
+  h3_pc 0 ae_word x
+  h3_pc 1 ae_word 3
+  h3_pc 2 h
+  h3_pc 3 w
+  h3_pc 4 c
+  h3_pc 5 edge
+  h3_pc 6 up
+  an_run ANP_PAD div add div mul add w edge c 8 255 256 add h edge
+  out4 = an_up cout 4
+  h3_pc 0 mul h w
+  h3_pc 1 out4
+  h3_pc 2 div mul mul k k c 2
+  h3_pc 3 w
+  h3_pc 4 ae_word 3
+  h3_pc 5 div get aeOff slot 4
+  h3_pc 6 ae_word y
+  h3_pc 7 div get aeOff add slot 1 4
+  h3_pc 8 add w edge
+  h3_pc 9 add h edge
+  h3_pc 10 div c 2
+  h3_pc 11 1
+  h3_pc 12 0
+  h3_pc 13 k
+  pipe = ulong ANP_CONV
+  if ge how 2
+    pipe = ANP_MMW
+  end
+  an_run pipe div add mul h w 127 128 div add out4 127 128
+  put aeC 0 out4
+end
+
+fn ae_norm pipe ulong x ulong y ulong slot ulong to void
+  n = mul get aeH 0 get aeW 0
+  h3_pc 0 ae_word x
+  h3_pc 1 div get aeOff slot 4
+  h3_pc 2 ae_word y
+  h3_pc 3 get aeC 0
+  h3_pc 4 ulong bitcast uint div 1.0f32 f32 get aeC 0
+  h3_pc 5 n
+  an_run pipe div add n 255 256 1
+end
+
+note A block on buffer a; the result is in the buffer that it returns, a or b
+fn ae_block a ulong b ulong slot ulong cout ulong to ulong
+  cin = get aeC 0
+  ae_norm ANP_NORM a b slot
+  ae_conv b 2 add slot 1 cout 3 0
+  ae_norm ANP_NORM 2 2 add slot 3
+  if eq cin cout
+    ae_conv 2 a add slot 4 cout 3 2
+    ret a
+  end
+  put aeC 0 cin
+  ae_conv a b add slot 6 cout 1 0
+  ae_conv 2 b add slot 4 cout 3 2
+  ret b
+end
+
+note n words from byte a of WORK to byte b of WT
+fn ae_to_wt a ulong b ulong n ulong to bool
+  ret vk_queue_copy add get vkBufH VK_BUF_WT b add get vkBufH VK_BUF_WORK a mul n 4 0
+end
+
+fn ae_pick from ulong to_at ulong cols ulong by_row ulong by_col ulong words ulong to void
+  h3_pc 0 from
+  h3_pc 1 div to_at 4
+  h3_pc 2 cols
+  h3_pc 3 by_row
+  h3_pc 4 by_col
+  h3_pc 5 words
+  an_run ANP_PICK div add words 255 256 1
+end
+
+note Attention of one head over all pixels of buffer 0, by way of whole rows of scores. Room: that of the copy with edges, and
+note behind the weights in WT
+fn ae_attn to bool
+  n = mul get aeH 0 get aeW 0
+  words = mul n 192
+  ae_norm ANP_SCALE 0 1 AE_ATTN
+  ae_conv 1 2 add AE_ATTN 1 1152 1 0
+  q = get aeBuf 3
+  s = add q mul words 4
+  p = add s mul mul AE_LOOK n 2
+  o = add p mul mul AE_LOOK n 2
+  kt = get aeTop 0
+  vt = add kt an_up mul words 4 256
+  ae_pick add ae_word 2 384 s 384 1152 1 words
+  ok = ae_to_wt s kt words
+  ae_pick add ae_word 2 768 s n 1 1152 words
+  ok = and ok ae_to_wt s vt words
+  ae_pick ae_word 2 q 384 1152 1 words
+  for i ulong div add n sub AE_LOOK 1 AE_LOOK bound 65536
+    r = mul i AE_LOOK
+    m = sub n r
+    if gt m AE_LOOK
+      m = AE_LOOK
+    end
+    h3_pc 0 m
+    h3_pc 1 n
+    h3_pc 2 192
+    h3_pc 4 add div q 4 mul r 192
+    h3_pc 5 div kt 4
+    h3_pc 6 div s 4
+    an_run ANP_MM div add m 127 128 div add n 127 128
+    h3_pc 0 div s 4
+    h3_pc 1 div p 4
+    h3_pc 2 div n 2
+    note 1 / sqrt(384)
+    h3_pc 3 0x3d5105ec
+    an_run ANP_SOFT m 1
+    h3_pc 0 m
+    h3_pc 1 384
+    h3_pc 2 div n 2
+    h3_pc 4 div p 4
+    h3_pc 5 div vt 4
+    h3_pc 6 add div o 4 mul r 192
+    an_run ANP_MM div add m 127 128 3
+  end
+  note The sum goes through the last layer as a picture without edges
+  put aeC 0 384
+  h = get aeH 0
+  w = get aeW 0
+  h3_pc 0 mul h w
+  h3_pc 1 384
+  h3_pc 2 192
+  h3_pc 3 w
+  h3_pc 4 div o 4
+  h3_pc 5 div get aeOff add AE_ATTN 3 4
+  h3_pc 6 ae_word 0
+  h3_pc 7 div get aeOff add AE_ATTN 4 4
+  h3_pc 8 w
+  h3_pc 9 h
+  h3_pc 10 192
+  h3_pc 11 1
+  h3_pc 12 0
+  h3_pc 13 1
+  an_run ANP_MMW div add n 127 128 3
+  ret ok
+end
+
+note Bytes of WT, with room for the attention's keys and values
+fn ae_wt h ulong w ulong to ulong
+  ret add AE_WT mul mul h w 1536
+end
+
+note Decodes latents of h x w at number 0 of hdIo [h, w, 16]. The picture [8 h, 8 w, 4] of numbers from -1 to 1 comes to buffer
+note aeLast
+global aeLast ulong 1
+
+fn ae_decode h ulong w ulong to bool
+  m = get hdIo 0
+  n = mul h w
+  note In the order that the host reads them, each pixel's 32 columns are written after they were needed
+  for r ulong n bound 1048576
+    t = sub sub n 1 r
+    for o ulong 32 bound 32
+      if ge o 16
+        ign = mapset m add 67108864 mul add mul t 32 o 4 4 0
+        continue
+      end
+      v = get aeMix add 256 o
+      for c ulong 16 bound 16
+        v = add v mul get aeMix add mul o 16 c bitcast f32 uint mapget m mul add mul t 16 c 4 4
+      end
+      ign = mapset m add 67108864 mul add mul t 32 o 4 4 ulong bitcast uint v
+    end
+  end
+  if not vk_queue_copy add get vkBufH VK_BUF_WORK get aeBuf 0 add mapaddr m 67108864 mul n 128 0
+    ret false
+  end
+  put aeH 0 h
+  put aeW 0 w
+  put aeC 0 32
+  ae_conv 0 1 AE_FIRST 384 3 0
+  a = ae_block 1 0 AE_MID0 384
+  if not ae_moved a
+    ret false
+  end
+  if not ae_attn
+    ret false
+  end
+  a = ae_block 0 1 AE_MID2 384
+  for i ulong 15 bound 15
+    b = sub 1 a
+    slot = add AE_UPS mul i 8
+    if ae_is_up i
+      ae_conv a b slot ae_wide i 3 1
+      a = b
+    else
+      a = ae_block a b slot ae_wide i
+    end
+  end
+  b = sub 1 a
+  ae_norm ANP_NORM a b AE_HEAD
+  ae_conv b a add AE_HEAD 1 3 3 0
+  put aeLast 0 a
+  ret vk_cmd_submit_wait
+end
+
+note The attention works on buffer 0
+fn ae_moved a ulong to bool
+  if eq a 0
+    ret true
+  end
+  n = mul mul get aeH 0 get aeW 0 mul get aeC 0 4
+  base = get vkBufH VK_BUF_WORK
+  ret vk_queue_copy add base get aeBuf 0 add base get aeBuf a n 0
+end

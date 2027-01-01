@@ -1,0 +1,765 @@
+note ANIMA, a model for drawn pictures: prompt, text encoder (Qwen3 0.6B), adapter, network and the picture decoder.
+note Composes after: qwen_tok.om, t5_tok.om, h3_file.om, h3_dit.om, h3_steps.om, qv_spv.om, vae_spv.om, vision_spv.om,
+note venc_mm.om, anima_spv.om.
+note
+note Everything fits on the GPU at once, one stage after the other. The text stages are in FP32, the network is in BF16
+note with sums in FP32: these grow large.
+
+const AN_BLOCKS ulong 28
+const AN_HID ulong 2048
+const AN_FFN ulong 8192
+const AN_TXT ulong 1024
+const AN_HEADS ulong 16
+note Rows of the text that the network sees at least
+const AN_LEAST ulong 512
+
+const ANP_CODES ulong 0
+const ANP_GATE ulong 1
+const ANP_SPREAD ulong 2
+const ANP_JOIN ulong 3
+const ANP_SOFT ulong 4
+const ANP_PICK ulong 5
+const ANP_NORM ulong 6
+const ANP_SCALE ulong 7
+const ANP_PAD ulong 8
+const ANP_MOD ulong 9
+const ANP_GELU ulong 10
+const ANP_IN ulong 11
+const ANP_LAST ulong 12
+const ANP_QKV ulong 13
+const ANP_Q ulong 14
+const ANP_KV ulong 15
+const ANP_MM ulong 16
+const ANP_ATTN ulong 17
+const ANP_LIN ulong 18
+const ANP_LINB ulong 19
+const ANP_ATTNF ulong 20
+const ANP_FLIN ulong 21
+const ANP_RMS ulong 22
+const ANP_ROPE ulong 23
+const ANP_SWI ulong 24
+const ANP_MIX ulong 25
+const ANP_GELF ulong 26
+const ANP_WIDE ulong 27
+const ANP_CONV ulong 28
+const ANP_MMW ulong 29
+const ANP_TURN ulong 30
+note With inputs in 8 bits
+const ANP_WIDE8 ulong 31
+const ANP_ROWS2 ulong 32
+const ANP_ROWS8 ulong 33
+const ANP_MOD8 ulong 34
+const ANP_GELU8 ulong 35
+const ANP_MM8 ulong 36
+const ANP_GATE8 ulong 37
+global anPipe ulong 64
+
+text anPre0 "model.diffusion_model."
+text anNone ""
+text anWeight ".weight"
+text anBias ".bias"
+text anScale ".weight_scale"
+text anBlocks "blocks."
+text anQ ".q_proj"
+text anK ".k_proj"
+text anV ".v_proj"
+text anO ".o_proj"
+text anOut ".output_proj"
+text anQn ".q_norm"
+text anKn ".k_norm"
+text anSelf ".self_attn"
+text anCross ".cross_attn"
+text anAda0 ".adaln_modulation_self_attn"
+text anAda1 ".adaln_modulation_cross_attn"
+text anAda2 ".adaln_modulation_mlp"
+text anD1 ".1"
+text anD2 ".2"
+text anM0 ".mlp.0"
+text anM2 ".mlp.2"
+text anFc1 ".mlp.layer1"
+text anFc2 ".mlp.layer2"
+text anNs ".norm_self_attn"
+text anNc ".norm_cross_attn"
+text anNm ".norm_mlp"
+text anAdB "llm_adapter.blocks."
+text anEmbed "llm_adapter.embed"
+text anAdOut "llm_adapter.out_proj"
+text anAdNorm "llm_adapter.norm"
+text anT1 "t_embedder.1.linear_1"
+text anT2 "t_embedder.1.linear_2"
+text anTn "t_embedding_norm"
+text anXin "x_embedder.proj.1"
+text anFa "final_layer.adaln_modulation"
+text anFl "final_layer.linear"
+text anQwen "model.layers."
+text anQwIn ".input_layernorm"
+text anQwPo ".post_attention_layernorm"
+text anGate ".mlp.gate_proj"
+text anUp ".mlp.up_proj"
+text anDown ".mlp.down_proj"
+text anQwEmb "model.embed_tokens"
+text anQwNorm "model.norm"
+
+note Whether the names of the network's tensors have a word in front
+global anLong uint 1
+
+fn an_make i ulong bytes ulong to bool
+  p = vk_create_pipeline SPV_BASE bytes
+  put anPipe i p
+  ret ne p 0
+end
+
+fn an_pipes to bool
+  ok = an_make ANP_CODES emit_an_codes false
+  ok = and ok an_make ANP_GATE emit_an_gate false 2048
+  ok = and ok an_make ANP_SPREAD emit_an_spread false
+  ok = and ok an_make ANP_JOIN emit_an_spread true
+  ok = and ok an_make ANP_SOFT emit_an_soft
+  ok = and ok an_make ANP_PICK emit_an_pick
+  ok = and ok an_make ANP_NORM emit_an_pixnorm true
+  ok = and ok an_make ANP_SCALE emit_an_pixnorm false
+  ok = and ok an_make ANP_PAD emit_an_pad
+  ok = and ok an_make ANP_MOD emit_h3_quant H3_LNMOD 2048 H3_TO_BF16
+  ok = and ok an_make ANP_GELU emit_h3_quant H3_GELU 8192 H3_TO_BF16
+  ok = and ok an_make ANP_IN emit_h3_quant H3_F32 2048 H3_TO_BF16
+  ok = and ok an_make ANP_LAST emit_h3_quant H3_LNMOD 2048 H3_TO_F32
+  ok = and ok an_make ANP_QKV emit_h3_heads 64 0 3
+  ok = and ok an_make ANP_Q emit_h3_heads 64 0 1
+  ok = and ok an_make ANP_KV emit_h3_heads 64 1 3
+  ok = and ok an_make ANP_MM emit_wide_mm 2
+  ok = and ok an_make ANP_ATTN emit_dit_attn_hd128_bf
+  ok = and ok an_make ANP_LIN emit_h3_linear false
+  ok = and ok an_make ANP_LINB emit_h3_linear true
+  ok = and ok an_make ANP_ATTNF emit_dit_attn_hd128
+  ok = and ok an_make ANP_FLIN emit_va_conv
+  ok = and ok an_make ANP_RMS emit_dit_rmsnorm
+  ok = and ok an_make ANP_ROPE emit_dit_rope128
+  ok = and ok an_make ANP_SWI emit_dit_swiglu
+  ok = and ok an_make ANP_MIX emit_va_mix
+  ok = and ok an_make ANP_GELF emit_vt_gelu true
+  ok = and ok an_make ANP_WIDE emit_vt_widen
+  ok = and ok an_make ANP_CONV emit_ve_mm false
+  ok = and ok an_make ANP_MMW emit_ve_mm true
+  ok = and ok an_make ANP_WIDE8 emit_an_codes true
+  ok = and ok an_make ANP_ROWS2 emit_h3_quant H3_F32 2048 H3_TO_S8
+  ok = and ok an_make ANP_ROWS8 emit_h3_quant H3_F32 8192 H3_TO_S8
+  ok = and ok an_make ANP_MOD8 emit_h3_quant H3_LNMOD 2048 H3_TO_S8
+  ok = and ok an_make ANP_GELU8 emit_h3_quant H3_GELU 8192 H3_TO_S8
+  ok = and ok an_make ANP_MM8 emit_wide_mm 1
+  ok = and ok an_make ANP_GATE8 emit_an_gate true 2048
+  ret and ok an_make ANP_TURN emit_an_turn
+end
+
+fn an_run pipe ulong gx ulong gy ulong to void
+  vk_cmd_dispatch get anPipe pipe 3072 64 gx gy 1
+end
+
+fn an_up n ulong by ulong to ulong
+  ret mul div add n sub by 1 by by
+end
+
+note ---- Tensors ----
+
+note The tensor meant from now on: a, or a b c, then the last part
+fn an_name a view uchar * b ulong c view uchar * d view uchar * to void
+  put hfPatLen 0 0
+  if ne get anLong 0 0
+    hf_add anPre0
+  end
+  hf_add a
+  if gt len c 0
+    hf_add_num b
+    hf_add c
+  end
+  hf_add d
+  n = get hfPatLen 0
+  for k ulong n bound 160
+    put hfName k get hfPat k
+  end
+  put hfNameLen 0 n
+end
+
+fn an_more d view uchar * to void
+  n = get hfNameLen 0
+  for k ulong len d bound 64
+    put hfName add n k get d k
+  end
+  put hfNameLen 0 add n len d
+end
+
+note Where a tensor goes on its way to FP32
+const AN_RAW ulong 0
+const AN_RAW_SIZE ulong 134217728
+
+note The tensor of n BF16 numbers, as FP32 at byte offset dst of WT
+fn an_wide dst ulong n ulong to bool
+  an_more anWeight
+  ret an_wide_as dst n
+end
+
+fn an_wide_as dst ulong n ulong to bool
+  if not hf_plain AN_RAW
+    ret false
+  end
+  if eq get hfSize 0 mul n 4
+    note It is FP32 already
+    ign = vk_cmd_begin
+    if not vk_queue_copy add get vkBufH VK_BUF_WT dst add get vkBufH VK_BUF_WT AN_RAW mul n 4 0
+      ret false
+    end
+    ret vk_cmd_submit_wait
+  end
+  if ne get hfSize 0 mul n 2
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div AN_RAW 4
+  h3_pc 1 div dst 4
+  h3_pc 2 n
+  an_run ANP_WIDE div add n 511 512 1
+  ret vk_cmd_submit_wait
+end
+
+note The matrix as BF16 at byte offset dst of WT, from BF16 or from 8-bit numbers with a scale for each row. tmp: room in WORK
+fn an_matrix dst ulong rows ulong cols ulong tmp ulong to bool
+  n = get hfNameLen 0
+  an_more anWeight
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  size = mul rows cols
+  if eq get hfSize 0 mul size 2
+    ret hf_upload VK_BUF_WT dst
+  end
+  if ne get hfSize 0 size
+    ret false
+  end
+  if not hf_upload VK_BUF_WORK tmp
+    ret false
+  end
+  put hfNameLen 0 n
+  an_more anScale
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  s = add tmp an_up size 256
+  if or ne get hfSize 0 mul rows 4 not hf_upload VK_BUF_WORK s
+    ret false
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div tmp 4
+  h3_pc 1 div s 4
+  h3_pc 2 div dst 4
+  h3_pc 3 div cols 4
+  h3_pc 4 div size 4
+  an_run ANP_CODES div add div size 4 255 256 1
+  ret vk_cmd_submit_wait
+end
+
+note Rows of the named BF16 tensor for the first n tokens, as FP32 to the start of hdIo. A table that is
+note packed goes to the start of WT first
+fn an_rows n ulong cols ulong from_t5 bool to bool
+  size = mul cols 2
+  on_gpu = or ne get hnPacked 0 0 and ne get hnOn 0 0 eq get hnPlain 0 0
+  m = get hdIo 0
+  if on_gpu
+    if not hf_upload VK_BUF_WT 0
+      ret false
+    end
+  end
+  for r ulong n bound 1024
+    id = ulong 0
+    if from_t5
+      id = ulong get t5Ids r
+    else
+      id = ulong get qtIds r
+    end
+    if on_gpu
+      if not vk_queue_copy mapaddr m add get vkBufH VK_BUF_WT mul id size size 0
+        ret false
+      end
+      if not vk_cmd_submit_wait
+        ret false
+      end
+      ign = mapread m 0 hdRaw 0 size
+    else
+      got = pread get hfFd 0 hdRaw 0 size long add get hfOff 0 mul id size
+      if ne got long size
+        ret false
+      end
+    end
+    for i ulong cols bound 4096
+      b = or shl ulong get hdRaw add mul i 2 1 24 shl ulong get hdRaw mul i 2 16
+      ign2 = mapset m add 4194304 mul add mul r cols i 4 4 b
+    end
+  end
+  for i ulong mul n cols bound 4194304
+    ign3 = mapset m mul i 4 4 mapget m add 4194304 mul i 4 4
+  end
+  ret true
+end
+
+note ---- Text stages in FP32. Byte offsets in WORK, for up to AN_ROWS rows ----
+
+const AN_ROWS ulong 1024
+const ANT_X ulong 0
+const ANT_IN ulong 4194304
+const ANT_Q ulong 8388608
+const ANT_K ulong 20971520
+const ANT_V ulong 33554432
+const ANT_O ulong 46137344
+const ANT_T ulong 58720256
+const ANT_CTX ulong 83886080
+const ANT_ROPE ulong 88080384
+const ANT_WORK ulong 134217728
+note The layer's matrices as FP32, in WT: q, k, v, o, 3 of the other half, then norms and biases
+const ANW_Q ulong 134217728
+const ANW_K ulong 142606336
+const ANW_V ulong 150994944
+const ANW_O ulong 159383552
+const ANW_G ulong 167772160
+const ANW_U ulong 184549376
+const ANW_D ulong 201326592
+const ANW_N ulong 218103808
+note Enough for the encoder's table of words too, if it is packed
+const ANW_WT ulong 314572800
+
+note Y = X W + b for rows of text
+fn an_lin x ulong w ulong bias ulong y ulong rows ulong cin ulong to void
+  h3_pc 0 div x 4
+  h3_pc 1 div w 4
+  h3_pc 2 div bias 4
+  h3_pc 3 div y 4
+  h3_pc 4 rows
+  h3_pc 5 cin
+  h3_pc 7 1
+  h3_pc 8 1
+  h3_pc 9 0
+  h3_pc 10 0
+  h3_pc 11 0
+  if gt bias 0
+    h3_pc 11 1
+  end
+end
+
+fn an_lin_to rows ulong cout ulong to void
+  h3_pc 6 cout
+  an_run ANP_FLIN div add rows 3 4 div add cout 63 64
+end
+
+note RMS norm of rows of c numbers
+fn an_rms x ulong w ulong y ulong rows ulong c ulong to void
+  h3_pc 0 div x 4
+  h3_pc 1 div w 4
+  h3_pc 2 div y 4
+  h3_pc 3 c
+  h3_pc 4 0x358637bd
+  h3_pc 5 256
+  an_run ANP_RMS rows 1
+end
+
+note X += Y
+fn an_add x ulong y ulong n ulong to void
+  h3_pc 0 div y 4
+  h3_pc 1 div x 4
+  h3_pc 2 n
+  h3_pc 3 0x3f800000
+  an_run ANP_MIX div add n 255 256 1
+end
+
+fn an_rope x ulong rows ulong heads ulong to void
+  h3_pc 0 div x 4
+  h3_pc 1 div ANT_ROPE 4
+  h3_pc 2 add div ANT_ROPE 4 mul AN_ROWS 64
+  h3_pc 3 rows
+  h3_pc 4 heads
+  h3_pc 5 0
+  an_run ANP_ROPE rows heads
+end
+
+note Attention of rows to keys: 0 stands for each row to itself and those before
+fn an_attend rows ulong keys ulong kv ulong scale ulong to void
+  h3_pc 0 div ANT_Q 4
+  h3_pc 1 div ANT_K 4
+  h3_pc 2 div ANT_V 4
+  h3_pc 3 div ANT_O 4
+  h3_pc 4 rows
+  h3_pc 5 keys
+  h3_pc 6 AN_HEADS
+  h3_pc 7 kv
+  h3_pc 8 scale
+  an_run ANP_ATTNF div add rows 63 64 AN_HEADS
+end
+
+note Angles of positions 0 to AN_ROWS: cos [rows, 64], then sin, of which the first half numbers count
+fn an_angles half ulong base f64 to bool
+  for i ulong 64 bound 64
+    f = f64 0.0
+    if lt i half
+      f = hs_exp neg div mul hs_ln base f64 i f64 half
+    end
+    for p ulong AN_ROWS bound 1024
+      x = mul f64 p f
+      o = add mul p 64 i
+      i1 = mapset get hdIo 0 mul o 4 4 ulong bitcast uint f32 hd_trig x 0
+      i2 = mapset get hdIo 0 mul add o mul AN_ROWS 64 4 4 ulong bitcast uint f32 hd_trig x 1
+    end
+  end
+  ret hd_send ANT_ROPE mul AN_ROWS 512
+end
+
+note Biases and norms of a layer: place i for 4096 numbers
+fn an_small i ulong to ulong
+  ret add ANW_N mul i 16384
+end
+
+fn an_qwen_load b ulong to bool
+  an_name anQwen b anSelf anQ
+  ok = an_wide ANW_Q 2097152
+  an_name anQwen b anSelf anK
+  ok = and ok an_wide ANW_K 1048576
+  an_name anQwen b anSelf anV
+  ok = and ok an_wide ANW_V 1048576
+  an_name anQwen b anSelf anO
+  ok = and ok an_wide ANW_O 2097152
+  an_name anQwen b anGate anNone
+  ok = and ok an_wide ANW_G 3145728
+  an_name anQwen b anUp anNone
+  ok = and ok an_wide ANW_U 3145728
+  an_name anQwen b anDown anNone
+  ok = and ok an_wide ANW_D 3145728
+  an_name anQwen b anQwIn anNone
+  ok = and ok an_wide an_small 0 1024
+  an_name anQwen b anQwPo anNone
+  ok = and ok an_wide an_small 1 1024
+  an_name anQwen b anSelf anQn
+  ok = and ok an_wide an_small 2 128
+  an_name anQwen b anSelf anKn
+  ret and ok an_wide an_small 3 128
+end
+
+fn an_qwen_layer rows ulong to void
+  an_rms ANT_X an_small 0 ANT_IN rows 1024
+  an_lin ANT_IN ANW_Q 0 ANT_T rows 1024
+  an_lin_to rows 2048
+  an_rms ANT_T an_small 2 ANT_Q mul rows 16 128
+  an_rope ANT_Q rows 16
+  an_lin ANT_IN ANW_K 0 ANT_T rows 1024
+  an_lin_to rows 1024
+  an_rms ANT_T an_small 3 ANT_K mul rows 8 128
+  an_rope ANT_K rows 8
+  an_lin ANT_IN ANW_V 0 ANT_V rows 1024
+  an_lin_to rows 1024
+  an_attend rows 0 8 0x3db504f3
+  an_lin ANT_O ANW_O 0 ANT_T rows 2048
+  an_lin_to rows 1024
+  an_add ANT_X ANT_T mul rows 1024
+  an_rms ANT_X an_small 1 ANT_IN rows 1024
+  an_lin ANT_IN ANW_G 0 ANT_Q rows 1024
+  an_lin_to rows 3072
+  an_lin ANT_IN ANW_U 0 ANT_K rows 1024
+  an_lin_to rows 3072
+  h3_pc 0 div ANT_Q 4
+  h3_pc 1 div ANT_K 4
+  h3_pc 2 div ANT_O 4
+  h3_pc 3 rows
+  h3_pc 4 3072
+  h3_pc 5 3072
+  an_run ANP_SWI rows 12
+  an_lin ANT_O ANW_D 0 ANT_T rows 3072
+  an_lin_to rows 1024
+  an_add ANT_X ANT_T mul rows 1024
+end
+
+note Text states of the tokens in qtIds to ANT_CTX. The encoder's file is open
+fn an_qwen rows ulong to bool
+  put anLong 0 0
+  an_name anQwEmb 0 anNone anWeight
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  if not an_rows rows 1024 false
+    ret false
+  end
+  if or not hd_send ANT_X mul rows 4096 not an_angles 64 1000000.0f64
+    ret false
+  end
+  for b ulong 28 bound 28
+    if not an_qwen_load b
+      ret false
+    end
+    ign = vk_cmd_begin
+    an_qwen_layer rows
+    if not vk_cmd_submit_wait
+      ret false
+    end
+  end
+  an_name anQwNorm 0 anNone anNone
+  if not an_wide an_small 0 1024
+    ret false
+  end
+  ign = vk_cmd_begin
+  an_rms ANT_X an_small 0 ANT_CTX rows 1024
+  ret vk_cmd_submit_wait
+end
+
+note Queries, keys, values and the result's matrix of an attention of the adapter
+fn an_adapter_load b ulong which view uchar * norm view uchar * to bool
+  an_name anAdB b which anQ
+  ok = an_wide ANW_Q 1048576
+  an_name anAdB b which anK
+  ok = and ok an_wide ANW_K 1048576
+  an_name anAdB b which anV
+  ok = and ok an_wide ANW_V 1048576
+  an_name anAdB b which anO
+  ok = and ok an_wide ANW_O 1048576
+  an_name anAdB b which anQn
+  ok = and ok an_wide an_small 2 64
+  an_name anAdB b which anKn
+  ok = and ok an_wide an_small 3 64
+  an_name anAdB b norm anNone
+  ret and ok an_wide an_small 0 1024
+end
+
+
+
+note Rows of 16 heads of 64 numbers at ANT_T: norm, then apart as heads of 128
+fn an_narrow w ulong y ulong rows ulong to void
+  from = ulong ANT_T
+  if gt w 0
+    an_rms ANT_T w ANT_O mul rows 16 64
+    from = ANT_O
+  end
+  h3_pc 0 div from 4
+  h3_pc 1 div y 4
+  h3_pc 2 mul rows 1024
+  an_run ANP_SPREAD mul rows 4 1
+end
+
+note One attention of the adapter, of the rows to keys at from
+fn an_adapter_attn rows ulong from ulong keys ulong to void
+  an_rms ANT_X an_small 0 ANT_IN rows 1024
+  an_lin ANT_IN ANW_Q 0 ANT_T rows 1024
+  an_lin_to rows 1024
+  an_narrow an_small 2 ANT_Q rows
+  an_rope ANT_Q rows 16
+  an_lin from ANW_K 0 ANT_T keys 1024
+  an_lin_to keys 1024
+  an_narrow an_small 3 ANT_K keys
+  an_rope ANT_K keys 16
+  an_lin from ANW_V 0 ANT_T keys 1024
+  an_lin_to keys 1024
+  an_narrow 0 ANT_V keys
+  an_attend rows keys 16 0x3e000000
+  h3_pc 0 div ANT_O 4
+  h3_pc 1 div ANT_IN 4
+  h3_pc 2 mul rows 1024
+  an_run ANP_JOIN mul rows 4 1
+  an_lin ANT_IN ANW_O 0 ANT_T rows 1024
+  an_lin_to rows 1024
+  an_add ANT_X ANT_T mul rows 1024
+end
+
+note Word of a tensor's name that says whether the names have a word in front
+fn an_detect to bool
+  for i uint 2 bound 2
+    put anLong 0 sub 1 i
+    an_name anTn 0 anNone anWeight
+    if hf_locate hfKQ hfKObj
+      ret true
+    end
+  end
+  ret false
+end
+
+note What the network sees of the prompt: the tokens in t5Ids with the states of keys rows at ANT_CTX, to ANT_X. The network's
+note file is open
+fn an_adapter keys ulong to bool
+  if not an_detect
+    ret false
+  end
+  rows = get t5Count 0
+  an_name anEmbed 0 anNone anWeight
+  if not hf_locate hfKQ hfKObj
+    ret false
+  end
+  if not an_rows rows 1024 true
+    ret false
+  end
+  if or not hd_send ANT_X mul rows 4096 not an_angles 32 10000.0f64
+    ret false
+  end
+  for b ulong 6 bound 6
+    if not an_adapter_load b anSelf anNs
+      ret false
+    end
+    ign = vk_cmd_begin
+    an_adapter_attn rows ANT_IN rows
+    if not vk_cmd_submit_wait
+      ret false
+    end
+    if not an_adapter_load b anCross anNc
+      ret false
+    end
+    an_name anAdB b anM0 anNone
+    ok = an_wide ANW_G 4194304
+    an_name anAdB b anM0 anBias
+    ok = and ok an_wide_as an_small 4 4096
+    an_name anAdB b anM2 anNone
+    ok = and ok an_wide ANW_U 4194304
+    an_name anAdB b anM2 anBias
+    ok = and ok an_wide_as an_small 5 1024
+    an_name anAdB b anNm anNone
+    ok = and ok an_wide an_small 1 1024
+    if not ok
+      ret false
+    end
+    ign = vk_cmd_begin
+    an_adapter_attn rows ANT_CTX keys
+    an_rms ANT_X an_small 1 ANT_IN rows 1024
+    an_lin ANT_IN ANW_G an_small 4 ANT_T rows 1024
+    an_lin_to rows 4096
+    h3_pc 0 div ANT_T 4
+    h3_pc 1 mul rows 4096
+    an_run ANP_GELF mul rows 16 1
+    an_lin ANT_T ANW_U an_small 5 ANT_O rows 4096
+    an_lin_to rows 1024
+    an_add ANT_X ANT_O mul rows 1024
+    if not vk_cmd_submit_wait
+      ret false
+    end
+  end
+  an_name anAdOut 0 anNone anNone
+  ok = an_wide ANW_Q 1048576
+  an_name anAdOut 0 anNone anBias
+  ok = and ok an_wide_as an_small 4 1024
+  an_name anAdNorm 0 anNone anNone
+  ok = and ok an_wide an_small 0 1024
+  if not ok
+    ret false
+  end
+  ign = vk_cmd_begin
+  an_lin ANT_X ANW_Q an_small 4 ANT_T rows 1024
+  an_lin_to rows 1024
+  an_rms ANT_T an_small 0 ANT_X rows 1024
+  ret vk_cmd_submit_wait
+end
+
+note ---- The prompt: "(word:1.3)" has a weight of 1.3, "(word)" 1.1 times that around it, and "\(" is just a bracket ----
+
+global anText uchar 65536
+global anSeg uchar 65536
+
+note Tokens of the part a to b, which all have this weight
+fn an_part a ulong b ulong weight f32 to bool
+  n = ulong 0
+  for i ulong sub b a bound 65536
+    c = get anText add a i
+    if eq c 1
+      c = 41
+    end
+    if eq c 2
+      c = 40
+    end
+    put anSeg i c
+    n = add n 1
+  end
+  ret and qt_more anSeg 0 n t5_encode anSeg 0 n weight
+end
+
+fn an_group a ulong b ulong weight f32 depth ulong to bool
+  x = add a 1
+  stop = sub b 1
+  w = mul weight 1.1f32
+  e = stop
+  for i ulong sub stop x bound 65536
+    if eq get anText sub sub stop 1 i 58
+      at_c = sub sub stop 1 i
+      if gt at_c x
+        v = hw_decimal anText an_skip add at_c 1 stop stop
+        if eq get hwBad 0 0
+          w = f32 v
+          e = at_c
+        end
+      end
+      break
+    end
+  end
+  ret an_weigh x e w add depth 1
+end
+
+fn an_skip a ulong b ulong to ulong
+  p = a
+  while and lt p b eq get anText p 32 bound 65536
+    p = add p 1
+  end
+  ret p
+end
+
+fn an_weigh a ulong b ulong weight f32 depth ulong to bool
+  if gt depth 20
+    ret false
+  end
+  start = a
+  nest = long 0
+  for i ulong sub b a bound 65536
+    p = add a i
+    c = get anText p
+    if eq c 40
+      if and eq nest 0 gt p start
+        if not an_part start p weight
+          ret false
+        end
+      end
+      if eq nest 0
+        start = p
+      end
+      nest = add nest 1
+    end
+    if eq c 41
+      nest = sub nest 1
+      if eq nest 0
+        if not an_group start add p 1 weight depth
+          ret false
+        end
+        start = add p 1
+      end
+    end
+  end
+  if lt start b
+    ret an_part start b weight
+  end
+  ret true
+end
+
+note Tokens of the prompt for both encoders, to qtIds and t5Ids. False if it is too long
+fn an_prompt s view uchar * from ulong to bool
+  put qtCount 0 0
+  put t5Count 0 0
+  if gt len s 65535
+    ret false
+  end
+  n = ulong 0
+  i = from
+  while lt i len s bound 65536
+    c = get s i
+    i = add i 1
+    if and eq c 92 lt i len s
+      d = get s i
+      if or eq d 40 eq d 41
+        c = sub 42 d
+        i = add i 1
+      end
+    end
+    put anText n c
+    n = add n 1
+  end
+  if not an_weigh 0 n 1.0f32 0
+    ret false
+  end
+  if eq get qtCount 0 0
+    ign = qt_add uint get qtFirst 0
+  end
+  t5_end
+  ret le get qtCount 0 AN_ROWS
+end

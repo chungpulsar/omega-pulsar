@@ -1,0 +1,296 @@
+note Tokenizer of T5 models: the cheapest way to put a text together from the pieces of the vocabulary, from tokenizer.json.
+note Characters are taken as they are: wide and composed forms are not changed to plain ones first.
+note Composes after: qwen_tok.om (qt_hash).
+
+const T5_SLOTS ulong 131072
+const T5_TEXT ulong 32768
+const T5_MOST ulong 1024
+note Tokens with a number of their own in every T5 vocabulary
+const T5_END uint 1
+const T5_UNKNOWN uint 2
+global t5File uchar 4194304
+global t5Key ulong 131072
+global t5Id uint 131072
+global t5Score f32 65536
+note Score of a letter that is in no piece
+global t5Lost f32 1
+global t5Ids uint 1024
+global t5Weight f32 1024
+global t5Count ulong 1
+text t5Vocab "\"vocab\""
+
+note The text with its spaces marked, and for each place in it the best score up to there, the piece that ends there and where it starts
+global t5Text uchar 98304
+global t5Len ulong 1
+global t5Best f32 98305
+global t5Last uint 98305
+global t5From uint 98305
+
+fn t5_slot h ulong to ulong
+  ret and xor h shr h 29 sub T5_SLOTS 1
+end
+
+fn t5_put h ulong id uint to void
+  s = t5_slot h
+  while ne get t5Key s 0 bound 131072
+    s = and add s 1 sub T5_SLOTS 1
+  end
+  put t5Key s h
+  put t5Id s id
+end
+
+fn t5_get h ulong to uint
+  s = t5_slot h
+  while ne get t5Key s 0 bound 131072
+    if eq get t5Key s h
+      ret get t5Id s
+    end
+    s = and add s 1 sub T5_SLOTS 1
+  end
+  ret 0xffffffff
+end
+
+note Place of the next letter c from p on
+fn t5_next p ulong n ulong c uchar to ulong
+  q = p
+  while and lt q n ne get t5File q c bound 4194304
+    q = add q 1
+  end
+  ret q
+end
+
+global t5At ulong 1
+
+note The number at or after t5At
+fn t5_number n ulong to f32
+  p = get t5At 0
+  while lt p n bound 64
+    c = get t5File p
+    if or eq c 45 and ge c 48 le c 57
+      break
+    end
+    p = add p 1
+  end
+  v = f64 0.0
+  unit = f64 1.0
+  dot = false
+  minus = false
+  while lt p n bound 64
+    c = get t5File p
+    if eq c 45
+      minus = true
+    end
+    if eq c 46
+      dot = true
+    end
+    if and ge c 48 le c 57
+      v = add mul v 10.0f64 f64 sub c 48
+      if dot
+        unit = mul unit 10.0f64
+      end
+    end
+    if and and ne c 45 ne c 46 or lt c 48 gt c 57
+      break
+    end
+    p = add p 1
+  end
+  put t5At 0 p
+  if minus
+    v = neg v
+  end
+  ret f32 div v unit
+end
+
+fn t5_load path view uchar * to bool
+  fd = fopen path 0 len path 0 0
+  if lt fd 0
+    ret false
+  end
+  n = ulong 0
+  while lt n 4194304 bound 4096
+    r = pread int fd t5File n sub 4194304 n long n
+    if le r 0
+      break
+    end
+    n = add n ulong r
+  end
+  ign = fclose int fd
+  p = ulong 0
+  while lt add p 7 n bound 4194304
+    same = true
+    for i ulong 7 bound 7
+      if ne get t5File add p i get t5Vocab i
+        same = false
+        break
+      end
+    end
+    if same
+      break
+    end
+    p = add p 1
+  end
+  p = add t5_next p n 91 1
+  least = f32 0.0
+  id = uint 0
+  while lt id 65536 bound 65536
+    note Either a piece in brackets, or the bracket that ends the list
+    while lt p n bound 64
+      c = get t5File p
+      if or eq c 91 eq c 93
+        break
+      end
+      p = add p 1
+    end
+    if or ge p n ne get t5File p 91
+      break
+    end
+    p = add t5_next p n 34 1
+    e = p
+    m = p
+    while and lt p n ne get t5File p 34 bound 4096
+      if eq get t5File p 92
+        p = add p 1
+      end
+      put t5File m get t5File p
+      m = add m 1
+      p = add p 1
+    end
+    t5_put qt_hash t5File e sub m e 14695981039346656037 id
+    put t5At 0 add p 1
+    v = t5_number n
+    put t5Score ulong id v
+    if lt v least
+      least = v
+    end
+    p = add t5_next get t5At 0 n 93 1
+    id = add id 1
+  end
+  put t5Lost 0 sub least 10.0f32
+  ret gt id 32000
+end
+
+fn t5_letter c uchar to void
+  n = get t5Len 0
+  if lt n 98301
+    put t5Text n c
+    put t5Len 0 add n 1
+  end
+end
+
+note Adds the tokens of n letters from p on, all with this weight, and false if there is no more room
+fn t5_encode s view uchar * p ulong n ulong weight f32 to bool
+  put t5Len 0 0
+  if gt n T5_TEXT
+    ret false
+  end
+  note One mark before the first word, and one for all spaces between two
+  gap = true
+  for i ulong n bound 32768
+    c = get s add p i
+    if or eq c 32 and ge c 9 le c 13
+      gap = true
+      continue
+    end
+    if gap
+      t5_letter 226
+      t5_letter 150
+      t5_letter 129
+      gap = false
+    end
+    t5_letter c
+  end
+  m = get t5Len 0
+  put t5Best 0 0.0f32
+  for e ulong m bound 98304
+    put t5Best add e 1 neg 1000000000.0f32
+  end
+  a = ulong 0
+  while lt a m bound 98304
+    size = t5_size get t5Text a
+    if gt add a size m
+      size = sub m a
+    end
+    here = get t5Best a
+    one = false
+    for k ulong 32 bound 32
+      e = add add a k 1
+      if gt e m
+        break
+      end
+      id = t5_get qt_hash t5Text a add k 1 14695981039346656037
+      if eq id 0xffffffff
+        continue
+      end
+      if eq add k 1 size
+        one = true
+      end
+      v = add here get t5Score ulong id
+      if gt v get t5Best e
+        put t5Best e v
+        put t5Last e id
+        put t5From e uint a
+      end
+    end
+    if not one
+      v = add here get t5Lost 0
+      e = add a size
+      if gt v get t5Best e
+        put t5Best e v
+        put t5Last e T5_UNKNOWN
+        put t5From e uint a
+      end
+    end
+    a = add a size
+  end
+  ret t5_take m weight
+end
+
+note Bytes of the character that starts with c
+fn t5_size c uchar to ulong
+  if ge c 240
+    ret 4
+  end
+  if ge c 224
+    ret 3
+  end
+  if ge c 192
+    ret 2
+  end
+  ret 1
+end
+
+note The way back from place m, in the right order. Unknown characters beside each other are one token
+fn t5_take m ulong weight f32 to bool
+  for turn ulong 2 bound 2
+    e = m
+    k = ulong 0
+    was = uint 0xffffffff
+    while gt e 0 bound 98304
+      id = get t5Last e
+      if not and eq id T5_UNKNOWN eq was T5_UNKNOWN
+        k = add k 1
+        if eq turn 1
+          put t5Ids sub get t5Count 0 k id
+          put t5Weight sub get t5Count 0 k weight
+        end
+      end
+      was = id
+      e = ulong get t5From e
+    end
+    if eq turn 0
+      if gt add get t5Count 0 k sub T5_MOST 1
+        ret false
+      end
+      put t5Count 0 add get t5Count 0 k
+    end
+  end
+  ret true
+end
+
+note The mark for the end of the text
+fn t5_end to void
+  n = get t5Count 0
+  put t5Ids n T5_END
+  put t5Weight n 1.0f32
+  put t5Count 0 add n 1
+end
