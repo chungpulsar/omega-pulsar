@@ -49,9 +49,15 @@ global g_om_wav_cnt ulong 1
 global g_om_wav_cap ulong 1
 global g_om_aud_nsamp ulong 1
 global g_om_has_audio uint 1
+global g_om_fit_buf uchar *
+global g_om_sz_w uint 1
+global g_om_sz_h uint 1
+global g_om_trim_s uint 1
+global g_om_trim_e uint 1
+global g_om_trim_he uint 1
 
 text t_om_ver_out "om-media 1.1.0\n"
-text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n"
+text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n"
 
 text t_om_f_ver "--version"
 text t_om_f_vers "-V"
@@ -59,6 +65,9 @@ text t_om_f_hlp "--help"
 text t_om_f_hlps "-h"
 text t_om_c_dt "drawtext"
 text t_om_c_enc "encode"
+text t_om_c_p2s "png2spv"
+text t_om_c_sed "spv-edit"
+text t_om_c_fit "fit"
 
 text t_om_f_font "--font"
 text t_om_f_text "--text"
@@ -75,12 +84,20 @@ text t_om_f_audio "--audio"
 text t_om_f_noaud "--no-audio"
 text t_om_f_qp "--qp"
 text t_om_v_auto "auto"
+text t_om_f_frames "--frames"
+text t_om_f_trim "--trim"
+text t_om_f_speed "--speed"
+text t_om_f_mode "--mode"
+text t_om_f_bg "--bg"
+text t_om_v_contain "contain"
+text t_om_v_cover "cover"
 
 text t_om_e_arg "om-media: invalid or missing command-line arguments\n"
 text t_om_e_fnt "om-media: failed to load TrueType font\n"
 text t_om_e_png "om-media: invalid or unreadable PNG input\n"
 text t_om_e_pout "om-media: failed to encode or write PNG output\n"
 text t_om_e_spv "om-media: invalid or unreadable SPV1 input\n"
+text t_om_e_sout "om-media: failed to encode or write SPV1 output\n"
 text t_om_e_dim "om-media: mismatched or odd WxH dimensions across SPV1 inputs\n"
 text t_om_e_vid "om-media: H.264 video frame encode failed\n"
 text t_om_e_wav "om-media: invalid or unreadable 16-bit PCM WAV audio\n"
@@ -1207,6 +1224,729 @@ put_t 1 t_om_nl
 ret 0
 end
 
+fn om_parse_wxh a view uchar * off ulong n ulong to int
+xp = ulong 0
+found = int 0
+i = ulong 0
+while lt i n bound 64
+c = get a add off i
+if or eq c 120 eq c 88
+if ne found 0
+ret 0
+end
+xp = i
+found = int 1
+end
+i = add i 1
+end
+if or eq found 0 or eq xp 0 ge add xp 1 n
+ret 0
+end
+if eq om_parse_u32_strict a off xp 0
+ret 0
+end
+w = get g_om_u32_out 0
+if eq om_parse_u32_strict a add off add xp 1 sub sub n xp 1 0
+ret 0
+end
+h = get g_om_u32_out 0
+if or lt w 2 gt w 4096
+ret 0
+end
+if or lt h 2 gt h 4096
+ret 0
+end
+if gt mul ulong w ulong h 16777216
+ret 0
+end
+put g_om_sz_w 0 w
+put g_om_sz_h 0 h
+ret 1
+end
+
+fn om_parse_trim a view uchar * off ulong n ulong to int
+cp = ulong 0
+found = int 0
+i = ulong 0
+while lt i n bound 64
+if eq get a add off i 58
+if ne found 0
+ret 0
+end
+cp = i
+found = int 1
+end
+i = add i 1
+end
+if eq found 0
+ret 0
+end
+sv = uint 0
+if gt cp 0
+if eq om_parse_u32_strict a off cp 0
+ret 0
+end
+sv = get g_om_u32_out 0
+end
+ev = uint 0
+he = uint 0
+rlen = sub sub n cp 1
+if gt rlen 0
+if eq om_parse_u32_strict a add off add cp 1 rlen 0
+ret 0
+end
+ev = get g_om_u32_out 0
+he = uint 1
+end
+put g_om_trim_s 0 sv
+put g_om_trim_e 0 ev
+put g_om_trim_he 0 he
+ret 1
+end
+
+fn om_cmd_png2spv ac ulong to int
+if lt ac 6
+put_t 2 t_om_e_arg
+ret 2
+end
+n_in = om_arg_read 2
+if le n_in 0
+put_t 2 t_om_e_arg
+ret 2
+end
+put g_om_in_n 0 ulong n_in
+i = ulong 0
+while lt i ulong n_in bound 4096
+put g_om_in i get g_om_arg i
+i = add i 1
+end
+n_out = om_arg_read 3
+if le n_out 0
+put_t 2 t_om_e_arg
+ret 2
+end
+put g_om_out_n 0 ulong n_out
+i = ulong 0
+while lt i ulong n_out bound 4096
+put g_om_out i get g_om_arg i
+i = add i 1
+end
+
+nframes = uint 0
+fps = uint 24
+ai = ulong 4
+while lt ai ac bound 64
+an = om_arg_read ai
+if le an 0
+put_t 2 t_om_e_arg
+ret 2
+end
+uan = ulong an
+if eq om_tok_eq g_om_arg 0 uan t_om_f_frames 1
+if ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+vn = om_arg_read add ai 1
+if or le vn 0 eq om_parse_u32_strict g_om_arg 0 ulong vn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+nframes = get g_om_u32_out 0
+ai = add ai 2
+else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_fps 1
+if ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+vn = om_arg_read add ai 1
+if or le vn 0 eq om_parse_u32_strict g_om_arg 0 ulong vn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+fps = get g_om_u32_out 0
+ai = add ai 2
+else
+put_t 2 t_om_e_arg
+ret 2
+end
+end
+end
+
+if or eq nframes 0 gt ulong nframes SPV_MAX_FRAMES
+put_t 2 t_om_e_arg
+ret 2
+end
+if or lt fps 1 gt fps 120
+put_t 2 t_om_e_arg
+ret 2
+end
+
+if lt om_read_file_to_in g_om_in 0 get g_om_in_n 0 0
+put_t 2 t_om_e_png
+ret 1
+end
+if lt png_decode 0
+put_t 2 t_om_e_png
+ret 1
+end
+w = uint get g_w 0
+h = uint get g_h 0
+if lt spv_write_begin w h fps 1 nframes 0 0
+put_t 2 t_om_e_sout
+ret 1
+end
+if lt qoi_encode 0
+put_t 2 t_om_e_sout
+ret 1
+end
+fl = get g_out_len 0
+fo = get g_spv_wlen 0
+if lt spv_wreserve add fo fl 0
+put_t 2 t_om_e_sout
+ret 1
+end
+k = ulong 0
+while lt k fl bound 134217728
+put g_spv_wbuf add fo k get g_out k
+k = add k 1
+end
+put g_spv_wlen 0 add fo fl
+fi = ulong 0
+while lt fi ulong nframes bound 65536
+ep = add SPV_HDR_SZ mul fi SPV_FT_ENT
+spv_put_u64 ep fo
+spv_put_u32 add ep 8 fl
+fi = add fi 1
+end
+if lt spv_write_file g_om_out 0 get g_om_out_n 0 0
+put_t 2 t_om_e_sout
+ret 1
+end
+ign_w = write 1 g_om_out 0 get g_om_out_n 0
+put_t 1 t_om_nl
+ret 0
+end
+
+fn om_cmd_spv_edit ac ulong to int
+if lt ac 4
+put_t 2 t_om_e_arg
+ret 2
+end
+n_in = om_arg_read 2
+if le n_in 0
+put_t 2 t_om_e_arg
+ret 2
+end
+put g_om_in_n 0 ulong n_in
+i = ulong 0
+while lt i ulong n_in bound 4096
+put g_om_in i get g_om_arg i
+i = add i 1
+end
+n_out = om_arg_read 3
+if le n_out 0
+put_t 2 t_om_e_arg
+ret 2
+end
+put g_om_out_n 0 ulong n_out
+i = ulong 0
+while lt i ulong n_out bound 4096
+put g_om_out i get g_om_arg i
+i = add i 1
+end
+
+has_trim = int 0
+trim_s = uint 0
+trim_e = uint 0
+trim_he = uint 0
+speed = uint 1
+fps_ov = uint 0
+ai = ulong 4
+while lt ai ac bound 64
+an = om_arg_read ai
+if le an 0
+put_t 2 t_om_e_arg
+ret 2
+end
+uan = ulong an
+if eq om_tok_eq g_om_arg 0 uan t_om_f_trim 1
+if ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+vn = om_arg_read add ai 1
+if or le vn 0 eq om_parse_trim g_om_arg 0 ulong vn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+has_trim = int 1
+trim_s = get g_om_trim_s 0
+trim_e = get g_om_trim_e 0
+trim_he = get g_om_trim_he 0
+ai = add ai 2
+else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_speed 1
+if ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+vn = om_arg_read add ai 1
+if or le vn 0 eq om_parse_u32_strict g_om_arg 0 ulong vn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+speed = get g_om_u32_out 0
+ai = add ai 2
+else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_fps 1
+if ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+vn = om_arg_read add ai 1
+if or le vn 0 eq om_parse_u32_strict g_om_arg 0 ulong vn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+fps_ov = get g_om_u32_out 0
+if or lt fps_ov 1 gt fps_ov 120
+put_t 2 t_om_e_arg
+ret 2
+end
+ai = add ai 2
+else
+put_t 2 t_om_e_arg
+ret 2
+end
+end
+end
+end
+
+if or lt speed 1 gt speed 64
+put_t 2 t_om_e_arg
+ret 2
+end
+
+if lt om_read_file_to_in g_om_in 0 get g_om_in_n 0 0
+put_t 2 t_om_e_spv
+ret 1
+end
+if lt spv_open 0
+put_t 2 t_om_e_spv
+ret 1
+end
+nf = get g_spv_nframes 0
+sf = uint 0
+ef = nf
+if ne has_trim 0
+sf = trim_s
+if ne trim_he 0
+ef = trim_e
+end
+end
+if or ge sf ef gt ef nf
+put_t 2 t_om_e_arg
+ret 2
+end
+
+span = sub ef sf
+out_nf = div sub add span speed 1 speed
+out_fn = get g_spv_fps_n 0
+out_fd = get g_spv_fps_d 0
+if ne fps_ov 0
+out_fn = fps_ov
+out_fd = uint 1
+end
+if lt spv_write_begin get g_spv_w 0 get g_spv_h 0 out_fn out_fd out_nf 0 0
+put_t 2 t_om_e_sout
+ret 1
+end
+
+oi = ulong 0
+while lt oi ulong out_nf bound 65536
+si = add ulong sf mul oi ulong speed
+fo_in = get g_spv_ft_off si
+fl_in = ulong get g_spv_ft_len si
+fo_out = get g_spv_wlen 0
+if lt spv_wreserve add fo_out fl_in 0
+put_t 2 t_om_e_sout
+ret 1
+end
+k = ulong 0
+while lt k fl_in bound 134217728
+put g_spv_wbuf add fo_out k get g_spv_data add fo_in k
+k = add k 1
+end
+ep = add SPV_HDR_SZ mul oi SPV_FT_ENT
+spv_put_u64 ep fo_out
+spv_put_u32 add ep 8 fl_in
+put g_spv_wlen 0 add fo_out fl_in
+oi = add oi 1
+end
+
+if lt spv_write_file g_om_out 0 get g_om_out_n 0 0
+put_t 2 t_om_e_sout
+ret 1
+end
+ign_w = write 1 g_om_out 0 get g_om_out_n 0
+put_t 1 t_om_nl
+ret 0
+end
+
+fn om_fit_rgba out_w uint out_h uint mode uint bg_rgb uint to int
+src_w = get g_w 0
+src_h = get g_h 0
+if or eq src_w 0 eq src_h 0
+ret -1
+end
+ow = ulong out_w
+oh = ulong out_h
+need = mul mul ow oh 4
+rc = enlarge g_om_fit_buf need
+if lt rc 0
+ret -1
+end
+
+br = uchar and shr bg_rgb 16 255
+bg_g = uchar and shr bg_rgb 8 255
+bb = uchar and bg_rgb 255
+if eq mode 0
+p = ulong 0
+np = mul ow oh
+while lt p np bound 16777216
+o = mul p 4
+put g_om_fit_buf o br
+put g_om_fit_buf add o 1 bg_g
+put g_om_fit_buf add o 2 bb
+put g_om_fit_buf add o 3 uchar 255
+p = add p 1
+end
+end
+
+ox = ulong 0
+oy = ulong 0
+dw = ow
+dh = oh
+cx0 = ulong 0
+cy0 = ulong 0
+cw = src_w
+ch = src_h
+
+if eq mode 0
+if ge mul src_w oh mul ow src_h
+dw = ow
+dh = div add mul src_h ow shr src_w 1 src_w
+if eq dh 0
+dh = ulong 1
+end
+if gt dh oh
+dh = oh
+end
+else
+dh = oh
+dw = div add mul src_w oh shr src_h 1 src_h
+if eq dw 0
+dw = ulong 1
+end
+if gt dw ow
+dw = ow
+end
+end
+ox = shr sub ow dw 1
+oy = shr sub oh dh 1
+else
+if ge mul src_w oh mul ow src_h
+ch = src_h
+cw = div add mul ow src_h shr oh 1 oh
+if eq cw 0
+cw = ulong 1
+end
+if gt cw src_w
+cw = src_w
+end
+cx0 = shr sub src_w cw 1
+else
+cw = src_w
+ch = div add mul oh src_w shr ow 1 ow
+if eq ch 0
+ch = ulong 1
+end
+if gt ch src_h
+ch = src_h
+end
+cy0 = shr sub src_h ch 1
+end
+end
+
+max_x_fp = mul sub src_w 1 256
+max_y_fp = mul sub src_h 1 256
+dy = ulong 0
+while lt dy dh bound 4096
+sy_num = mul add mul dy 2 1 mul ch 128
+sy_raw = add mul long cy0 256 sub long div sy_num dh 128
+if lt sy_raw 0
+sy_raw = long 0
+end
+if gt sy_raw long max_y_fp
+sy_raw = long max_y_fp
+end
+y0 = ulong shr sy_raw 8
+fy = ulong and sy_raw 255
+ify = sub 256 fy
+y1 = add y0 1
+if ge y1 src_h
+y1 = sub src_h 1
+end
+row0 = mul mul y0 src_w 4
+row1 = mul mul y1 src_w 4
+drow = mul mul add oy dy ow 4
+
+dx = ulong 0
+while lt dx dw bound 4096
+sx_num = mul add mul dx 2 1 mul cw 128
+sx_raw = add mul long cx0 256 sub long div sx_num dw 128
+if lt sx_raw 0
+sx_raw = long 0
+end
+if gt sx_raw long max_x_fp
+sx_raw = long max_x_fp
+end
+x0 = ulong shr sx_raw 8
+fx = ulong and sx_raw 255
+ifx = sub 256 fx
+x1 = add x0 1
+if ge x1 src_w
+x1 = sub src_w 1
+end
+
+w00 = mul ifx ify
+w10 = mul fx ify
+w01 = mul ifx fy
+w11 = mul fx fy
+o00 = add row0 mul x0 4
+o10 = add row0 mul x1 4
+o01 = add row1 mul x0 4
+o11 = add row1 mul x1 4
+doff = add drow mul add ox dx 4
+
+c = ulong 0
+while lt c 4 bound 4
+v00 = ulong get g_rgba add o00 c
+v10 = ulong get g_rgba add o10 c
+v01 = ulong get g_rgba add o01 c
+v11 = ulong get g_rgba add o11 c
+acc = add add mul v00 w00 mul v10 w10 add mul v01 w01 mul v11 w11
+put g_om_fit_buf add doff c uchar shr add acc 32768 16
+c = add c 1
+end
+dx = add dx 1
+end
+dy = add dy 1
+end
+
+rc2 = enlarge g_rgba need
+if lt rc2 0
+ret -1
+end
+k = ulong 0
+while lt k need bound 67108864
+put g_rgba k get g_om_fit_buf k
+k = add k 1
+end
+put g_w 0 ow
+put g_h 0 oh
+ret 0
+end
+
+fn om_cmd_fit ac ulong to int
+if lt ac 6
+put_t 2 t_om_e_arg
+ret 2
+end
+n_in = om_arg_read 2
+if le n_in 0
+put_t 2 t_om_e_arg
+ret 2
+end
+put g_om_in_n 0 ulong n_in
+i = ulong 0
+while lt i ulong n_in bound 4096
+put g_om_in i get g_om_arg i
+i = add i 1
+end
+n_out = om_arg_read 3
+if le n_out 0
+put_t 2 t_om_e_arg
+ret 2
+end
+put g_om_out_n 0 ulong n_out
+i = ulong 0
+while lt i ulong n_out bound 4096
+put g_om_out i get g_om_arg i
+i = add i 1
+end
+
+has_sz = int 0
+out_w = uint 0
+out_h = uint 0
+mode = uint 0
+bg_rgb = uint 0x060913
+fps_ov = uint 0
+ai = ulong 4
+while lt ai ac bound 64
+an = om_arg_read ai
+if le an 0
+put_t 2 t_om_e_arg
+ret 2
+end
+uan = ulong an
+if eq om_tok_eq g_om_arg 0 uan t_om_f_size 1
+if ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+vn = om_arg_read add ai 1
+if or le vn 0 eq om_parse_wxh g_om_arg 0 ulong vn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+out_w = get g_om_sz_w 0
+out_h = get g_om_sz_h 0
+has_sz = int 1
+ai = add ai 2
+else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_mode 1
+if ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+vn = om_arg_read add ai 1
+if le vn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+if eq om_tok_eq g_om_arg 0 ulong vn t_om_v_contain 1
+mode = uint 0
+else
+if eq om_tok_eq g_om_arg 0 ulong vn t_om_v_cover 1
+mode = uint 1
+else
+put_t 2 t_om_e_arg
+ret 2
+end
+end
+ai = add ai 2
+else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_bg 1
+if ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+vn = om_arg_read add ai 1
+if or le vn 0 eq om_parse_rgb_hex g_om_arg 0 ulong vn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+bg_rgb = and get g_om_col_out 0 0xffffff
+ai = add ai 2
+else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_fps 1
+if ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+vn = om_arg_read add ai 1
+if or le vn 0 eq om_parse_u32_strict g_om_arg 0 ulong vn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+fps_ov = get g_om_u32_out 0
+if or lt fps_ov 1 gt fps_ov 120
+put_t 2 t_om_e_arg
+ret 2
+end
+ai = add ai 2
+else
+put_t 2 t_om_e_arg
+ret 2
+end
+end
+end
+end
+end
+
+if eq has_sz 0
+put_t 2 t_om_e_arg
+ret 2
+end
+
+if lt om_read_file_to_in g_om_in 0 get g_om_in_n 0 0
+put_t 2 t_om_e_png
+ret 1
+end
+
+if eq spv_check_sig 1
+if lt spv_open 0
+put_t 2 t_om_e_spv
+ret 1
+end
+nf = get g_spv_nframes 0
+out_fn = get g_spv_fps_n 0
+out_fd = get g_spv_fps_d 0
+if ne fps_ov 0
+out_fn = fps_ov
+out_fd = uint 1
+end
+if lt spv_write_begin out_w out_h out_fn out_fd nf 0 0
+put_t 2 t_om_e_sout
+ret 1
+end
+fi = uint 0
+while lt fi nf bound 65536
+if lt spv_decode_frame fi 0
+put_t 2 t_om_e_spv
+ret 1
+end
+if lt om_fit_rgba out_w out_h mode bg_rgb 0
+put_t 2 t_om_e_sout
+ret 1
+end
+if lt spv_write_frame fi 0
+put_t 2 t_om_e_sout
+ret 1
+end
+fi = add fi 1
+end
+if lt spv_write_file g_om_out 0 get g_om_out_n 0 0
+put_t 2 t_om_e_sout
+ret 1
+end
+else
+if lt png_decode 0
+put_t 2 t_om_e_png
+ret 1
+end
+if lt om_fit_rgba out_w out_h mode bg_rgb 0
+put_t 2 t_om_e_pout
+ret 1
+end
+if lt png_encode 0
+put_t 2 t_om_e_pout
+ret 1
+end
+if lt om_write_out_clean g_om_out 0 get g_om_out_n 0 0
+put_t 2 t_om_e_pout
+ret 1
+end
+end
+
+ign_w = write 1 g_om_out 0 get g_om_out_n 0
+put_t 1 t_om_nl
+ret 0
+end
+
 fn main to int
 crc32_init
 ac = ulong argcnt
@@ -1242,6 +1982,15 @@ ret om_cmd_drawtext ac
 end
 if eq om_tok_eq g_om_arg 0 un1 t_om_c_enc 1
 ret om_cmd_encode ac
+end
+if eq om_tok_eq g_om_arg 0 un1 t_om_c_p2s 1
+ret om_cmd_png2spv ac
+end
+if eq om_tok_eq g_om_arg 0 un1 t_om_c_sed 1
+ret om_cmd_spv_edit ac
+end
+if eq om_tok_eq g_om_arg 0 un1 t_om_c_fit 1
+ret om_cmd_fit ac
 end
 
 put_t 2 t_om_e_arg
