@@ -1,0 +1,1317 @@
+note Reads AmaFloat's own container (.amaf, format version 6) straight onto the GPU.
+note A tensor's bytes are Huffman coded in blocks of their own, so each block is unpacked by one thread. What is packed goes to
+note the buffer of binding 17, which also holds the tables.
+note Composes after: h3_spv.om, h3_block.om, h3_file.om.
+
+note =========================================================================
+note kind 0: 4 symbols to a word, by tiles; 1: BF16, high bytes coded and low ones plain; 2: one byte of a word each
+note kind 3: tiles of 4 bits, where a symbol is two numbers below each other. dst: binding of the result
+note Units are words for kind 0, pairs for kind 1, and symbols for the others
+note Push constants (offsets in u32 words, binding 17 but for offDst): pc[0]=offOffsets, pc[1]=offStream, pc[2]=offTables,
+note   pc[3]=offDst, pc[4]=blocks, pc[5]=units of a block, pc[6]=offLow, pc[7]=shift of the byte (kind 2), pc[8]=units of a band,
+note   pc[9]=units of a tile, pc[10]=units of a tile's row, pc[11]=words of a row, pc[12]=offIds (a byte for each tile),
+note   pc[13]=255, or 0 without tiles, pc[14]=mask of the symbol | what is added << 8 | plain bytes << 16 | first byte << 17,
+note   pc[15]=units in all
+note Codes have at most 12 bits; a table's entry is symbol | length << 8. LocalSize(128, 1, 1), gx = (blocks + 127) / 128
+note =========================================================================
+fn emit_hn kind uint dst uint to ulong
+  hv_begin 128 0
+  hv_const 6 255
+  hv_const 6 32
+  hv_main
+  note hi holds the next 32 bits; cnt is how many of those in lo are valid; next: the word after them
+  hi = hv_var
+  lo = hv_var
+  cnt = hv_var
+  next = hv_var
+  k = hv_var
+  b = hv_iadd hv_shl hv_builtin 34 0 7 hv_builtin 33 0
+  live = hv_lt b hv_pc 4
+  each = hv_pc 5
+  first = hv_imul b each
+  rest = hv_isub hv_pc 15 first
+  turns = hv_sel_u live hv_sel_u hv_lt rest each rest each 27
+  str = hv_load 17 hv_iadd hv_pc 0 hv_sel_u live b 27 false
+  if eq kind 2
+    note Plain bytes have no table of offsets
+    str = hv_sel_u hv_2 171 9 hv_and hv_shr hv_pc 14 16 1 27 27 str
+  end
+  str = hv_iadd hv_pc 1 str
+  hv_set hi hv_load 17 str false
+  hv_set lo hv_load 17 hv_iadd str 28 false
+  hv_set cnt hv_k 32
+  hv_set next hv_iadd str 30
+  hv_set k 27
+  top = hv_loop k turns
+  g = hv_iadd first hv_get k
+  tab = hv_pc 2
+  d = hv_iadd hv_pc 3 g
+  sh = uint 0
+  if or eq kind 0 eq kind 3
+    size = hv_pc 9
+    tile = hv_2 134 6 g size
+    w = hv_load 17 hv_iadd hv_pc 12 hv_shr tile 2 false
+    w = hv_and hv_2 194 6 w hv_shl hv_and tile 3 3 255
+    tab = hv_iadd tab hv_shl hv_2 199 6 w hv_pc 13 11
+    band = hv_2 134 6 g hv_pc 8
+    inner = hv_isub g hv_imul band hv_pc 8
+    lane = hv_2 134 6 inner size
+    i = hv_isub inner hv_imul lane size
+    if eq kind 0
+      across = hv_pc 10
+      row = hv_2 134 6 i across
+      col = hv_iadd hv_imul lane across hv_isub i hv_imul row across
+      d = hv_iadd hv_iadd hv_imul band hv_pc 8 hv_imul row hv_pc 11 col
+    else
+      d = hv_iadd hv_imul band hv_shr hv_pc 8 2 hv_iadd hv_imul hv_shl i 1 hv_pc 11 hv_shr lane 3
+      sh = hv_shl hv_and lane 7 2
+    end
+    d = hv_iadd hv_pc 3 d
+  end
+  n = ulong 1
+  if eq kind 0
+    n = 4
+  end
+  if eq kind 1
+    n = 2
+  end
+  acc = uint 27
+  flags = hv_pc 14
+  half = uint 0
+  if eq kind 2
+    note Bit 18: two values to a word
+    half = hv_and hv_shr flags 18 1
+    d = hv_iadd hv_pc 3 hv_2 194 6 g half
+    half = hv_2 199 6 g half
+    sh = hv_iadd hv_pc 7 hv_shl half 4
+  end
+  for j ulong n bound 4
+    ix = hv_shr hv_get hi 20
+    x = hv_load 17 hv_get next false
+    e = hv_load 17 hv_iadd tab hv_shr ix 1 false
+    e = hv_2 194 6 e hv_shl hv_and ix 1 4
+    v = hv_and e 255
+    used = hv_and hv_shr e 8 255
+    if eq kind 2
+      w = hv_load 17 hv_iadd hv_pc 1 hv_shr g 2 false
+      plain = hv_2 171 9 hv_and hv_shr flags 16 1 27
+      v = hv_sel_u plain hv_and hv_2 194 6 w hv_shl hv_and g 3 3 255 v
+      used = hv_sel_u plain 27 used
+      v = hv_or hv_2 199 6 v hv_and flags 255 hv_and hv_shr flags 8 255
+    end
+    af_drop hi lo used
+    c = hv_get cnt
+    dry = hv_lt c used
+    miss = hv_isub used c
+    hv_set hi hv_sel_u dry hv_or hv_get hi hv_2 194 6 x hv_isub hv_k 32 miss hv_get hi
+    hv_set lo hv_sel_u dry hv_2 196 6 x miss hv_get lo
+    hv_set cnt hv_sel_u dry hv_isub hv_k 32 miss hv_isub c used
+    hv_set next hv_sel_u dry hv_iadd hv_get next 28 hv_get next
+    if eq kind 0
+      if gt j 0
+        v = hv_shl v uint mul j 8
+      end
+      acc = hv_or acc v
+    end
+    if eq kind 1
+      acc = hv_or acc hv_shl v uint add mul j 16 8
+    end
+    if ge kind 2
+      acc = v
+    end
+  end
+  if eq kind 1
+    w = hv_2 194 6 hv_load 17 hv_iadd hv_pc 6 hv_shr g 1 false hv_shl hv_and g 1 4
+    acc = hv_or acc hv_or hv_and w 255 hv_shl hv_and hv_shr w 8 255 16
+  end
+  if eq kind 2
+    old = hv_load dst d false
+    begun = hv_2 171 9 hv_2 199 6 hv_shr flags 17 hv_2 130 6 28 half 27
+    acc = hv_or hv_sel_u begun 27 old hv_2 196 6 acc sh
+  end
+  if eq kind 3
+    d2 = hv_iadd d hv_pc 11
+    old = hv_or hv_load dst d false hv_2 196 6 hv_and acc 15 sh
+    spv_store_u32 dst hv_id d old
+    old = hv_or hv_load dst d2 false hv_2 196 6 hv_shr acc 4 sh
+    spv_store_u32 dst hv_id d2 old
+  else
+    spv_store_u32 dst hv_id d acc
+  end
+  hv_next k top
+  ret hv_finish
+end
+
+note =========================================================================
+note BF16 values that are codes times a scale for each tile of a matrix, two to a word. dst: binding of the result
+note Push constants (offsets in u32 words, binding 17 but for offDst): pc[0]=offCodes (bytes, tile after tile),
+note   pc[1]=offTable (f32 for each code), pc[2]=offScales (f32 for each tile), pc[3]=offDst, pc[4]=words,
+note   pc[5]=offAdd (16-bit numbers for each tile that go on top of its codes) if pc[6] is 1, pc[7]=rows, pc[8]=columns,
+note   pc[9]=rows of a tile, pc[10]=its columns, pc[11]=tiles in a row, pc[12]=bits of a code, pc[13]=1 if the codes lie row after
+note   row instead, pc[14]=log2 of the codes in a word. LocalSize(256, 1, 1), gx = (words + 255) / 256
+note =========================================================================
+fn emit_hn_grid dst uint to ulong
+  hv_begin 256 0
+  hv_const 6 255
+  hv_const 6 65535
+  hv_const 6 32767
+  hv_const 6 0x80000000
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 4
+  rows = hv_pc 7
+  cols = hv_pc 8
+  th = hv_pc 9
+  tw = hv_pc 10
+  v = new uint 2 0
+  for j uint 2 bound 2
+    e = hv_shl i 1
+    if eq j 1
+      e = hv_iadd e 28
+    end
+    row = hv_2 134 6 e cols
+    col = hv_isub e hv_imul row cols
+    down = hv_2 134 6 row th
+    top = hv_imul down th
+    left = hv_isub rows top
+    bh = hv_sel_u hv_lt left th left th
+    over = hv_2 134 6 col tw
+    x = hv_imul over tw
+    left = hv_isub cols x
+    w = hv_sel_u hv_lt left tw left tw
+    unit = hv_iadd hv_imul down hv_pc 11 over
+    p = hv_iadd hv_imul top cols hv_imul bh x
+    p = hv_iadd p hv_iadd hv_imul hv_isub row top w hv_isub col x
+    p = hv_sel_u hv_2 171 9 hv_pc 13 27 e p
+    lie = hv_2 130 6 hv_2 196 6 28 hv_pc 14 28
+    code = hv_load 17 hv_iadd hv_pc 0 hv_2 194 6 p hv_pc 14 false
+    code = hv_2 194 6 code hv_imul hv_2 199 6 p lie hv_pc 12
+    code = hv_2 199 6 code hv_2 130 6 hv_2 196 6 28 hv_pc 12 28
+    value = hv_load 17 hv_iadd hv_pc 1 code false
+    more = hv_load 17 hv_iadd hv_pc 5 hv_shr unit 1 false
+    more = hv_shl hv_2 194 6 more hv_shl hv_and unit 1 4 16
+    more = hv_1 111 8 hv_2 195 6 more 29
+    note Minus zero stays what it is
+    add_it = hv_2 167 9 hv_2 171 9 hv_pc 6 27 hv_2 171 9 value hv_k 0x80000000
+    value = hv_asf value
+    value = hv_sel add_it hv_fadd value more value
+    note Halves go to the even neighbour
+    b = hv_asu hv_fmul value hv_asf hv_load 17 hv_iadd hv_pc 2 unit false
+    put v ulong j hv_shr hv_iadd b hv_iadd hv_k 32767 hv_and hv_shr b 16 1 16
+  end
+  spv_store_u32 dst hv_id hv_iadd hv_pc 3 i hv_or get v 0 hv_shl get v 1 16
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note FP32 numbers from BF16, or from FP16 if pc[5] is 1. Push constants: pc[0]=offS (binding 17), pc[3]=offD, pc[4]=numbers
+note LocalSize(256, 1, 1), gx = (numbers + 255) / 256
+note =========================================================================
+fn emit_hn_upper dst uint to ulong
+  hv_begin 256 0
+  hv_const 6 1024
+  hv_const 6 32767
+  hv_const 6 0x7c00
+  hv_const 6 0x33800000
+  hv_const 6 0x38000000
+  hv_const 6 0x7f800000
+  hv_main
+  i = hv_iadd hv_shl hv_builtin 34 0 8 hv_builtin 33 0
+  on = hv_if hv_lt i hv_pc 4
+  w = hv_load 17 hv_iadd hv_pc 0 hv_shr i 1 false
+  w = hv_2 194 6 w hv_shl hv_and i 1 4
+  x = hv_and w 32767
+  y = hv_iadd hv_shl x 13 hv_k 0x38000000
+  y = hv_sel_u hv_2 174 9 x hv_k 0x7c00 hv_or hv_shl x 13 hv_k 0x7f800000 y
+  y = hv_sel_u hv_lt x hv_k 1024 hv_asu hv_fmul hv_1 112 8 x hv_asf hv_k 0x33800000 y
+  y = hv_or y hv_shl hv_and hv_shr w 15 1 31
+  spv_store_u32 dst hv_id hv_iadd hv_pc 3 i hv_sel_u hv_2 171 9 hv_pc 5 27 y hv_shl w 16
+  hv_endif on
+  ret hv_finish
+end
+
+note =========================================================================
+note Puts single 16-bit values in their places, one after the other, as two can share a word
+note Push constants: pc[0]=offPlaces (binding 17, u32), pc[1]=offValues (16-bit), pc[3]=offD, pc[4]=values, pc[5]=1 if the places
+note   are those of FP32 numbers, whose lower halves the values are. pc[6]=1 if a place takes two words, pc[7]=1 if the values are
+note   whole FP32 numbers. LocalSize(1, 1, 1), gx = 1
+note =========================================================================
+fn emit_hn_single dst uint to ulong
+  hv_begin 1 0
+  hv_const 6 65535
+  hv_main
+  k = hv_var
+  hv_set k 27
+  top = hv_loop k hv_pc 4
+  i = hv_get k
+  place = hv_load 17 hv_iadd hv_pc 0 hv_2 196 6 i hv_pc 6 false
+  wide = hv_2 171 9 hv_pc 7 27
+  full = hv_load 17 hv_iadd hv_pc 1 hv_sel_u wide i 27 false
+  whole_d = hv_iadd hv_pc 3 place
+  place = hv_2 196 6 place hv_pc 5
+  v = hv_and hv_2 194 6 hv_load 17 hv_iadd hv_pc 1 hv_shr i 1 false hv_shl hv_and i 1 4 65535
+  sh = hv_shl hv_and place 1 4
+  d = hv_sel_u wide whole_d hv_iadd hv_pc 3 hv_shr place 1
+  old = hv_2 199 6 hv_load dst d false hv_2 196 6 hv_k 65535 hv_isub 29 sh
+  spv_store_u32 dst hv_id d hv_sel_u wide full hv_or old hv_2 196 6 v sh
+  hv_next k top
+  ret hv_finish
+end
+
+note Where the open file's tensors are in the index, and the entry of the last one looked for
+global hnKey ulong 8192
+global hnAt ulong 8192
+global hnHere ulong 1
+note By binding of the result (WORK, WT, 17): the 4 kinds of blocks, then grids, upper halves and single values; then the two ways
+note of unpacking amaf::name for WORK and WT
+global hnPipe ulong 27
+global hnKeep ulong 1
+text hnName "{\"name\":\""
+text hnStart "\"src_start\":"
+text hnEnd "\"src_end\":"
+text hnCode "\"encoding\":\""
+text hnOffset "\"offset\":"
+text hnLen "\"len\":"
+text hnLens "\"lengths\":["
+text hnLensAt "\"lengths\":{"
+text hnMode "\"mode\":\""
+text hnValue "\"value\":"
+text hnBit "\"bit_offset\":"
+text hnRows "\"rows\":"
+text hnAcross "\"row_bytes\":"
+text hnTile "\"tile_rows\":"
+text hnLane "\"lane_bits\":"
+text hnBlock "\"block_size\":"
+text hnN "\"n\":"
+text hnPlanes "\"planes\":["
+text hnOffs "\"offsets\":{"
+text hnStream "\"stream\":{"
+text hnLow "\"lo\":{"
+text hnExc "\"exc_"
+text hnLayout "\"layout\":\""
+text hnCols "\"cols\":"
+text hnUnit "\"unit_len\":"
+text hnLeast "\"code_min\":"
+text hnZero "\"neg_zero\":"
+text hnBook "\"codebook\":\""
+text hnHigh "\"tile_h\":"
+text hnScales "\"scales\":"
+text hnQn "\\\"n\\\":"
+text hnQo "\\\"o_"
+text hnQcolon ": "
+text hnQleast "\\\"code_min\\\": "
+text hnQzero "\\\"neg_zero\\\": "
+text hnExcIdx "\"amaf_exc_idx::"
+text hnExcVal "\"amaf_exc_val::"
+text hnWeight ".weight"
+
+const HN_IDS ulong 65536
+const HN_DATA ulong 1048576
+note Code lengths of up to 8 tables, and a table
+global hnLens8 uchar 2048
+global hnTab uint 4096
+
+fn hn_u64 b view uchar * p ulong to ulong
+  v = ulong 0
+  for i ulong 8 bound 8
+    v = or v shl ulong get b add p i mul i 8
+  end
+  ret v
+end
+
+fn hn_hash b view uchar * p ulong n ulong to ulong
+  h = ulong 14695981039346656037
+  for i ulong n bound 4096
+    h = mul xor h ulong get b add p i 1099511628211
+  end
+  ret or h 1
+end
+
+note The index of the open file, whose first bytes say that it is such a container
+fn hn_open fd int to bool
+  put hnOn 0 0
+  foot = new uchar 32 0
+  note The file's size, bit by bit
+  size = ulong 0
+  for i ulong 40 bound 40
+    far = add size shl ulong 1 sub 39 i
+    if eq pread fd foot 0 1 long sub far 1 1
+      size = far
+    end
+  end
+  if or lt size 64 ne pread fd foot 0 32 long sub size 32 32
+    ret false
+  end
+  start = hn_u64 foot 0
+  n = hn_u64 foot 8
+  if gt n 4194304
+    ret false
+  end
+  done = ulong 0
+  while lt done n bound 4096
+    r = pread fd hfHdr done sub n done long add start done
+    if le r 0
+      ret false
+    end
+    done = add done ulong r
+  end
+  put hfLen 0 n
+  put hfPos 0 0
+  for i ulong 8192 bound 8192
+    put hnKey i 0
+  end
+  count = ulong 0
+  while hf_after hnName bound 6000
+    p = get hfPos 0
+    e = p
+    while ne get hfHdr e 34 bound 4096
+      e = add e 1
+    end
+    h = hn_hash hfHdr p sub e p
+    s = and shr h 7 8191
+    while ne get hnKey s 0 bound 8192
+      s = and add s 1 8191
+    end
+    put hnKey s h
+    put hnAt s e
+    count = add count 1
+    put hfPos 0 add e 32
+  end
+  put hfPos 0 0
+  if eq count 0
+    ret false
+  end
+  put hnOn 0 1
+  ret true
+end
+
+note Program i, made when it is first needed
+fn hn_pipe i ulong to ulong
+  p = get hnPipe i
+  if ne p 0
+    ret p
+  end
+  if ge i 21
+    dst = uint add 15 shr sub i 21 1
+    if eq and i 1 1
+      p = vk_create_pipeline SPV_BASE emit_af_s8 17 dst
+    else
+      p = vk_create_pipeline SPV_BASE emit_af_bf16 17 dst
+    end
+  else
+    dst = uint add 15 div i 7
+    k = uint rem i 7
+    if lt k 4
+      p = vk_create_pipeline SPV_BASE emit_hn k dst
+    end
+    if eq k 4
+      p = vk_create_pipeline SPV_BASE emit_hn_grid dst
+    end
+    if eq k 5
+      p = vk_create_pipeline SPV_BASE emit_hn_upper dst
+    end
+    if eq k 6
+      p = vk_create_pipeline SPV_BASE emit_hn_single dst
+    end
+  end
+  put hnPipe i p
+  ret p
+end
+
+fn hn_after key view uchar * to ulong
+  if not hf_after key
+    ret 0
+  end
+  ret hf_num
+end
+
+note The tensor of the pattern in hfName: its size, and its place if it is stored as it is
+fn hn_locate to bool
+  h = hn_hash hfName 0 get hfNameLen 0
+  s = and shr h 7 8191
+  while ne get hnKey s h bound 8192
+    if eq get hnKey s 0
+      ret false
+    end
+    s = and add s 1 8191
+  end
+  put hfPos 0 get hnAt s
+  put hnHere 0 get hnAt s
+  a = hn_after hnStart
+  b = hn_after hnEnd
+  put hfSize 0 sub b a
+  if not hf_after hnCode
+    ret false
+  end
+  put hnPlain 0 0
+  if and eq get hfHdr get hfPos 0 114 eq get hfHdr add get hfPos 0 1 97
+    put hnPlain 0 1
+    put hfOff 0 hn_after hnOffset
+  end
+  ret true
+end
+
+note Number of the table that hn_tables starts with and hn_plain_run uses
+global hnTable ulong 1
+
+note Tables for count sets of code lengths in hnLens8, to the start of binding 17. They are copied from the start of hfRoom,
+note which has to stay as it is until the next wait
+fn hn_tables count ulong to bool
+  m = get hfRoom 0
+  first = mul get hnTable 0 8192
+  for t ulong count bound 8
+    for i ulong 4096 bound 4096
+      put hnTab i 0
+    end
+    at_i = ulong 0
+    for l ulong 12 bound 12
+      wide = shl 1 sub 11 l
+      for s ulong 256 bound 256
+        if ne ulong get hnLens8 add mul t 256 s add l 1
+          continue
+        end
+        for i ulong wide bound 2048
+          if lt add at_i i 4096
+            put hnTab add at_i i or uint s shl uint add l 1 8
+          end
+        end
+        at_i = add at_i wide
+      end
+    end
+    if gt at_i 4096
+      ret false
+    end
+    for i ulong 2048 bound 2048
+      ign = mapset m add add first mul t 8192 mul i 4 4 ulong or get hnTab mul i 2 shl get hnTab add mul i 2 1 16
+    end
+  end
+  ret vk_queue_copy add get vkBufH VK_BUF_LORA first add mapaddr m first mul count 8192 0
+end
+
+fn hn_json_lengths to void
+  for i ulong 256 bound 256
+    put hnLens8 i uchar hf_num
+  end
+end
+
+note Word in binding 17 of the next section, whose key was just read. base: file offset of the first one
+fn hn_word base ulong to ulong
+  ret div add HN_DATA sub hn_after hnOffset base 4
+end
+
+note A run without tiles: units blocks of each units
+fn hn_plain_run pipe ulong units ulong each ulong to void
+  blocks = div add units sub each 1 each
+  h3_pc 2 mul get hnTable 0 2048
+  h3_pc 4 blocks
+  h3_pc 5 each
+  h3_pc 8 0x40000000
+  h3_pc 9 0x40000000
+  h3_pc 10 0x40000000
+  h3_pc 11 0
+  h3_pc 12 0
+  h3_pc 13 0
+  h3_pc 15 units
+  hn_run pipe blocks
+end
+
+fn hn_run pipe ulong blocks ulong to void
+  vk_cmd_dispatch hn_pipe pipe 3072 64 div add blocks 127 128 1 1
+end
+
+note First and last byte of the entry's sections in the file
+global hnSpan ulong 2
+
+fn hn_span to bool
+  put hfPos 0 get hnHere 0
+  put hfPatLen 0 0
+  hf_add hnName
+  stop = hf_seek get hfPos 0
+  a = ulong 0xffffffffffffffff
+  b = ulong 0
+  while hf_after hnOffset bound 64
+    if ge get hfPos 0 stop
+      break
+    end
+    o = hf_num
+    n = hn_after hnLen
+    if lt o a
+      a = o
+    end
+    if gt add o n b
+      b = add o n
+    end
+  end
+  note A tensor whose values are all the same has none
+  if eq b 0
+    a = 0
+  end
+  put hnSpan 0 a
+  put hnSpan 1 b
+  put hfLen 0 stop
+  ret le a b
+end
+
+note Room in binding 17 for the packed tensor that was looked for last
+fn hn_room to bool
+  if not hn_span
+    ret false
+  end
+  base = get hnSpan 0
+  n = sub get hnSpan 1 base
+  note Grids and wide numbers are put together behind what is packed
+  need = add add HN_DATA n add 65536 mul get hfSize 0 2
+  ret hn_grow need
+end
+
+fn hn_grow need ulong to bool
+  if lt get vkBufSz VK_BUF_LORA need
+    ret vk_resize_buf VK_BUF_LORA need
+  end
+  ret true
+end
+
+note Up to 4 MiB go through a part of hfRoom that nothing else here uses, without a wait
+fn hn_bring n ulong to bool
+  if eq n 0
+    ret true
+  end
+  if gt n 4194304
+    ret hf_bring VK_BUF_LORA HN_DATA
+  end
+  from = add mapaddr get hfRoom 0 1048576
+  if not vk_read_file get hfFd 0 get hfOff 0 from n
+    ret false
+  end
+  ret vk_queue_copy add get vkBufH VK_BUF_LORA HN_DATA from n 0
+end
+
+note The packed tensor that was looked for last to byte dst of buffer buf, WORK or WT
+fn hn_upload buf ulong dst ulong to bool
+  whole = get hfLen 0
+  ok = hn_all buf dst
+  put hfLen 0 whole
+  ret ok
+end
+
+fn hn_all buf ulong dst ulong to bool
+  if or not hn_room gt buf VK_BUF_WT
+    ret false
+  end
+  size = get hfSize 0
+  base = get hnSpan 0
+  n = sub get hnSpan 1 base
+  put hfOff 0 base
+  put hfSize 0 n
+  ok = hn_bring n
+  put hfSize 0 size
+  put hnKeep 0 hn_end add HN_DATA n
+  put hfPos 0 get hnHere 0
+  if or not ok not hf_after hnCode
+    ret false
+  end
+  if eq get hfHdr get hfPos 0 102
+    ret hn_wide buf dst base
+  end
+  ret hn_coded mul buf 7 dst base
+end
+
+fn hn_end n ulong to ulong
+  ret mul div add n 255 256 256
+end
+
+note What the encoding at hfPos says, to byte dst of the buffer whose programs start at side
+fn hn_coded side ulong dst ulong base ulong to bool
+  c = get hfHdr get hfPos 0
+  if eq c 98
+    ret hn_bf16 side dst base
+  end
+  if eq c 118
+    ret hn_bytes side dst base
+  end
+  if eq c 116
+    ret hn_tiles side dst base
+  end
+  if and eq c 114 eq get hfHdr add get hfPos 0 1 111
+    ret hn_grid side dst base
+  end
+  note Left are differences to another model
+  ret false
+end
+
+note FP32 numbers that are 16-bit ones, but for a few
+fn hn_wide buf ulong dst ulong base ulong to bool
+  n = hn_after hnN
+  if not hf_after hnCode
+    ret false
+  end
+  half = get hnKeep 0
+  put hnKeep 0 add half hn_end mul n 2
+  c = get hfHdr get hfPos 0
+  if and eq c 114 eq get hfHdr add get hfPos 0 1 97
+    half = mul hn_word base 4
+  else
+    if not hn_coded 14 half base
+      ret false
+    end
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div half 4
+  h3_pc 3 div dst 4
+  h3_pc 4 n
+  h3_pc 5 0
+  vk_cmd_dispatch hn_pipe add mul buf 7 5 3072 64 div add n 255 256 1 1
+  ret hn_singles mul buf 7 dst base 1
+end
+
+note The values that did not fit, whose places and values come next
+fn hn_singles side ulong dst ulong base ulong wide ulong to bool
+  ign = hf_after hnExc
+  h3_pc 0 hn_word base
+  n = div hn_after hnLen 4
+  ign2 = hf_after hnExc
+  h3_pc 1 hn_word base
+  h3_pc 3 div dst 4
+  h3_pc 4 n
+  h3_pc 5 wide
+  h3_pc 6 0
+  h3_pc 7 0
+  if gt n 0
+    vk_cmd_dispatch hn_pipe add side 6 3072 64 1 1 1
+  end
+  ret vk_cmd_submit_wait
+end
+
+fn hn_float e long m ulong whole bool to f32
+  v = f64 m
+  v = div v 8.0f64
+  if whole
+    v = add v 1.0f64
+  end
+  for i long 16 bound 16
+    if lt i e
+      v = mul v 2.0f64
+    end
+    if lt i neg e
+      v = div v 2.0f64
+    end
+  end
+  ret f32 v
+end
+
+note Value of code s: a small integer, or the number of 8 or 4 bits with this pattern
+fn hn_value kind ulong s ulong least long to f32
+  if eq kind 105
+    ret f32 add long s least
+  end
+  v = f32 0.0
+  if eq kind 52
+    e = and shr s 3 15
+    if eq e 0
+      v = hn_float -6 and s 7 false
+    else
+      v = hn_float sub long e 7 and s 7 true
+    end
+    if eq and s 127 127
+      nan = uint 0x7fc00000
+      v = bitcast f32 nan
+    end
+    if ge s 128
+      v = neg v
+    end
+    ret v
+  end
+  m = and s 3
+  if lt and s 7 4
+    v = div f32 m 2.0f32
+  else
+    v = add 2.0f32 f32 m
+    if eq m 2
+      v = 4.0f32
+    end
+    if eq m 3
+      v = 6.0f32
+    end
+  end
+  if eq and s 8 8
+    v = neg v
+  end
+  ret v
+end
+
+note The whole number that starts at hfPos
+fn hn_signed to long
+  minus = eq get hfHdr get hfPos 0 45
+  v = long hf_num
+  if minus
+    v = neg v
+  end
+  ret v
+end
+
+note The values of all codes to the start of binding 17. zero: the code of minus zero
+fn hn_values kind ulong least long zero ulong to bool
+  m = get hfRoom 0
+  for s ulong 256 bound 256
+    v = ulong bitcast uint hn_value kind s least
+    if eq s zero
+      v = 0x80000000
+    end
+    ign4 = mapset m mul s 4 4 v
+  end
+  if not vk_queue_copy get vkBufH VK_BUF_LORA mapaddr m 1024 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+note Codes times a scale for each tile
+fn hn_grid side ulong dst ulong base ulong to bool
+  n = hn_after hnN
+  if not hf_after hnLayout
+    ret false
+  end
+  form = get hfHdr get hfPos 0
+  start = get hfPos 0
+  stop = get hfLen 0
+  ign = hf_after hnRows
+  head = get hfPos 0
+  rows = hf_num
+  cols = hn_after hnCols
+  unit = hn_after hnUnit
+  ign2 = hf_after hnLeast
+  least = hn_signed
+  note What only some have is looked for in the part where it would be
+  rest = get hfPos 0
+  ign3 = hf_after hnBlock
+  put hfLen 0 get hfPos 0
+  put hfPos 0 rest
+  zero = ulong 256
+  if hf_after hnZero
+    zero = hf_num
+  end
+  put hfPos 0 rest
+  h3_pc 6 0
+  h3_pc 5 0
+  more = ulong 0
+  if hf_after hnOffs
+    note They take the place of the smallest code
+    more = hn_word base
+    least = 0
+  end
+  put hfLen 0 head
+  put hfPos 0 start
+  kind = ulong 105
+  if hf_after hnBook
+    kind = ulong get hfHdr add get hfPos 0 1
+  end
+  put hfPos 0 start
+  high = ulong 1
+  if hf_after hnHigh
+    high = hf_num
+  end
+  put hfLen 0 stop
+  put hfPos 0 rest
+  each = hn_after hnBlock
+  if not hn_codes n each base
+    ret false
+  end
+  wide = unit
+  if eq form 99
+    high = rows
+    wide = 1
+  end
+  if not hn_values kind least zero
+    ret false
+  end
+  ign5 = hf_after hnScales
+  ign6 = vk_cmd_begin
+  h3_pc 0 div get hnKeep 0 4
+  h3_pc 1 0
+  h3_pc 2 hn_word base
+  h3_pc 3 div dst 4
+  h3_pc 4 div add n 1 2
+  h3_pc 5 more
+  more_on = ulong 0
+  if gt more 0
+    more_on = 1
+  end
+  h3_pc 6 more_on
+  h3_pc 7 rows
+  h3_pc 8 cols
+  h3_pc 9 high
+  h3_pc 10 wide
+  h3_pc 11 div add cols sub wide 1 wide
+  h3_pc 12 8
+  h3_pc 13 0
+  h3_pc 14 2
+  vk_cmd_dispatch hn_pipe add side 4 3072 64 div add div add n 1 2 255 256 1 1
+  ret hn_singles side dst base 0
+end
+
+note The codes of a grid, one byte each, to byte hnKeep of binding 17
+fn hn_codes n ulong each ulong base ulong to bool
+  if not hf_after hnMode
+    ret false
+  end
+  c = get hfHdr get hfPos 0
+  h3_pc 3 div get hnKeep 0 4
+  if eq c 104
+    ign = hf_after hnLens
+    hn_json_lengths
+    if not hn_tables 1
+      ret false
+    end
+    ign2 = hf_after hnOffs
+    h3_pc 0 hn_word base
+    ign3 = hf_after hnStream
+    h3_pc 1 hn_word base
+    ign4 = vk_cmd_begin
+    hn_plain_run 14 div add n 3 4 div each 4
+    ret vk_cmd_submit_wait
+  end
+  from = ulong 0
+  if eq c 114
+    put hnKeep 0 mul hn_word base 4
+    ret true
+  end
+  note All the same
+  v = hn_after hnValue
+  for i ulong 65536 bound 65536
+    ign5 = mapset get hfRoom 0 mul i 4 4 mul v 0x01010101
+  end
+  while lt from n bound 65536
+    k = sub add n 3 from
+    if gt k 262144
+      k = 262144
+    end
+    if not vk_queue_copy add get vkBufH VK_BUF_LORA add get hnKeep 0 from mapaddr get hfRoom 0 mul div k 4 4 0
+      ret false
+    end
+    from = add from k
+  end
+  ret vk_cmd_submit_wait
+end
+
+note ---- Tensors packed as amaf::name in a safetensors file ----
+
+note What the header says about such a tensor: values, kind (1 if FP16, 2 if FP32 numbers that are 16-bit ones), 1 if it is a grid;
+note of its parts the bytes before the codes, scales, offsets and values (1 more; 0 if there is none), then columns, rows and columns
+note of a tile, tiles in a row, bits of a code, the code of minus zero. Then place and size in the file of the single values'
+note places, and their place; the smallest code
+global hnQ ulong 16
+global hnQLeast long 1
+
+note hfName without .weight, which these names leave out
+fn hn_short to bool
+  n = get hfNameLen 0
+  k = len hnWeight
+  if le n k
+    ret false
+  end
+  for i ulong k bound 16
+    if ne get hfName add sub n k i get hnWeight i
+      ret false
+    end
+  end
+  put hfNameLen 0 sub n k
+  ret true
+end
+
+fn hn_packed to bool
+  n = get hfNameLen 0
+  if not hn_short
+    ret false
+  end
+  ok = hn_packed_as
+  put hfNameLen 0 n
+  ret ok
+end
+
+fn hn_packed_as to bool
+  if not hf_plan 199
+    ret false
+  end
+  put hnSpan 0 get hfOff 0
+  put hnSpan 1 get hfSize 0
+  hf_wrap hfKEq hfKEobj
+  put hfPos 0 0
+  if not hf_find
+    ret false
+  end
+  ign = hf_after hnQn
+  n = hf_num
+  put hnQ 0 n
+  ign2 = hf_after hnQsrc
+  p = get hfPos 0
+  kind = ulong 0
+  size = mul n 2
+  if eq get hfHdr p 105
+    size = n
+  end
+  if eq get hfHdr add p 1 51
+    kind = 2
+    size = mul n 4
+    p = add p 4
+  end
+  if eq get hfHdr p 102
+    kind = or kind 1
+  end
+  put hnQ 1 kind
+  ign3 = hf_after hnQgrid
+  put hnQ 2 0
+  if ne get hfHdr get hfPos 0 110
+    put hnQ 2 1
+    for i ulong 4 bound 4
+      ign4 = hf_after hnQo
+      ign5 = hf_after hnQcolon
+      v = ulong 0
+      if ne get hfHdr get hfPos 0 110
+        v = add hf_num 1
+      end
+      put hnQ add 3 i v
+    end
+    for i ulong 5 bound 5
+      put hnQ add 7 i hf_num
+    end
+    ign6 = hf_after hnQleast
+    put hnQLeast 0 hn_signed
+    ign7 = hf_after hnQzero
+    z = hn_signed
+    put hnQ 12 256
+    if ge z 0
+      put hnQ 12 ulong z
+    end
+  end
+  put hnQ 14 0
+  if hf_locate hnExcIdx hfKObj
+    put hnQ 13 get hfOff 0
+    put hnQ 14 get hfSize 0
+    if not hf_locate hnExcVal hfKObj
+      ret false
+    end
+    put hnQ 15 get hfOff 0
+  end
+  put hfSize 0 size
+  put hnPacked 0 1
+  ret true
+end
+
+note The packed tensor that was looked for last to byte dst of buffer buf, WORK or WT
+fn hn_unpack buf ulong dst ulong to bool
+  size = get hfSize 0
+  ok = hn_unpack_all buf dst size
+  put hfSize 0 size
+  ret ok
+end
+
+fn hn_part buf ulong dst ulong off ulong n ulong to bool
+  put hfOff 0 off
+  put hfSize 0 n
+  ret hf_bring buf dst
+end
+
+fn hn_unpack_all buf ulong dst ulong size ulong to bool
+  packed = get hnSpan 1
+  n = get hnQ 0
+  wide = ge get hnQ 1 2
+  grid = ne get hnQ 2 0
+  padded = mul get hfRecs add mul 199 HF_REC 2 256
+  s8 = ne get hfRecs mul 199 HF_REC 0
+  note What is not for dst as it is goes behind the packed data first; the single values lie behind that
+  keep = hn_end add HN_DATA packed
+  more = hn_end add keep mul add padded 1024 2
+  idx = get hnQ 14
+  val = div idx 4
+  if wide
+    val = div idx 2
+  end
+  if or gt buf VK_BUF_WT not hn_grow hn_end add add more idx add val 65536
+    ret false
+  end
+  if not hn_part VK_BUF_LORA HN_DATA get hnSpan 0 packed
+    ret false
+  end
+  if gt idx 0
+    if not hn_part VK_BUF_LORA more get hnQ 13 idx
+      ret false
+    end
+    if not hn_part VK_BUF_LORA hn_end add more idx get hnQ 15 val
+      ret false
+    end
+  end
+  aside = or wide and not grid ne padded n
+  to_b = buf
+  put_at = dst
+  if aside
+    to_b = 2
+    put_at = keep
+  end
+  if grid
+    if not hn_unpack_grid to_b put_at
+      ret false
+    end
+  else
+    ign = vk_cmd_begin
+    i = add 21 mul to_b 2
+    if not s8
+      i = add i 1
+    end
+    hf_unpack_by hn_pipe i 199 HN_DATA put_at
+  end
+  if wide
+    h3_pc 0 div keep 4
+    h3_pc 3 div dst 4
+    h3_pc 4 n
+    h3_pc 5 and get hnQ 1 1
+    vk_cmd_dispatch hn_pipe add mul buf 7 5 3072 64 div add n 255 256 1 1
+  else
+    if aside
+      if not vk_cmd_submit_wait
+        ret false
+      end
+      if not vk_queue_copy add get vkBufH buf dst add get vkBufH VK_BUF_LORA keep size 0
+        ret false
+      end
+    end
+  end
+  if gt idx 0
+    h3_pc 0 div more 4
+    h3_pc 1 div hn_end add more idx 4
+    h3_pc 3 div dst 4
+    h3_pc 4 div idx 8
+    h3_pc 5 0
+    h3_pc 6 1
+    h3_pc 7 div get hnQ 1 2
+    vk_cmd_dispatch hn_pipe add mul buf 7 6 3072 64 1 1 1
+  end
+  ret vk_cmd_submit_wait
+end
+
+fn hn_unpack_grid buf ulong dst ulong to bool
+  n = get hnQ 0
+  at_t = ulong 0
+  if eq get hnQ 6 0
+    if not hn_values 105 get hnQLeast 0 get hnQ 12
+      ret false
+    end
+  else
+    at_t = div add HN_DATA sub get hnQ 6 1 4
+  end
+  if ne get hnQ 5 0
+    note They take the place of the smallest code
+    if not hn_values 105 0 get hnQ 12
+      ret false
+    end
+  end
+  ign = vk_cmd_begin
+  h3_pc 0 div add HN_DATA sub get hnQ 3 1 4
+  h3_pc 1 at_t
+  h3_pc 2 div add HN_DATA sub get hnQ 4 1 4
+  h3_pc 3 div dst 4
+  h3_pc 4 div add n 1 2
+  h3_pc 5 0
+  h3_pc 6 0
+  if ne get hnQ 5 0
+    h3_pc 5 div add HN_DATA sub get hnQ 5 1 4
+    h3_pc 6 1
+  end
+  cols = get hnQ 7
+  h3_pc 7 div n cols
+  h3_pc 8 cols
+  h3_pc 9 get hnQ 8
+  h3_pc 10 get hnQ 9
+  h3_pc 11 get hnQ 10
+  bits = get hnQ 11
+  h3_pc 12 bits
+  h3_pc 13 1
+  each = ulong 2
+  if eq bits 4
+    each = 3
+  end
+  if eq bits 2
+    each = 4
+  end
+  h3_pc 14 each
+  vk_cmd_dispatch hn_pipe add mul buf 7 4 3072 64 div add div add n 1 2 255 256 1 1
+  ret true
+end
+
+fn hn_bf16 side ulong dst ulong base ulong to bool
+  n = hn_after hnN
+  each = hn_after hnBlock
+  ign = hf_after hnLens
+  hn_json_lengths
+  if not hn_tables 1
+    ret false
+  end
+  ign = vk_cmd_begin
+  ign2 = hf_after hnOffs
+  h3_pc 0 hn_word base
+  ign3 = hf_after hnStream
+  h3_pc 1 hn_word base
+  ign4 = hf_after hnLow
+  h3_pc 6 hn_word base
+  h3_pc 3 div dst 4
+  hn_plain_run add side 1 div n 2 div each 2
+  ret vk_cmd_submit_wait
+end
+
+note One byte of every number after the other, or for 8-bit numbers all at once
+fn hn_bytes side ulong dst ulong base ulong to bool
+  n = hn_after hnN
+  width = hf_num
+  each = hn_after hnBlock
+  planes = div width 8
+  if or ne rem width 8 0 or gt planes 4 eq planes 3
+    ret false
+  end
+  if eq planes 1
+    start = get hfPos 0
+    if not hf_after hnMode
+      ret false
+    end
+    if ne get hfHdr get hfPos 0 104
+      put hfPos 0 start
+      if not hn_codes n each base
+        ret false
+      end
+      if not vk_queue_copy add get vkBufH div side 7 dst add get vkBufH VK_BUF_LORA get hnKeep 0 n 0
+        ret false
+      end
+      ret vk_cmd_submit_wait
+    end
+    put hfPos 0 start
+  end
+  ign4 = vk_cmd_begin
+  for i ulong planes bound 4
+    put hnTable 0 i
+    if not hf_after hnMode
+      ret false
+    end
+    c = get hfHdr get hfPos 0
+    bit = hn_after hnBit
+    flags = ulong 255
+    if eq i 0
+      flags = or flags 131072
+    end
+    if eq planes 2
+      flags = or flags 262144
+    end
+    h3_pc 0 div HN_DATA 4
+    if eq c 104
+      ign = hf_after hnLens
+      hn_json_lengths
+      if not hn_tables 1
+        put hnTable 0 0
+        ret false
+      end
+      ign2 = hf_after hnOffs
+      h3_pc 0 hn_word base
+      ign3 = hf_after hnStream
+      h3_pc 1 hn_word base
+    end
+    if eq c 114
+      h3_pc 1 hn_word base
+      flags = or flags 65536
+    end
+    if eq c 99
+      h3_pc 1 div HN_DATA 4
+      flags = or sub flags 255 or 65536 shl hn_after hnValue 8
+    end
+    h3_pc 3 div dst 4
+    h3_pc 7 bit
+    h3_pc 14 flags
+    if eq planes 1
+      hn_plain_run side div add n 3 4 div each 4
+    else
+      hn_plain_run add side 2 n each
+    end
+  end
+  put hnTable 0 0
+  ret vk_cmd_submit_wait
+end
+
+note Rows cut into tiles that each have the best of 8 tables
+fn hn_tiles side ulong dst ulong base ulong to bool
+  rows = hn_after hnRows
+  across = hn_after hnAcross
+  high = hn_after hnTile
+  lane = hn_after hnLane
+  each = hn_after hnBlock
+  ign = hf_after hnLensAt
+  books = hn_after hnOffset
+  n = hn_after hnLen
+  if or or eq high 0 gt n 2048 not hn_ids base
+    ret false
+  end
+  note The tables that the tiles' numbers stand for
+  got = pread get hfFd 0 hnLens8 0 n long books
+  if ne got long n
+    ret false
+  end
+  if or ne rem rows high 0 not hn_tables div n 256
+    ret false
+  end
+  ign2 = hf_after hnOffs
+  h3_pc 0 hn_word base
+  ign3 = hf_after hnStream
+  h3_pc 1 hn_word base
+  h3_pc 2 0
+  h3_pc 3 div dst 4
+  h3_pc 11 div across 4
+  h3_pc 12 div HN_IDS 4
+  h3_pc 13 255
+  band = mul high across
+  turn = div each band
+  if eq turn 0
+    turn = 1
+  end
+  ign4 = vk_cmd_begin
+  if eq lane 4
+    note Symbols hold two rows
+    h3_pc 8 band
+    h3_pc 9 div high 2
+    h3_pc 15 mul rows across
+    if not vk_queue_zero add get vkBufH div side 7 dst mul rows across
+      ret false
+    end
+    h3_pc 4 div rows mul high turn
+    h3_pc 5 mul turn band
+    hn_run add side 3 div add div rows high sub turn 1 turn
+  else
+    wide = div lane 32
+    h3_pc 8 div band 4
+    h3_pc 9 mul high wide
+    h3_pc 10 wide
+    h3_pc 15 div mul rows across 4
+    h3_pc 5 div mul turn band 4
+    h3_pc 4 div add div rows high sub turn 1 turn
+    hn_run side div add div rows high sub turn 1 turn
+  end
+  ret vk_cmd_submit_wait
+end
+
+note The number of the table of every tile, to HN_IDS of binding 17
+fn hn_ids base ulong to bool
+  n = hn_after hnN
+  each = hn_after hnBlock
+  ign = hf_after hnMode
+  if or ne get hfHdr get hfPos 0 104 gt n sub HN_DATA HN_IDS
+    ret false
+  end
+  ign2 = hf_after hnLens
+  hn_json_lengths
+  if not hn_tables 1
+    ret false
+  end
+  ign3 = hf_after hnOffs
+  h3_pc 0 hn_word base
+  ign4 = hf_after hnStream
+  h3_pc 1 hn_word base
+  h3_pc 3 div HN_IDS 4
+  ign5 = vk_cmd_begin
+  hn_plain_run 14 div add n 3 4 div each 4
+  ret vk_cmd_submit_wait
+end

@@ -1,0 +1,172 @@
+note AmaFloat weights: entropy-coded tensors unpacked on the GPU.
+note src and dst_b below are the bindings of what is packed (WORK in the comments) and of the result (WT).
+note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, h3_spv.om.
+
+note Takes u bits off the front of the bit buffer hi:lo
+fn af_drop hi uint lo uint u uint to void
+  l = hv_get lo
+  hv_set hi hv_or hv_2 196 6 hv_get hi u hv_2 194 6 l hv_isub hv_k 32 u
+  hv_set lo hv_2 196 6 l u
+end
+
+note Entry of the table of 16-bit words in shared memory
+fn af_entry ix uint to uint
+  w = hv_asu hv_sm_get hv_shr ix 1
+  ret hv_and hv_2 194 6 w hv_shl hv_and ix 1 4 65535
+end
+
+note First row or group of slice s: s * n / slices
+fn af_start s uint n uint slices uint to uint
+  ret hv_2 134 6 hv_imul s n slices
+end
+
+note =========================================================================
+note S8 tensors. The 32 lanes of a warp share one stream of words per slice: a lane that has fewer than 24
+note bits left takes the next word, in lane order. Codes are at most 12 bits long; an entry is value << 8 | length
+note Push constants (u32 word offsets): pc[0]=offStream, pc[1]=offOff, pc[2]=offTable (all WORK), pc[3]=offOut (WT)
+note   pc[4]=slices, pc[5]=rows of 256 bytes. LocalSize(128, 1, 1), dispatch gx = (slices+3)/4
+note =========================================================================
+fn emit_af_s8 src uint dst_b uint to ulong
+  hv_begin 128 2048
+  hv_const 6 32
+  hv_const 6 128
+  hv_const 6 255
+  hv_const 6 65535
+  hv_main
+  hi = hv_var
+  lo = hv_var
+  cnt = hv_var
+  p = hv_var
+  r = hv_var
+  tid = hv_builtin 33 0
+  tab = hv_iadd hv_pc 2 tid
+  slot = tid
+  for j uint 16 bound 16
+    if gt j 0
+      tab = hv_iadd tab hv_k 128
+      slot = hv_iadd slot hv_k 128
+    end
+    hv_sm_put slot hv_asf hv_load src tab false
+  end
+  spv_wg_barrier
+  lane = hv_and tid 31
+  s = hv_iadd hv_shl hv_builtin 34 0 2 hv_shr tid 5
+  slices = hv_pc 4
+  rows = hv_pc 5
+  live = hv_lt s slices
+  first_row = af_start s rows slices
+  last_row = hv_sel live af_start hv_iadd s 28 rows slices 27
+  hv_set hi 27
+  hv_set lo 27
+  hv_set cnt 27
+  hv_set p hv_iadd hv_pc 0 hv_load src hv_iadd hv_pc 1 hv_sel live s 27 false
+  hv_set r first_row
+  below = hv_isub hv_2 196 6 28 lane 28
+  dst = hv_iadd hv_pc 3 hv_shl lane 1
+  top = hv_loop r last_row
+  acc = uint 27
+  for w uint 2 bound 2
+    acc = uint 27
+    for e uint 2 bound 2
+      c = hv_get cnt
+      need = hv_lt c hv_k 24
+      mask = hv_id
+      spv_ballot mask need
+      n = hv_id
+      spv_popc n hv_2 199 6 mask below
+      q = hv_get p
+      x = hv_load src hv_iadd q n false
+      hv_set hi hv_sel need hv_or hv_get hi hv_2 194 6 x c hv_get hi
+      hv_set lo hv_sel need hv_2 196 6 x hv_isub hv_k 32 c hv_get lo
+      hv_set cnt hv_sel need hv_iadd c hv_k 32 c
+      all = hv_id
+      spv_popc all mask
+      hv_set p hv_iadd q all
+      for z uint 2 bound 2
+        t = af_entry hv_shr hv_get hi 20
+        u = hv_and t 255
+        af_drop hi lo u
+        hv_set cnt hv_isub hv_get cnt u
+        acc = hv_or acc hv_shl hv_shr t 8 mul add mul e 2 z 8
+      end
+    end
+    o = hv_iadd dst hv_shl hv_get r 6
+    if eq w 1
+      o = hv_iadd o 28
+    end
+    spv_store_u32 dst_b hv_id o acc
+  end
+  hv_next r top
+  ret hv_finish
+end
+
+note =========================================================================
+note BF16 tensors. High bytes are entropy coded in 128 streams per slice, whose words alternate; low bytes are plain.
+note Codes are at most 8 bits long; an entry is high byte << 8 | length
+note Push constants: as above, with pc[5]=groups of 1024 values and pc[6]=offLow (WORK)
+note LocalSize(128, 1, 1), dispatch gx = slices
+note =========================================================================
+fn emit_af_bf16 src uint dst_b uint to ulong
+  hv_begin 128 128
+  hv_const 6 32
+  hv_const 6 128
+  hv_const 6 255
+  hv_const 6 65535
+  hv_const 6 0xff00
+  hv_main
+  hi = hv_var
+  lo = hv_var
+  cnt = hv_var
+  p = hv_var
+  g = hv_var
+  tid = hv_builtin 33 0
+  hv_sm_put tid hv_asf hv_load src hv_iadd hv_pc 2 tid false
+  spv_wg_barrier
+  s = hv_builtin 34 0
+  slices = hv_pc 4
+  groups = hv_pc 5
+  hv_set g af_start s groups slices
+  last_g = af_start hv_iadd s 28 groups slices
+  q = hv_iadd hv_iadd hv_pc 0 hv_load src hv_iadd hv_pc 1 s false tid
+  q2 = hv_iadd q hv_k 128
+  hv_set hi hv_load src q false
+  hv_set lo hv_load src q2 false
+  hv_set cnt hv_k 32
+  hv_set p q2
+  note hi always holds the next 32 bits; cnt is how many of the bits in lo are valid
+  top = hv_loop g last_g
+  row = hv_iadd hv_shl hv_get g 7 tid
+  lows = hv_iadd hv_pc 6 hv_shl row 1
+  dst = hv_iadd hv_pc 3 hv_shl row 2
+  for h uint 2 bound 2
+    lb = hv_load src hv_iadd lows hv_k h false
+    for z uint 2 bound 2
+      w = uint 27
+      for e uint 2 bound 2
+        t = af_entry hv_shr hv_get hi 24
+        u = hv_and t 255
+        i = add mul z 2 e
+        low = hv_and hv_shr lb mul i 8 255
+        v = hv_or hv_and t 0xff00 low
+        if eq e 1
+          v = hv_shl v 16
+        end
+        w = hv_or w v
+        af_drop hi lo u
+        c = hv_get cnt
+        note Fewer than u bits were left in lo: bring in the next word of this stream
+        dry = hv_lt c u
+        nx = hv_iadd hv_get p hv_k 128
+        x = hv_load src nx false
+        miss = hv_isub u c
+        hv_set hi hv_sel dry hv_or hv_get hi hv_2 194 6 x hv_isub hv_k 32 miss hv_get hi
+        hv_set lo hv_sel dry hv_2 196 6 x miss hv_get lo
+        hv_set cnt hv_sel dry hv_isub hv_k 32 miss hv_isub c u
+        hv_set p hv_sel dry nx hv_get p
+      end
+      spv_store_u32 dst_b hv_id hv_iadd dst hv_k add mul h 2 z w
+    end
+  end
+  hv_next g top
+  ret hv_finish
+end
