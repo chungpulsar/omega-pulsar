@@ -1,6 +1,6 @@
 # OmegaPulsar
 
-[chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar) · [GitHub Sponsors](https://github.com/sponsors/chungpulsar) · **MIT Open Source** · **Ω** Built in [Omega `2.1.4`](https://omegese.com/) ([`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton))
+[chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar) · [GitHub Sponsors](https://github.com/sponsors/chungpulsar) · **MIT Open Source** · **Ω** Built in [Omega `2.1.7`](https://omegese.com/) ([`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton))
 
 ### **0 Python. 0 PyTorch. 0 C/C++. 0 Rust. 0 CUDA. 0 Vulkan. 0 libc. 0 ffmpeg.**
 
@@ -68,12 +68,12 @@ Silicon-verified on a single stock `NVIDIA GeForce RTX 4090` (`24 GB`, Linux x86
 
 ## Build from Source (Linux x86-64)
 
-Everything builds with a single pinned `omc-x86_64` (`v2.1.4`) compiler binary and the self-hosted Pure-Omega `./build` coordinator (`build.om` — zero `make`, zero `cmake`, zero `libc`):
+Everything builds with a single pinned `omc-x86_64` (`v2.1.7`, built from source via `drakestapleton/omega-compiler`) compiler binary and the self-hosted Pure-Omega `./build` coordinator (`build.om` — zero `make`, zero `cmake`, zero `libc`):
 
 ```bash
 git clone https://github.com/chungpulsar/omega-pulsar.git && cd omega-pulsar
-curl -fsSLO https://github.com/drakestapleton/omega-mv/releases/download/v2.1.4/omc-x86_64
-echo "8920a077fe444ae0212c4a32b6e7468daf83d53d6fd39c42ae873fd3cc63721b  omc-x86_64" | sha256sum -c
+# Build omc-x86_64 v2.1.7 from source (328-byte x86-64 seed) or fetch release binary:
+echo "e0589639a33a7f3abefa8d7de56f1b1ae548695a33b21530be8d82e488907ec9  omc-x86_64" | sha256sum -c
 chmod +x omc-x86_64
 ./omc-x86_64 --target x86linux --out build < build.om
 OMC=./omc-x86_64 ./build all

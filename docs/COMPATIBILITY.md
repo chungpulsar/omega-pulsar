@@ -5,7 +5,7 @@ Verdicts follow the 6 strict words (`PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE
 
 ## Shipped `1.0.0` Static Binaries (`7/7` Pure-Omega ELFs)
 
-All 7 shipped executables are compiled from 100% Pure Omega with pinned `omc 2.1.4` (`sha256: 8920a077...`), link **zero userspace shared libraries** (`ldd`: `not a dynamic executable`), contain **zero network URLs or `AF_INET` sockets**, and leak **zero local home-directory paths**:
+All 7 shipped executables are compiled from 100% Pure Omega with pinned `omc 2.1.7` (`sha256: e0589639...`), link **zero userspace shared libraries** (`ldd`: `not a dynamic executable`), contain **zero network URLs or `AF_INET` sockets**, and leak **zero local home-directory paths**:
 
 | Binary | Size | Kernel / IPC Boundary | Gate Status |
 |---|---:|---|---|
