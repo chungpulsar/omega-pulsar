@@ -29,22 +29,13 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 
 ## Benchmarks (Stock RTX 4090, `sm_89`)
 
-Silicon-verified on a single stock `NVIDIA GeForce RTX 4090` (`24 GB`, Linux x86-64, driver `620.85.02`, `ZERO_XID`, `0` shared libs):
-
-| Metric | `1.1.0` Pure Omega | Reference / Ceiling |
-|---|---:|---:|
-| **`BF16 → FP32` Tensor-Core GEMM (`4096³`)** | **`143.24 TFLOPs`** (`0 ULP`) | **`86.7%`** of `165.2 TFLOPs` `BF16→FP32` peak |
-| **VRAM Copy (`256 MiB`)** | **`908.5 GB/s`** (`295 µs`) | **`90.1%`** of `1,008 GB/s` GDDR6X peak |
-| **`flux3-klein` `512²` / `1024²` (warm / `--daemon`)** | **`0.66 s`** / **`2.45 s`** | **`34.3×`** faster vs `0.8.0` (`22.61 s`) |
-| **`ltx25-22b` 22B Video (warm / +BigVGAN audio / new prompt)** | **`2.21 s`** / **`4.57 s`** / **`4.75 s`** | **`77.9×`** faster vs `0.8.0` (`172.19 s`) |
-| **Energy per Image (`flux3-klein` `512²`)** | **`0.257 kJ`** (`66°C` max) | **`16×`** less energy vs `0.8.0` (`4.11 kJ`) |
-| **UI Idle Overhead / Total Footprint** | **`0.0%` GPU · `0 MiB` VRAM · `1.6 MB`** | `~12 GB` (Python/PyTorch/CUDA/FFmpeg) |
-
 ![OmegaPulsar 0.8.0 vs 1.1.0 Inference Latency on RTX 4090](docs/bench-latency.svg)
 
 ![OmegaPulsar Energy Efficiency and CUDA vs Pure Omega Footprint](docs/bench-energy.svg)
 
 ![OmegaPulsar 1.1.0 Direct-to-Silicon SM_89 Hardware Utilization on Stock RTX 4090](docs/bench-silicon.svg)
+
+![OmegaPulsar 1.1.0 Stock RTX 4090 Benchmark Overview](docs/bench-overview.svg)
 
 ---
 
