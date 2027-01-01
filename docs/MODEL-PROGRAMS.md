@@ -84,6 +84,7 @@ bin/omega-moss  --cfg=4 <network> <encoder> <merges.txt> "<prompt>" 1024x1024 20
 The programs use the runtime of `nvrm_ctx.om` and `qmd_v3.om`. `vk_host.om` adds what they need on top of it: main
 memory that the GPU can read, file reads into it, queued copies, and buffers that change size. Its copies wait for the
 kernels before them, so streaming blocks does not overlap with computing yet.
+It needs driver 590 or newer: older ones have another layout for giving memory back.
 
 ## Tests
 

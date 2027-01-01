@@ -182,6 +182,20 @@ V
     cat tests/mp4_track_test.om
   } > "$D/a.om"
   check MP4_TRACK_TEST "$D/a.om"
+
+  # The driver calls go to stubs, which can fail
+  {
+    head2
+    cat tests/vk_host_stubs.om
+    part $G/nvrm_ctx.om "fn ada_pzero " "fn ada_hput "
+    part $G/nvrm_ctx.om "fn ada_pput " "fn ada_cget "
+    part $G/vk_host.om "note Free memory of the GPU in bytes" "fn vh_free_memory "
+    part $G/vk_host.om "note Gives back what slot s holds" "note Memory of this program that the GPU copies"
+    cat tests/vk_host_test.om
+  } | sed -e 's/fopen adaNvCtl 0 len adaNvCtl 524290 0/long 40/' -e 's/fclose int r$/ht_shut/' \
+    -e 's/uvmctl get adaFd 2 uint 34 adaPar 0 16/ht_uvm/' -e 's/mapdrop get adaMMap s/ht_map s/' \
+    -e 's/devctl get adaFd 0 uint 3222292009 adaPar 0 16/ht_rm/' > "$D/a.om"
+  check VK_HOST_TEST "$D/a.om"
 else
   if [ -z "$GPU_RT" ]; then
     GPU_RT="$D/rt.om"

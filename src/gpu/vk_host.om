@@ -11,16 +11,22 @@ const VH_ZERO ulong 1048576
 note Slot of the zeros that vk_queue_zero copies, plus 1
 global vhZero ulong 1
 
-note Free memory of the GPU in bytes, or 0. Needs no vk_init: it asks through a client of its own, closed at the end
+note Free memory of the GPU in bytes, or 0. Works before and after vk_init: it asks through a client of its own, closed at
+note the end, and leaves that of vk_init as it is
 fn vk_memory to ulong
   r = fopen adaNvCtl 0 len adaNvCtl 524290 0
   if lt r 0
     ret 0
   end
+  fd = get adaFd 0
+  client = get adaObj 0
+  seq = get adaSeq 0
   put adaFd 0 int r
   n = vh_free_memory
   ign = fclose int r
-  put adaObj 0 0
+  put adaFd 0 fd
+  put adaObj 0 client
+  put adaSeq 0 seq
   ret n
 end
 
@@ -108,28 +114,39 @@ fn vh_slot va ulong to ulong
   ret ADA_MAX_ALLOCS
 end
 
+note Gives back what slot s holds. If a step fails, the slot stays taken, and another call goes on from that step
 fn vh_drop s ulong to bool
   if ge s ADA_MAX_ALLOCS
     ret false
   end
-  note UVM_FREE
-  ada_pzero
-  ada_pp64 0 get adaMAddr s
-  r = uvmctl get adaFd 2 uint 34 adaPar 0 16
-  ok = and eq r 0 eq ada_pget 8 0
+  note UVM_FREE as drivers from 590 on have it: the status is at +8. Older ones have the length there and the status at
+  note +16, so they refuse this call, and it looks like success here
+  if eq get adaMFlag s 1
+    ada_pzero
+    ada_pp64 0 get adaMAddr s
+    r = uvmctl get adaFd 2 uint 34 adaPar 0 16
+    if or ne r 0 ne ada_pget 8 0
+      ret false
+    end
+    put adaMFlag s 2
+  end
   if gt get adaMMap s 0
-    ok = and ok ge mapdrop get adaMMap s 0
+    if lt mapdrop get adaMMap s 0
+      ret false
+    end
+    put adaMMap s 0
   end
   note NV_ESC_RM_FREE
   ada_pzero
   ada_pput 0 get adaObj 0
   ada_pput 4 get adaObj 1
   ada_pput 8 get adaMObj s
-  r = devctl get adaFd 0 uint 3222292009 adaPar 0 16
-  ok = and ok and eq r 0 eq ada_pget 12 0
+  r2 = devctl get adaFd 0 uint 3222292009 adaPar 0 16
+  if or ne r2 0 ne ada_pget 12 0
+    ret false
+  end
   put adaMFlag s 0
-  put adaMMap s 0
-  ret ok
+  ret true
 end
 
 note Memory of this program that the GPU copies from directly; a mapping, or 0
