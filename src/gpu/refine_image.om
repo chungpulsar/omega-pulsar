@@ -1,0 +1,204 @@
+note Pictures for omega-refine: brings parts of them to other sizes, makes soft masks, and lays what changed over the clip.
+note Composes after: refine_track.om.
+
+note Number i of a source: bytes, or FP32
+fn ri_get m long bytes bool i ulong to f32
+  if bytes
+    ret f32 and shr mapget m mul div i 4 4 4 mul rem i 4 8 255
+  end
+  ret bitcast f32 uint mapget m mul i 4 4
+end
+
+fn ri_byte v f32 to ulong
+  if lt v 0.0f32
+    ret 0
+  end
+  if ge v 254.5f32
+    ret 255
+  end
+  ret ulong add v 0.5f32
+end
+
+note ---- Masks ----
+note A mask is as wide and high as a quarter of the new picture, with 8 bits a number
+
+fn rm_soft x f64 to f64
+  t = rt_clamp x 0.0f64 1.0f64
+  ret mul mul t t sub 3.0f64 mul 2.0f64 t
+end
+
+note The sides of a part go out in a sixteenth of it, except where the whole picture ends
+fn rm_side p ulong k ulong x f64 y f64 wide f64 high f64 to f64
+  left = rl_of p k 0
+  top = rl_of p k 1
+  w = rl_of p k 2
+  h = rl_of p k 3
+  fade = mul 0.0625f64 rt_min w h
+  v = 1.0f64
+  if gt left 0.5f64
+    v = rt_min v div sub x left fade
+  end
+  if gt top 0.5f64
+    v = rt_min v div sub y top fade
+  end
+  if lt add left w sub wide 0.5f64
+    v = rt_min v div sub add left w x fade
+  end
+  if lt add top h sub high 0.5f64
+    v = rt_min v div sub add top h y fade
+  end
+  ret rm_soft v
+end
+
+note An ellipse around the face with a soft edge. wider: pixels of the new picture to add to it
+fn rm_face p ulong k ulong x f64 y f64 wider f64 to f64
+  scale = div f64 get rlHead add mul p 4 2 rl_of p k 2
+  unit = div f64 get rlHead add mul p 4 2 512.0f64
+  h = mul rl_of p k 7 scale
+  more = add rt_min mul get roOf RO_DILATE unit mul 0.2f64 h wider
+  soft = rt_clamp mul get roOf RO_FEATHER unit mul 0.08f64 h mul 0.16f64 h
+  rx = add mul mul rl_of p k 6 0.5f64 scale more
+  ry = add mul h 0.5f64 more
+  dx = div mul sub x rl_of p k 4 scale rx
+  dy = div mul sub y rl_of p k 5 scale ry
+  far = mul sub hs_root add mul dx dx mul dy dy 1.0f64 mul 0.5f64 add rx ry
+  ret rm_soft sub 1.0f64 div far mul soft 2.0f64
+end
+
+note The shape of a body from the detector: [240, 240] with 8 bits a number, for the finds of one frame after another
+note (RS_EACH of them), and where that picture lies over the clip's: scale and edges
+const RS_SIDE ulong 240
+const RS_EACH ulong 8
+global rsShape long 1
+global rsPlace f64 3
+
+fn rm_shape f ulong d ulong x ulong y ulong to f64
+  if or ge x RS_SIDE ge y RS_SIDE
+    ret 0.0f64
+  end
+  ret f64 ri_get get rsShape 0 true add mul add mul add mul f RS_EACH d RS_SIDE y RS_SIDE x
+end
+
+fn rm_body f ulong d ulong x f64 y f64 to f64
+  px = rt_max 0.0f64 sub mul add mul x get rsPlace 0 get rsPlace 1 0.25f64 0.5f64
+  py = rt_max 0.0f64 sub mul add mul y get rsPlace 0 get rsPlace 2 0.25f64 0.5f64
+  ix = ulong px
+  iy = ulong py
+  fx = sub px f64 ix
+  fy = sub py f64 iy
+  a = add mul rm_shape f d ix iy sub 1.0f64 fx mul rm_shape f d add ix 1 iy fx
+  b = add mul rm_shape f d ix add iy 1 sub 1.0f64 fx mul rm_shape f d add ix 1 add iy 1 fx
+  ret div add mul a sub 1.0f64 fy mul b fy 255.0f64
+end
+
+note The find of track t that is nearest to frame f, as frame * RS_EACH + find
+fn rm_nearest t ulong f ulong to ulong
+  best = ulong 0
+  far = ulong 100000
+  for g ulong RT_MOST bound 1024
+    if or or lt g rt_info t 0 gt g rt_info t 1 eq rt_box t g 4 0.0f64
+      continue
+    end
+    d = ulong rt_abs sub f64 g f64 f
+    k = sub ulong rt_box t g 4 1
+    if and lt d far lt k RS_EACH
+      far = d
+      best = add mul g RS_EACH k
+    end
+  end
+  ret best
+end
+
+global rmMask uchar 262144
+global rmOut uchar 65536
+
+note The mask for record k of pick p, in rmMask; wide, high: the clip's picture
+fn rm_make p ulong k ulong wide ulong high ulong to void
+  cw = div get rlHead add mul p 4 2 4
+  ch = div get rlHead add mul p 4 3 4
+  near = ulong 0
+  if ro_is RO_BODY
+    near = rm_nearest get rtPick p add get rlHead mul p 4 k
+  end
+  for y ulong ch bound 512
+    yy = add rl_of p k 1 div mul add f64 y 0.5f64 rl_of p k 3 f64 ch
+    for x ulong cw bound 512
+      xx = add rl_of p k 0 div mul add f64 x 0.5f64 rl_of p k 2 f64 cw
+      v = rm_side p k xx yy f64 wide f64 high
+      if gt v 0.0f64
+        if ro_is RO_BODY
+          v = mul v rm_body div near RS_EACH rem near RS_EACH xx yy
+        else
+          v = mul v rm_face p k xx yy 0.0f64
+        end
+      end
+      put rmMask add mul y cw x uchar ri_byte f32 mul v 255.0f64
+    end
+  end
+end
+
+note What of the latents may change: 16 pixels of the picture each, the most of the mask there and around, in rmOut
+fn rm_latent p ulong gate f64 to void
+  cw = div get rlHead add mul p 4 2 4
+  ch = div get rlHead add mul p 4 3 4
+  for y ulong div ch 4 bound 96
+    for x ulong div cw 4 bound 96
+      most = uchar 0
+      for i ulong 144 bound 144
+        yy = add mul y 4 div i 12
+        xx = add mul x 4 rem i 12
+        if or or lt yy 4 lt xx 4 or ge yy add ch 4 ge xx add cw 4
+          continue
+        end
+        v = get rmMask add mul sub yy 4 cw sub xx 4
+        if gt v most
+          most = v
+        end
+      end
+      put rmOut add mul y div cw 4 x uchar ri_byte mul f32 gate rm_most mul f32 most 3.0f32
+    end
+  end
+end
+
+fn rm_most v f32 to f32
+  if gt v 255.0f32
+    ret 255.0f32
+  end
+  ret v
+end
+
+note ---- What changed ----
+
+note The change of one part, [h, w, 4] from word from of a mapping: what all of it has in common, such as a change of the light,
+note is taken out, and the rest added to sum, [high, wide, 4], from x0, y0 on
+fn rd_add m long from ulong w ulong h ulong gate f64 to_m long at_to ulong wide ulong to void
+  all = new f64 4 0.0
+  for i ulong mul mul w h 4 bound 67108864
+    c = rem i 4
+    put all c add get all c mg m add from i
+  end
+  for c ulong 3 bound 3
+    put all c div get all c rt_max 1.0f64 get all 3
+  end
+  g = div gate 255.0f64
+  for i ulong mul w h bound 16777216
+    o = mul i 4
+    a = mg m add add from o 3
+    d = add at_to mul add mul div i w wide rem i w 4
+    for c ulong 3 bound 3
+      mp to_m add d c add mg to_m add d c mul g sub mg m add add from o c mul a get all c
+    end
+    mp to_m add d 3 add mg to_m add d 3 mul g a
+  end
+end
+
+fn rl_up v f64 from ulong most ulong to ulong
+  n = ulong v
+  if lt f64 n v
+    n = add n 1
+  end
+  if gt n most
+    n = most
+  end
+  ret sub n from
+end

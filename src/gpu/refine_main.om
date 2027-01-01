@@ -1,0 +1,980 @@
+note omega-refine plan <detector> <frames> <WxH> <name> [--kind=face|features|body] [--sure=] [--padding=] [--canvas=]
+note   [--dilation=] [--feather=] [--max=] [--least=] [--smooth=]
+note Finds faces or bodies in a clip (RGB, 3 bytes a pixel, one frame after the other) and writes for each a clip of its own,
+note <name>.<n>.ppm, what may change in it, <name>.<n>.mask.ppm, and for the second step <name>.plan and <name>.<n>.alpha.
+note Says for each: part <n> <WxH> <first frame> <frames>
+note omega-refine paste <frames> <WxH> <name> <result> [<before.raw> <after.raw>] for each part
+note Lays the change from before to after (raw files of omega-h3-dit) over the clip.
+note For RefMods there is refine_views.om. Composes after: nn.om, refine_track.om, refine_image.om.
+
+text rfPlan "plan"
+text rfNone ""
+text rfPaste "paste"
+text rfViews "views"
+text rfUsage "usage: omega-refine plan <detector> <frames.rgb> <WxH> <name> [--kind=face|features|body] [--sure=0..1] [--padding=] [--canvas=] [--dilation=] [--feather=] [--max=] [--least=] [--smooth=]\n       omega-refine paste <frames.rgb> <WxH> <name> <result.rgb> [<before.raw> <after.raw>] ...\n       omega-refine views <detector> [--most=tokens] [--close=tokens] <picture.ppm> ...\n"
+text rfE1 "the clip cannot be read, or its size is out of range (1024 frames at most)"
+text rfE2 "not enough memory"
+text rfE3 "the detector cannot be read: it has to be a file of detector_to_omega.py"
+text rfE4 "the detector failed"
+text rfE5 "a file cannot be written"
+text rfE6 "an option is wrong"
+text rfE7 "the plan does not belong to this clip"
+text rfE8 "a part's frames are missing or have another length"
+text rfPart "part "
+text rfSp " "
+text rfX "x"
+text rfFound "found "
+text rfAmong " in "
+text rfFrames " frames, "
+text rfDotPlan ".plan"
+text rfDot "."
+text rfPpm ".ppm"
+text rfMask ".mask.ppm"
+text rfAlpha ".alpha"
+text rfHead "P6\n"
+text rfTop "\n255\n"
+text rfKind "--kind="
+text rfK0 "face"
+text rfK1 "features"
+text rfK2 "body"
+text rfO0 "--sure="
+text rfO1 "--padding="
+text rfO2 "--canvas="
+text rfO3 "--dilation="
+text rfO4 "--feather="
+text rfO5 "--max="
+text rfO6 "--least="
+text rfO7 "--smooth="
+
+global rfW ulong 1
+global rfH ulong 1
+global rfN ulong 1
+global rfFd int 1
+note The frame that is being worked on, and how many bytes one has
+global rfPix long 1
+global rfEach ulong 1
+note What its file has in front of the pixels, and some room for numbers
+global rfSkip ulong 1
+global rfWork long 1
+note Where the GPU has the frame, and the result of emit_nn_bring, in numbers of WORK
+global rfIn ulong 1
+global rfTo ulong 1
+
+note The networks of h3_run.om are not in this program
+fn hw_evaluate k ulong n ulong s f64 to bool
+  ret false
+end
+
+fn rf_map n ulong to long
+  ret mapnew -1 0 add n 64 3 34
+end
+
+note Bytes off.. of a file to byte dst of a mapping
+fn rf_read fd int off ulong m long dst ulong n ulong to bool
+  done = ulong 0
+  while lt done n bound 65536
+    c = sub n done
+    if gt c 1048576
+      c = 1048576
+    end
+    r = pread fd hwBuf 0 c long add off done
+    if le r 0
+      ret false
+    end
+    ign = mapwrite m add dst done hwBuf 0 ulong r
+    done = add done ulong r
+  end
+  ret true
+end
+
+fn rf_write fd int m long n ulong to bool
+  done = ulong 0
+  while lt done n bound 65536
+    c = sub n done
+    if gt c 1048576
+      c = 1048576
+    end
+    ign = mapread m done hwBuf 0 c
+    if ne write fd hwBuf 0 c long c
+      ret false
+    end
+    done = add done c
+  end
+  ret true
+end
+
+fn rf_open path view uchar * to long
+  ret fopen path 0 len path 0 0
+end
+
+fn rf_clip path view uchar * size view uchar * to bool
+  put hwAt 0 0
+  w = hw_int size
+  p = get hwAt 0
+  if ge p len size
+    ret false
+  end
+  put hwAt 0 add p 1
+  h = hw_int size
+  if or ne get hwAt 0 len size or lt w 32 or lt h 32 or gt w 4096 gt h 4096
+    ret false
+  end
+  fd = rf_open path
+  if lt fd 0
+    ret false
+  end
+  put rfFd 0 int fd
+  end_at = fseek int fd 0 SEEK_END
+  each = mul mul w h 3
+  put rfW 0 w
+  put rfH 0 h
+  put rfN 0 div ulong end_at each
+  put rfEach 0 each
+  ret and and gt end_at 0 eq rem ulong end_at each 0 le get rfN 0 RT_MOST
+end
+
+fn rf_frame f ulong to bool
+  each = get rfEach 0
+  from = mul f each
+  if gt get rfSkip 0 0
+    from = get rfSkip 0
+  end
+  ret rf_read get rfFd 0 from get rfPix 0 0 each
+end
+
+note Starts the GPU with room for more numbers than the detector needs
+fn rf_gpu work ulong weights ulong to bool
+  if not vk_init mul work 4 add weights 1048576 1048576 134217728
+    ret false
+  end
+  put hdIo 0 vk_host_alloc mul work 4
+  put rfPix 0 vk_host_alloc add get rfEach 0 4096
+  ret and and ne get hdIo 0 0 ne get rfPix 0 0 nn_resizers
+end
+
+note Sends the frame to the GPU
+fn rf_up to bool
+  if not vk_queue_copy add get vkBufH VK_BUF_WORK mul get rfIn 0 4 mapaddr get rfPix 0 mul div add get rfEach 0 3 4 4 0
+    ret false
+  end
+  ret vk_cmd_submit_wait
+end
+
+note The name of a file: what was given, the number of the part if it is not -1, and what it ends with
+global rfName uchar 4200
+global rfNameN ulong 1
+
+fn rf_say s view uchar * to void
+  for i ulong len s bound 4096
+    n = get rfNameN 0
+    if lt n 4200
+      put rfName n get s i
+      put rfNameN 0 add n 1
+    end
+  end
+end
+
+fn rf_say_num v ulong to void
+  if ge v 10
+    rf_say_num div v 10
+  end
+  n = get rfNameN 0
+  put rfName n uchar add 48 rem v 10
+  put rfNameN 0 add n 1
+end
+
+fn rf_file name view uchar * p long ends view uchar * flags int to long
+  put rfNameN 0 0
+  rf_say name
+  if ge p 0
+    rf_say rfDot
+    rf_say_num ulong p
+  end
+  rf_say ends
+  ret fopen rfName 0 get rfNameN 0 flags 420
+end
+
+note ---- Finding ----
+
+note The clip's frame into the detector's square, grey around it, at the start of WORK. Keeps the place in rsPlace
+fn rf_square to void
+  side = nn_side
+  w = get rfW 0
+  h = get rfH 0
+  r = rt_min div f64 side f64 w div f64 side f64 h
+  nw = ulong add mul f64 w r 0.5f64
+  nh = ulong add mul f64 h r 0.5f64
+  put rsPlace 0 r
+  put rsPlace 1 f64 div sub side nw 2
+  put rsPlace 2 f64 div sub side nh 2
+  words = mul mul side side 3
+  nn_bring_sizes get rfIn 0 0 w h nw words
+  nn_bring_way 0 0.0f64 div 1.0f64 r
+  nn_bring_way 1 0.0f64 div 1.0f64 r
+  nn_pc 12 nh
+  nn_pc 13 div sub side nw 2
+  nn_pc 14 div sub side nh 2
+  nn_pc 15 side
+  nn_bring 1 words
+end
+
+fn rf_pix i ulong to f32
+  ret ri_get get rfPix 0 true i
+end
+
+note What may be something, best first: centre, size, how sure, and which place of which result: 64 of 7
+global rcOf f64 448
+global rcN ulong 1
+
+fn rc_at i ulong k ulong to f64
+  ret get rcOf add mul i 7 k
+end
+
+note Sorts one in. The last falls out if there are too many
+fn rc_add score f64 to ulong
+  n = get rcN 0
+  i = n
+  if ge n 64
+    if le score rc_at 63 4
+      ret 64
+    end
+    i = 63
+  else
+    put rcN 0 add n 1
+  end
+  while gt i 0 bound 64
+    if ge rc_at sub i 1 4 score
+      break
+    end
+    for k ulong 7 bound 7
+      put rcOf add mul i 7 k rc_at sub i 1 k
+    end
+    i = sub i 1
+  end
+  put rcOf add mul i 7 4 score
+  ret i
+end
+
+fn rf_out o ulong i ulong to ulong
+  ret get nnOut add mul o 6 i
+end
+
+note The result of a kind with places as high as h; NN_OUTS if there is none
+fn rf_result kind ulong h ulong to ulong
+  for o ulong get nnOuts 0 bound 16
+    if and eq rf_out o 0 kind or eq h 0 eq rf_out o 3 h
+      ret o
+    end
+  end
+  ret NN_OUTS
+end
+
+fn rf_value a ulong to f64
+  ret mg get hdIo 0 a
+end
+
+note Brings n numbers of WORK from a on to the same place of hdIo
+fn rf_fetch a ulong n ulong to void
+  ign = vk_queue_copy add mapaddr get hdIo 0 mul a 4 add get vkBufH VK_BUF_WORK mul a 4 mul n 4 0
+end
+
+note The boxes of result o that are at least as sure as least, before 1 / (1 + e^-x)
+fn rf_boxes o ulong least f64 to void
+  h = rf_out o 3
+  w = rf_out o 4
+  n = mul h w
+  step = f64 rf_out o 5
+  a = rf_out o 1
+  s0 = rf_out rf_result 2 h 1
+  for i ulong n bound 65536
+    s = rf_value add s0 i
+    if lt s least
+      continue
+    end
+    at_i = rc_add div 1.0f64 add 1.0f64 hs_exp neg s
+    if ge at_i 64
+      continue
+    end
+    x = add f64 rem i w 0.5f64
+    y = add f64 div i w 0.5f64
+    l = rf_value add a i
+    t = rf_value add add a n i
+    r = rf_value add add a mul n 2 i
+    b = rf_value add add a mul n 3 i
+    rf_keep at_i div sub mul add x mul 0.5f64 sub r l step get rsPlace 1 get rsPlace 0 div sub mul add y mul 0.5f64 sub b t step get rsPlace 2 get rsPlace 0 div mul add l r step get rsPlace 0 div mul add t b step get rsPlace 0 f64 add mul o 65536 i
+  end
+end
+
+fn rf_keep i ulong x f64 y f64 w f64 h f64 place f64 to void
+  put rcOf mul i 7 x
+  put rcOf add mul i 7 1 y
+  put rcOf add mul i 7 2 w
+  put rcOf add mul i 7 3 h
+  put rcOf add mul i 7 5 place
+  put rcOf add mul i 7 6 0.0f64
+end
+
+note Whether box i covers more than 6 tenths of what it shares with one of the finds of frame f that are there
+fn rf_double f ulong i ulong to bool
+  for k ulong get rtDetN f bound 32
+    a = mul rt_shared rt_det f k 0 rt_det f k 2 rc_at i 0 rc_at i 2 rt_shared rt_det f k 1 rt_det f k 3 rc_at i 1 rc_at i 3
+    all = sub add mul rt_det f k 2 rt_det f k 3 mul rc_at i 2 rc_at i 3 a
+    if gt a mul 0.6f64 all
+      ret true
+    end
+  end
+  ret false
+end
+
+note The shape of find k of frame f, from box i
+fn rf_shape f ulong k ulong i ulong to void
+  place = ulong rc_at i 5
+  o = div place 65536
+  cell = rem place 65536
+  c = rf_result 3 rf_out o 3
+  m = rf_result 4 0
+  each = mul rf_out c 3 rf_out c 4
+  base = mul add mul f RS_EACH k 57600
+  x0 = add mul sub rc_at i 0 mul rc_at i 2 0.5f64 get rsPlace 0 get rsPlace 1
+  x1 = add mul add rc_at i 0 mul rc_at i 2 0.5f64 get rsPlace 0 get rsPlace 1
+  y0 = add mul sub rc_at i 1 mul rc_at i 3 0.5f64 get rsPlace 0 get rsPlace 2
+  y1 = add mul add rc_at i 1 mul rc_at i 3 0.5f64 get rsPlace 0 get rsPlace 2
+  for p ulong 57600 bound 57600
+    x = mul add f64 rem p 240 0.5f64 4.0f64
+    y = mul add f64 div p 240 0.5f64 4.0f64
+    v = ulong 0
+    if and and gt x x0 lt x x1 and gt y y0 lt y y1
+      if gt rf_mask_sum add rf_out c 1 cell each add rf_out m 1 p 0.0f64
+        v = 1
+      end
+    end
+    put rmMask p uchar v
+  end
+  rf_soften base
+end
+
+global rmLine uchar 57600
+
+fn rf_mask_sum a ulong each ulong b ulong to f64
+  s = 0.0f64
+  for j ulong 32 bound 32
+    s = add s mul rf_value add a mul j each rf_value add b mul j 57600
+  end
+  ret s
+end
+
+note The shape in rmMask, made wider and with a soft edge, to byte base of rsShape. One place is 4 pixels of the detector's
+fn rf_soften base ulong to void
+  wide = ulong add div mul get roOf RO_DILATE get rsPlace 0 4.0f64 0.5f64
+  soft = add 1.0f64 div mul get roOf RO_FEATHER get rsPlace 0 4.0f64
+  reach = add wide add ulong soft 1
+  if gt reach 12
+    reach = 12
+  end
+  note How far each place is from the shape along its line, then from that the distance
+  for p ulong 57600 bound 57600
+    near = uchar 200
+    x = rem p 240
+    for i ulong add mul reach 2 1 bound 25
+      xx = sub add x i reach
+      if and lt xx 240 lt i 25
+        if ne get rmMask add sub p x xx 0
+          d = uchar ulong rt_abs sub f64 i f64 reach
+          if lt d near
+            near = d
+          end
+        end
+      end
+    end
+    put rmLine p near
+  end
+  for p ulong 57600 bound 57600
+    near = 100000.0f64
+    y = div p 240
+    for j ulong add mul reach 2 1 bound 25
+      yy = sub add y j reach
+      if lt yy 240
+        d = f64 get rmLine add mul yy 240 rem p 240
+        dy = sub f64 j f64 reach
+        near = rt_min near add mul d d mul dy dy
+      end
+    end
+    v = uchar 0
+    if lt near 1000.0f64
+      v = uchar ri_byte f32 mul 255.0f64 rm_soft sub 1.0f64 div sub hs_root near f64 wide soft
+    end
+    put rmMask p v
+  end
+  ign = mapwrite get rsShape 0 base rmMask 0 57600
+end
+
+note Everything that the detector finds in frame f
+fn rf_find f ulong to bool
+  if not and rf_frame f rf_up
+    ret false
+  end
+  rf_scene f
+  ign = vk_cmd_begin
+  rf_square
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  body = ro_is RO_BODY
+  least = mul get roOf RO_SURE 0.4f64
+  if not body
+    least = rt_max least 0.12f64
+  end
+  if not nn_run
+    ret false
+  end
+  ign = vk_cmd_begin
+  for o ulong get nnOuts 0 bound 16
+    n = mul rf_out o 3 rf_out o 4
+    k = rf_out o 0
+    if ne k 2
+      n = mul n rf_out o 2
+    end
+    if or le k 2 body
+      rf_fetch rf_out o 1 n
+    end
+  end
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  put rcN 0 0
+  for o ulong get nnOuts 0 bound 16
+    if eq rf_out o 0 1
+      rf_boxes o hs_ln div least sub 1.0f64 least
+    end
+  end
+  put rtDetN f 0
+  most = ulong RT_DETS
+  if body
+    most = RS_EACH
+  end
+  for i ulong get rcN 0 bound 64
+    k = get rtDetN f
+    if ge k most
+      break
+    end
+    if or or lt rc_at i 2 4.0f64 lt rc_at i 3 4.0f64 rf_double f i
+      continue
+    end
+    for j ulong 5 bound 5
+      mp get rtDets 0 add mul add mul f RT_DETS k 6 j rc_at i j
+    end
+    mp get rtDets 0 add mul add mul f RT_DETS k 6 5 0.0f64
+    put rtDetN f add k 1
+    if body
+      rf_shape f k i
+    end
+  end
+  ret true
+end
+
+note A small grey picture of each frame, to see where a new scene starts: 16 x 9
+global rfSmall f32 288
+
+fn rf_scene f ulong to void
+  s = 0.0f32
+  for i ulong 144 bound 144
+    v = 0.0f32
+    for j ulong 16 bound 16
+      x = div mul add mul rem i 16 4 rem j 4 get rfW 0 64
+      y = div mul add mul div i 16 4 div j 4 get rfH 0 36
+      o = mul add mul y get rfW 0 x 3
+      v = add v add rf_pix o add rf_pix add o 1 rf_pix add o 2
+    end
+    v = div v 48.0f32
+    d = sub v get rfSmall i
+    if lt d 0.0f32
+      d = neg d
+    end
+    s = add s d
+    put rfSmall i v
+  end
+  put rtCut f 0
+  if or eq f 0 gt s 4320.0f32
+    put rtCut f 1
+  end
+end
+
+note ---- plan ----
+
+fn rf_number i ulong name view uchar * slot ulong low f64 high f64 to bool
+  if not hw_starts argview i name
+    ret false
+  end
+  put roOf slot rf_decimal argview i len name
+  v = get roOf slot
+  if or ne get hwBad 0 0 or lt v low gt v high
+    put hwBad 0 1
+  end
+  ret true
+end
+
+fn rf_decimal s view uchar * from ulong to f64
+  ret hw_decimal s from len s
+end
+
+fn rf_set sure f64 pad f64 canvas f64 dilate f64 feather f64 to void
+  put roOf RO_SURE sure
+  put roOf RO_PAD pad
+  put roOf RO_CANVAS canvas
+  put roOf RO_DILATE dilate
+  put roOf RO_FEATHER feather
+end
+
+note What is best for each kind, unless options say otherwise
+fn rf_options from ulong to bool
+  rf_set 0.35f64 2.5f64 768.0f64 16.0f64 6.0f64
+  put roOf RO_KIND f64 RO_FACE
+  put roOf RO_MAX 0.0f64
+  put roOf RO_LEAST 3.0f64
+  put roOf RO_SMOOTH 9.0f64
+  for k ulong sub ulong argcnt from bound 16
+    i = add from k
+    if hw_is argview i rfKind rfK1
+      rf_set 0.35f64 1.5f64 384.0f64 6.0f64 10.0f64
+      put roOf RO_KIND f64 RO_FEATURES
+    end
+    if hw_is argview i rfKind rfK2
+      rf_set 0.35f64 1.15f64 0.0f64 8.0f64 12.0f64
+      put roOf RO_KIND f64 RO_BODY
+    end
+  end
+  for k ulong sub ulong argcnt from bound 16
+    i = add from k
+    put hwBad 0 0
+    ok = or hw_is argview i rfKind rfK0 or hw_is argview i rfKind rfK1 hw_is argview i rfKind rfK2
+    ok = or ok rf_number i rfO0 RO_SURE 0.05f64 0.95f64
+    ok = or ok rf_number i rfO1 RO_PAD 1.0f64 6.0f64
+    ok = or ok rf_number i rfO2 RO_CANVAS 256.0f64 1280.0f64
+    ok = or ok rf_number i rfO3 RO_DILATE 0.0f64 64.0f64
+    ok = or ok rf_number i rfO4 RO_FEATHER 0.0f64 64.0f64
+    ok = or ok rf_number i rfO5 RO_MAX 0.0f64 48.0f64
+    ok = or ok rf_number i rfO6 RO_LEAST 1.0f64 1000.0f64
+    ok = or ok rf_number i rfO7 RO_SMOOTH 1.0f64 100.0f64
+    if or not ok ne get hwBad 0 0
+      ret false
+    end
+  end
+  ret true
+end
+
+note Starts the GPU with the detector
+fn rf_start path view uchar * to bool
+  if not nn_open path
+    ret false
+  end
+  put rfIn 0 nn_work
+  put rfTo 0 add nn_work div add get rfEach 0 15 16
+  put rfTo 0 add nn_work mul 4 sub get rfTo 0 nn_work
+  note The largest new picture has 1536 x 1536 pixels
+  if not rf_gpu add get rfTo 0 1769472 mul nn_weights 4
+    ret false
+  end
+  put hfRoom 0 vk_host_alloc 134217728
+  put hfRoomSize 0 134217728
+  ret and ne get hfRoom 0 0 nn_load
+end
+
+fn rf_ppm w ulong h ulong fd int to bool
+  put rfNameN 0 0
+  rf_say rfHead
+  rf_say_num w
+  rf_say rfSp
+  rf_say_num h
+  rf_say rfTop
+  n = get rfNameN 0
+  ret eq write fd rfName 0 n long n
+end
+
+note The clip of pick p and its masks
+fn rf_part name view uchar * p ulong to bool
+  w = get rlHead add mul p 4 2
+  h = get rlHead add mul p 4 3
+  fc = rf_file name long p rfPpm 577
+  fm = rf_file name long p rfMask 577
+  fa = rf_file name long p rfAlpha 577
+  if or or lt fc 0 lt fm 0 lt fa 0
+    ret false
+  end
+  for k ulong get rlHead add mul p 4 1 bound 1024
+    f = add get rlHead mul p 4 k
+    if ge f get rfN 0
+      f = sub get rfN 0 1
+    end
+    if not and rf_frame f rf_crop p k w h
+      ret false
+    end
+    ok = and rf_ppm w h int fc rf_write int fc get hdIo 0 mul mul w h 3
+    rm_make p k get rfW 0 get rfH 0
+    n = div mul w h 16
+    ok = and ok eq write int fa rmMask 0 n long n
+    rm_latent p rl_of p k 8
+    if not and ok rf_grey div w 16 div h 16 int fm
+      ret false
+    end
+  end
+  i1 = fclose int fc
+  i2 = fclose int fm
+  i3 = fclose int fa
+  ret true
+end
+
+fn rf_crop p ulong k ulong w ulong h ulong to bool
+  if not rf_up
+    ret false
+  end
+  ign = vk_cmd_begin
+  words = div mul mul w h 3 4
+  nn_bring_sizes get rfIn 0 get rfTo 0 get rfW 0 get rfH 0 w words
+  nn_bring_way 0 rl_of p k 0 div rl_of p k 2 f64 w
+  nn_bring_way 1 rl_of p k 1 div rl_of p k 3 f64 h
+  nn_bring 0 words
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  ign = vk_cmd_begin
+  ign = vk_queue_copy mapaddr get hdIo 0 add get vkBufH VK_BUF_WORK mul get rfTo 0 4 mul words 4 0
+  ret vk_cmd_submit_wait
+end
+
+fn rf_grey w ulong h ulong fd int to bool
+  if not rf_ppm w h fd
+    ret false
+  end
+  n = mul w h
+  for i ulong n bound 65536
+    for c ulong 3 bound 3
+      put hwBuf add mul i 3 c get rmOut i
+    end
+  end
+  ret eq write fd hwBuf 0 mul n 3 long mul n 3
+end
+
+
+note The plan: a head of 8 numbers, those of each part (4), and the records
+fn rf_save name view uchar * to bool
+  fd = rf_file name -1 rfDotPlan 577
+  n = get rtPicks 0
+  size = mul add 8 mul n add 4 mul RT_MOST RL_REC 4
+  m = rf_map size
+  if or lt fd 0 le m 0
+    ret false
+  end
+  mp m 0 7215.0f64
+  mp m 1 f64 get rfW 0
+  mp m 2 f64 get rfH 0
+  mp m 3 f64 get rfN 0
+  mp m 4 f64 n
+  for i ulong mul n 4 bound 192
+    mp m add 8 i f64 get rlHead i
+  end
+  for i ulong mul mul n RT_MOST RL_REC bound 442368
+    mp m add add 8 mul n 4 i mg get rlFrame 0 i
+  end
+  ok = rf_write int fd m size
+  ign = fclose int fd
+  ret ok
+end
+
+fn rf_plan to int
+  t0 = monons
+  if not rf_options 6
+    ret hw_fail rfE6
+  end
+  if not rf_clip argview 3 argview 4
+    ret hw_fail rfE1
+  end
+  n = get rfN 0
+  put rtDets 0 rf_map mul n 768
+  put rtBoxes 0 rf_map mul mul RT_TRACKS RT_MOST 20
+  put rlFrame 0 rf_map mul mul mul RT_TRACKS RT_MOST RL_REC 4
+  put rsShape 0 1
+  if ro_is RO_BODY
+    put rsShape 0 rf_map mul n 460800
+  end
+  if or or le get rtDets 0 0 le get rtBoxes 0 0 or le get rlFrame 0 0 le get rsShape 0 0
+    ret hw_fail rfE2
+  end
+  if not rf_start argview 2
+    ret hw_fail rfE3
+  end
+  if and ro_is RO_BODY eq rf_result 4 0 NN_OUTS
+    ret hw_fail rfE3
+  end
+  for f ulong n bound 1024
+    if not rf_find f
+      ret hw_fail rfE4
+    end
+  end
+  put rtCut n 1
+  rt_follow n
+  rt_choose
+  rl_all n get rfW 0 get rfH 0
+  hw_add rfFound
+  hw_num get rtPicks 0
+  hw_add rfAmong
+  hw_num n
+  hw_add rfFrames
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  if not rf_save argview 5
+    ret hw_fail rfE5
+  end
+  for p ulong get rtPicks 0 bound 48
+    if not rf_part argview 5 p
+      ret hw_fail rfE5
+    end
+    hw_add rfPart
+    hw_num p
+    hw_add rfSp
+    hw_num get rlHead add mul p 4 2
+    hw_add rfX
+    hw_num get rlHead add mul p 4 3
+    hw_add rfSp
+    hw_num get rlHead mul p 4
+    hw_add rfSp
+    hw_num get rlHead add mul p 4 1
+    hw_add hwNl
+    hw_print
+  end
+  ret 0
+end
+
+note ---- paste ----
+
+fn rf_load name view uchar * to bool
+  fd = rf_file name -1 rfDotPlan 0
+  m = rf_map 1048576
+  if or lt fd 0 le m 0
+    ret false
+  end
+  if not rf_read int fd 0 m 0 32
+    ret false
+  end
+  n = ulong mg m 4
+  put rtPicks 0 n
+  ok = and eq mg m 0 7215.0f64 and eq ulong mg m 1 get rfW 0 eq ulong mg m 2 get rfH 0
+  ok = and and ok le n RT_TRACKS eq ulong mg m 3 get rfN 0
+  if not and ok rf_read int fd 32 m 32 mul n 16
+    ret false
+  end
+  for i ulong mul n 4 bound 192
+    put rlHead i ulong mg m add 8 i
+  end
+  ret rf_read int fd add 32 mul n 16 get rlFrame 0 0 mul mul mul n RT_MOST RL_REC 4
+end
+
+note Files of each part: before and after, and its masks
+global rfFiles int 144
+
+fn rf_files name view uchar * to bool
+  for p ulong get rtPicks 0 bound 48
+    n = get rlHead add mul p 4 1
+    all = mul n add 8000 mul mul get rlHead add mul p 4 2 get rlHead add mul p 4 3 3
+    for i ulong 2 bound 2
+      fd = rf_open argview add 6 add mul p 2 i
+      if lt fd 0
+        ret false
+      end
+      put rfFiles add mul p 3 i int fd
+      if ne ulong fseek int fd 0 SEEK_END all
+        ret false
+      end
+    end
+    fa = rf_file name long p rfAlpha 0
+    if lt fa 0
+      ret false
+    end
+    put rfFiles add mul p 3 2 int fa
+  end
+  ret true
+end
+
+note The sum of all changes of a frame, and the new frame
+global rfSum long 1
+global rfNew long 1
+note Bytes of the largest part, and of its mask
+const RF_PART ulong 7077888
+const RF_MASK ulong 147456
+
+note Where part p of record k is in the clip: first x and y, width and height
+global rfAt ulong 4
+
+fn rf_where p ulong k ulong to void
+  put rfAt 0 ulong rl_of p k 0
+  put rfAt 1 ulong rl_of p k 1
+  put rfAt 2 rl_up add rl_of p k 0 rl_of p k 2 get rfAt 0 get rfW 0
+  put rfAt 3 rl_up add rl_of p k 1 rl_of p k 3 get rfAt 1 get rfH 0
+end
+
+note The record of part p for frame f, or RT_MOST if nothing of it changes there
+fn rf_record f ulong p ulong to ulong
+  first = get rlHead mul p 4
+  if or lt f first ge f add first get rlHead add mul p 4 1
+    ret RT_MOST
+  end
+  k = sub f first
+  if le rl_of p k 8 0.0f64
+    ret RT_MOST
+  end
+  rf_where p k
+  ret k
+end
+
+note Before, after and mask of record k of part p to the GPU
+fn rf_bring p ulong k ulong to bool
+  each = mul mul get rlHead add mul p 4 2 get rlHead add mul p 4 3 3
+  from = add mul get rlHead add mul p 4 1 8000 mul k each
+  io = get hdIo 0
+  ok = rf_read get rfFiles mul p 3 from io 0 each
+  ok = and ok rf_read get rfFiles add mul p 3 1 from io RF_PART each
+  ok = and ok rf_read get rfFiles add mul p 3 2 mul k div each 48 io mul RF_PART 2 div each 48
+  ret and ok hd_send 0 add mul RF_PART 2 RF_MASK
+end
+
+note The change of record k of part p in the clip's size, in slices that one dispatch can take
+fn rf_shrink p ulong k ulong to bool
+  w = get rlHead add mul p 4 2
+  h = get rlHead add mul p 4 3
+  sx = div f64 w rl_of p k 2
+  sy = div f64 h rl_of p k 3
+  nw = get rfAt 2
+  nh = get rfAt 3
+  ign = vk_cmd_begin
+  for i ulong div add nh 511 512 bound 8
+    y = mul i 512
+    rows = sub nh y
+    if gt rows 512
+      rows = 512
+    end
+    words = mul mul nw rows 4
+    nn_bring_sizes div RF_PART 4 add get rfTo 0 mul mul y nw 4 w h nw words
+    nn_bring_way 0 mul sub f64 get rfAt 0 rl_of p k 0 sx sx
+    nn_bring_way 1 mul sub f64 add get rfAt 1 y rl_of p k 1 sy sy
+    nn_pc 12 0
+    nn_pc 13 div RF_PART 2
+    nn_pc 14 div w 4
+    nn_pc 15 div h 4
+    nn_bring 2 words
+  end
+  if not vk_cmd_submit_wait
+    ret false
+  end
+  ign = vk_cmd_begin
+  ign = vk_queue_copy mapaddr get hdIo 0 add get vkBufH VK_BUF_WORK mul get rfTo 0 4 mul mul nw nh 16 0
+  ret vk_cmd_submit_wait
+end
+
+fn rf_lay f ulong p ulong to bool
+  k = rf_record f p
+  if eq k RT_MOST
+    ret true
+  end
+  if not and rf_bring p k rf_shrink p k
+    ret false
+  end
+  to_i = mul add mul get rfAt 1 get rfW 0 get rfAt 0 4
+  rd_add get hdIo 0 0 get rfAt 2 get rfAt 3 rl_of p k 8 get rfSum 0 to_i get rfW 0
+  ret true
+end
+
+note Forgets the changes where part p was in frame f
+fn rf_clear f ulong p ulong to void
+  if eq rf_record f p RT_MOST
+    ret
+  end
+  for y ulong get rfAt 3 bound 4096
+    i = mul mul add get rfAt 1 y get rfW 0 4
+    for x ulong mul get rfAt 2 4 bound 16384
+      mp get rfSum 0 add add i mul get rfAt 0 4 x 0.0f64
+    end
+  end
+end
+
+note The new frame where part p is. Where parts overlap, their masks share it
+fn rf_over f ulong p ulong to void
+  if eq rf_record f p RT_MOST
+    ret
+  end
+  for y ulong get rfAt 3 bound 4096
+    i = add mul add get rfAt 1 y get rfW 0 get rfAt 0
+    for x ulong mul get rfAt 2 3 bound 12288
+      o = mul add i div x 3 4
+      a = rt_max 1.0f64 mg get rfSum 0 add o 3
+      d = div mg get rfSum 0 add o rem x 3 a
+      put hwBuf x uchar ri_byte add rf_pix add mul i 3 x f32 d
+    end
+    ign = mapwrite get rfNew 0 mul i 3 hwBuf 0 mul get rfAt 2 3
+  end
+end
+
+fn rf_same to void
+  n = get rfEach 0
+  for i ulong div add n 1048575 1048576 bound 64
+    c = sub n mul i 1048576
+    if gt c 1048576
+      c = 1048576
+    end
+    i1 = mapread get rfPix 0 mul i 1048576 hwBuf 0 c
+    i2 = mapwrite get rfNew 0 mul i 1048576 hwBuf 0 c
+  end
+end
+
+fn rf_paste to int
+  t0 = monons
+  if not rf_clip argview 2 argview 3
+    ret hw_fail rfE1
+  end
+  put rlFrame 0 rf_map mul mul mul RT_TRACKS RT_MOST RL_REC 4
+  n = mul get rfW 0 get rfH 0
+  put rfSum 0 rf_map mul n 16
+  put rfNew 0 rf_map mul n 3
+  put rfTo 0 div add mul RF_PART 2 RF_MASK 4
+  if or or le get rlFrame 0 0 le get rfSum 0 0 or le get rfNew 0 0 not rf_gpu add get rfTo 0 mul n 4 0
+    ret hw_fail rfE2
+  end
+  if not rf_load argview 4
+    ret hw_fail rfE7
+  end
+  if ne ulong argcnt add 6 mul get rtPicks 0 2
+    ret hw_fail rfE8
+  end
+  if not rf_files argview 4
+    ret hw_fail rfE8
+  end
+  fo = hw_create argview 5
+  if lt fo 0
+    ret hw_fail rfE5
+  end
+  for f ulong get rfN 0 bound 1024
+    if not rf_frame f
+      ret hw_fail rfE1
+    end
+    rf_same
+    for p ulong get rtPicks 0 bound 48
+      if not rf_lay f p
+        ret hw_fail rfE8
+      end
+    end
+    for p ulong get rtPicks 0 bound 48
+      rf_over f p
+    end
+    for p ulong get rtPicks 0 bound 48
+      rf_clear f p
+    end
+    if not rf_write int fo get rfNew 0 mul n 3
+      ret hw_fail rfE5
+    end
+  end
+  hw_add rfPaste
+  hw_add rfSp
+  hw_num hw_lap t0
+  hw_add hwMs
+  hw_print
+  ret 0
+end
