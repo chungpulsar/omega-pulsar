@@ -8,7 +8,8 @@ Hand-crafted, zero-dependency vector brand kit for **OmegaPulsar** (locked **V1b
 
 | Asset | ViewBox | Theme / Surface | Primary Usage |
 | :--- | :--- | :--- | :--- |
-| [`docs/logo-dark.svg`](logo-dark.svg) | `468×156` | Dark (`#0D1117` / transparent) | `README.md` dark hero (`<picture>`), dark docs headers |
+| [`docs/banner-dark.svg`](banner-dark.svg) | `760×188` | Deep cosmic card (`#04060D` → `#0E1529`) | `README.md` dark hero banner (`<picture>`) |
+| [`docs/logo-dark.svg`](logo-dark.svg) | `468×156` | Dark (`#0D1117` / transparent) | Transparent dark lockup, dark docs headers |
 | [`docs/logo-light.svg`](logo-light.svg) | `468×156` | Light (`#FFFFFF` / transparent) | `README.md` light hero (`<picture>`), light docs / PDFs |
 | [`docs/icon-square.svg`](icon-square.svg) | `512×512` | Framed dark cosmic tile (`rx="112"`) | GitHub avatar (circle-crop safe), desktop `.desktop` / macOS app icon |
 | [`docs/icon.svg`](icon.svg) | `512×512` | Transparent (`1:1`) | Overlays, dark UI splash, transparent PNG exports (`64`–`1024 px`) |
