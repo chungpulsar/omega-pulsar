@@ -3,7 +3,8 @@ note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_diff_a.om, spv_i8.om,
 note h3_file.om.
 note
 note Most weights stay packed in main memory. While one block is computed, the next one is copied to the GPU,
-note where it is unpacked right before its turn. As many blocks as fit stay on the GPU for good.
+note where it is unpacked right before its turn. As many blocks as fit stay on the GPU for good. Blocks that main memory
+note has no room for are read from the file again in every evaluation.
 
 const HD_BLOCKS ulong 50
 note Byte offsets in the first and last layers
@@ -41,6 +42,16 @@ note 1 for those that are pinned
 global hdPinned int 50
 global hdStay ulong 50
 global hdHalf ulong 1
+note For blocks that are read again: the file, place and size of each matrix in it, 1 per block, and how many there are
+global hdFile int 1
+global hdFrom ulong 200
+global hdBytes ulong 200
+global hdAgain int 50
+global hdReads ulong 1
+note Room in main memory for what is on its way, laid out like the packed room on the GPU
+global hdStage long 1
+note The most main memory for blocks in bytes, or 0 to go by what is free
+global hdLimit ulong 1
 global hdSwap uint 1
 global hdBusy uint 2
 global hdWhere ulong 50
@@ -245,7 +256,107 @@ fn hd_text to bool
   ret vk_cmd_submit_wait
 end
 
-note Reads the weights: `stays` blocks to the GPU, the others packed into main memory
+note ---- Which blocks main memory holds ----
+
+text hdInfo "/proc/meminfo"
+text hdTotal "MemTotal:"
+text hdAvail "MemAvailable:"
+const HD_INFO ulong 4096
+global hdMem uchar 4096
+
+note The number of KiB behind key in the first n letters of hdMem, in bytes; 0 if it is not there
+fn hd_kib key view uchar * n ulong to ulong
+  for i ulong n bound 4096
+    if gt add i len key n
+      ret 0
+    end
+    if gt i 0
+      if ne get hdMem sub i 1 10
+        continue
+      end
+    end
+    same = true
+    for k ulong len key bound 16
+      if ne get hdMem add i k get key k
+        same = false
+        break
+      end
+    end
+    if not same
+      continue
+    end
+    v = ulong 0
+    digits = false
+    start = add i len key
+    for j ulong sub n start bound 4096
+      c = get hdMem add start j
+      if and ge c 48 le c 57
+        v = add mul v 10 ulong sub c 48
+        digits = true
+      else
+        if or digits ne c 32
+          break
+        end
+      end
+    end
+    ret mul v 1024
+  end
+  ret 0
+end
+
+note What blocks may take of main memory with so much in all and so much free: 1 to 2 GiB stay free for everything else
+fn hd_spare total ulong avail ulong to ulong
+  rest = div total 16
+  if lt rest 1073741824
+    rest = ulong 1073741824
+  end
+  if gt rest 2147483648
+    rest = ulong 2147483648
+  end
+  if le avail rest
+    ret 0
+  end
+  ret sub avail rest
+end
+
+note Whether main memory keeps the next block. kept: bytes it holds so far; seen: of all blocks up to this one;
+note all: of all blocks; room: the most it may hold. Spreads those that are read again over the network
+fn hd_keeps kept ulong size ulong seen ulong all ulong room ulong to bool
+  if le all room
+    ret true
+  end
+  now = add kept size
+  if gt now room
+    ret false
+  end
+  ret le mul shr now 20 shr all 20 mul shr room 20 shr seen 20
+end
+
+note ---- Loading ----
+
+note The most that blocks may take of main memory now. Without an answer from the system there is no limit
+fn hd_main_memory to ulong
+  if ne get hdLimit 0 0
+    ret get hdLimit 0
+  end
+  none = ulong 1099511627776
+  fd = fopen hdInfo 0 len hdInfo 0 0
+  if lt fd 0
+    ret none
+  end
+  n = pread int fd hdMem 0 HD_INFO 0
+  ign = fclose int fd
+  if le n 0
+    ret none
+  end
+  total = hd_kib hdTotal ulong n
+  if eq total 0
+    ret none
+  end
+  ret hd_spare total hd_kib hdAvail ulong n
+end
+
+note Reads the weights: `stays` blocks to the GPU, the others packed into main memory as far as it has room
 fn hd_load stays ulong to bool
   e = add HD_SLOT HD_SMALLS
   ok = hd_one hdVin add e HE_VIN false
@@ -268,6 +379,7 @@ fn hd_load stays ulong to bool
   end
   n8 = ulong 0
   kept = ulong 0
+  all = ulong 0
   for b ulong HD_BLOCKS bound 50
     if not hd_load_small b
       ret false
@@ -285,8 +397,37 @@ fn hd_load stays ulong to bool
     if stay
       put hdStay b add hd_keep mul kept H3W_BIG
       kept = add kept 1
+    else
+      all = add all get hdSize b
+    end
+  end
+  room = hd_main_memory
+  if gt get lrCount 0 0
+    note What LoRAs changed is not in the file
+    room = all
+  end
+  put hdFile 0 get hfFd 0
+  put hdReads 0 0
+  held = ulong 0
+  seen = ulong 0
+  for b ulong HD_BLOCKS bound 50
+    put hdAgain b 0
+    if eq get hdStay b 0
+      seen = add seen get hdSize b
+      if hd_keeps held get hdSize b seen all room
+        held = add held get hdSize b
+      else
+        put hdAgain b 1
+        put hdReads 0 add get hdReads 0 1
+      end
     end
     if not hd_load_block b
+      ret false
+    end
+  end
+  if and gt get hdReads 0 0 eq get hdStage 0 0
+    put hdStage 0 vk_host_alloc mul get hdHalf 0 2
+    if eq get hdStage 0 0
       ret false
     end
   end
@@ -377,7 +518,8 @@ fn hd_load_block b ulong to bool
   end
   stay = get hdStay b
   host = long 0
-  if eq stay 0
+  again = ne get hdAgain b 0
+  if and eq stay 0 not again
     host = vk_host_more get hdSize b
     if eq host 0
       ret false
@@ -391,6 +533,11 @@ fn hd_load_block b ulong to bool
       ret false
     end
     place = get hdPlace add mul b 4 m
+    put hdFrom add mul b 4 m get hfOff 0
+    put hdBytes add mul b 4 m get hfSize 0
+    if again
+      continue
+    end
     if ne stay 0
       if not hf_weight add stay hd_matrix_at m get hdBuf HB_PACK
         ret false
@@ -416,6 +563,20 @@ fn hd_unload to bool
   ret ok
 end
 
+note Reads block b into half h of hdStage, once the copies from there are done
+fn hd_read_again b ulong h ulong to bool
+  ok = vk_reach_signal h
+  if eq get hfRecs mul b 32 0
+    ok = and ok vk_reach_signal sub 1 h
+  end
+  to_va = add mapaddr get hdStage 0 mul h get hdHalf 0
+  for m ulong 4 bound 4
+    i = add mul b 4 m
+    ok = and ok vk_read_file get hdFile 0 get hdFrom i add to_va get hdPlace i get hdBytes i
+  end
+  ret ok
+end
+
 note Queues the copy of block b, if it is one that is not on the GPU. Signals 0 and 1: a half of the packed
 note room has arrived; 2 and 3: it is free again
 fn hd_fetch b ulong to bool
@@ -431,8 +592,18 @@ fn hd_fetch b ulong to bool
     h = 0
   end
   dst = add get vkBufH VK_BUF_WORK add get hdBuf HB_PACK mul h get hdHalf 0
-  ok = and ok vk_queue_copy dst mapaddr get hdHost b get hdSize b 1
+  src = ulong 0
+  if ne get hdAgain b 0
+    ok = and ok hd_read_again b h
+    src = add mapaddr get hdStage 0 mul h get hdHalf 0
+  else
+    src = mapaddr get hdHost b
+  end
+  ok = and ok vk_queue_copy dst src get hdSize b 1
   ok = and ok vk_signal h 1
+  if eq get hfRecs mul b 32 0
+    ok = and ok vk_signal 1 1
+  end
   put hdWhere b h
   put hdBusy h 1
   put hdSwap 0 uint sub 1 h

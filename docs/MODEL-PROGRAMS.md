@@ -35,6 +35,7 @@ Blocks that do not fit on the GPU wait in main memory and are streamed.
 | `--init=latents --denoise=0..1 --mask=picture --hold-sound` | Changes a clip, or a part of it |
 | `--cfg=strength --negative="<prompt>"` | Guidance away from a second prompt |
 | `--preview=file.ppm` | A small picture after every step |
+| `--memory=GiB` | The most main memory that the network's blocks may take. The others are read from the file again in every step. Without it, 1 to 2 GiB of what is free stay free. Not with LoRAs |
 
 The sparse choices differ in how they pick tiles of 64 tokens. Spark picks the same number for every head. Spark 2
 picks few for a head that looks at few places and more for one that looks at many. Sol and Sol 2 pick by how far a

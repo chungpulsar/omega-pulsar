@@ -15,6 +15,8 @@ note --init=latents: starts from a clip that is there (of encode, or of this pro
 note is made anew. --mask=PNG or PPM with a frame for each of the clip's: what is black stays. --hold-sound: so does the sound.
 note --extend=latents[@frames]: the clip goes on from the end of that one. Its first frames (22, or 5, 39, ...) are the last
 note ones of it, with their sound; join puts both together. --preview=file.ppm: a small picture after each step
+note --memory=GiB: the most main memory that the network's blocks may take. The others are read again in each step. Without
+note it, 1 to 2 GiB of what is free stay free.
 note --cfg=strength and --negative=prompt: guidance away from the second prompt.
 note With 1 frame it makes a picture: no sound, and a PNG in place of the clip (the sound decoder can be -).
 note Composes after h3_dit.om, qv_spv.om, qwen3vl.om, qwen_tok.om, h3_clip.om.
@@ -25,7 +27,7 @@ text hwNv "noise_video"
 text hwNa "noise_audio"
 text hwSig "sigmas"
 text hwShape "shape"
-text hwUsage "usage: [--attention=dense|spark|spark2|sol|sol2] [--forecast=off|balanced|fast] [--lora=file[:strength]] [--shift=video[/audio]] [--sampler=name] [--knots=1,...,0] [--init=latents [--denoise=0..1] [--mask=picture] [--hold-sound]] [--extend=latents[@frames]] [--preview=file.ppm] [--cfg=strength --negative=prompt] go before the other arguments, as do [--refmod=file[:strength]] [--keyframe=file@frame|last]\n       omega-h3-dit <checkpoint> <encoder> <merges.txt> <prompt> <WxH> <frames> <steps> <seed> <latents>\n       omega-h3-dit <checkpoint> <encoder> <merges.txt> <prompt> <WxH> <frames> <steps> <seed> <picture decoder> <sound decoder> <mp4> [raw]\n       omega-h3-dit <picture decoder> <sound decoder> <latents> <mp4> [raw]\n       omega-h3-dit <checkpoint> <request> <latents>\n"
+text hwUsage "usage: [--attention=dense|spark|spark2|sol|sol2] [--forecast=off|balanced|fast] [--lora=file[:strength]] [--shift=video[/audio]] [--sampler=name] [--knots=1,...,0] [--init=latents [--denoise=0..1] [--mask=picture] [--hold-sound]] [--extend=latents[@frames]] [--preview=file.ppm] [--memory=GiB] [--cfg=strength --negative=prompt] go before the other arguments, as do [--refmod=file[:strength]] [--keyframe=file@frame|last]\n       omega-h3-dit <checkpoint> <encoder> <merges.txt> <prompt> <WxH> <frames> <steps> <seed> <latents>\n       omega-h3-dit <checkpoint> <encoder> <merges.txt> <prompt> <WxH> <frames> <steps> <seed> <picture decoder> <sound decoder> <mp4> [raw]\n       omega-h3-dit <picture decoder> <sound decoder> <latents> <mp4> [raw]\n       omega-h3-dit <checkpoint> <request> <latents>\n"
 text hwAttn "--attention="
 text hwDense "dense"
 text hwFore "--forecast="
@@ -42,6 +44,11 @@ text hwDen "--denoise="
 text hwMas "--mask="
 text hwHol "--hold-sound"
 const hwE_INIT ulong 5
+text hwMem "--memory="
+const hwE_MEM ulong 6
+text hwE27 "--memory needs a number of GiB above 0 up to 1024, and LoRAs need all blocks in memory"
+text hwAgain "from file "
+text hwBlocks " blocks\n"
 text hwE23 "--denoise needs a number above 0 up to 1, --mask and --hold-sound need --init, and --knots falling numbers from 1 to 0, one more than there are steps"
 text hwE24 "the clip to start from cannot be read, or its size is not that of the new one"
 text hwE25 "the mask cannot be read: it has to be a PNG, or a PPM with as many frames as the clip"
@@ -1126,6 +1133,15 @@ fn hw_denoise_by s view uchar * to bool
   ret and eq get hwBad 0 0 and gt get hwDenoise 0 0.0f64 le get hwDenoise 0 1.0f64
 end
 
+fn hw_memory s view uchar * to bool
+  v = hw_decimal s len hwMem len s
+  if or ne get hwBad 0 0 or le v 0.0f64 gt v 1024.0f64
+    ret false
+  end
+  put hdLimit 0 add ulong mul v 1073741824.0f64 1
+  ret true
+end
+
 fn hw_same s view uchar * a view uchar * to bool
   if ne len s len a
     ret false
@@ -1218,6 +1234,12 @@ fn hw_options to ulong
         put hwWrong 0 hwE_CFG
       end
     end
+    if hw_starts argview i hwMem
+      known = true
+      if not hw_memory argview i
+        put hwWrong 0 hwE_MEM
+      end
+    end
     if hw_starts argview i hwNeg
       known = true
       put hwNegArg 0 i
@@ -1293,6 +1315,9 @@ fn main to int
   end
   if eq get hwWrong 0 hwE_LORA
     ret hw_fail hwE18
+  end
+  if or eq get hwWrong 0 hwE_MEM and ne get hdLimit 0 0 gt get lrCount 0 0
+    ret hw_fail hwE27
   end
   if eq get hwWrong 0 hwE_SHIFT
     ret hw_fail hwE19
@@ -1490,6 +1515,11 @@ fn main to int
     if not hw_text_rows false
       ret hw_fail hwE7
     end
+  end
+  if gt get hdReads 0 0
+    hw_add hwAgain
+    hw_num get hdReads 0
+    hw_add hwBlocks
   end
   hw_add hwLoad
   hw_num hw_lap t1

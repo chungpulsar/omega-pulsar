@@ -130,6 +130,9 @@ V
   { head2; part $G/h3_dit.om "fn hd_trig " "global hdInv32 f32 16"; cat tests/h3_trig_test.om; } > "$D/a.om"
   check H3_TRIG_TEST "$D/a.om"
 
+  { head2; part $G/h3_dit.om "text hdInfo " "note ---- Loading"; cat tests/h3_memory_test.om; } > "$D/a.om"
+  check H3_MEMORY_TEST "$D/a.om"
+
   {
     head2
     echo "const MAP_ANON int 34"
