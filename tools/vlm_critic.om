@@ -1,0 +1,860 @@
+note SPDX-License-Identifier: MIT
+note OmegaPulsar Pure-Omega Local Visual Critic & notes.txt Region Auto-Masker (bin/vlm-critic).
+note Composes after src/img/{01_io,02_deflate,03_png}.om.
+note Usage:
+note   vlm-critic --png <file.png> [--write-note <notes_file>] [--id <recipe_id>]
+note   vlm-critic --version | --help
+
+const VC_O_APPEND int 1024
+
+global vc_arg uchar 1024
+global vc_png_path uchar 512
+global vc_png_len ulong 1
+global vc_has_png ulong 1
+global vc_note_path uchar 512
+global vc_note_len ulong 1
+global vc_has_note ulong 1
+global vc_id_buf uchar 128
+global vc_id_len ulong 1
+global vc_has_id ulong 1
+
+global vc_c_score ulong 16
+global vc_c_issue ulong 16
+global vc_c_rng ulong 16
+global vc_c_x0 ulong 16
+global vc_c_y0 ulong 16
+global vc_c_x1 ulong 16
+global vc_c_y1 ulong 16
+
+global vc_nbuf uchar 4096
+global vc_nbuf_n ulong 1
+
+text vc_t_ver "vlm-critic 1.3.0\n"
+text vc_t_help "Usage: vlm-critic --png <file.png> [--write-note <notes_file>] [--id <recipe_id>] | --version | --help\nEvaluates PNG quality across a 4x4 spatial grid, detects the weakest 64px-aligned region, and optionally appends an omegapulsar notes.txt fix note.\n"
+
+text vc_f_png "--png"
+text vc_f_note "--write-note"
+text vc_f_id "--id"
+text vc_f_ver "--version"
+text vc_f_v "-v"
+text vc_f_help "--help"
+text vc_f_h "-h"
+
+text vc_t_err_hdr "error\nmessage "
+text vc_t_nl "\n"
+text vc_t_comma ","
+text vc_t_def_id "0000"
+
+text vc_e_usage "usage: expected --png <file.png>, --version, or --help"
+text vc_e_flag "unknown or invalid argument"
+text vc_e_open "failed to read input png file"
+text vc_e_png "invalid or unsupported png file"
+text vc_e_dim "unsupported png dimensions (require 4..4096)"
+text vc_e_note "failed to write note file"
+
+text vc_k_hdr "critic\n"
+text vc_k_status "status "
+text vc_k_score "overall_score "
+text vc_k_w "width "
+text vc_k_h "height "
+text vc_k_region "weak_region "
+text vc_k_issue "issue "
+text vc_k_prompt "fix_prompt "
+text vc_k_nwritten "note_written "
+text vc_k_npath "note_path "
+
+text vc_v_pass "PASS\n"
+text vc_v_fix "FIX\n"
+text vc_v_fail "FAIL\n"
+
+text vc_i_none "none\n"
+text vc_i_dark "dark_region\n"
+text vc_i_bright "blown_highlights\n"
+text vc_i_low "low_detail\n"
+text vc_i_flat "flat_image\n"
+
+text vc_p_none "none"
+text vc_p_dark "brighten crushed shadows and restore rich midtone detail and natural lighting"
+text vc_p_bright "recover blown highlights with balanced exposure and natural tonal gradation"
+text vc_p_low "enhance sharp fine texture crisp edges and local microcontrast"
+text vc_p_flat "regenerate full frame with balanced exposure high contrast and crisp detail"
+
+text vc_nt_a "note "
+text vc_nt_b "\nimage "
+text vc_nt_c "\nmask region:"
+text vc_nt_d "\nregion "
+text vc_nt_e "\ntext "
+
+fn vc_err msg view uchar * to void
+put_t 1 vc_t_err_hdr
+put_t 1 msg
+put_t 1 vc_t_nl
+end
+
+fn vc_kv_u64 key view uchar * val ulong to void
+put_t 1 key
+put_u64 1 val
+put_t 1 vc_t_nl
+end
+
+fn vc_arg_eq idx ulong s view uchar * to int
+n = argread idx vc_arg 0 1020
+if ne n long len s
+ret 0
+end
+i = ulong 0
+sn = len s
+while lt i sn bound 64
+if ne get vc_arg i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn vc_isqrt n ulong to ulong
+if eq n 0
+ret 0
+end
+res = ulong 0
+bit = ulong 4611686018427387904
+while gt bit n bound 64
+bit = shr bit 2
+end
+while ne bit 0 bound 64
+t = add res bit
+if ge n t
+n = sub n t
+res = add shr res 1 bit
+else
+res = shr res 1
+end
+bit = shr bit 2
+end
+ret res
+end
+
+fn vc_abs_u64 a ulong b ulong to ulong
+if ge a b
+ret sub a b
+end
+ret sub b a
+end
+
+fn vc_px_luma o ulong to ulong
+r = ulong get g_rgba o
+g = ulong get g_rgba add o 1
+b = ulong get g_rgba add o 2
+ret shr add add mul 77 r mul 150 g mul 29 b 8
+end
+
+fn vc_load_png to int
+n = get vc_png_len 0
+if or eq n 0 gt n 510
+ret -1
+end
+i = ulong 0
+while lt i n bound 512
+put g_path1 i get vc_png_path i
+i = add i 1
+end
+put g_path1_n 0 n
+ret file_read_all 1
+end
+
+fn vc_derive_id to void
+if ne get vc_has_id 0 0
+ret
+end
+pn = get vc_png_len 0
+start = ulong 0
+i = ulong 0
+while lt i pn bound 512
+if eq get vc_png_path i 47
+start = add i 1
+end
+i = add i 1
+end
+endp = pn
+if ge sub endp start 4
+c0 = get vc_png_path sub endp 4
+c1 = get vc_png_path sub endp 3
+c2 = get vc_png_path sub endp 2
+c3 = get vc_png_path sub endp 1
+if and eq c0 46 and or eq c1 112 eq c1 80 and or eq c2 110 eq c2 78 or eq c3 103 eq c3 71
+endp = sub endp 4
+end
+end
+out_n = ulong 0
+j = start
+while and lt j endp lt out_n 64 bound 128
+ch = get vc_png_path j
+ok = int 0
+if and ge ch 48 le ch 57
+ok = int 1
+end
+if and ge ch 65 le ch 90
+ok = int 1
+end
+if and ge ch 97 le ch 122
+ok = int 1
+end
+if or eq ch 45 eq ch 95
+ok = int 1
+end
+if eq ok 1
+put vc_id_buf out_n ch
+out_n = add out_n 1
+end
+j = add j 1
+end
+if eq out_n 0
+dn = len vc_t_def_id
+k = ulong 0
+while lt k dn bound 16
+put vc_id_buf k get vc_t_def_id k
+k = add k 1
+end
+out_n = dn
+end
+put vc_id_len 0 out_n
+end
+
+fn vc_nb_reset to void
+put vc_nbuf_n 0 0
+end
+
+fn vc_nb_text s view uchar * to void
+p = get vc_nbuf_n 0
+n = len s
+if gt add p n 4090
+ret
+end
+i = ulong 0
+while lt i n bound 256
+put vc_nbuf add p i get s i
+i = add i 1
+end
+put vc_nbuf_n 0 add p n
+end
+
+fn vc_nb_buf buf view uchar * n ulong to void
+p = get vc_nbuf_n 0
+if gt add p n 4090
+ret
+end
+i = ulong 0
+while lt i n bound 512
+put vc_nbuf add p i get buf i
+i = add i 1
+end
+put vc_nbuf_n 0 add p n
+end
+
+fn vc_nb_u8 c uchar to void
+p = get vc_nbuf_n 0
+if ge p 4094
+ret
+end
+put vc_nbuf p c
+put vc_nbuf_n 0 add p 1
+end
+
+fn vc_nb_u64 v ulong to void
+if eq v 0
+vc_nb_u8 48
+ret
+end
+k = ulong 0
+n = v
+while gt n 0 bound 32
+put g_dig k uchar add 48 rem n 10
+n = div n 10
+k = add k 1
+end
+while gt k 0 bound 32
+k = sub k 1
+vc_nb_u8 get g_dig k
+end
+end
+
+fn vc_write_note rx ulong ry ulong rw ulong rh ulong issue ulong to int
+vc_derive_id
+vc_nb_reset
+vc_nb_text vc_nt_a
+vc_nb_buf vc_id_buf get vc_id_len 0
+vc_nb_text vc_nt_b
+vc_nb_buf vc_png_path get vc_png_len 0
+vc_nb_text vc_nt_c
+vc_nb_u64 rx
+vc_nb_u8 44
+vc_nb_u64 ry
+vc_nb_u8 44
+vc_nb_u64 rw
+vc_nb_u8 44
+vc_nb_u64 rh
+vc_nb_text vc_nt_d
+vc_nb_u64 rx
+vc_nb_u8 44
+vc_nb_u64 ry
+vc_nb_u8 44
+vc_nb_u64 rw
+vc_nb_u8 44
+vc_nb_u64 rh
+vc_nb_text vc_nt_e
+if eq issue 1
+vc_nb_text vc_p_dark
+else
+if eq issue 2
+vc_nb_text vc_p_bright
+else
+if eq issue 3
+vc_nb_text vc_p_low
+else
+vc_nb_text vc_p_flat
+end
+end
+end
+vc_nb_u8 10
+vc_nb_u8 10
+
+fl = or or O_WRONLY O_CREAT VC_O_APPEND
+fdl = fopen vc_note_path 0 get vc_note_len 0 fl MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+tot = get vc_nbuf_n 0
+p = ulong 0
+while lt p tot bound 4096
+w = write fd vc_nbuf p sub tot p
+if lt w 0
+if eq w -4
+continue
+end
+ign1 = fclose fd
+ret -1
+end
+if eq w 0
+ign2 = fclose fd
+ret -1
+end
+p = add p ulong w
+end
+ign3 = fclose fd
+ret 0
+end
+
+fn vc_snap_start raw_a ulong raw_b ulong dim ulong to ulong
+if lt dim 64
+ret 0
+end
+sx = mul div raw_a 64 64
+ex = mul div add raw_b 63 64 64
+sw = ulong 64
+if gt ex sx
+sw = sub ex sx
+end
+if lt sw 64
+sw = ulong 64
+end
+max_w = mul div dim 64 64
+if gt sw max_w
+sw = max_w
+end
+if gt add sx sw dim
+sx = mul div sub dim sw 64 64
+end
+ret sx
+end
+
+fn vc_snap_len raw_a ulong raw_b ulong dim ulong to ulong
+if lt dim 64
+ret dim
+end
+sx = mul div raw_a 64 64
+ex = mul div add raw_b 63 64 64
+sw = ulong 64
+if gt ex sx
+sw = sub ex sx
+end
+if lt sw 64
+sw = ulong 64
+end
+max_w = mul div dim 64 64
+if gt sw max_w
+sw = max_w
+end
+ret sw
+end
+
+fn vc_put_prompt issue ulong to void
+if eq issue 0
+put_t 1 vc_p_none
+else
+if eq issue 1
+put_t 1 vc_p_dark
+else
+if eq issue 2
+put_t 1 vc_p_bright
+else
+if eq issue 3
+put_t 1 vc_p_low
+else
+put_t 1 vc_p_flat
+end
+end
+end
+end
+put_t 1 vc_t_nl
+end
+
+fn vc_analyze_png to int
+if lt png_decode 0
+vc_err vc_e_png
+ret 1
+end
+w = get g_w 0
+h = get g_h 0
+if or lt w 4 or lt h 4 or gt w 4096 gt h 4096
+vc_err vc_e_dim
+ret 1
+end
+
+note Global image statistics
+np = mul w h
+g_sum_y = ulong 0
+g_sum_y2 = ulong 0
+g_min_y = ulong 255
+g_max_y = ulong 0
+g_dark = ulong 0
+g_bright = ulong 0
+
+y = ulong 0
+while lt y h bound 4096
+row = mul y w
+x = ulong 0
+while lt x w bound 4096
+o = mul add row x 4
+lv = vc_px_luma o
+g_sum_y = add g_sum_y lv
+g_sum_y2 = add g_sum_y2 mul lv lv
+if lt lv g_min_y
+g_min_y = lv
+end
+if gt lv g_max_y
+g_max_y = lv
+end
+if le lv 16
+g_dark = add g_dark 1
+end
+if ge lv 240
+g_bright = add g_bright 1
+end
+x = add x 1
+end
+y = add y 1
+end
+
+g_luma = div g_sum_y np
+g_rng = sub g_max_y g_min_y
+g_mean_sq = div g_sum_y2 np
+g_luma_sq = mul g_luma g_luma
+g_var = ulong 0
+if gt g_mean_sq g_luma_sq
+g_var = sub g_mean_sq g_luma_sq
+end
+g_contrast = vc_isqrt g_var
+g_dark_pct = div mul g_dark 100 np
+g_bright_pct = div mul g_bright 100 np
+
+note status: 0=PASS, 1=FIX, 2=FAIL
+note issue:  0=none, 1=dark_region, 2=blown_highlights, 3=low_detail, 4=flat_image
+status = ulong 0
+overall = ulong 100
+best_issue = ulong 0
+rx = ulong 0
+ry = ulong 0
+rw = ulong 0
+rh = ulong 0
+
+if or lt g_rng 16 or lt g_contrast 4 or ge g_dark_pct 95 ge g_bright_pct 95
+status = ulong 2
+best_issue = ulong 4
+if eq g_rng 0
+overall = ulong 0
+else
+overall = ulong 10
+end
+rx = ulong 0
+ry = ulong 0
+rw = vc_snap_len 0 w w
+rh = vc_snap_len 0 h h
+else
+note Evaluate 4x4 spatial grid (16 cells)
+sum_scores = ulong 0
+min_score = ulong 101
+weak_idx = ulong 0
+weak_issue = ulong 0
+weak_rng = ulong 256
+
+gy = ulong 0
+while lt gy 4 bound 4
+y0 = div mul gy h 4
+y1 = div mul add gy 1 h 4
+gx = ulong 0
+while lt gx 4 bound 4
+x0 = div mul gx w 4
+x1 = div mul add gx 1 w 4
+ci = add mul gy 4 gx
+put vc_c_x0 ci x0
+put vc_c_y0 ci y0
+put vc_c_x1 ci x1
+put vc_c_y1 ci y1
+
+c_np = mul sub x1 x0 sub y1 y0
+c_sum = ulong 0
+c_sum2 = ulong 0
+c_min = ulong 255
+c_max = ulong 0
+c_dark = ulong 0
+c_bright = ulong 0
+c_grad = ulong 0
+c_gcnt = ulong 0
+
+cy = y0
+while lt cy y1 bound 1024
+crow = mul cy w
+cx = x0
+while lt cx x1 bound 1024
+co = mul add crow cx 4
+clv = vc_px_luma co
+c_sum = add c_sum clv
+c_sum2 = add c_sum2 mul clv clv
+if lt clv c_min
+c_min = clv
+end
+if gt clv c_max
+c_max = clv
+end
+if le clv 16
+c_dark = add c_dark 1
+end
+if ge clv 240
+c_bright = add c_bright 1
+end
+if and lt add cx 1 x1 lt add cy 1 y1
+clx = vc_px_luma add co 4
+cly = vc_px_luma mul add add crow w cx 4
+c_grad = add c_grad add vc_abs_u64 clv clx vc_abs_u64 clv cly
+c_gcnt = add c_gcnt 1
+end
+cx = add cx 1
+end
+cy = add cy 1
+end
+
+c_mean = div c_sum c_np
+c_rng = sub c_max c_min
+c_msq = div c_sum2 c_np
+c_lsq = mul c_mean c_mean
+c_var = ulong 0
+if gt c_msq c_lsq
+c_var = sub c_msq c_lsq
+end
+c_con = vc_isqrt c_var
+c_sharp = ulong 0
+if gt c_gcnt 0
+c_sharp = div c_grad c_gcnt
+end
+c_dpct = div mul c_dark 100 c_np
+c_bpct = div mul c_bright 100 c_np
+
+c_pen = ulong 0
+c_iss = ulong 0
+if or lt c_mean 32 ge c_dpct 60
+c_pen = add c_pen 40
+if or lt c_mean 16 ge c_dpct 80
+c_pen = add c_pen 20
+end
+c_iss = ulong 1
+else
+if or gt c_mean 224 ge c_bpct 60
+c_pen = add c_pen 40
+if or gt c_mean 240 ge c_bpct 80
+c_pen = add c_pen 20
+end
+c_iss = ulong 2
+end
+end
+
+if or lt c_rng 40 or lt c_con 10 lt c_sharp 4
+c_pen = add c_pen 30
+if or lt c_rng 16 lt c_con 4
+c_pen = add c_pen 15
+end
+if eq c_iss 0
+c_iss = ulong 3
+end
+else
+if or lt c_rng 80 or lt c_con 18 lt c_sharp 8
+c_pen = add c_pen 15
+end
+end
+
+if eq c_iss 0
+if or lt c_mean 48 gt c_mean 208
+c_pen = add c_pen 5
+end
+if lt c_sharp 12
+c_pen = add c_pen 5
+end
+end
+
+c_sc = ulong 0
+if lt c_pen 100
+c_sc = sub 100 c_pen
+end
+
+put vc_c_score ci c_sc
+put vc_c_issue ci c_iss
+put vc_c_rng ci c_rng
+sum_scores = add sum_scores c_sc
+
+take = int 0
+if lt c_sc min_score
+take = int 1
+else
+if eq c_sc min_score
+if and ne c_iss 0 eq weak_issue 0
+take = int 1
+else
+if lt c_rng weak_rng
+take = int 1
+end
+end
+end
+end
+if eq take 1
+min_score = c_sc
+weak_idx = ci
+weak_issue = c_iss
+weak_rng = c_rng
+end
+
+gx = add gx 1
+end
+gy = add gy 1
+end
+
+mean_score = div sum_scores 16
+overall = div add mul mean_score 2 min_score 3
+
+if or ne weak_issue 0 lt min_score 65
+status = ulong 1
+best_issue = weak_issue
+if eq best_issue 0
+best_issue = ulong 3
+end
+wx0 = get vc_c_x0 weak_idx
+wy0 = get vc_c_y0 weak_idx
+wx1 = get vc_c_x1 weak_idx
+wy1 = get vc_c_y1 weak_idx
+rx = vc_snap_start wx0 wx1 w
+ry = vc_snap_start wy0 wy1 h
+rw = vc_snap_len wx0 wx1 w
+rh = vc_snap_len wy0 wy1 h
+else
+status = ulong 0
+best_issue = ulong 0
+rx = ulong 0
+ry = ulong 0
+rw = ulong 0
+rh = ulong 0
+end
+end
+
+note Optionally append notes.txt entry when status == FIX
+did_note = ulong 0
+if ne get vc_has_note 0 0
+if eq status 1
+if lt vc_write_note rx ry rw rh best_issue 0
+vc_err vc_e_note
+ret 1
+end
+did_note = ulong 1
+end
+end
+
+note Emit 0-space plain-text critic block
+put_t 1 vc_k_hdr
+put_t 1 vc_k_status
+if eq status 0
+put_t 1 vc_v_pass
+else
+if eq status 1
+put_t 1 vc_v_fix
+else
+put_t 1 vc_v_fail
+end
+end
+vc_kv_u64 vc_k_score overall
+vc_kv_u64 vc_k_w w
+vc_kv_u64 vc_k_h h
+put_t 1 vc_k_region
+put_u64 1 rx
+put_t 1 vc_t_comma
+put_u64 1 ry
+put_t 1 vc_t_comma
+put_u64 1 rw
+put_t 1 vc_t_comma
+put_u64 1 rh
+put_t 1 vc_t_nl
+put_t 1 vc_k_issue
+if eq best_issue 0
+put_t 1 vc_i_none
+else
+if eq best_issue 1
+put_t 1 vc_i_dark
+else
+if eq best_issue 2
+put_t 1 vc_i_bright
+else
+if eq best_issue 3
+put_t 1 vc_i_low
+else
+put_t 1 vc_i_flat
+end
+end
+end
+end
+put_t 1 vc_k_prompt
+vc_put_prompt best_issue
+if ne get vc_has_note 0 0
+vc_kv_u64 vc_k_nwritten did_note
+if ne did_note 0
+put_t 1 vc_k_npath
+ign_np = write 1 vc_note_path 0 get vc_note_len 0
+put_t 1 vc_t_nl
+end
+end
+
+if le status 1
+ret 0
+end
+ret 1
+end
+
+fn main to int
+ac = ulong argcnt
+if le ac 1
+vc_err vc_e_usage
+ret 2
+end
+if eq ac 2
+if or eq vc_arg_eq 1 vc_f_ver 1 eq vc_arg_eq 1 vc_f_v 1
+put_t 1 vc_t_ver
+ret 0
+end
+if or eq vc_arg_eq 1 vc_f_help 1 eq vc_arg_eq 1 vc_f_h 1
+put_t 1 vc_t_help
+ret 0
+end
+vc_err vc_e_flag
+ret 2
+end
+
+put vc_has_png 0 0
+put vc_png_len 0 0
+put vc_has_note 0 0
+put vc_note_len 0 0
+put vc_has_id 0 0
+put vc_id_len 0 0
+
+ai = ulong 1
+while lt ai ac bound 64
+if eq vc_arg_eq ai vc_f_png 1
+if or ne get vc_has_png 0 0 ge add ai 1 ac
+vc_err vc_e_flag
+ret 2
+end
+vn = argread add ai 1 vc_arg 0 510
+if or le vn 0 gt vn 510
+vc_err vc_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put vc_png_path k get vc_arg k
+k = add k 1
+end
+put vc_png_len 0 uvn
+put vc_has_png 0 1
+ai = add ai 2
+else
+if eq vc_arg_eq ai vc_f_note 1
+if or ne get vc_has_note 0 0 ge add ai 1 ac
+vc_err vc_e_flag
+ret 2
+end
+vn = argread add ai 1 vc_arg 0 510
+if or le vn 0 gt vn 510
+vc_err vc_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put vc_note_path k get vc_arg k
+k = add k 1
+end
+put vc_note_len 0 uvn
+put vc_has_note 0 1
+ai = add ai 2
+else
+if eq vc_arg_eq ai vc_f_id 1
+if or ne get vc_has_id 0 0 ge add ai 1 ac
+vc_err vc_e_flag
+ret 2
+end
+vn = argread add ai 1 vc_arg 0 120
+if or le vn 0 gt vn 120
+vc_err vc_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 128
+ch = get vc_arg k
+if or eq ch 10 or eq ch 13 or eq ch 9 eq ch 32
+vc_err vc_e_flag
+ret 2
+end
+put vc_id_buf k ch
+k = add k 1
+end
+put vc_id_len 0 uvn
+put vc_has_id 0 1
+ai = add ai 2
+else
+vc_err vc_e_flag
+ret 2
+end
+end
+end
+end
+
+if eq get vc_has_png 0 0
+vc_err vc_e_usage
+ret 2
+end
+
+if lt vc_load_png 0
+vc_err vc_e_open
+ret 1
+end
+
+ret vc_analyze_png
+end

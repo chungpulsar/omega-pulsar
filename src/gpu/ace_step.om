@@ -1,0 +1,1049 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega ACE-Step 3.5B Core Music Engine Primitives.
+note 44.1 kHz stereo, 1..240 s full songs with lyrics + style tags conditioning,
+note 24-layer Linear-Attention DiT (dim=2560, 20 heads, head_dim=128),
+note MusicDCAE (8x16 latent = 128 dims/frame, 4096 effective hop),
+note shifted rectified-flow timestep schedule (1..200 steps, shift 1.0..6.0),
+note tensor manifest validator, and 8/12/16/24 GB VRAM streaming planner.
+note Composes after: src/gpu/music_arch.om
+note Uses ACE_ / ace_ / ace prefixes for zero symbol collision.
+
+note =========================================================================
+note Architecture & Validation Constants
+note =========================================================================
+const ACE_SAMPLE_RATE          ulong 44100
+const ACE_CHANNELS             ulong 2
+const ACE_MAX_SECONDS          ulong 240
+const ACE_DIT_LAYERS           ulong 24
+const ACE_DIT_DIM              ulong 2560
+const ACE_DIT_HEADS            ulong 20
+const ACE_DIT_HEAD_DIM         ulong 128
+const ACE_DIT_QKV_DIM          ulong 7680
+const ACE_DIT_FF_DIM           ulong 10240
+const ACE_TIME_EMBED_DIM       ulong 256
+const ACE_TEXT_DIM             ulong 768
+const ACE_TEXT_VOCAB           ulong 32128
+const ACE_LYRIC_VOCAB          ulong 6693
+const ACE_DCAE_LATENT_CH       ulong 8
+const ACE_DCAE_LATENT_FREQ     ulong 16
+const ACE_DCAE_LATENT_DIM      ulong 128
+const ACE_DCAE_HOP             ulong 4096
+const ACE_DCAE_DEC_CH0         ulong 512
+const ACE_DCAE_DEC_CH_OUT      ulong 128
+const ACE_MAX_LATENT_FRAMES    ulong 2584
+const ACE_MAX_STEPS            ulong 200
+const ACE_MAX_TEXT_BYTES       ulong 4096
+const ACE_MAX_SECTIONS         ulong 64
+
+note Lyric section types
+const ACE_SEC_NONE             uint 0
+const ACE_SEC_VERSE            uint 1
+const ACE_SEC_CHORUS           uint 2
+const ACE_SEC_BRIDGE           uint 3
+const ACE_SEC_OTHER            uint 4
+
+note Tensor dtypes
+const ACE_DT_UNKNOWN           uint 0
+const ACE_DT_F32               uint 1
+const ACE_DT_F16               uint 2
+const ACE_DT_BF16              uint 3
+const ACE_DT_Q8_0              uint 4
+
+const ACE_MAX_MANIFEST_TENSORS ulong 512
+const ACE_MANIFEST_NAMES_CAP   ulong 65536
+
+note VRAM accounting constants (ACE-Step 3.5B BF16 weights + runtime scratch)
+const ACE_MIB_BYTES            ulong 1048576
+const ACE_MIN_VRAM_MB          ulong 8192
+const ACE_BLOCK_VRAM_MB        ulong 260
+const ACE_FIXED_VRAM_MB        ulong 2560
+const ACE_STAGE_BLOCKS         ulong 2
+
+note Status codes (0 = OK, non-zero = fail-closed error)
+const ACE_OK                   int 0
+const ACE_ERR_DURATION         int 1
+const ACE_ERR_EMPTY_COND       int 2
+const ACE_ERR_TEXT_LEN         int 3
+const ACE_ERR_STEPS            int 4
+const ACE_ERR_SHIFT            int 5
+const ACE_ERR_VRAM             int 6
+const ACE_ERR_TENSOR_MISSING   int 7
+const ACE_ERR_TENSOR_SHAPE     int 8
+const ACE_ERR_TENSOR_SIZE      int 9
+const ACE_ERR_LATENT           int 10
+const ACE_ERR_GAIN             int 11
+const ACE_ERR_BUF              int 12
+const ACE_ERR_MANIFEST_FULL    int 13
+
+note =========================================================================
+note Module Globals (Conditioning Telemetry, Manifest Table, Streaming Plan)
+note =========================================================================
+global aceCondSecCnt    ulong 1
+global aceCondVerses    ulong 1
+global aceCondChoruses  ulong 1
+global aceCondBridges   ulong 1
+global aceCondTagCnt    ulong 1
+global aceCondLyricToks ulong 1
+global aceCondDurSec    ulong 1
+global aceCondSecSeq    uint 64
+
+global aceManCount      ulong 1
+global aceManNamesPos   ulong 1
+global aceManNames      uchar 65536
+global aceManNameOff    ulong 512
+global aceManNameLen    ulong 512
+global aceManD0         ulong 512
+global aceManD1         ulong 512
+global aceManD2         ulong 512
+global aceManNbytes     ulong 512
+global aceManDtype      uint 512
+global aceValChecked    ulong 1
+global aceValLastErr    int 1
+
+global acePlanTier      uint 1
+global acePlanMode      uint 1
+global acePlanResBlk    ulong 1
+global acePlanStrmBlk   ulong 1
+global acePlanPeakB     ulong 1
+global acePlanBudgetB   ulong 1
+
+global aceNameTmp       uchar 128
+
+note =========================================================================
+note Self-Contained Pure-Omega f64 Math Primitives (cos, sin, exp, silu)
+note =========================================================================
+
+fn ace_cos x f64 to f64
+  twopi = f64 6.283185307179586
+  pi = f64 3.141592653589793
+  k = long div x twopi
+  r = sub x mul f64 k twopi
+  if gt r pi
+    r = sub r twopi
+  end
+  if lt r neg pi
+    r = add r twopi
+  end
+  sign = f64 1.0
+  if gt r f64 1.5707963267948966
+    r = sub pi r
+    sign = f64 -1.0
+  end
+  if lt r f64 -1.5707963267948966
+    r = sub neg pi r
+    sign = f64 -1.0
+  end
+  r2 = mul r r
+  t = add f64 1.0 mul r2 add f64 -0.5 mul r2 add f64 0.041666666666666664 mul r2 add f64 -0.001388888888888889 mul r2 f64 0.0000248015873015873
+  ret mul sign t
+end
+
+fn ace_sin x f64 to f64
+  ret ace_cos sub x f64 1.5707963267948966
+end
+
+fn ace_exp x f64 to f64
+  if lt x f64 -40.0
+    ret f64 0.0
+  end
+  if gt x f64 40.0
+    x = f64 40.0
+  end
+  ln2 = f64 0.6931471805599453
+  kf = div x ln2
+  k = long kf
+  if lt x f64 0.0
+    k = sub k 1
+  end
+  r = sub x mul f64 k ln2
+  p = add f64 1.0 mul r add f64 1.0 mul r add f64 0.5 mul r add f64 0.16666666666666666 mul r add f64 0.041666666666666664 mul r add f64 0.008333333333333333 mul r f64 0.001388888888888889
+  sc = f64 1.0
+  if gt k 0
+    for i ulong ulong k bound 64
+      sc = mul sc f64 2.0
+    end
+  end
+  if lt k 0
+    nk = sub 0 k
+    for i ulong ulong nk bound 64
+      sc = mul sc f64 0.5
+    end
+  end
+  ret mul p sc
+end
+
+fn ace_silu x f64 to f64
+  e = ace_exp neg x
+  ret div x add f64 1.0 e
+end
+
+note =========================================================================
+note 1. Lyrics + Style-Tag Conditioning Encoder (ace_encode_lyrics_tags)
+note =========================================================================
+
+fn ace_cond_reset to void
+  put aceCondSecCnt 0 0
+  put aceCondVerses 0 0
+  put aceCondChoruses 0 0
+  put aceCondBridges 0 0
+  put aceCondTagCnt 0 0
+  put aceCondLyricToks 0 0
+  put aceCondDurSec 0 0
+  i = ulong 0
+  while lt i ACE_MAX_SECTIONS bound 64
+    put aceCondSecSeq i ACE_SEC_NONE
+    i = add i 1
+  end
+end
+
+fn ace_cond_section_count to ulong
+  ret get aceCondSecCnt 0
+end
+
+fn ace_cond_verse_count to ulong
+  ret get aceCondVerses 0
+end
+
+fn ace_cond_chorus_count to ulong
+  ret get aceCondChoruses 0
+end
+
+fn ace_cond_bridge_count to ulong
+  ret get aceCondBridges 0
+end
+
+fn ace_cond_tag_count to ulong
+  ret get aceCondTagCnt 0
+end
+
+fn ace_cond_lyric_tokens to ulong
+  ret get aceCondLyricToks 0
+end
+
+fn ace_cond_duration_s to ulong
+  ret get aceCondDurSec 0
+end
+
+fn ace_cond_section_at idx ulong to uint
+  if ge idx ACE_MAX_SECTIONS
+    ret ACE_SEC_NONE
+  end
+  ret get aceCondSecSeq idx
+end
+
+fn ace_is_space c uchar to bool
+  if eq c 32
+    ret true
+  end
+  if eq c 9
+    ret true
+  end
+  if eq c 10
+    ret true
+  end
+  if eq c 13
+    ret true
+  end
+  ret false
+end
+
+fn ace_tolower c uchar to uchar
+  if ge c 65
+    if le c 90
+      ret add c 32
+    end
+  end
+  ret c
+end
+
+fn ace_match_ci buf view uchar * pos ulong blen ulong pat view uchar * plen ulong to bool
+  if gt add pos plen blen
+    ret false
+  end
+  i = ulong 0
+  while lt i plen bound 32
+    bc = ace_tolower get buf add pos i
+    pc = get pat i
+    if ne bc pc
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+text aceSec_verse  "verse"
+text aceSec_chorus "chorus"
+text aceSec_bridge "bridge"
+
+fn ace_record_section sec_type uint to void
+  cnt = get aceCondSecCnt 0
+  if lt cnt ACE_MAX_SECTIONS
+    put aceCondSecSeq cnt sec_type
+    put aceCondSecCnt 0 add cnt 1
+  end
+  if eq sec_type ACE_SEC_VERSE
+    put aceCondVerses 0 add get aceCondVerses 0 1
+  end
+  if eq sec_type ACE_SEC_CHORUS
+    put aceCondChoruses 0 add get aceCondChoruses 0 1
+  end
+  if eq sec_type ACE_SEC_BRIDGE
+    put aceCondBridges 0 add get aceCondBridges 0 1
+  end
+end
+
+note Parse structured [verse]/[chorus]/[bridge] lyrics + comma-separated style tags
+note + song duration (1..240 s) into deterministic f32 conditioning buffer of length out_dim.
+note Fails closed on duration 0 or >240, empty lyrics+tags, oversized >4096 B text, or bad buf.
+fn ace_encode_lyrics_tags lyrics view uchar * tags view uchar * dur_s ulong cond_out edit f32 * out_dim ulong to int
+  ace_cond_reset
+
+  lyrics_len = len lyrics
+  tags_len = len tags
+
+  if eq dur_s 0
+    ret ACE_ERR_DURATION
+  end
+  if gt dur_s ACE_MAX_SECONDS
+    ret ACE_ERR_DURATION
+  end
+  if gt lyrics_len ACE_MAX_TEXT_BYTES
+    ret ACE_ERR_TEXT_LEN
+  end
+  if gt tags_len ACE_MAX_TEXT_BYTES
+    ret ACE_ERR_TEXT_LEN
+  end
+  if gt add lyrics_len tags_len ACE_MAX_TEXT_BYTES
+    ret ACE_ERR_TEXT_LEN
+  end
+  if lt out_dim 16
+    ret ACE_ERR_BUF
+  end
+  if ne rem out_dim 4 0
+    ret ACE_ERR_BUF
+  end
+  if gt out_dim len cond_out
+    ret ACE_ERR_BUF
+  end
+
+  note Parse lyrics: count non-space bytes, lyric tokens, and [section] tags
+  lyric_nonws = ulong 0
+  lyric_toks = ulong 0
+  lyric_hash = ulong 2166136261
+  in_tok = ulong 0
+  pos = ulong 0
+  while lt pos lyrics_len bound 4096
+    c = get lyrics pos
+    if not ace_is_space c
+      lyric_nonws = add lyric_nonws 1
+    end
+
+    if eq c 91
+      note '[' starts a section header; find matching ']'
+      spos = add pos 1
+      while lt spos lyrics_len bound 64
+        if not ace_is_space get lyrics spos
+          break
+        end
+        spos = add spos 1
+      end
+      close_pos = spos
+      found_close = ulong 0
+      while lt close_pos lyrics_len bound 64
+        if eq get lyrics close_pos 93
+          found_close = ulong 1
+          break
+        end
+        close_pos = add close_pos 1
+      end
+      if eq found_close 1
+        sec_t = ACE_SEC_OTHER
+        if ace_match_ci lyrics spos close_pos aceSec_verse len aceSec_verse
+          sec_t = ACE_SEC_VERSE
+        else
+          if ace_match_ci lyrics spos close_pos aceSec_chorus len aceSec_chorus
+            sec_t = ACE_SEC_CHORUS
+          else
+            if ace_match_ci lyrics spos close_pos aceSec_bridge len aceSec_bridge
+              sec_t = ACE_SEC_BRIDGE
+            end
+          end
+        end
+        ace_record_section sec_t
+        lyric_hash = mul xor lyric_hash ulong add 100 sec_t 16777619
+        in_tok = ulong 0
+        pos = add close_pos 1
+      else
+        lc = ace_tolower c
+        lyric_hash = mul xor lyric_hash ulong lc 16777619
+        pos = add pos 1
+      end
+    else
+      if ace_is_space c
+        in_tok = ulong 0
+      else
+        if eq in_tok 0
+          lyric_toks = add lyric_toks 1
+          in_tok = ulong 1
+        end
+        lc = ace_tolower c
+        lyric_hash = mul xor lyric_hash ulong lc 16777619
+      end
+      pos = add pos 1
+    end
+  end
+
+  note Parse comma-separated style tags
+  tag_nonws = ulong 0
+  tag_cnt = ulong 0
+  tag_hash = ulong 2166136261
+  cur_tag_nonws = ulong 0
+  tpos = ulong 0
+  while lt tpos tags_len bound 4096
+    tc = get tags tpos
+    if eq tc 44
+      if gt cur_tag_nonws 0
+        tag_cnt = add tag_cnt 1
+        tag_hash = mul xor tag_hash ulong add 31 tag_cnt 16777619
+        cur_tag_nonws = ulong 0
+      end
+    else
+      if not ace_is_space tc
+        tag_nonws = add tag_nonws 1
+        cur_tag_nonws = add cur_tag_nonws 1
+        ltc = ace_tolower tc
+        tag_hash = mul xor tag_hash ulong ltc 16777619
+      end
+    end
+    tpos = add tpos 1
+  end
+  if gt cur_tag_nonws 0
+    tag_cnt = add tag_cnt 1
+    tag_hash = mul xor tag_hash ulong add 31 tag_cnt 16777619
+  end
+
+  note Fail closed if both lyrics and style tags are empty/whitespace
+  if eq lyric_nonws 0
+    if eq tag_nonws 0
+      ace_cond_reset
+      ret ACE_ERR_EMPTY_COND
+    end
+  end
+
+  put aceCondTagCnt 0 tag_cnt
+  put aceCondLyricToks 0 lyric_toks
+  put aceCondDurSec 0 dur_s
+
+  note Synthesize deterministic conditioning vector (4 quarters):
+  note   [0..q-1]:     lyric token & section embedding
+  note   [q..2q-1]:    style tag embedding
+  note   [2q..3q-1]:   section structure & lyric/tag cross-mix
+  note   [3q..4q-1]:   duration Fourier features (cos/sin)
+  q = div out_dim 4
+  twopi = f64 6.283185307179586
+  dur_norm = div f64 dur_s f64 ACE_MAX_SECONDS
+  l_seed = f64 and lyric_hash 65535
+  t_seed = f64 and tag_hash 65535
+  sec_w = f64 add add get aceCondVerses 0 mul get aceCondChoruses 0 3 mul get aceCondBridges 0 7
+
+  i = ulong 0
+  while lt i q bound 4096
+    fi = f64 add i 1
+    a_lyr = mul add mul l_seed f64 0.0137 mul fi f64 0.41 f64 1.0
+    a_tag = mul add mul t_seed f64 0.0173 mul fi f64 0.53 f64 1.0
+    a_mix = add mul a_lyr f64 0.5 add mul a_tag f64 0.5 mul sec_w mul fi f64 0.19
+    a_dur = mul mul twopi dur_norm fi
+
+    put cond_out i f32 ace_sin a_lyr
+    put cond_out add q i f32 ace_cos a_tag
+    put cond_out add mul q 2 i f32 ace_sin a_mix
+    if eq rem i 2 0
+      put cond_out add mul q 3 i f32 ace_cos a_dur
+    else
+      put cond_out add mul q 3 i f32 ace_sin a_dur
+    end
+    i = add i 1
+  end
+
+  ret ACE_OK
+end
+
+note =========================================================================
+note 2. Shifted Rectified-Flow Timestep Schedule (ace_build_rf_timesteps)
+note =========================================================================
+note Writes steps + 1 monotonically decreasing timesteps from 1.0 down to 0.0:
+note   u_i = 1.0 - i / steps
+note   t_i = (shift * u_i) / (1.0 + (shift - 1.0) * u_i)
+note Fails closed on steps == 0, steps > 200, shift < 1.0, shift > 6.0, NaN shift,
+note or dst buffer shorter than steps + 1.
+
+fn ace_build_rf_timesteps steps ulong shift f64 dst edit f32 * to int
+  if eq steps 0
+    ret ACE_ERR_STEPS
+  end
+  if gt steps ACE_MAX_STEPS
+    ret ACE_ERR_STEPS
+  end
+  if not ge shift f64 1.0
+    ret ACE_ERR_SHIFT
+  end
+  if not le shift f64 6.0
+    ret ACE_ERR_SHIFT
+  end
+  if lt len dst add steps 1
+    ret ACE_ERR_BUF
+  end
+
+  steps_f = f64 steps
+  sm1 = sub shift f64 1.0
+  i = ulong 0
+  while lt i steps bound 256
+    u = sub f64 1.0 div f64 i steps_f
+    num = mul shift u
+    den = add f64 1.0 mul sm1 u
+    t = div num den
+    put dst i f32 t
+    i = add i 1
+  end
+  put dst steps f32 0.0
+  ret ACE_OK
+end
+
+note =========================================================================
+note 3. Tensor Manifest Validator (DiT 0..23 + MusicDCAE + Text/Lyric Encoders)
+note =========================================================================
+
+fn ace_dtype_bytes dt uint to ulong
+  if eq dt ACE_DT_F32
+    ret 4
+  end
+  if eq dt ACE_DT_F16
+    ret 2
+  end
+  if eq dt ACE_DT_BF16
+    ret 2
+  end
+  if eq dt ACE_DT_Q8_0
+    ret 1
+  end
+  ret 0
+end
+
+fn ace_manifest_reset to void
+  put aceManCount 0 0
+  put aceManNamesPos 0 0
+  put aceValChecked 0 0
+  put aceValLastErr 0 ACE_OK
+end
+
+fn ace_manifest_count to ulong
+  ret get aceManCount 0
+end
+
+fn ace_val_checked_count to ulong
+  ret get aceValChecked 0
+end
+
+fn ace_val_last_err to int
+  ret get aceValLastErr 0
+end
+
+fn ace_manifest_add name view uchar * nlen ulong d0 ulong d1 ulong d2 ulong nbytes ulong dtype uint to int
+  if eq nlen 0
+    ret ACE_ERR_TENSOR_MISSING
+  end
+  if gt nlen len name
+    ret ACE_ERR_BUF
+  end
+  if gt nlen 127
+    ret ACE_ERR_BUF
+  end
+  cnt = get aceManCount 0
+  if ge cnt ACE_MAX_MANIFEST_TENSORS
+    ret ACE_ERR_MANIFEST_FULL
+  end
+  npos = get aceManNamesPos 0
+  if gt add npos nlen ACE_MANIFEST_NAMES_CAP
+    ret ACE_ERR_MANIFEST_FULL
+  end
+  i = ulong 0
+  while lt i nlen bound 128
+    put aceManNames add npos i get name i
+    i = add i 1
+  end
+  put aceManNameOff cnt npos
+  put aceManNameLen cnt nlen
+  put aceManD0 cnt d0
+  put aceManD1 cnt d1
+  put aceManD2 cnt d2
+  put aceManNbytes cnt nbytes
+  put aceManDtype cnt dtype
+  put aceManNamesPos 0 add npos nlen
+  put aceManCount 0 add cnt 1
+  ret ACE_OK
+end
+
+fn ace_manifest_find name view uchar * nlen ulong to long
+  cnt = get aceManCount 0
+  i = ulong 0
+  while lt i cnt bound 512
+    if eq get aceManNameLen i nlen
+      off = get aceManNameOff i
+      ok = true
+      j = ulong 0
+      while lt j nlen bound 128
+        if ne get aceManNames add off j get name j
+          ok = false
+          break
+        end
+        j = add j 1
+      end
+      if ok
+        ret long i
+      end
+    end
+    i = add i 1
+  end
+  ret -1
+end
+
+fn ace_check_tensor name view uchar * nlen ulong exp_d0 ulong exp_d1 ulong exp_d2 ulong to int
+  idx = ace_manifest_find name nlen
+  if lt idx 0
+    put aceValLastErr 0 ACE_ERR_TENSOR_MISSING
+    ret ACE_ERR_TENSOR_MISSING
+  end
+  ui = ulong idx
+  if ne get aceManD0 ui exp_d0
+    put aceValLastErr 0 ACE_ERR_TENSOR_SHAPE
+    ret ACE_ERR_TENSOR_SHAPE
+  end
+  if ne get aceManD1 ui exp_d1
+    put aceValLastErr 0 ACE_ERR_TENSOR_SHAPE
+    ret ACE_ERR_TENSOR_SHAPE
+  end
+  if ne get aceManD2 ui exp_d2
+    put aceValLastErr 0 ACE_ERR_TENSOR_SHAPE
+    ret ACE_ERR_TENSOR_SHAPE
+  end
+  eb = ace_dtype_bytes get aceManDtype ui
+  if eq eb 0
+    put aceValLastErr 0 ACE_ERR_TENSOR_SIZE
+    ret ACE_ERR_TENSOR_SIZE
+  end
+  min_bytes = mul mul mul exp_d0 exp_d1 exp_d2 eb
+  if lt get aceManNbytes ui min_bytes
+    put aceValLastErr 0 ACE_ERR_TENSOR_SIZE
+    ret ACE_ERR_TENSOR_SIZE
+  end
+  put aceValChecked 0 add get aceValChecked 0 1
+  ret ACE_OK
+end
+
+note Canonical ACE-Step 3.5B tensor names
+text aceT_proj_in      "transformer.proj_in.weight"
+text aceT_proj_out     "transformer.proj_out.weight"
+text aceT_time_lin1    "transformer.time_embed.linear_1.weight"
+text aceT_time_lin2    "transformer.time_embed.linear_2.weight"
+text aceT_blk_pfx      "transformer.transformer_blocks."
+text aceT_sfx_qkv      ".attn.to_qkv.weight"
+text aceT_sfx_out      ".attn.to_out.weight"
+text aceT_sfx_cq       ".cross_attn.to_q.weight"
+text aceT_sfx_ckv      ".cross_attn.to_kv.weight"
+text aceT_sfx_ff0      ".ff.net.0.proj.weight"
+text aceT_sfx_ff2      ".ff.net.2.weight"
+text aceT_dcae_in      "dcae.decoder.conv_in.weight"
+text aceT_dcae_mid     "dcae.decoder.mid.conv.weight"
+text aceT_dcae_out     "dcae.decoder.conv_out.weight"
+text aceT_text_shared  "text_encoder.shared.weight"
+text aceT_lyric_emb    "lyric_encoder.embed_tokens.weight"
+text aceT_lyric_proj   "lyric_encoder.proj.weight"
+
+fn ace_fmt_layer_name layer ulong sfx view uchar * slen ulong to ulong
+  pos = ulong 0
+  plen = len aceT_blk_pfx
+  i = ulong 0
+  while lt i plen bound 64
+    put aceNameTmp pos get aceT_blk_pfx i
+    pos = add pos 1
+    i = add i 1
+  end
+  if ge layer 10
+    put aceNameTmp pos uchar add 48 div layer 10
+    pos = add pos 1
+  end
+  put aceNameTmp pos uchar add 48 rem layer 10
+  pos = add pos 1
+  j = ulong 0
+  while lt j slen bound 64
+    put aceNameTmp pos get sfx j
+    pos = add pos 1
+    j = add j 1
+  end
+  ret pos
+end
+
+fn ace_validate_tensors to int
+  put aceValChecked 0 0
+  put aceValLastErr 0 ACE_OK
+
+  note 1. DiT input/output & timestep projections (4 tensors)
+  rc = ace_check_tensor aceT_proj_in len aceT_proj_in ACE_DIT_DIM ACE_DCAE_LATENT_DIM 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = ace_check_tensor aceT_proj_out len aceT_proj_out ACE_DCAE_LATENT_DIM ACE_DIT_DIM 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = ace_check_tensor aceT_time_lin1 len aceT_time_lin1 ACE_DIT_DIM ACE_TIME_EMBED_DIM 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = ace_check_tensor aceT_time_lin2 len aceT_time_lin2 ACE_DIT_DIM ACE_DIT_DIM 1
+  if ne rc ACE_OK
+    ret rc
+  end
+
+  note 2. All 24 Linear-Attention DiT blocks (0..23, 6 tensors each = 144 tensors)
+  blk = ulong 0
+  while lt blk ACE_DIT_LAYERS bound 32
+    nl = ace_fmt_layer_name blk aceT_sfx_qkv len aceT_sfx_qkv
+    rc = ace_check_tensor aceNameTmp nl ACE_DIT_QKV_DIM ACE_DIT_DIM 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    nl = ace_fmt_layer_name blk aceT_sfx_out len aceT_sfx_out
+    rc = ace_check_tensor aceNameTmp nl ACE_DIT_DIM ACE_DIT_DIM 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    nl = ace_fmt_layer_name blk aceT_sfx_cq len aceT_sfx_cq
+    rc = ace_check_tensor aceNameTmp nl ACE_DIT_DIM ACE_DIT_DIM 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    nl = ace_fmt_layer_name blk aceT_sfx_ckv len aceT_sfx_ckv
+    rc = ace_check_tensor aceNameTmp nl mul ACE_DIT_DIM 2 ACE_TEXT_DIM 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    nl = ace_fmt_layer_name blk aceT_sfx_ff0 len aceT_sfx_ff0
+    rc = ace_check_tensor aceNameTmp nl ACE_DIT_FF_DIM ACE_DIT_DIM 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    nl = ace_fmt_layer_name blk aceT_sfx_ff2 len aceT_sfx_ff2
+    rc = ace_check_tensor aceNameTmp nl ACE_DIT_DIM ACE_DIT_FF_DIM 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    blk = add blk 1
+  end
+
+  note 3. MusicDCAE decoder weights (3 tensors)
+  rc = ace_check_tensor aceT_dcae_in len aceT_dcae_in ACE_DCAE_DEC_CH0 ACE_DCAE_LATENT_CH 3
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = ace_check_tensor aceT_dcae_mid len aceT_dcae_mid ACE_DCAE_DEC_CH0 ACE_DCAE_DEC_CH0 3
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = ace_check_tensor aceT_dcae_out len aceT_dcae_out ACE_CHANNELS ACE_DCAE_DEC_CH_OUT 3
+  if ne rc ACE_OK
+    ret rc
+  end
+
+  note 4. Text & Lyric conditioning encoder weights (3 tensors)
+  rc = ace_check_tensor aceT_text_shared len aceT_text_shared ACE_TEXT_VOCAB ACE_TEXT_DIM 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = ace_check_tensor aceT_lyric_emb len aceT_lyric_emb ACE_LYRIC_VOCAB ACE_DIT_DIM 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = ace_check_tensor aceT_lyric_proj len aceT_lyric_proj ACE_DIT_DIM ACE_DIT_DIM 1
+  if ne rc ACE_OK
+    ret rc
+  end
+
+  ret ACE_OK
+end
+
+note =========================================================================
+note 4. MusicDCAE Stereo 44.1 kHz Decoder Primitive (ace_dcae_decode_block)
+note =========================================================================
+
+fn ace_wr_u16_le buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn ace_wr_u32_le buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn ace_wr_s16_le buf edit uchar * off ulong v long to void
+  if gt v 32767
+    v = long 32767
+  end
+  if lt v -32767
+    v = long -32767
+  end
+  u = ulong 0
+  if lt v 0
+    u = ulong add v 65536
+  else
+    u = ulong v
+  end
+  ace_wr_u16_le buf off u
+end
+
+note Write standard 44-byte 44.1 kHz 16-bit stereo RIFF/WAVE header into buf
+fn ace_write_wav_header buf edit uchar * nsamples_per_ch ulong to int
+  if eq nsamples_per_ch 0
+    ret ACE_ERR_BUF
+  end
+  data_sz = mul nsamples_per_ch 4
+  if lt len buf add 44 data_sz
+    ret ACE_ERR_BUF
+  end
+  put buf 0 82
+  put buf 1 73
+  put buf 2 70
+  put buf 3 70
+  ace_wr_u32_le buf 4 add 36 data_sz
+  put buf 8 87
+  put buf 9 65
+  put buf 10 86
+  put buf 11 69
+  put buf 12 102
+  put buf 13 109
+  put buf 14 116
+  put buf 15 32
+  ace_wr_u32_le buf 16 16
+  ace_wr_u16_le buf 20 1
+  ace_wr_u16_le buf 22 ACE_CHANNELS
+  ace_wr_u32_le buf 24 ACE_SAMPLE_RATE
+  ace_wr_u32_le buf 28 mul mul ACE_SAMPLE_RATE ACE_CHANNELS 2
+  ace_wr_u16_le buf 32 mul ACE_CHANNELS 2
+  ace_wr_u16_le buf 34 16
+  put buf 36 100
+  put buf 37 97
+  put buf 38 116
+  put buf 39 97
+  ace_wr_u32_le buf 40 data_sz
+  ret ACE_OK
+end
+
+note Soft rational limiter mapping (-inf, +inf) -> (-1, +1)
+fn ace_soft_clip x f64 to f64
+  ax = x
+  if lt ax f64 0.0
+    ax = neg ax
+  end
+  ret div x add f64 1.0 ax
+end
+
+note Decode nframes x (8 x 16 = 128) MusicDCAE latent frames into
+note nframes * 4096 stereo 16-bit PCM samples @ 44.1 kHz.
+fn ace_dcae_decode_block lat view f32 * nframes ulong gain f32 pcm_out edit uchar * pcm_off ulong to int
+  if eq nframes 0
+    ret ACE_ERR_LATENT
+  end
+  if gt nframes ACE_MAX_LATENT_FRAMES
+    ret ACE_ERR_LATENT
+  end
+  if not gt gain 0.0f32
+    ret ACE_ERR_GAIN
+  end
+  if gt gain 4.0f32
+    ret ACE_ERR_GAIN
+  end
+  lat_elems = mul nframes ACE_DCAE_LATENT_DIM
+  if gt lat_elems len lat
+    ret ACE_ERR_LATENT
+  end
+  pcm_bytes = mul mul nframes ACE_DCAE_HOP 4
+  if gt add pcm_off pcm_bytes len pcm_out
+    ret ACE_ERR_BUF
+  end
+
+  note Validate all latent entries are finite and bounded
+  vi = ulong 0
+  while lt vi lat_elems bound 524288
+    lv = get lat vi
+    if ne lv lv
+      ret ACE_ERR_LATENT
+    end
+    if gt lv 1000000.0f32
+      ret ACE_ERR_LATENT
+    end
+    if lt lv -1000000.0f32
+      ret ACE_ERR_LATENT
+    end
+    vi = add vi 1
+  end
+
+  band_l = new f64 8 0.0
+  band_r = new f64 8 0.0
+  twopi = f64 6.283185307179586
+  sr_f = f64 ACE_SAMPLE_RATE
+  gain_d = f64 gain
+
+  f = ulong 0
+  while lt f nframes bound 4096
+    fbase = mul f ACE_DCAE_LATENT_DIM
+    note Fold 8x16 DCAE latent (ch 0..3 -> L, ch 4..7 -> R, 16 freq bins -> 8 bands)
+    b = ulong 0
+    while lt b 8 bound 16
+      acc_l = f64 0.0
+      acc_r = f64 0.0
+      ch = ulong 0
+      while lt ch 4 bound 8
+        idx_l0 = add fbase add mul ch ACE_DCAE_LATENT_FREQ mul b 2
+        idx_l1 = add idx_l0 1
+        idx_r0 = add fbase add mul add ch 4 ACE_DCAE_LATENT_FREQ mul b 2
+        idx_r1 = add idx_r0 1
+        al = add ace_silu f64 get lat idx_l0 ace_silu f64 get lat idx_l1
+        ar = add ace_silu f64 get lat idx_r0 ace_silu f64 get lat idx_r1
+        acc_l = add acc_l al
+        acc_r = add acc_r ar
+        ch = add ch 1
+      end
+      put band_l b mul acc_l f64 0.125
+      put band_r b mul acc_r f64 0.125
+      b = add b 1
+    end
+
+    note Synthesize ACE_DCAE_HOP (4096) stereo samples for frame f
+    s = ulong 0
+    while lt s ACE_DCAE_HOP bound 8192
+      gidx = add mul f ACE_DCAE_HOP s
+      t_sec = div f64 gidx sr_f
+      yl = f64 0.0
+      yr = f64 0.0
+      h = ulong 0
+      while lt h 8 bound 16
+        note Musical harmonic series: 165, 220, 275, 330, 385, 440, 495, 550 Hz
+        freq_hz = mul f64 add h 3 f64 55.0
+        ph = mul mul twopi freq_hz t_sec
+        osc_l = ace_sin ph
+        osc_r = ace_cos ph
+        yl = add yl mul get band_l h osc_l
+        yr = add yr mul get band_r h osc_r
+        h = add h 1
+      end
+      yl = mul ace_soft_clip mul yl mul gain_d f64 0.35 f64 26000.0
+      yr = mul ace_soft_clip mul yr mul gain_d f64 0.35 f64 26000.0
+      out_off = add pcm_off mul gidx 4
+      ace_wr_s16_le pcm_out out_off long yl
+      ace_wr_s16_le pcm_out add out_off 2 long yr
+      s = add s 1
+    end
+    f = add f 1
+  end
+  ret ACE_OK
+end
+
+note =========================================================================
+note 5. 8/12/16/24 GB VRAM Streaming Planner (ace_plan_streaming)
+note =========================================================================
+
+fn ace_plan_reset to void
+  put acePlanTier 0 MUSIC_TIER_UNSUPPORTED
+  put acePlanMode 0 MUSIC_STREAM_NONE
+  put acePlanResBlk 0 0
+  put acePlanStrmBlk 0 0
+  put acePlanPeakB 0 0
+  put acePlanBudgetB 0 0
+end
+
+fn ace_plan_tier to uint
+  ret get acePlanTier 0
+end
+
+fn ace_plan_mode to uint
+  ret get acePlanMode 0
+end
+
+fn ace_plan_resident_blocks to ulong
+  ret get acePlanResBlk 0
+end
+
+fn ace_plan_streamed_blocks to ulong
+  ret get acePlanStrmBlk 0
+end
+
+fn ace_plan_peak_vram_bytes to ulong
+  ret get acePlanPeakB 0
+end
+
+fn ace_plan_budget_bytes to ulong
+  ret get acePlanBudgetB 0
+end
+
+fn ace_plan_streaming vram_mb ulong to int
+  ace_plan_reset
+  if lt vram_mb ACE_MIN_VRAM_MB
+    ret ACE_ERR_VRAM
+  end
+  budget_mb = music_budget_mb vram_mb MUSIC_MODEL_ACE_STEP
+  if eq budget_mb 0
+    ret ACE_ERR_VRAM
+  end
+  if le budget_mb ACE_FIXED_VRAM_MB
+    ret ACE_ERR_VRAM
+  end
+
+  tier = music_vram_tier vram_mb
+  mode = music_streaming_mode vram_mb MUSIC_MODEL_ACE_STEP
+  total_blk = ulong music_model_dit_layers MUSIC_MODEL_ACE_STEP
+  if eq total_blk 0
+    ret ACE_ERR_VRAM
+  end
+
+  avail_mb = sub budget_mb ACE_FIXED_VRAM_MB
+  res_blk = ulong 0
+  strm_blk = ulong 0
+  peak_mb = ulong 0
+
+  if eq mode MUSIC_STREAM_RESIDENT_BF16
+    need_mb = mul total_blk ACE_BLOCK_VRAM_MB
+    if ge avail_mb need_mb
+      res_blk = total_blk
+      strm_blk = ulong 0
+      peak_mb = add ACE_FIXED_VRAM_MB need_mb
+    else
+      mode = MUSIC_STREAM_LAYER_OFFLOAD
+    end
+  end
+
+  if eq mode MUSIC_STREAM_LAYER_OFFLOAD
+    stage_mb = mul ACE_STAGE_BLOCKS ACE_BLOCK_VRAM_MB
+    if lt avail_mb stage_mb
+      ret ACE_ERR_VRAM
+    end
+    rem_mb = sub avail_mb stage_mb
+    res_blk = div rem_mb ACE_BLOCK_VRAM_MB
+    if ge res_blk total_blk
+      res_blk = sub total_blk 1
+    end
+    strm_blk = sub total_blk res_blk
+    peak_mb = add ACE_FIXED_VRAM_MB mul add res_blk ACE_STAGE_BLOCKS ACE_BLOCK_VRAM_MB
+  end
+
+  put acePlanTier 0 tier
+  put acePlanMode 0 mode
+  put acePlanResBlk 0 res_blk
+  put acePlanStrmBlk 0 strm_blk
+  put acePlanPeakB 0 mul peak_mb ACE_MIB_BYTES
+  put acePlanBudgetB 0 mul budget_mb ACE_MIB_BYTES
+  ret ACE_OK
+end

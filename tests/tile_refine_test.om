@@ -1,0 +1,522 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/tile_refine.om (2x Tiled Img2Img AI Refine & Seam-Free Raised-Cosine Blending Engine).
+note Composes with: hdr om2 + src/gpu/tile_refine.om + tests/tile_refine_test.om.
+
+text t_tr_pass "TILE_REFINE_TEST PASS\n"
+text t_tr_fail "TILE_REFINE_TEST FAIL step="
+
+fn trt_fail step ulong to int
+  ign = write 2 t_tr_fail 0 len t_tr_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn trt_abs_diff a ulong b ulong to ulong
+  if ge a b
+    ret sub a b
+  end
+  ret sub b a
+end
+
+note Verify planned grid invariants: zero OOB, positive tile dims, 100% coverage of [0,W)x[0,H).
+fn trt_verify_grid_coverage W ulong H ulong expCols ulong expRows ulong to int
+  if not tr_grid_valid
+    ret 1
+  end
+  cols = tr_grid_cols
+  rows = tr_grid_rows
+  cnt = tr_grid_count
+  if ne cols expCols
+    ret 2
+  end
+  if ne rows expRows
+    ret 3
+  end
+  if ne cnt mul cols rows
+    ret 4
+  end
+  for i ulong cnt bound 1024
+    tx = tr_tile_x i
+    ty = tr_tile_y i
+    tw = tr_tile_w i
+    th = tr_tile_h i
+    if eq tw 0
+      ret 5
+    end
+    if eq th 0
+      ret 6
+    end
+    if gt add tx tw W
+      ret 7
+    end
+    if gt add ty th H
+      ret 8
+    end
+  end
+  note Verify row-0 X intervals cover [0, W) with no gaps and reach W
+  if ne tr_tile_x 0 0
+    ret 9
+  end
+  xreach = add tr_tile_x 0 tr_tile_w 0
+  for c ulong cols bound 64
+    tx = tr_tile_x c
+    tw = tr_tile_w c
+    if gt tx xreach
+      ret 10
+    end
+    if gt add tx tw xreach
+      xreach = add tx tw
+    end
+  end
+  if ne xreach W
+    ret 11
+  end
+  note Verify col-0 Y intervals cover [0, H) with no gaps and reach H
+  if ne tr_tile_y 0 0
+    ret 12
+  end
+  yreach = add tr_tile_y 0 tr_tile_h 0
+  for r ulong rows bound 64
+    idx = mul r cols
+    ty = tr_tile_y idx
+    th = tr_tile_h idx
+    if gt ty yreach
+      ret 13
+    end
+    if gt add ty th yreach
+      yreach = add ty th
+    end
+  end
+  if ne yreach H
+    ret 14
+  end
+  ret 0
+end
+
+note Test 1: Tile Grid Planner for 1024x1024, 2048x2048, 3840x2176, and single-tile 256x256
+fn test_plan_grids to int
+  note 1024x1024 with tile=768, overlap=128 -> 2x2 (4 tiles)
+  if ne tr_plan_grid 1024 1024 768 128 TR_OK
+    ret trt_fail 10
+  end
+  if ne trt_verify_grid_coverage 1024 1024 2 2 0
+    ret trt_fail 11
+  end
+
+  note 1024x1024 with tile=512, overlap=64 -> 3x3 (9 tiles)
+  if ne tr_plan_grid 1024 1024 512 64 TR_OK
+    ret trt_fail 12
+  end
+  if ne trt_verify_grid_coverage 1024 1024 3 3 0
+    ret trt_fail 13
+  end
+
+  note 2048x2048 with tile=1024, overlap=128 -> 3x3 (9 tiles)
+  if ne tr_plan_grid 2048 2048 1024 128 TR_OK
+    ret trt_fail 14
+  end
+  if ne trt_verify_grid_coverage 2048 2048 3 3 0
+    ret trt_fail 15
+  end
+
+  note 3840x2176 with tile=1024, overlap=128 -> 5x3 (15 tiles)
+  if ne tr_plan_grid 3840 2176 1024 128 TR_OK
+    ret trt_fail 16
+  end
+  if ne trt_verify_grid_coverage 3840 2176 5 3 0
+    ret trt_fail 17
+  end
+
+  note Single-tile edge case: 256x256 with tile=512, overlap=64 -> 1x1 (1 tile, 256x256)
+  if ne tr_plan_grid 256 256 512 64 TR_OK
+    ret trt_fail 18
+  end
+  if ne trt_verify_grid_coverage 256 256 1 1 0
+    ret trt_fail 19
+  end
+  if ne tr_tile_w 0 256
+    ret trt_fail 20
+  end
+  if ne tr_tile_h 0 256
+    ret trt_fail 21
+  end
+  ret 0
+end
+
+note Test 2: 2x Bilinear RGB Pre-Upscaler accuracy on smooth linear gradient (128x128 -> 256x256)
+fn test_upscale_2x to int
+  srcW = ulong 128
+  srcH = ulong 128
+  outW = ulong 256
+  outH = ulong 256
+  srcBytes = mul mul srcW srcH 3
+  dstBytes = mul mul outW outH 3
+  src = new uchar 49152 0
+  dst = new uchar 196608 0
+
+  note Populate smooth linear RGB gradient: R = 2*x, G = 2*y, B = x + y
+  for y ulong srcH bound 256
+    for x ulong srcW bound 256
+      p = mul add mul y srcW x 3
+      put src p uchar mul x 2
+      put src add p 1 uchar mul y 2
+      put src add p 2 uchar add x y
+    end
+  end
+
+  rc = tr_upscale_2x_rgb src srcW srcH dst dstBytes
+  if ne rc TR_OK
+    ret trt_fail 30
+  end
+
+  note Verify interior pixels match exact linear interpolation (max_err <= 1)
+  maxErr = ulong 0
+  for y ulong outH bound 512
+    for x ulong outW bound 512
+      p = mul add mul y outW x 3
+      r = ulong get dst p
+      g = ulong get dst add p 1
+      b = ulong get dst add p 2
+      note Expected pixel-center bilinear values for R=2*fx, G=2*fy, B=fx+fy
+      if and ge x 1 lt x sub outW 1
+        if and ge y 1 lt y sub outH 1
+          fx = sub mul f32 x 0.5f32 0.25f32
+          fy = sub mul f32 y 0.5f32 0.25f32
+          er = ulong long add mul fx 2.0f32 0.5f32
+          eg = ulong long add mul fy 2.0f32 0.5f32
+          eb = ulong long add add fx fy 0.5f32
+          dr = trt_abs_diff r er
+          dg = trt_abs_diff g eg
+          db = trt_abs_diff b eb
+          if gt dr maxErr
+            maxErr = dr
+          end
+          if gt dg maxErr
+            maxErr = dg
+          end
+          if gt db maxErr
+            maxErr = db
+          end
+        end
+      end
+    end
+  end
+  if gt maxErr 1
+    ret trt_fail 31
+  end
+
+  note Verify corner values: top-left (0,0) = (0,0,0), bottom-right (255,255) = (254,254,254)
+  if ne get dst 0 0
+    ret trt_fail 32
+  end
+  br = mul sub mul outW outH 1 3
+  if ne get dst br 254
+    ret trt_fail 33
+  end
+  if ne get dst add br 1 254
+    ret trt_fail 34
+  end
+  if ne get dst add br 2 254
+    ret trt_fail 35
+  end
+  ret 0
+end
+
+note Helper: fill a smooth non-trivial RGB test image (W x H)
+fn trt_fill_smooth_rgb img edit uchar * W ulong H ulong to void
+  for y ulong H bound 1024
+    for x ulong W bound 1024
+      p = mul add mul y W x 3
+      r = div mul x 255 sub W 1
+      g = div mul y 255 sub H 1
+      b = div mul add x y 255 add sub W 1 sub H 1
+      put img p uchar r
+      put img add p 1 uchar g
+      put img add p 2 uchar b
+    end
+  end
+end
+
+note Helper: extract all planned tiles from fullImg into packed tilesBuf
+fn trt_pack_tiles fullImg view uchar * W ulong tilesBuf edit uchar * perturbTile ulong perturbR ulong to ulong
+  cnt = tr_grid_count
+  off = ulong 0
+  for i ulong cnt bound 1024
+    tx = tr_tile_x i
+    ty = tr_tile_y i
+    tw = tr_tile_w i
+    th = tr_tile_h i
+    for ly ulong th bound 1024
+      gy = add ty ly
+      for lx ulong tw bound 1024
+        gx = add tx lx
+        sp = mul add mul gy W gx 3
+        dp = add off mul add mul ly tw lx 3
+        rv = ulong get fullImg sp
+        if eq i perturbTile
+          rv = add rv perturbR
+          if gt rv 255
+            rv = ulong 255
+          end
+        end
+        put tilesBuf dp uchar rv
+        put tilesBuf add dp 1 get fullImg add sp 1
+        put tilesBuf add dp 2 get fullImg add sp 2
+      end
+    end
+    off = add off mul mul tw th 3
+  end
+  ret off
+end
+
+note Test 3a & 3b: Seam-free raised-cosine tile blending on 4-tile (2x2) grid via tr_blend_tiles_rgb
+fn test_blend_4tiles to int
+  W4 = ulong 384
+  H4 = ulong 384
+  if ne tr_plan_grid W4 H4 256 64 TR_OK
+    ret trt_fail 40
+  end
+  if ne tr_grid_count 4
+    ret trt_fail 41
+  end
+  img4Bytes = mul mul W4 H4 3
+  tiles4Bytes = mul mul mul ulong 4 256 256 3
+  full4 = new uchar 442368 0
+  out4 = new uchar 442368 0
+  tiles4 = new uchar 786432 0
+  trt_fill_smooth_rgb full4 W4 H4
+  packed4 = trt_pack_tiles full4 W4 tiles4 9999 0
+  if ne packed4 tiles4Bytes
+    ret trt_fail 42
+  end
+  if ne tr_blend_tiles_rgb tiles4 packed4 out4 img4Bytes TR_OK
+    ret trt_fail 43
+  end
+  maxErr4 = ulong 0
+  for i ulong img4Bytes bound 1048576
+    d = trt_abs_diff ulong get out4 i ulong get full4 i
+    if gt d maxErr4
+      maxErr4 = d
+    end
+  end
+  if gt maxErr4 1
+    ret trt_fail 44
+  end
+
+  note 3b. Smooth cross-seam feathering with perturbed tile 1 (+16 on R): max adjacent jump <= 2
+  packed4p = trt_pack_tiles full4 W4 tiles4 1 16
+  if ne tr_blend_tiles_rgb tiles4 packed4p out4 img4Bytes TR_OK
+    ret trt_fail 45
+  end
+  note Scan horizontal line y=64 across overlap band x in [120..264] for sharp seam steps
+  maxStep = ulong 0
+  rowOff = mul mul ulong 64 W4 3
+  x = ulong 120
+  while lt x 264 bound 256
+    p0 = add rowOff mul x 3
+    p1 = add rowOff mul add x 1 3
+    step = trt_abs_diff ulong get out4 p1 ulong get out4 p0
+    if gt step maxStep
+      maxStep = step
+    end
+    x = add x 1
+  end
+  if gt maxStep 2
+    ret trt_fail 46
+  end
+  ret 0
+end
+
+note Test 3c: Seam-free raised-cosine tile blending on 9-tile (3x3) grid (640x640, tile=256, overlap=64)
+fn test_blend_9tiles to int
+  W9 = ulong 640
+  H9 = ulong 640
+  if ne tr_plan_grid W9 H9 256 64 TR_OK
+    ret trt_fail 47
+  end
+  if ne tr_grid_count 9
+    ret trt_fail 48
+  end
+  img9Bytes = mul mul W9 H9 3
+  full9 = new uchar 1228800 0
+  out9 = new uchar 1228800 0
+  tileBuf = new uchar 196608 0
+  trt_fill_smooth_rgb full9 W9 H9
+  if ne tr_blend_begin TR_OK
+    ret trt_fail 49
+  end
+  for i ulong 9
+    tx = tr_tile_x i
+    ty = tr_tile_y i
+    tw = tr_tile_w i
+    th = tr_tile_h i
+    tb = mul mul tw th 3
+    for ly ulong th bound 256
+      gy = add ty ly
+      for lx ulong tw bound 256
+        gx = add tx lx
+        sp = mul add mul gy W9 gx 3
+        dp = mul add mul ly tw lx 3
+        put tileBuf dp get full9 sp
+        put tileBuf add dp 1 get full9 add sp 1
+        put tileBuf add dp 2 get full9 add sp 2
+      end
+    end
+    if ne tr_blend_add_tile i tileBuf 0 tb TR_OK
+      ret trt_fail 50
+    end
+  end
+  if ne tr_blend_finish out9 img9Bytes TR_OK
+    ret trt_fail 51
+  end
+  maxErr9 = ulong 0
+  for i ulong img9Bytes bound 2097152
+    d = trt_abs_diff ulong get out9 i ulong get full9 i
+    if gt d maxErr9
+      maxErr9 = d
+    end
+  end
+  if gt maxErr9 1
+    ret trt_fail 52
+  end
+  ret 0
+end
+
+note Test 4: 8-24 GB VRAM tile budget selector
+fn test_vram_selector to int
+  if ne tr_select_tile_size 4096 256
+    ret trt_fail 60
+  end
+  if ne tr_select_tile_size 8192 512
+    ret trt_fail 61
+  end
+  if ne tr_select_tile_size 12288 768
+    ret trt_fail 62
+  end
+  if ne tr_select_tile_size 16384 1024
+    ret trt_fail 63
+  end
+  if ne tr_select_tile_size 24576 1024
+    ret trt_fail 64
+  end
+  note Verify recommended overlap pairs plan cleanly on 2048x2048
+  t8 = ulong tr_select_tile_size 8192
+  o8 = ulong tr_select_overlap t8
+  if ne tr_plan_grid 2048 2048 t8 o8 TR_OK
+    ret trt_fail 65
+  end
+  t12 = ulong tr_select_tile_size 12288
+  o12 = ulong tr_select_overlap t12
+  if ne tr_plan_grid 2048 2048 t12 o12 TR_OK
+    ret trt_fail 66
+  end
+  t24 = ulong tr_select_tile_size 24576
+  o24 = ulong tr_select_overlap t24
+  if ne tr_plan_grid 2048 2048 t24 o24 TR_OK
+    ret trt_fail 67
+  end
+  ret 0
+end
+
+note Test 5: 14 Negative-Control Mutants (must fail closed with exact TR_ERR_* codes)
+fn test_negative_mutants to int
+  note M1: W = 0
+  if ne tr_plan_grid 0 512 512 64 TR_ERR_DIM
+    ret trt_fail 70
+  end
+  note M2: non-multiple-of-64 dimension (500x512)
+  if ne tr_plan_grid 500 512 512 64 TR_ERR_DIM
+    ret trt_fail 71
+  end
+  note M3: dimension > 4096 (4160x512)
+  if ne tr_plan_grid 4160 512 512 64 TR_ERR_DIM
+    ret trt_fail 72
+  end
+  note M4: total pixels > 9437184 (4096x4096 = 16777216 px)
+  if ne tr_plan_grid 4096 4096 1024 128 TR_ERR_DIM
+    ret trt_fail 73
+  end
+  note M5: tile size < 256 (tile=192)
+  if ne tr_plan_grid 1024 1024 192 32 TR_ERR_TILE
+    ret trt_fail 74
+  end
+  note M6: tile size > 1024 (tile=1088)
+  if ne tr_plan_grid 2048 2048 1088 64 TR_ERR_TILE
+    ret trt_fail 75
+  end
+  note M7: tile size not multiple of 64 (tile=300)
+  if ne tr_plan_grid 1024 1024 300 32 TR_ERR_TILE
+    ret trt_fail 76
+  end
+  note M8: overlap == 0
+  if ne tr_plan_grid 1024 1024 512 0 TR_ERR_OVERLAP
+    ret trt_fail 77
+  end
+  note M9: overlap >= tile/2 (tile=256, overlap=128)
+  if ne tr_plan_grid 1024 1024 256 128 TR_ERR_OVERLAP
+    ret trt_fail 78
+  end
+  note M10: overlap not multiple of 16 (overlap=40)
+  if ne tr_plan_grid 1024 1024 512 40 TR_ERR_OVERLAP
+    ret trt_fail 79
+  end
+  note M11: undersized VRAM (2048 MiB, 4095 MiB, 0 MiB)
+  if ne tr_select_tile_size 2048 TR_ERR_VRAM
+    ret trt_fail 80
+  end
+  if ne tr_select_tile_size 4095 TR_ERR_VRAM
+    ret trt_fail 81
+  end
+  if ne tr_select_tile_size 0 TR_ERR_VRAM
+    ret trt_fail 82
+  end
+  note M12: truncated RGB output buffer in tr_upscale_2x_rgb
+  s_ok = new uchar 12288 0
+  d_short = new uchar 1024 0
+  if ne tr_upscale_2x_rgb s_ok 64 64 d_short 1024 TR_ERR_BUF
+    ret trt_fail 83
+  end
+  note M13: truncated RGB output buffer in tr_blend_tiles_rgb
+  if ne tr_plan_grid 384 384 256 64 TR_OK
+    ret trt_fail 84
+  end
+  t_ok = new uchar 786432 0
+  if ne tr_blend_tiles_rgb t_ok 786432 d_short 1024 TR_ERR_BUF
+    ret trt_fail 85
+  end
+  note M14: truncated packed tiles input buffer in tr_blend_tiles_rgb
+  o_ok = new uchar 442368 0
+  if ne tr_blend_tiles_rgb t_ok 1024 o_ok 442368 TR_ERR_BUF
+    ret trt_fail 86
+  end
+  ret 0
+end
+
+fn main to int
+  if ne test_plan_grids 0
+    ret 1
+  end
+  if ne test_upscale_2x 0
+    ret 1
+  end
+  if ne test_blend_4tiles 0
+    ret 1
+  end
+  if ne test_blend_9tiles 0
+    ret 1
+  end
+  if ne test_vram_selector 0
+    ret 1
+  end
+  if ne test_negative_mutants 0
+    ret 1
+  end
+  ign = write 1 t_tr_pass 0 len t_tr_pass
+  ret 0
+end

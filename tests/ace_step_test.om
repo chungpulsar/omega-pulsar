@@ -1,0 +1,563 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + 10 negative-control mutants for:
+note   src/gpu/ace_step.om (ACE-Step 3.5B lyrics+style-tags conditioning encoder,
+note   shifted rectified-flow timestep schedule 20/60/120 steps, 24-block DiT +
+note   MusicDCAE + text/lyric tensor manifest validator, MusicDCAE 44.1 kHz stereo
+note   PCM synthesis verified by music_verify_wav, and 8/12/16/24 GB VRAM planner).
+
+text t_ace_pass "ACE_STEP_TEST PASS\n"
+text t_ace_fail "ACE_STEP_TEST FAIL step="
+
+fn acet_fail step ulong to int
+  ign = write 2 t_ace_fail 0 len t_ace_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn acet_abs_f64 x f64 to f64
+  if lt x f64 0.0
+    ret neg x
+  end
+  ret x
+end
+
+fn acet_add_bf16 name view uchar * nlen ulong d0 ulong d1 ulong d2 ulong to int
+  nb = mul mul mul d0 d1 d2 ulong 2
+  ret ace_manifest_add name nlen d0 d1 d2 nb ACE_DT_BF16
+end
+
+note Populate canonical ACE-Step 3.5B tensor manifest (154 tensors).
+note skip_blk = 999 includes all 24 DiT blocks; trunc_dcae = 1 shrinks dcae.decoder.conv_in;
+note bad_shape_lyr = 1 corrupts lyric_encoder.embed_tokens shape.
+fn acet_populate_manifest skip_blk ulong trunc_dcae ulong bad_shape_lyr ulong to int
+  ace_manifest_reset
+  rc = acet_add_bf16 aceT_proj_in len aceT_proj_in 2560 128 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = acet_add_bf16 aceT_proj_out len aceT_proj_out 128 2560 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = acet_add_bf16 aceT_time_lin1 len aceT_time_lin1 2560 256 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = acet_add_bf16 aceT_time_lin2 len aceT_time_lin2 2560 2560 1
+  if ne rc ACE_OK
+    ret rc
+  end
+
+  blk = ulong 0
+  while lt blk ACE_DIT_LAYERS bound 32
+    nl = ace_fmt_layer_name blk aceT_sfx_qkv len aceT_sfx_qkv
+    rc = acet_add_bf16 aceNameTmp nl 7680 2560 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    nl = ace_fmt_layer_name blk aceT_sfx_out len aceT_sfx_out
+    rc = acet_add_bf16 aceNameTmp nl 2560 2560 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    nl = ace_fmt_layer_name blk aceT_sfx_cq len aceT_sfx_cq
+    rc = acet_add_bf16 aceNameTmp nl 2560 2560 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    nl = ace_fmt_layer_name blk aceT_sfx_ckv len aceT_sfx_ckv
+    rc = acet_add_bf16 aceNameTmp nl 5120 768 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    nl = ace_fmt_layer_name blk aceT_sfx_ff0 len aceT_sfx_ff0
+    rc = acet_add_bf16 aceNameTmp nl 10240 2560 1
+    if ne rc ACE_OK
+      ret rc
+    end
+    if ne blk skip_blk
+      nl = ace_fmt_layer_name blk aceT_sfx_ff2 len aceT_sfx_ff2
+      rc = acet_add_bf16 aceNameTmp nl 2560 10240 1
+      if ne rc ACE_OK
+        ret rc
+      end
+    end
+    blk = add blk 1
+  end
+
+  dcae_in_bytes = mul mul mul ulong 512 8 3 2
+  if ne trunc_dcae 0
+    dcae_in_bytes = sub dcae_in_bytes 64
+  end
+  rc = ace_manifest_add aceT_dcae_in len aceT_dcae_in 512 8 3 dcae_in_bytes ACE_DT_BF16
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = acet_add_bf16 aceT_dcae_mid len aceT_dcae_mid 512 512 3
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = acet_add_bf16 aceT_dcae_out len aceT_dcae_out 2 128 3
+  if ne rc ACE_OK
+    ret rc
+  end
+
+  rc = acet_add_bf16 aceT_text_shared len aceT_text_shared 32128 768 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  lyr_d1 = ulong 2560
+  if ne bad_shape_lyr 0
+    lyr_d1 = ulong 1536
+  end
+  rc = ace_manifest_add aceT_lyric_emb len aceT_lyric_emb 6693 lyr_d1 1 mul mul ulong 6693 2560 2 ACE_DT_BF16
+  if ne rc ACE_OK
+    ret rc
+  end
+  rc = acet_add_bf16 aceT_lyric_proj len aceT_lyric_proj 2560 2560 1
+  if ne rc ACE_OK
+    ret rc
+  end
+  ret ACE_OK
+end
+
+text t_lyrics_a "[verse]\nNeon rain on midnight glass\n[chorus]\nWe are running out of time\n[bridge]\nHold the signal in the dark\n"
+text t_tags_a   "synthwave, female vocals, 124 bpm, analog bass"
+text t_lyrics_b "[verse]\nQuiet snow on cedar pines\n[chorus]\nDawn arrives in silver light\n"
+text t_tags_b   "acoustic folk, warm guitar, 92 bpm"
+text t_empty    ""
+text t_spaces   "   \t\n  "
+
+fn test_ace_lyrics_tags to int
+  cond_a = new f32 256 0.0f32
+  cond_b = new f32 256 0.0f32
+  rc = ace_encode_lyrics_tags t_lyrics_a t_tags_a 180 cond_a 256
+  if ne rc ACE_OK
+    ret acet_fail 1
+  end
+  if ne ace_cond_section_count 3
+    ret acet_fail 2
+  end
+  if ne ace_cond_verse_count 1
+    ret acet_fail 3
+  end
+  if ne ace_cond_chorus_count 1
+    ret acet_fail 4
+  end
+  if ne ace_cond_bridge_count 1
+    ret acet_fail 5
+  end
+  if ne ace_cond_section_at 0 ACE_SEC_VERSE
+    ret acet_fail 6
+  end
+  if ne ace_cond_section_at 1 ACE_SEC_CHORUS
+    ret acet_fail 7
+  end
+  if ne ace_cond_section_at 2 ACE_SEC_BRIDGE
+    ret acet_fail 8
+  end
+  if ne ace_cond_tag_count 4
+    ret acet_fail 9
+  end
+  if lt ace_cond_lyric_tokens 10
+    ret acet_fail 10
+  end
+  if ne ace_cond_duration_s 180
+    ret acet_fail 11
+  end
+
+  note Check determinism: re-encoding identical input matches bit-for-bit
+  rc = ace_encode_lyrics_tags t_lyrics_a t_tags_a 180 cond_b 256
+  if ne rc ACE_OK
+    ret acet_fail 12
+  end
+  i = ulong 0
+  while lt i 256 bound 512
+    va = get cond_a i
+    vb = get cond_b i
+    if ne va vb
+      ret acet_fail 13
+    end
+    if ne va va
+      ret acet_fail 14
+    end
+    i = add i 1
+  end
+
+  note Distinct lyrics/tags/duration must produce distinct conditioning vectors
+  rc = ace_encode_lyrics_tags t_lyrics_b t_tags_b 240 cond_b 256
+  if ne rc ACE_OK
+    ret acet_fail 15
+  end
+  if ne ace_cond_tag_count 3
+    ret acet_fail 16
+  end
+  diff_cnt = ulong 0
+  j = ulong 0
+  while lt j 256 bound 512
+    d = acet_abs_f64 sub f64 get cond_a j f64 get cond_b j
+    if gt d f64 0.001
+      diff_cnt = add diff_cnt 1
+    end
+    j = add j 1
+  end
+  if lt diff_cnt 64
+    ret acet_fail 17
+  end
+
+  note Style-tags-only (instrumental) with empty lyrics must succeed
+  rc = ace_encode_lyrics_tags t_empty t_tags_b 60 cond_b 256
+  if ne rc ACE_OK
+    ret acet_fail 18
+  end
+  if ne ace_cond_tag_count 3
+    ret acet_fail 19
+  end
+  ret 0
+end
+
+fn acet_check_rf_schedule steps ulong shift f64 to int
+  ts = new f32 208 0.0f32
+  rc = ace_build_rf_timesteps steps shift ts
+  if ne rc ACE_OK
+    ret acet_fail 20
+  end
+  t0 = f64 get ts 0
+  tend = f64 get ts steps
+  if gt acet_abs_f64 sub t0 f64 1.0 f64 0.0001
+    ret acet_fail 21
+  end
+  if ne tend f64 0.0
+    ret acet_fail 22
+  end
+
+  note Strictly monotonically decreasing from 1.0 down to 0.0
+  i = ulong 0
+  while lt i steps bound 256
+    a = f64 get ts i
+    b = f64 get ts add i 1
+    if not gt a b
+      ret acet_fail 23
+    end
+    i = add i 1
+  end
+
+  note For shift > 1.0, midpoint t[steps/2] must be > 0.5 (shifted toward higher noise)
+  if gt shift f64 1.0
+    mid = f64 get ts div steps 2
+    if not gt mid f64 0.5
+      ret acet_fail 24
+    end
+  end
+  ret 0
+end
+
+fn test_ace_rf_timesteps to int
+  r20 = acet_check_rf_schedule 20 f64 3.0
+  if ne r20 0
+    ret r20
+  end
+  r60 = acet_check_rf_schedule 60 f64 3.0
+  if ne r60 0
+    ret r60
+  end
+  r120 = acet_check_rf_schedule 120 f64 1.0
+  if ne r120 0
+    ret r120
+  end
+  r60_hi = acet_check_rf_schedule 60 f64 6.0
+  if ne r60_hi 0
+    ret r60_hi
+  end
+  ret 0
+end
+
+fn test_ace_streaming_plans to int
+  note 8 GB tier: layer offload, resident + streamed == 24, streamed > 0, peak <= budget
+  rc = ace_plan_streaming 8192
+  if ne rc ACE_OK
+    ret acet_fail 30
+  end
+  if ne ace_plan_tier MUSIC_TIER_8GB
+    ret acet_fail 31
+  end
+  if ne ace_plan_mode MUSIC_STREAM_LAYER_OFFLOAD
+    ret acet_fail 32
+  end
+  if ne add ace_plan_resident_blocks ace_plan_streamed_blocks 24
+    ret acet_fail 33
+  end
+  if eq ace_plan_streamed_blocks 0
+    ret acet_fail 34
+  end
+  if eq ace_plan_resident_blocks 0
+    ret acet_fail 35
+  end
+  if gt ace_plan_peak_vram_bytes ace_plan_budget_bytes
+    ret acet_fail 36
+  end
+
+  note 12 GB tier: all 24 DiT blocks resident BF16
+  rc = ace_plan_streaming 12288
+  if ne rc ACE_OK
+    ret acet_fail 37
+  end
+  if ne ace_plan_tier MUSIC_TIER_12GB
+    ret acet_fail 38
+  end
+  if ne ace_plan_mode MUSIC_STREAM_RESIDENT_BF16
+    ret acet_fail 39
+  end
+  if ne ace_plan_resident_blocks 24
+    ret acet_fail 40
+  end
+  if ne ace_plan_streamed_blocks 0
+    ret acet_fail 41
+  end
+  if gt ace_plan_peak_vram_bytes ace_plan_budget_bytes
+    ret acet_fail 42
+  end
+
+  note 16 GB tier: resident BF16
+  rc = ace_plan_streaming 16384
+  if ne rc ACE_OK
+    ret acet_fail 43
+  end
+  if ne ace_plan_tier MUSIC_TIER_16GB
+    ret acet_fail 44
+  end
+  if ne ace_plan_mode MUSIC_STREAM_RESIDENT_BF16
+    ret acet_fail 45
+  end
+  if ne ace_plan_resident_blocks 24
+    ret acet_fail 46
+  end
+
+  note 24 GB tier: resident BF16, exact peak = 8800 MiB
+  rc = ace_plan_streaming 24576
+  if ne rc ACE_OK
+    ret acet_fail 47
+  end
+  if ne ace_plan_tier MUSIC_TIER_24GB_PLUS
+    ret acet_fail 48
+  end
+  if ne ace_plan_mode MUSIC_STREAM_RESIDENT_BF16
+    ret acet_fail 49
+  end
+  if ne ace_plan_resident_blocks 24
+    ret acet_fail 50
+  end
+  if ne ace_plan_peak_vram_bytes mul 8800 ACE_MIB_BYTES
+    ret acet_fail 51
+  end
+  ret 0
+end
+
+fn test_ace_tensor_manifest to int
+  rc = acet_populate_manifest 999 0 0
+  if ne rc ACE_OK
+    ret acet_fail 55
+  end
+  if ne ace_manifest_count 154
+    ret acet_fail 56
+  end
+  rc = ace_validate_tensors
+  if ne rc ACE_OK
+    ret acet_fail 57
+  end
+  if ne ace_val_checked_count 154
+    ret acet_fail 58
+  end
+  ret 0
+end
+
+fn test_ace_dcae_wav to int
+  note Synthesize 2 MusicDCAE latent frames (2 x 128 = 256 f32) -> 8192 stereo samples @ 44.1 kHz
+  nframes = ulong 2
+  lat = new f32 256 0.0f32
+  i = ulong 0
+  while lt i 256 bound 512
+    ph = mul f64 add i 1 f64 0.29
+    v = add f64 0.45 mul f64 0.85 ace_sin ph
+    put lat i f32 v
+    i = add i 1
+  end
+
+  nsamp_ch = mul nframes ACE_DCAE_HOP
+  wav_len = add 44 mul nsamp_ch 4
+  wav = new uchar 32812 0
+  rc = ace_write_wav_header wav nsamp_ch
+  if ne rc ACE_OK
+    ret acet_fail 60
+  end
+  rc = ace_dcae_decode_block lat nframes 1.0f32 wav 44
+  if ne rc ACE_OK
+    ret acet_fail 61
+  end
+
+  note Verify decoded stereo WAV with music_verify_wav oracle!
+  vrc = music_verify_wav wav wav_len
+  if ne vrc MUSIC_WAV_OK
+    ret acet_fail 62
+  end
+  if ne music_wav_last_sr 44100
+    ret acet_fail 63
+  end
+  if ne music_wav_last_ch 2
+    ret acet_fail 64
+  end
+  if ne music_wav_last_bps 16
+    ret acet_fail 65
+  end
+  if ne music_wav_last_nsamp 16384
+    ret acet_fail 66
+  end
+  if lt music_wav_last_mean_abs 1000
+    ret acet_fail 67
+  end
+  if lt music_wav_last_span 8000
+    ret acet_fail 68
+  end
+  if ne music_wav_last_clip_pct 0
+    ret acet_fail 69
+  end
+  ret 0
+end
+
+fn test_ace_negative_mutants to int
+  cond = new f32 256 0.0f32
+  ts = new f32 256 0.0f32
+  lat = new f32 256 0.5f32
+  wav = new uchar 32812 0
+
+  note Mutant 1: Duration 0 and 241 (> 240 s max)
+  if ne ace_encode_lyrics_tags t_lyrics_a t_tags_a 0 cond 256 ACE_ERR_DURATION
+    ret acet_fail 70
+  end
+  if ne ace_encode_lyrics_tags t_lyrics_a t_tags_a 241 cond 256 ACE_ERR_DURATION
+    ret acet_fail 71
+  end
+
+  note Mutant 2: Empty lyrics+tags (empty & whitespace-only)
+  if ne ace_encode_lyrics_tags t_empty t_empty 60 cond 256 ACE_ERR_EMPTY_COND
+    ret acet_fail 72
+  end
+  if ne ace_encode_lyrics_tags t_spaces t_spaces 60 cond 256 ACE_ERR_EMPTY_COND
+    ret acet_fail 73
+  end
+
+  note Mutant 3: Oversized >4096 B text fails closed
+  big_txt = new uchar 4097 97
+  if ne ace_encode_lyrics_tags big_txt t_empty 60 cond 256 ACE_ERR_TEXT_LEN
+    ret acet_fail 74
+  end
+
+  note Mutant 4: Steps 0 and 201 (> 200 max)
+  if ne ace_build_rf_timesteps 0 f64 3.0 ts ACE_ERR_STEPS
+    ret acet_fail 75
+  end
+  if ne ace_build_rf_timesteps 201 f64 3.0 ts ACE_ERR_STEPS
+    ret acet_fail 76
+  end
+
+  note Mutant 5: Invalid shift 0.0, 10.0, and NaN
+  if ne ace_build_rf_timesteps 60 f64 0.0 ts ACE_ERR_SHIFT
+    ret acet_fail 77
+  end
+  if ne ace_build_rf_timesteps 60 f64 10.0 ts ACE_ERR_SHIFT
+    ret acet_fail 78
+  end
+  qnan_f32 = bitcast f32 uint 2143289344
+  if ne ace_build_rf_timesteps 60 f64 qnan_f32 ts ACE_ERR_SHIFT
+    ret acet_fail 79
+  end
+
+  note Mutant 6: Undersized VRAM 4096 MiB (< 8192 MiB minimum) fails closed
+  if ne ace_plan_streaming 4096 ACE_ERR_VRAM
+    ret acet_fail 80
+  end
+  if ne ace_plan_tier MUSIC_TIER_UNSUPPORTED
+    ret acet_fail 81
+  end
+  if ne ace_plan_resident_blocks 0
+    ret acet_fail 82
+  end
+
+  note Mutant 7: Missing DiT block 23 in manifest
+  ign = acet_populate_manifest 23 0 0
+  if ne ace_validate_tensors ACE_ERR_TENSOR_MISSING
+    ret acet_fail 83
+  end
+
+  note Mutant 8: Truncated DCAE tensor & corrupt lyric encoder shape
+  ign = acet_populate_manifest 999 1 0
+  if ne ace_validate_tensors ACE_ERR_TENSOR_SIZE
+    ret acet_fail 84
+  end
+  ign = acet_populate_manifest 999 0 1
+  if ne ace_validate_tensors ACE_ERR_TENSOR_SHAPE
+    ret acet_fail 85
+  end
+
+  note Mutant 9: Zero-length latent & short latent buffer
+  if ne ace_dcae_decode_block lat 0 1.0f32 wav 44 ACE_ERR_LATENT
+    ret acet_fail 86
+  end
+  short_lat = new f32 64 0.5f32
+  if ne ace_dcae_decode_block short_lat 1 1.0f32 wav 44 ACE_ERR_LATENT
+    ret acet_fail 87
+  end
+
+  note Mutant 10: NaN input (qNaN latent element + qNaN/invalid gain)
+  if ne ace_dcae_decode_block lat 1 0.0f32 wav 44 ACE_ERR_GAIN
+    ret acet_fail 88
+  end
+  if ne ace_dcae_decode_block lat 1 -1.0f32 wav 44 ACE_ERR_GAIN
+    ret acet_fail 89
+  end
+  if ne ace_dcae_decode_block lat 1 5.0f32 wav 44 ACE_ERR_GAIN
+    ret acet_fail 90
+  end
+  if ne ace_dcae_decode_block lat 1 qnan_f32 wav 44 ACE_ERR_GAIN
+    ret acet_fail 91
+  end
+  put lat 0 qnan_f32
+  if ne ace_dcae_decode_block lat 1 1.0f32 wav 44 ACE_ERR_LATENT
+    ret acet_fail 92
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_ace_lyrics_tags
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_ace_rf_timesteps
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_ace_streaming_plans
+  if ne r2 0
+    ret r2
+  end
+  r3 = test_ace_tensor_manifest
+  if ne r3 0
+    ret r3
+  end
+  r4 = test_ace_dcae_wav
+  if ne r4 0
+    ret r4
+  end
+  r5 = test_ace_negative_mutants
+  if ne r5 0
+    ret r5
+  end
+  ign = write 1 t_ace_pass 0 len t_ace_pass
+  ret 0
+end

@@ -1,0 +1,588 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega 2x Tiled Img2Img AI Refine & Seam-Free Raised-Cosine Blending Engine
+note (src/gpu/tile_refine.om, ISS-21 Tier 2).
+note Standalone module (no external dependencies; composes with hdr om2).
+
+const TR_OK int 0
+const TR_ERR_DIM int -1
+const TR_ERR_TILE int -2
+const TR_ERR_OVERLAP int -3
+const TR_ERR_VRAM int -4
+const TR_ERR_BUF int -5
+const TR_ERR_GRID int -6
+const TR_ERR_ALLOC int -7
+
+const TR_MIN_DIM ulong 64
+const TR_MAX_DIM ulong 4096
+const TR_MAX_PIXELS ulong 9437184
+const TR_MIN_TILE ulong 256
+const TR_MAX_TILE ulong 1024
+const TR_MIN_OVERLAP ulong 32
+const TR_MAX_OVERLAP ulong 128
+const TR_MIN_VRAM_MIB ulong 4096
+const TR_MAX_TILES ulong 1024
+
+global trGridValid ulong 1
+global trGridW ulong 1
+global trGridH ulong 1
+global trGridTile ulong 1
+global trGridOverlap ulong 1
+global trGridCols ulong 1
+global trGridRows ulong 1
+global trGridCount ulong 1
+global trTileX ulong 1024
+global trTileY ulong 1024
+global trTileW ulong 1024
+global trTileH ulong 1024
+
+global trAccR f32 *
+global trAccG f32 *
+global trAccB f32 *
+global trAccW f32 *
+global trAccCap ulong 1
+
+fn tr_grid_valid to bool
+  ret eq get trGridValid 0 1
+end
+
+fn tr_grid_count to ulong
+  ret get trGridCount 0
+end
+
+fn tr_grid_cols to ulong
+  ret get trGridCols 0
+end
+
+fn tr_grid_rows to ulong
+  ret get trGridRows 0
+end
+
+fn tr_tile_x idx ulong to ulong
+  if ge idx get trGridCount 0
+    ret 0
+  end
+  ret get trTileX idx
+end
+
+fn tr_tile_y idx ulong to ulong
+  if ge idx get trGridCount 0
+    ret 0
+  end
+  ret get trTileY idx
+end
+
+fn tr_tile_w idx ulong to ulong
+  if ge idx get trGridCount 0
+    ret 0
+  end
+  ret get trTileW idx
+end
+
+fn tr_tile_h idx ulong to ulong
+  if ge idx get trGridCount 0
+    ret 0
+  end
+  ret get trTileH idx
+end
+
+note Pure-Omega f64 cosine for x in [-pi, pi] using range reduction to [-pi/2, pi/2]
+note and 10th-degree Taylor polynomial (max error < 2.5e-8).
+fn tr_cos_f64 x f64 to f64
+  pi = f64 3.141592653589793
+  half_pi = f64 1.5707963267948966
+  r = x
+  sign = f64 1.0
+  if gt r half_pi
+    r = sub pi r
+    sign = f64 -1.0
+  end
+  if lt r neg half_pi
+    r = sub neg pi r
+    sign = f64 -1.0
+  end
+  r2 = mul r r
+  p = add f64 1.0 mul r2 add f64 -0.5 mul r2 add f64 0.041666666666666664 mul r2 add f64 -0.001388888888888889 mul r2 add f64 0.0000248015873015873 mul r2 f64 -0.0000002755731922398589
+  ret mul sign p
+end
+
+note 1D raised-cosine feather weight for local coordinate pos in [0, size).
+note Ramps smoothly from ~0 to ~1 over [0, overlap) when has_prev is true,
+note and from ~1 to ~0 over [size - overlap, size) when has_next is true.
+fn tr_cosine_weight pos ulong size ulong overlap ulong has_prev bool has_next bool to f32
+  pi = f64 3.141592653589793
+  w = f64 1.0
+  if has_prev
+    if lt pos overlap
+      t = div add f64 pos f64 0.5 f64 overlap
+      w = mul f64 0.5 sub f64 1.0 tr_cos_f64 mul pi t
+    end
+  end
+  if has_next
+    if gt size overlap
+      edge = sub size overlap
+      if ge pos edge
+        d = sub sub size 1 pos
+        t2 = div add f64 d f64 0.5 f64 overlap
+        w2 = mul f64 0.5 sub f64 1.0 tr_cos_f64 mul pi t2
+        if lt w2 w
+          w = w2
+        end
+      end
+    end
+  end
+  if lt w f64 0.00001
+    w = f64 0.00001
+  end
+  ret f32 w
+end
+
+note 8-24 GB VRAM tile budget selector (fail-closed below 4096 MiB).
+note Returns 256 (4-7 GB), 512 (8 GB), 768 (12 GB), or 1024 (16-24+ GB).
+fn tr_select_tile_size vramMiB ulong to int
+  if lt vramMiB TR_MIN_VRAM_MIB
+    ret TR_ERR_VRAM
+  end
+  if lt vramMiB 8192
+    ret 256
+  end
+  if lt vramMiB 12288
+    ret 512
+  end
+  if lt vramMiB 16384
+    ret 768
+  end
+  ret 1024
+end
+
+note Recommended overlap (multiple of 16, < tile/2) for a validated tile size.
+fn tr_select_overlap tile ulong to int
+  if lt tile TR_MIN_TILE
+    ret TR_ERR_TILE
+  end
+  if gt tile TR_MAX_TILE
+    ret TR_ERR_TILE
+  end
+  if ne and tile 63 0
+    ret TR_ERR_TILE
+  end
+  if le tile 512
+    ret 64
+  end
+  if le tile 768
+    ret 96
+  end
+  ret 128
+end
+
+note Validate output dimensions: 64..4096, multiples of 64, W*H <= 9437184.
+fn tr_validate_dims W ulong H ulong to int
+  if lt W TR_MIN_DIM
+    ret TR_ERR_DIM
+  end
+  if gt W TR_MAX_DIM
+    ret TR_ERR_DIM
+  end
+  if ne and W 63 0
+    ret TR_ERR_DIM
+  end
+  if lt H TR_MIN_DIM
+    ret TR_ERR_DIM
+  end
+  if gt H TR_MAX_DIM
+    ret TR_ERR_DIM
+  end
+  if ne and H 63 0
+    ret TR_ERR_DIM
+  end
+  if gt mul W H TR_MAX_PIXELS
+    ret TR_ERR_DIM
+  end
+  ret TR_OK
+end
+
+note Plan 1D tile intervals covering [0, dim) with tile size `tile` and `overlap`.
+note Returns count of 1D intervals (1..64) written to outPos / outLen.
+fn tr_plan_axis dim ulong tile ulong overlap ulong outPos edit ulong * outLen edit ulong * to ulong
+  if le dim tile
+    put outPos 0 0
+    put outLen 0 dim
+    ret 1
+  end
+  stride = sub tile overlap
+  cnt = ulong 0
+  pos = ulong 0
+  while lt cnt 64 bound 64
+    if ge add pos tile dim
+      put outPos cnt sub dim tile
+      put outLen cnt tile
+      cnt = add cnt 1
+      break
+    end
+    put outPos cnt pos
+    put outLen cnt tile
+    cnt = add cnt 1
+    pos = add pos stride
+  end
+  ret cnt
+end
+
+note Plan 2D tile grid covering 100% of (W, H) with zero OOB.
+note Populates trTileX/Y/W/H and returns TR_OK (0) or negative TR_ERR_*.
+fn tr_plan_grid W ulong H ulong tile ulong overlap ulong to int
+  put trGridValid 0 0
+  put trGridCount 0 0
+  put trGridCols 0 0
+  put trGridRows 0 0
+
+  rc = tr_validate_dims W H
+  if ne rc TR_OK
+    ret rc
+  end
+  if lt tile TR_MIN_TILE
+    ret TR_ERR_TILE
+  end
+  if gt tile TR_MAX_TILE
+    ret TR_ERR_TILE
+  end
+  if ne and tile 63 0
+    ret TR_ERR_TILE
+  end
+  if lt overlap TR_MIN_OVERLAP
+    ret TR_ERR_OVERLAP
+  end
+  if gt overlap TR_MAX_OVERLAP
+    ret TR_ERR_OVERLAP
+  end
+  if ne and overlap 15 0
+    ret TR_ERR_OVERLAP
+  end
+  if ge overlap div tile 2
+    ret TR_ERR_OVERLAP
+  end
+
+  xs = new ulong 64 0
+  ws = new ulong 64 0
+  ys = new ulong 64 0
+  hs = new ulong 64 0
+
+  nx = tr_plan_axis W tile overlap xs ws
+  ny = tr_plan_axis H tile overlap ys hs
+  total = mul nx ny
+  if eq total 0
+    ret TR_ERR_GRID
+  end
+  if gt total TR_MAX_TILES
+    ret TR_ERR_GRID
+  end
+
+  idx = ulong 0
+  for r ulong ny bound 64
+    ty = get ys r
+    th = get hs r
+    for c ulong nx bound 64
+      put trTileX idx get xs c
+      put trTileY idx ty
+      put trTileW idx get ws c
+      put trTileH idx th
+      idx = add idx 1
+    end
+  end
+
+  put trGridW 0 W
+  put trGridH 0 H
+  put trGridTile 0 tile
+  put trGridOverlap 0 overlap
+  put trGridCols 0 nx
+  put trGridRows 0 ny
+  put trGridCount 0 total
+  put trGridValid 0 1
+  ret TR_OK
+end
+
+note 2x Bilinear RGB pre-upscaler preparing (srcW, srcH) -> (2*srcW, 2*srcH) for tiled img2img.
+note Uses pixel-center alignment: fx = 0.5*x - 0.25, fy = 0.5*y - 0.25 clamped to [0, srcDim-1].
+fn tr_upscale_2x_rgb src view uchar * srcW ulong srcH ulong dst edit uchar * dstCap ulong to int
+  if eq srcW 0
+    ret TR_ERR_DIM
+  end
+  if eq srcH 0
+    ret TR_ERR_DIM
+  end
+  outW = mul srcW 2
+  outH = mul srcH 2
+  rc = tr_validate_dims outW outH
+  if ne rc TR_OK
+    ret rc
+  end
+  srcBytes = mul mul srcW srcH 3
+  if lt len src srcBytes
+    ret TR_ERR_BUF
+  end
+  dstBytes = mul mul outW outH 3
+  if lt dstCap dstBytes
+    ret TR_ERR_BUF
+  end
+  if lt len dst dstBytes
+    ret TR_ERR_BUF
+  end
+
+  maxX = f32 sub srcW 1
+  maxY = f32 sub srcH 1
+
+  for y ulong outH bound 4096
+    fy = sub mul f32 y 0.5f32 0.25f32
+    if lt fy 0.0f32
+      fy = f32 0.0
+    end
+    if gt fy maxY
+      fy = maxY
+    end
+    y0 = ulong long fy
+    y1 = y0
+    if lt add y0 1 srcH
+      y1 = add y0 1
+    end
+    ty = sub fy f32 y0
+    ity = sub 1.0f32 ty
+    row0 = mul y0 srcW
+    row1 = mul y1 srcW
+    dstRow = mul y outW
+
+    for x ulong outW bound 4096
+      fx = sub mul f32 x 0.5f32 0.25f32
+      if lt fx 0.0f32
+        fx = f32 0.0
+      end
+      if gt fx maxX
+        fx = maxX
+      end
+      x0 = ulong long fx
+      x1 = x0
+      if lt add x0 1 srcW
+        x1 = add x0 1
+      end
+      tx = sub fx f32 x0
+      itx = sub 1.0f32 tx
+
+      w00 = mul itx ity
+      w10 = mul tx ity
+      w01 = mul itx ty
+      w11 = mul tx ty
+
+      p00 = mul add row0 x0 3
+      p10 = mul add row0 x1 3
+      p01 = mul add row1 x0 3
+      p11 = mul add row1 x1 3
+      dp = mul add dstRow x 3
+
+      for ch ulong 3
+        v00 = f32 get src add p00 ch
+        v10 = f32 get src add p10 ch
+        v01 = f32 get src add p01 ch
+        v11 = f32 get src add p11 ch
+        val = add add mul w00 v00 mul w10 v10 add mul w01 v01 mul w11 v11
+        if lt val 0.0f32
+          val = f32 0.0
+        end
+        if gt val 255.0f32
+          val = f32 255.0
+        end
+        put dst add dp ch uchar long add val 0.5f32
+      end
+    end
+  end
+
+  ret TR_OK
+end
+
+note Allocate and zero the raised-cosine tile blend accumulator for the planned grid.
+fn tr_blend_begin to int
+  if ne get trGridValid 0 1
+    ret TR_ERR_GRID
+  end
+  W = get trGridW 0
+  H = get trGridH 0
+  npix = mul W H
+  if gt npix get trAccCap 0
+    r1 = enlarge trAccR npix
+    if lt r1 0
+      ret TR_ERR_ALLOC
+    end
+    r2 = enlarge trAccG npix
+    if lt r2 0
+      ret TR_ERR_ALLOC
+    end
+    r3 = enlarge trAccB npix
+    if lt r3 0
+      ret TR_ERR_ALLOC
+    end
+    r4 = enlarge trAccW npix
+    if lt r4 0
+      ret TR_ERR_ALLOC
+    end
+    put trAccCap 0 npix
+  end
+  for p ulong npix bound 9437184
+    put trAccR p 0.0f32
+    put trAccG p 0.0f32
+    put trAccB p 0.0f32
+    put trAccW p 0.0f32
+  end
+  ret TR_OK
+end
+
+note Accumulate one RGB tile (tileIdx) from tileRgb[tileOff .. tileOff + tileBytes)
+note using separable raised-cosine feather weights (w_x * w_y).
+fn tr_blend_add_tile tileIdx ulong tileRgb view uchar * tileOff ulong tileBytes ulong to int
+  if ne get trGridValid 0 1
+    ret TR_ERR_GRID
+  end
+  if ge tileIdx get trGridCount 0
+    ret TR_ERR_GRID
+  end
+  W = get trGridW 0
+  H = get trGridH 0
+  ov = get trGridOverlap 0
+  tx = get trTileX tileIdx
+  ty = get trTileY tileIdx
+  tw = get trTileW tileIdx
+  th = get trTileH tileIdx
+  need = mul mul tw th 3
+  if lt tileBytes need
+    ret TR_ERR_BUF
+  end
+  if gt add tileOff need len tileRgb
+    ret TR_ERR_BUF
+  end
+
+  has_left = gt tx 0
+  has_right = lt add tx tw W
+  has_top = gt ty 0
+  has_bottom = lt add ty th H
+
+  wx = new f32 1024 1.0f32
+  wy = new f32 1024 1.0f32
+  for lx ulong tw bound 1024
+    put wx lx tr_cosine_weight lx tw ov has_left has_right
+  end
+  for ly ulong th bound 1024
+    put wy ly tr_cosine_weight ly th ov has_top has_bottom
+  end
+
+  for ly ulong th bound 1024
+    gy = add ty ly
+    wyy = get wy ly
+    srcRow = mul ly tw
+    dstRow = mul gy W
+    for lx ulong tw bound 1024
+      w = mul get wx lx wyy
+      sp = add tileOff mul add srcRow lx 3
+      dp = add dstRow add tx lx
+      r = f32 get tileRgb sp
+      g = f32 get tileRgb add sp 1
+      b = f32 get tileRgb add sp 2
+      put trAccR dp add get trAccR dp mul r w
+      put trAccG dp add get trAccG dp mul g w
+      put trAccB dp add get trAccB dp mul b w
+      put trAccW dp add get trAccW dp w
+    end
+  end
+  ret TR_OK
+end
+
+note Normalize accumulated RGB weights into outRgb[0 .. W*H*3).
+fn tr_blend_finish outRgb edit uchar * outCap ulong to int
+  if ne get trGridValid 0 1
+    ret TR_ERR_GRID
+  end
+  W = get trGridW 0
+  H = get trGridH 0
+  npix = mul W H
+  need = mul npix 3
+  if lt outCap need
+    ret TR_ERR_BUF
+  end
+  if lt len outRgb need
+    ret TR_ERR_BUF
+  end
+
+  for p ulong npix bound 9437184
+    wt = get trAccW p
+    dp = mul p 3
+    if gt wt 0.0f32
+      inv = div 1.0f32 wt
+      rv = mul get trAccR p inv
+      gv = mul get trAccG p inv
+      bv = mul get trAccB p inv
+      if lt rv 0.0f32
+        rv = f32 0.0
+      end
+      if gt rv 255.0f32
+        rv = f32 255.0
+      end
+      if lt gv 0.0f32
+        gv = f32 0.0
+      end
+      if gt gv 255.0f32
+        gv = f32 255.0
+      end
+      if lt bv 0.0f32
+        bv = f32 0.0
+      end
+      if gt bv 255.0f32
+        bv = f32 255.0
+      end
+      put outRgb dp uchar long add rv 0.5f32
+      put outRgb add dp 1 uchar long add gv 0.5f32
+      put outRgb add dp 2 uchar long add bv 0.5f32
+    else
+      put outRgb dp 0
+      put outRgb add dp 1 0
+      put outRgb add dp 2 0
+    end
+  end
+  ret TR_OK
+end
+
+note One-shot raised-cosine tile blender for all planned tiles packed sequentially in tilesRgb.
+fn tr_blend_tiles_rgb tilesRgb view uchar * tilesBytes ulong outRgb edit uchar * outCap ulong to int
+  if ne get trGridValid 0 1
+    ret TR_ERR_GRID
+  end
+  cnt = get trGridCount 0
+  totalNeed = ulong 0
+  for i ulong cnt bound 1024
+    totalNeed = add totalNeed mul mul get trTileW i get trTileH i 3
+  end
+  if lt tilesBytes totalNeed
+    ret TR_ERR_BUF
+  end
+  if lt len tilesRgb totalNeed
+    ret TR_ERR_BUF
+  end
+
+  W = get trGridW 0
+  H = get trGridH 0
+  outNeed = mul mul W H 3
+  if lt outCap outNeed
+    ret TR_ERR_BUF
+  end
+  if lt len outRgb outNeed
+    ret TR_ERR_BUF
+  end
+
+  rc = tr_blend_begin
+  if ne rc TR_OK
+    ret rc
+  end
+  off = ulong 0
+  for i ulong cnt bound 1024
+    tb = mul mul get trTileW i get trTileH i 3
+    rc2 = tr_blend_add_tile i tilesRgb off tb
+    if ne rc2 TR_OK
+      ret rc2
+    end
+    off = add off tb
+  end
+  ret tr_blend_finish outRgb outCap
+end
