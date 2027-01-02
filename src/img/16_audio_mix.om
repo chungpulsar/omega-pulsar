@@ -1,0 +1,417 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Stereo WAV Audio Mixer & Voiceover Ducking Engine (src/img/16_audio_mix.om).
+note Parses 16-bit stereo RIFF/WAVE at 24 kHz or 48 kHz and mixes background + foreground
+note streams with Q10 fixed-point gain (0..4096, 1024 = 1.0), millisecond foreground offset,
+note and smooth-knee soft-clipping (-1 dBFS headroom ceiling, zero int16 wraparound).
+note Uses AMIX_ / amix_ prefixes for zero collision with music_arch.om, 09_wav.om, 15_inspect.om.
+
+const AMIX_OK               int 0
+const AMIX_ERR_TRUNCATED    int 1
+const AMIX_ERR_MAGIC        int 2
+const AMIX_ERR_FMT          int 3
+const AMIX_ERR_CHANNELS     int 4
+const AMIX_ERR_RATE         int 5
+const AMIX_ERR_DATA         int 6
+const AMIX_ERR_META_CAP     int 7
+
+const AMIX_META_SR          ulong 0
+const AMIX_META_CH          ulong 1
+const AMIX_META_DATA_OFF    ulong 2
+const AMIX_META_FRAMES      ulong 3
+const AMIX_META_LEN         ulong 4
+
+const AMIX_CFG_DST_CAP      ulong 0
+const AMIX_CFG_BG_LEN       ulong 1
+const AMIX_CFG_FG_LEN       ulong 2
+const AMIX_CFG_BG_GAIN      ulong 3
+const AMIX_CFG_FG_GAIN      ulong 4
+const AMIX_CFG_OFFSET_MS    ulong 5
+const AMIX_CFG_LEN          ulong 6
+
+const AMIX_SR_24K           ulong 24000
+const AMIX_SR_48K           ulong 48000
+const AMIX_CH_STEREO        ulong 2
+const AMIX_BPS_16           ulong 16
+const AMIX_FRAME_BYTES      ulong 4
+const AMIX_HDR_BYTES        ulong 44
+const AMIX_GAIN_UNITY       ulong 1024
+const AMIX_GAIN_MAX         ulong 4096
+const AMIX_MAX_FRAMES       ulong 67108864
+
+note Smooth-knee soft-clipper: linear identity for |v| <= 26000, asymptotically
+note approaches +/-29200 (-1 dBFS headroom ceiling, strictly inside [-32767, +32767]).
+const AMIX_SOFT_KNEE        long 26000
+const AMIX_SOFT_HEADROOM    ulong 3200
+const AMIX_SOFT_CEIL        long 32767
+
+fn amix_rd_u16_le buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn amix_rd_u32_le buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  b2 = ulong get buf add off 2
+  b3 = ulong get buf add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn amix_rd_s16_le buf view uchar * off ulong to long
+  u = amix_rd_u16_le buf off
+  if ge u 32768
+    ret sub long u 65536
+  end
+  ret long u
+end
+
+fn amix_wr_u16_le dst edit uchar * off ulong v ulong to void
+  put dst off uchar and v 255
+  put dst add off 1 uchar and shr v 8 255
+end
+
+fn amix_wr_u32_le dst edit uchar * off ulong v ulong to void
+  put dst off uchar and v 255
+  put dst add off 1 uchar and shr v 8 255
+  put dst add off 2 uchar and shr v 16 255
+  put dst add off 3 uchar and shr v 24 255
+end
+
+fn amix_wr_s16_le dst edit uchar * off ulong v long to void
+  c = v
+  if lt c -32767
+    c = long -32767
+  end
+  if gt c 32767
+    c = long 32767
+  end
+  if lt c 0
+    c = add c 65536
+  end
+  amix_wr_u16_le dst off ulong c
+end
+
+fn amix_soft_clip v long to long
+  is_neg = int 0
+  mag = v
+  if lt mag 0
+    is_neg = int 1
+    mag = sub 0 mag
+  end
+  if gt mag AMIX_SOFT_KNEE
+    exc = ulong sub mag AMIX_SOFT_KNEE
+    y = add ulong AMIX_SOFT_KNEE div mul AMIX_SOFT_HEADROOM exc add AMIX_SOFT_HEADROOM exc
+    mag = long y
+  end
+  if gt mag AMIX_SOFT_CEIL
+    mag = AMIX_SOFT_CEIL
+  end
+  if ne is_neg 0
+    ret sub 0 mag
+  end
+  ret mag
+end
+
+note Parse 16-bit stereo RIFF/WAVE at 24 kHz or 48 kHz into out_meta[0..3]:
+note   out_meta[AMIX_META_SR]       = sample rate (24000 or 48000)
+note   out_meta[AMIX_META_CH]       = channels (2)
+note   out_meta[AMIX_META_DATA_OFF] = byte offset of PCM data chunk payload
+note   out_meta[AMIX_META_FRAMES]   = stereo sample frame count
+note Fail-closed: returns AMIX_OK (0) on valid WAV, nonzero AMIX_ERR_* otherwise.
+fn amix_parse_wav buf view uchar * blen ulong out_meta edit ulong * to int
+  if lt len out_meta AMIX_META_LEN
+    ret AMIX_ERR_META_CAP
+  end
+  put out_meta AMIX_META_SR 0
+  put out_meta AMIX_META_CH 0
+  put out_meta AMIX_META_DATA_OFF 0
+  put out_meta AMIX_META_FRAMES 0
+
+  if le blen AMIX_HDR_BYTES
+    ret AMIX_ERR_TRUNCATED
+  end
+  if gt blen len buf
+    ret AMIX_ERR_TRUNCATED
+  end
+
+  note Verify "RIFF" (82,73,70,70) and "WAVE" (87,65,86,69)
+  if ne get buf 0 82
+    ret AMIX_ERR_MAGIC
+  end
+  if ne get buf 1 73
+    ret AMIX_ERR_MAGIC
+  end
+  if ne get buf 2 70
+    ret AMIX_ERR_MAGIC
+  end
+  if ne get buf 3 70
+    ret AMIX_ERR_MAGIC
+  end
+  if ne get buf 8 87
+    ret AMIX_ERR_MAGIC
+  end
+  if ne get buf 9 65
+    ret AMIX_ERR_MAGIC
+  end
+  if ne get buf 10 86
+    ret AMIX_ERR_MAGIC
+  end
+  if ne get buf 11 69
+    ret AMIX_ERR_MAGIC
+  end
+
+  fmt_ok = ulong 0
+  data_ok = ulong 0
+  sr = ulong 0
+  ch = ulong 0
+  data_off = ulong 0
+  data_sz = ulong 0
+
+  cpos = ulong 12
+  while le add cpos 8 blen bound 256
+    c0 = ulong get buf cpos
+    c1 = ulong get buf add cpos 1
+    c2 = ulong get buf add cpos 2
+    c3 = ulong get buf add cpos 3
+    csz = amix_rd_u32_le buf add cpos 4
+    rem_b = sub blen add cpos 8
+    if gt csz rem_b
+      ret AMIX_ERR_TRUNCATED
+    end
+
+    note Match "fmt " (102, 109, 116, 32)
+    if eq c0 102
+      if eq c1 109
+        if eq c2 116
+          if eq c3 32
+            if lt csz 16
+              ret AMIX_ERR_FMT
+            end
+            ftag = amix_rd_u16_le buf add cpos 8
+            ch = amix_rd_u16_le buf add cpos 10
+            sr = amix_rd_u32_le buf add cpos 12
+            bps = amix_rd_u16_le buf add cpos 22
+            if ne ftag 1
+              ret AMIX_ERR_FMT
+            end
+            if ne bps AMIX_BPS_16
+              ret AMIX_ERR_FMT
+            end
+            if ne ch AMIX_CH_STEREO
+              ret AMIX_ERR_CHANNELS
+            end
+            if and ne sr AMIX_SR_24K ne sr AMIX_SR_48K
+              ret AMIX_ERR_RATE
+            end
+            fmt_ok = ulong 1
+          end
+        end
+      end
+    end
+
+    note Match "data" (100, 97, 116, 97)
+    if eq c0 100
+      if eq c1 97
+        if eq c2 116
+          if eq c3 97
+            data_off = add cpos 8
+            data_sz = csz
+            data_ok = ulong 1
+          end
+        end
+      end
+    end
+
+    nxt = add add cpos 8 csz
+    if ne and csz 1 0
+      nxt = add nxt 1
+    end
+    if le nxt cpos
+      break
+    end
+    cpos = nxt
+  end
+
+  if eq fmt_ok 0
+    ret AMIX_ERR_FMT
+  end
+  if eq data_ok 0
+    ret AMIX_ERR_DATA
+  end
+  if lt data_sz AMIX_FRAME_BYTES
+    ret AMIX_ERR_DATA
+  end
+  if ne rem data_sz AMIX_FRAME_BYTES 0
+    ret AMIX_ERR_TRUNCATED
+  end
+
+  frames = div data_sz AMIX_FRAME_BYTES
+  if gt frames AMIX_MAX_FRAMES
+    ret AMIX_ERR_DATA
+  end
+
+  put out_meta AMIX_META_SR sr
+  put out_meta AMIX_META_CH ch
+  put out_meta AMIX_META_DATA_OFF data_off
+  put out_meta AMIX_META_FRAMES frames
+  ret AMIX_OK
+end
+
+fn amix_write_wav_hdr dst edit uchar * sr ulong data_sz ulong to void
+  note "RIFF"
+  put dst 0 82
+  put dst 1 73
+  put dst 2 70
+  put dst 3 70
+  amix_wr_u32_le dst 4 add 36 data_sz
+  note "WAVE"
+  put dst 8 87
+  put dst 9 65
+  put dst 10 86
+  put dst 11 69
+  note "fmt "
+  put dst 12 102
+  put dst 13 109
+  put dst 14 116
+  put dst 15 32
+  amix_wr_u32_le dst 16 16
+  amix_wr_u16_le dst 20 1
+  amix_wr_u16_le dst 22 AMIX_CH_STEREO
+  amix_wr_u32_le dst 24 sr
+  amix_wr_u32_le dst 28 mul sr AMIX_FRAME_BYTES
+  amix_wr_u16_le dst 32 AMIX_FRAME_BYTES
+  amix_wr_u16_le dst 34 AMIX_BPS_16
+  note "data"
+  put dst 36 100
+  put dst 37 97
+  put dst 38 116
+  put dst 39 97
+  amix_wr_u32_le dst 40 data_sz
+end
+
+note Populate a 6-element ulong mix_cfg array for amix_mix_stereo_wav.
+fn amix_cfg_init cfg edit ulong * dst_cap ulong bg_len ulong fg_len ulong bg_gain_q10 ulong fg_gain_q10 ulong offset_ms ulong to void
+  if lt len cfg AMIX_CFG_LEN
+    ret
+  end
+  put cfg AMIX_CFG_DST_CAP dst_cap
+  put cfg AMIX_CFG_BG_LEN bg_len
+  put cfg AMIX_CFG_FG_LEN fg_len
+  put cfg AMIX_CFG_BG_GAIN bg_gain_q10
+  put cfg AMIX_CFG_FG_GAIN fg_gain_q10
+  put cfg AMIX_CFG_OFFSET_MS offset_ms
+end
+
+note Mix stereo 16-bit PCM WAV background (bg_wav) and foreground (fg_wav) using mix_cfg:
+note   mix_cfg[AMIX_CFG_DST_CAP]   = dst_cap (max writable bytes in dst)
+note   mix_cfg[AMIX_CFG_BG_LEN]    = bg_len (valid byte length of bg_wav)
+note   mix_cfg[AMIX_CFG_FG_LEN]    = fg_len (valid byte length of fg_wav)
+note   mix_cfg[AMIX_CFG_BG_GAIN]   = bg_gain_q10 (fixed-point Q10 in 0..4096; 1024 = 1.0, 256 = 0.25)
+note   mix_cfg[AMIX_CFG_FG_GAIN]   = fg_gain_q10 (fixed-point Q10 in 0..4096)
+note   mix_cfg[AMIX_CFG_OFFSET_MS] = foreground start offset in milliseconds
+note Requires matching sample rates (bg_sr == fg_sr, 24 kHz or 48 kHz).
+note Writes 44-byte RIFF/WAVE header + mixed stereo PCM16 frames to dst and returns total bytes
+note written, or 0 on any validation/capacity error (fail-closed).
+fn amix_mix_stereo_wav dst edit uchar * bg_wav view uchar * fg_wav view uchar * mix_cfg view ulong * to ulong
+  if lt len mix_cfg AMIX_CFG_LEN
+    ret 0
+  end
+  dst_cap = get mix_cfg AMIX_CFG_DST_CAP
+  bg_len = get mix_cfg AMIX_CFG_BG_LEN
+  fg_len = get mix_cfg AMIX_CFG_FG_LEN
+  bg_gain_q10 = get mix_cfg AMIX_CFG_BG_GAIN
+  fg_gain_q10 = get mix_cfg AMIX_CFG_FG_GAIN
+  offset_ms = get mix_cfg AMIX_CFG_OFFSET_MS
+  if gt bg_gain_q10 AMIX_GAIN_MAX
+    ret 0
+  end
+  if gt fg_gain_q10 AMIX_GAIN_MAX
+    ret 0
+  end
+
+  bg_meta = new ulong 4 0
+  if ne amix_parse_wav bg_wav bg_len bg_meta AMIX_OK
+    ret 0
+  end
+  fg_meta = new ulong 4 0
+  if ne amix_parse_wav fg_wav fg_len fg_meta AMIX_OK
+    ret 0
+  end
+
+  bg_sr = get bg_meta AMIX_META_SR
+  fg_sr = get fg_meta AMIX_META_SR
+  if ne bg_sr fg_sr
+    ret 0
+  end
+
+  bg_off = get bg_meta AMIX_META_DATA_OFF
+  bg_frames = get bg_meta AMIX_META_FRAMES
+  fg_off = get fg_meta AMIX_META_DATA_OFF
+  fg_frames = get fg_meta AMIX_META_FRAMES
+
+  note Guard against offset_ms overflow before multiplying by sample rate
+  if gt offset_ms 1000000000
+    ret 0
+  end
+  off_frames = div mul offset_ms bg_sr 1000
+  if gt off_frames AMIX_MAX_FRAMES
+    ret 0
+  end
+  fg_end = add off_frames fg_frames
+  if gt fg_end AMIX_MAX_FRAMES
+    ret 0
+  end
+
+  out_frames = bg_frames
+  if gt fg_end out_frames
+    out_frames = fg_end
+  end
+
+  data_sz = mul out_frames AMIX_FRAME_BYTES
+  tot_bytes = add AMIX_HDR_BYTES data_sz
+  if gt tot_bytes dst_cap
+    ret 0
+  end
+  if gt tot_bytes len dst
+    ret 0
+  end
+
+  amix_write_wav_hdr dst bg_sr data_sz
+
+  lbg = long bg_gain_q10
+  lfg = long fg_gain_q10
+  i = ulong 0
+  while lt i out_frames bound 67108864
+    bl = long 0
+    br = long 0
+    if lt i bg_frames
+      bo = add bg_off mul i AMIX_FRAME_BYTES
+      bl = amix_rd_s16_le bg_wav bo
+      br = amix_rd_s16_le bg_wav add bo 2
+    end
+
+    fl = long 0
+    fr = long 0
+    if ge i off_frames
+      fi = sub i off_frames
+      if lt fi fg_frames
+        fo = add fg_off mul fi AMIX_FRAME_BYTES
+        fl = amix_rd_s16_le fg_wav fo
+        fr = amix_rd_s16_le fg_wav add fo 2
+      end
+    end
+
+    ml = div add mul bl lbg mul fl lfg 1024
+    mr = div add mul br lbg mul fr lfg 1024
+    ol = amix_soft_clip ml
+    or_s = amix_soft_clip mr
+
+    doff = add AMIX_HDR_BYTES mul i AMIX_FRAME_BYTES
+    amix_wr_s16_le dst doff ol
+    amix_wr_s16_le dst add doff 2 or_s
+    i = add i 1
+  end
+
+  ret tot_bytes
+end

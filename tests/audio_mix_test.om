@@ -1,0 +1,539 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + 10 negative-control mutants for:
+note   src/img/16_audio_mix.om (Stereo WAV Audio Mixer & Voiceover Ducking Engine)
+note Verifies mixed outputs against music_verify_wav (src/gpu/music_arch.om).
+
+text t_amix_pass "AUDIO_MIX_TEST PASS\n"
+text t_amix_fail "AUDIO_MIX_TEST FAIL step="
+
+fn amixt_fail step ulong to int
+  ign = write 2 t_amix_fail 0 len t_amix_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn amixt_wr_u16 buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn amixt_wr_u32 buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn amixt_wr_s16 buf edit uchar * off ulong v long to void
+  u = ulong 0
+  if lt v 0
+    u = ulong add v 65536
+  else
+    u = ulong v
+  end
+  amixt_wr_u16 buf off u
+end
+
+fn amixt_rd_s16 buf view uchar * off ulong to long
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  u = or b0 shl b1 8
+  if ge u 32768
+    ret sub long u 65536
+  end
+  ret long u
+end
+
+fn amixt_init_wav_hdr buf edit uchar * sr ulong ch ulong bps ulong data_sz ulong to void
+  put buf 0 82
+  put buf 1 73
+  put buf 2 70
+  put buf 3 70
+  amixt_wr_u32 buf 4 add 36 data_sz
+  put buf 8 87
+  put buf 9 65
+  put buf 10 86
+  put buf 11 69
+  put buf 12 102
+  put buf 13 109
+  put buf 14 116
+  put buf 15 32
+  amixt_wr_u32 buf 16 16
+  amixt_wr_u16 buf 20 1
+  amixt_wr_u16 buf 22 ch
+  amixt_wr_u32 buf 24 sr
+  byte_rate = mul mul sr ch div bps 8
+  block_align = mul ch div bps 8
+  amixt_wr_u32 buf 28 byte_rate
+  amixt_wr_u16 buf 32 block_align
+  amixt_wr_u16 buf 34 bps
+  put buf 36 100
+  put buf 37 97
+  put buf 38 116
+  put buf 39 97
+  amixt_wr_u32 buf 40 data_sz
+end
+
+note Deterministic integer triangle wave for stereo PCM test fixtures
+fn amixt_tri phase ulong period ulong amp long to long
+  p = rem phase period
+  half = div period 2
+  qtr = div period 4
+  if lt p qtr
+    ret div mul amp long p long qtr
+  end
+  if lt p add half qtr
+    d = sub long p long half
+    ret sub 0 div mul amp d long qtr
+  end
+  d2 = sub long p long period
+  ret div mul amp d2 long qtr
+end
+
+note Fill a stereo 16-bit PCM WAV buffer with triangle waves (L=period_l, R=period_r)
+fn amixt_fill_stereo_wav buf edit uchar * sr ulong frames ulong period_l ulong period_r ulong amp long to ulong
+  data_sz = mul frames 4
+  amixt_init_wav_hdr buf sr 2 16 data_sz
+  i = ulong 0
+  while lt i frames bound 100000
+    vl = amixt_tri i period_l amp
+    vr = amixt_tri i period_r amp
+    off = add 44 mul i 4
+    amixt_wr_s16 buf off vl
+    amixt_wr_s16 buf add off 2 vr
+    i = add i 1
+  end
+  ret add 44 data_sz
+end
+
+fn test_amix_parse_positive to int
+  note 1. Valid 24 kHz stereo WAV (2400 frames -> 44 + 9600 = 9644 bytes)
+  frames = ulong 2400
+  w24 = new uchar 9644 0
+  n24 = amixt_fill_stereo_wav w24 24000 frames 60 80 8000
+  meta = new ulong 4 0
+  if ne amix_parse_wav w24 n24 meta AMIX_OK
+    ret amixt_fail 1
+  end
+  if ne get meta AMIX_META_SR 24000
+    ret amixt_fail 2
+  end
+  if ne get meta AMIX_META_CH 2
+    ret amixt_fail 3
+  end
+  if ne get meta AMIX_META_DATA_OFF 44
+    ret amixt_fail 4
+  end
+  if ne get meta AMIX_META_FRAMES frames
+    ret amixt_fail 5
+  end
+
+  note 2. Valid 48 kHz stereo WAV with an extra JUNK chunk before data (56 + 9600 = 9656 bytes)
+  data_sz = mul frames 4
+  junk_tot = ulong 9656
+  w48 = new uchar 9656 0
+  put w48 0 82
+  put w48 1 73
+  put w48 2 70
+  put w48 3 70
+  amixt_wr_u32 w48 4 sub junk_tot 8
+  put w48 8 87
+  put w48 9 65
+  put w48 10 86
+  put w48 11 69
+  put w48 12 102
+  put w48 13 109
+  put w48 14 116
+  put w48 15 32
+  amixt_wr_u32 w48 16 16
+  amixt_wr_u16 w48 20 1
+  amixt_wr_u16 w48 22 2
+  amixt_wr_u32 w48 24 48000
+  amixt_wr_u32 w48 28 192000
+  amixt_wr_u16 w48 32 4
+  amixt_wr_u16 w48 34 16
+  note "JUNK" (74,85,78,75) with 4-byte payload
+  put w48 36 74
+  put w48 37 85
+  put w48 38 78
+  put w48 39 75
+  amixt_wr_u32 w48 40 4
+  note "data" at offset 48, payload at 56
+  put w48 48 100
+  put w48 49 97
+  put w48 50 116
+  put w48 51 97
+  amixt_wr_u32 w48 52 data_sz
+  if ne amix_parse_wav w48 junk_tot meta AMIX_OK
+    ret amixt_fail 6
+  end
+  if ne get meta AMIX_META_SR 48000
+    ret amixt_fail 7
+  end
+  if ne get meta AMIX_META_DATA_OFF 56
+    ret amixt_fail 8
+  end
+  if ne get meta AMIX_META_FRAMES frames
+    ret amixt_fail 9
+  end
+  ret 0
+end
+
+fn test_amix_zero_offset_equal_gain to int
+  frames = ulong 4800
+  wav_sz = ulong 19244
+  bg = new uchar 19244 0
+  fg = new uchar 19244 0
+  dst = new uchar 19244 0
+
+  bg_n = amixt_fill_stereo_wav bg 24000 frames 60 80 8000
+  fg_n = amixt_fill_stereo_wav fg 24000 frames 40 100 6000
+
+  cfg = new ulong 6 0
+  amix_cfg_init cfg wav_sz bg_n fg_n 1024 1024 0
+  out_n = amix_mix_stereo_wav dst bg fg cfg
+  if ne out_n wav_sz
+    ret amixt_fail 10
+  end
+  if ne music_verify_wav dst out_n MUSIC_WAV_OK
+    ret amixt_fail 11
+  end
+  if ne music_wav_last_sr 24000
+    ret amixt_fail 12
+  end
+  if ne music_wav_last_ch 2
+    ret amixt_fail 13
+  end
+
+  note Check exact mixed amplitudes (all <= 14000 < 26000 knee -> exact sum)
+  idx = ulong 0
+  while lt idx frames bound 4800
+    off = add 44 mul idx 4
+    exp_l = add amixt_tri idx 60 8000 amixt_tri idx 40 6000
+    exp_r = add amixt_tri idx 80 8000 amixt_tri idx 100 6000
+    got_l = amixt_rd_s16 dst off
+    got_r = amixt_rd_s16 dst add off 2
+    if ne got_l exp_l
+      ret amixt_fail 14
+    end
+    if ne got_r exp_r
+      ret amixt_fail 15
+    end
+    idx = add idx 1
+  end
+  ret 0
+end
+
+fn test_amix_ducked_100ms_offset to int
+  note bg: 200 ms @ 24 kHz (4800 frames), fg: 150 ms @ 24 kHz (3600 frames)
+  note offset: 100 ms -> 2400 frames; out_frames = max(4800, 2400 + 3600) = 6000 frames
+  bg_frames = ulong 4800
+  fg_frames = ulong 3600
+  out_frames = ulong 6000
+  out_sz = ulong 24044
+
+  bg = new uchar 19244 0
+  fg = new uchar 14444 0
+  dst = new uchar 24044 0
+
+  bg_n = amixt_fill_stereo_wav bg 24000 bg_frames 64 96 12000
+  fg_n = amixt_fill_stereo_wav fg 24000 fg_frames 48 80 10000
+
+  note Duck background to 0.25x (256/1024), foreground at 1.0x (1024/1024)
+  cfg = new ulong 6 0
+  amix_cfg_init cfg out_sz bg_n fg_n 256 1024 100
+  out_n = amix_mix_stereo_wav dst bg fg cfg
+  if ne out_n out_sz
+    ret amixt_fail 20
+  end
+  if ne music_verify_wav dst out_n MUSIC_WAV_OK
+    ret amixt_fail 21
+  end
+  if ne music_wav_last_nsamp mul out_frames 2
+    ret amixt_fail 22
+  end
+
+  note Region 1 (0..2399): bg ducked to 0.25x, fg silent
+  i1 = ulong 16
+  off1 = add 44 mul i1 4
+  exp1_l = div mul amixt_tri i1 64 12000 256 1024
+  exp1_r = div mul amixt_tri i1 96 12000 256 1024
+  if ne amixt_rd_s16 dst off1 exp1_l
+    ret amixt_fail 23
+  end
+  if ne amixt_rd_s16 dst add off1 2 exp1_r
+    ret amixt_fail 24
+  end
+
+  note Region 2 (2400..4799): bg*0.25 + fg*1.0
+  i2 = ulong 2412
+  fi2 = sub i2 2400
+  off2 = add 44 mul i2 4
+  exp2_l = div add mul amixt_tri i2 64 12000 256 mul amixt_tri fi2 48 10000 1024 1024
+  exp2_r = div add mul amixt_tri i2 96 12000 256 mul amixt_tri fi2 80 10000 1024 1024
+  if ne amixt_rd_s16 dst off2 exp2_l
+    ret amixt_fail 25
+  end
+  if ne amixt_rd_s16 dst add off2 2 exp2_r
+    ret amixt_fail 26
+  end
+
+  note Region 3 (4800..5999): bg ended, fg only at 1.0x
+  i3 = ulong 5012
+  fi3 = sub i3 2400
+  off3 = add 44 mul i3 4
+  exp3_l = amixt_tri fi3 48 10000
+  exp3_r = amixt_tri fi3 80 10000
+  if ne amixt_rd_s16 dst off3 exp3_l
+    ret amixt_fail 27
+  end
+  if ne amixt_rd_s16 dst add off3 2 exp3_r
+    ret amixt_fail 28
+  end
+  ret 0
+end
+
+fn test_amix_soft_clip_headroom to int
+  note Loud 24 kHz stereo inputs (+28000 / -28000 peaks) mixed at unity -> +/-56000 raw sum.
+  note Must soft-clip cleanly inside [-29200, +29200] with zero int16 wraparound and pass music_verify_wav.
+  frames = ulong 2400
+  wav_sz = ulong 9644
+  bg = new uchar 9644 0
+  fg = new uchar 9644 0
+  dst = new uchar 9644 0
+
+  bg_n = amixt_fill_stereo_wav bg 24000 frames 40 40 28000
+  fg_n = amixt_fill_stereo_wav fg 24000 frames 40 40 28000
+
+  cfg = new ulong 6 0
+  amix_cfg_init cfg wav_sz bg_n fg_n 1024 1024 0
+  out_n = amix_mix_stereo_wav dst bg fg cfg
+  if ne out_n wav_sz
+    ret amixt_fail 30
+  end
+  if ne music_verify_wav dst out_n MUSIC_WAV_OK
+    ret amixt_fail 31
+  end
+  if ne music_wav_last_clip_pct 0
+    ret amixt_fail 32
+  end
+
+  note Peak positive frame at phase = period/4 = 10: raw sum = +56000 (44 + 10*4 = 84)
+  pos_off = ulong 84
+  pos_l = amixt_rd_s16 dst pos_off
+  if le pos_l 26000
+    ret amixt_fail 33
+  end
+  if gt pos_l 29200
+    ret amixt_fail 34
+  end
+
+  note Peak negative frame at phase = 3*period/4 = 30: raw sum = -56000 (44 + 30*4 = 164)
+  neg_off = ulong 164
+  neg_l = amixt_rd_s16 dst neg_off
+  if ge neg_l -26000
+    ret amixt_fail 35
+  end
+  if lt neg_l -29200
+    ret amixt_fail 36
+  end
+
+  note Extreme max valid gain (4096 = 4.0x each -> raw sum +/-224000): still zero wraparound!
+  amix_cfg_init cfg wav_sz bg_n fg_n 4096 4096 0
+  out_n2 = amix_mix_stereo_wav dst bg fg cfg
+  if ne out_n2 wav_sz
+    ret amixt_fail 37
+  end
+  if ne music_verify_wav dst out_n2 MUSIC_WAV_OK
+    ret amixt_fail 38
+  end
+  pos_l2 = amixt_rd_s16 dst pos_off
+  neg_l2 = amixt_rd_s16 dst neg_off
+  if or le pos_l2 28000 gt pos_l2 29200
+    ret amixt_fail 39
+  end
+  if or ge neg_l2 -28000 lt neg_l2 -29200
+    ret amixt_fail 40
+  end
+  ret 0
+end
+
+fn test_amix_48k_positive to int
+  frames = ulong 4800
+  bg = new uchar 19244 0
+  fg = new uchar 19244 0
+  dst_sz = ulong 38444
+  dst = new uchar 38444 0
+
+  bg_n = amixt_fill_stereo_wav bg 48000 frames 80 120 7000
+  fg_n = amixt_fill_stereo_wav fg 48000 frames 60 100 5000
+
+  note 100 ms offset @ 48 kHz = 4800 frames -> total 9600 frames
+  cfg = new ulong 6 0
+  amix_cfg_init cfg dst_sz bg_n fg_n 512 1024 100
+  out_n = amix_mix_stereo_wav dst bg fg cfg
+  if ne out_n dst_sz
+    ret amixt_fail 45
+  end
+  if ne music_verify_wav dst out_n MUSIC_WAV_OK
+    ret amixt_fail 46
+  end
+  if ne music_wav_last_sr 48000
+    ret amixt_fail 47
+  end
+  ret 0
+end
+
+fn test_amix_negative_mutants to int
+  frames = ulong 2400
+  wav_sz = ulong 9644
+  ok_bg = new uchar 9644 0
+  ok_fg = new uchar 9644 0
+  dst = new uchar 9644 0
+  bg_n = amixt_fill_stereo_wav ok_bg 24000 frames 60 80 8000
+  fg_n = amixt_fill_stereo_wav ok_fg 24000 frames 40 100 6000
+  meta = new ulong 4 0
+  cfg = new ulong 6 0
+  amix_cfg_init cfg wav_sz bg_n fg_n 1024 1024 0
+
+  note Mutant 1: Invalid bg WAV (corrupted RIFF magic)
+  m1 = new uchar 9644 0
+  ign1 = amixt_fill_stereo_wav m1 24000 frames 60 80 8000
+  put m1 0 88
+  if ne amix_parse_wav m1 wav_sz meta AMIX_ERR_MAGIC
+    ret amixt_fail 51
+  end
+  if ne amix_mix_stereo_wav dst m1 ok_fg cfg 0
+    ret amixt_fail 52
+  end
+
+  note Mutant 2: Invalid fg WAV (corrupted WAVE magic)
+  m2 = new uchar 9644 0
+  ign2 = amixt_fill_stereo_wav m2 24000 frames 40 100 6000
+  put m2 8 88
+  if ne amix_parse_wav m2 wav_sz meta AMIX_ERR_MAGIC
+    ret amixt_fail 53
+  end
+  if ne amix_mix_stereo_wav dst ok_bg m2 cfg 0
+    ret amixt_fail 54
+  end
+
+  note Mutant 3: Sample-rate mismatch (24 kHz bg vs 48 kHz fg)
+  m3 = new uchar 9644 0
+  ign3 = amixt_fill_stereo_wav m3 48000 frames 40 100 6000
+  if ne amix_mix_stereo_wav dst ok_bg m3 cfg 0
+    ret amixt_fail 55
+  end
+
+  note Mutant 4: Gain out of range (> 4096) for bg and fg
+  amix_cfg_init cfg wav_sz bg_n fg_n 4097 1024 0
+  if ne amix_mix_stereo_wav dst ok_bg ok_fg cfg 0
+    ret amixt_fail 56
+  end
+  amix_cfg_init cfg wav_sz bg_n fg_n 1024 4097 0
+  if ne amix_mix_stereo_wav dst ok_bg ok_fg cfg 0
+    ret amixt_fail 57
+  end
+
+  note Mutant 5: Truncated dst_cap (exact - 1 and < header)
+  amix_cfg_init cfg sub wav_sz 1 bg_n fg_n 1024 1024 0
+  if ne amix_mix_stereo_wav dst ok_bg ok_fg cfg 0
+    ret amixt_fail 58
+  end
+  amix_cfg_init cfg 43 bg_n fg_n 1024 1024 0
+  if ne amix_mix_stereo_wav dst ok_bg ok_fg cfg 0
+    ret amixt_fail 59
+  end
+
+  note Mutant 6: Zero-length bg_len and zero-length fg_len
+  amix_cfg_init cfg wav_sz 0 fg_n 1024 1024 0
+  if ne amix_mix_stereo_wav dst ok_bg ok_fg cfg 0
+    ret amixt_fail 60
+  end
+  amix_cfg_init cfg wav_sz bg_n 0 1024 1024 0
+  if ne amix_mix_stereo_wav dst ok_bg ok_fg cfg 0
+    ret amixt_fail 61
+  end
+
+  note Mutant 7: Non-16-bit WAV (24-bit PCM and IEEE float tag 3)
+  amix_cfg_init cfg wav_sz wav_sz fg_n 1024 1024 0
+  m7 = new uchar 9644 0
+  ign7 = amixt_fill_stereo_wav m7 24000 frames 60 80 8000
+  amixt_wr_u16 m7 34 24
+  if ne amix_parse_wav m7 wav_sz meta AMIX_ERR_FMT
+    ret amixt_fail 62
+  end
+  if ne amix_mix_stereo_wav dst m7 ok_fg cfg 0
+    ret amixt_fail 63
+  end
+  amixt_wr_u16 m7 34 16
+  amixt_wr_u16 m7 20 3
+  if ne amix_mix_stereo_wav dst m7 ok_fg cfg 0
+    ret amixt_fail 64
+  end
+
+  note Mutant 8: Mono WAV (channels = 1)
+  m8 = new uchar 9644 0
+  amixt_init_wav_hdr m8 24000 1 16 mul frames 4
+  if ne amix_parse_wav m8 wav_sz meta AMIX_ERR_CHANNELS
+    ret amixt_fail 65
+  end
+  if ne amix_mix_stereo_wav dst m8 ok_fg cfg 0
+    ret amixt_fail 66
+  end
+
+  note Mutant 9: Unsupported sample rate (44100 Hz)
+  m9 = new uchar 9644 0
+  ign9 = amixt_fill_stereo_wav m9 44100 frames 60 80 8000
+  if ne amix_parse_wav m9 wav_sz meta AMIX_ERR_RATE
+    ret amixt_fail 67
+  end
+  if ne amix_mix_stereo_wav dst m9 ok_fg cfg 0
+    ret amixt_fail 68
+  end
+
+  note Mutant 10: Truncated WAV data chunk (blen smaller than data_sz + 44)
+  if ne amix_parse_wav ok_bg sub wav_sz 4 meta AMIX_ERR_TRUNCATED
+    ret amixt_fail 69
+  end
+  amix_cfg_init cfg wav_sz sub wav_sz 4 fg_n 1024 1024 0
+  if ne amix_mix_stereo_wav dst ok_bg ok_fg cfg 0
+    ret amixt_fail 70
+  end
+
+  ret 0
+end
+
+fn main to int
+  r0 = test_amix_parse_positive
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_amix_zero_offset_equal_gain
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_amix_ducked_100ms_offset
+  if ne r2 0
+    ret r2
+  end
+  r3 = test_amix_soft_clip_headroom
+  if ne r3 0
+    ret r3
+  end
+  r4 = test_amix_48k_positive
+  if ne r4 0
+    ret r4
+  end
+  r5 = test_amix_negative_mutants
+  if ne r5 0
+    ret r5
+  end
+  ign = write 1 t_amix_pass 0 len t_amix_pass
+  ret 0
+end

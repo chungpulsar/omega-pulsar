@@ -1,0 +1,515 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Zero-Dependency System & Studio Doctor CLI (bin/pulsar-doctor).
+note Composes with: hdr om2 + src/core/fs_atomic.om + src/core/sha256.om + tools/doctor.om.
+note Inspects GPU/DRI device nodes and OmegaPulsar studio anchors/binaries,
+note verifies release/CURRENT.tsv pinned SHA-256 digests for LICENSE & omc-x86_64,
+note emits a 0-space plain-text diagnostic block with zero local path leaks,
+note and fails closed (non-zero exit) on invalid flags or nonexistent/non-directory --dir.
+
+const DOC_O_RDONLY      int   0
+const DOC_O_DIRECTORY   int   16384
+const DOC_EACCES        long  -13
+const DOC_EPERM         long  -1
+const DOC_MAX_PATH      ulong 1024
+const DOC_TSV_CAP       ulong 8192
+const DOC_LIC_CAP       ulong 65536
+const DOC_CHUNK_CAP     ulong 65536
+
+global docArgBuf        uchar 1032
+global docDirBuf        uchar 1032
+global docDirLen        ulong 1
+global docPathBuf       uchar 1032
+global docElfHdr        uchar 4
+
+text docT_usage         "Usage: pulsar-doctor [--help] [--dir <repo_dir>]\n"
+text docT_f_help        "--help"
+text docT_f_h           "-h"
+text docT_f_dir         "--dir"
+text docT_dot           "."
+
+text docT_dev_nv        "/dev/nvidiactl"
+text docT_dev_kfd       "/dev/kfd"
+text docT_dev_dri0      "/dev/dri/renderD128"
+text docT_dev_dri1      "/dev/dri/renderD129"
+
+text docT_p_tsv         "release/CURRENT.tsv"
+text docT_p_lic         "LICENSE"
+text docT_p_omc         "omc-x86_64"
+text docT_p_cli         "omegapulsar"
+text docT_p_ui          "omegapulsar-ui"
+text docT_p_media       "bin/om-media"
+text docT_p_flux3       "bin/omega-flux3-worker"
+text docT_p_ltx25       "bin/omega-ltx25-worker"
+
+text docT_k_omc_sha     "omc_sha256"
+text docT_k_lic_sha     "license_sha256"
+
+text docT_hdr           "doctor\n"
+text docT_k_nv          "nvidia_ctl "
+text docT_k_kfd         "amd_kfd "
+text docT_k_dri         "dri_render "
+text docT_k_omc         "omc_bin "
+text docT_k_lic         "license_file "
+text docT_k_tsv         "release_tsv "
+text docT_k_cli         "cli_bin "
+text docT_k_ui          "ui_bin "
+text docT_k_media       "media_bin "
+text docT_k_flux3       "flux3_worker "
+text docT_k_ltx25       "ltx25_worker "
+text docT_k_status      "status "
+
+text docT_present       "present\n"
+text docT_missing       "missing\n"
+text docT_ok            "ok\n"
+text docT_st_ok         "OK\n"
+text docT_st_deg        "DEGRADED\n"
+
+text docT_e_flag        "error: unknown argument\n"
+text docT_e_dir_val     "error: missing or invalid --dir value\n"
+text docT_e_dir_dup     "error: duplicate --dir flag\n"
+text docT_e_dir_open    "error: studio directory does not exist or is not a directory\n"
+
+fn doc_put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn doc_emit_dev key view uchar * present bool to void
+  doc_put_s 1 key
+  if present
+    doc_put_s 1 docT_present
+  else
+    doc_put_s 1 docT_missing
+  end
+end
+
+fn doc_emit_item key view uchar * ok bool to void
+  doc_put_s 1 key
+  if ok
+    doc_put_s 1 docT_ok
+  else
+    doc_put_s 1 docT_missing
+  end
+end
+
+fn doc_eq_text buf view uchar * blen ulong s view uchar * to bool
+  if ne blen len s
+    ret false
+  end
+  if gt blen len buf
+    ret false
+  end
+  i = ulong 0
+  while lt i blen bound 256
+    if ne get buf i get s i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn doc_set_dir src view uchar * n ulong to bool
+  if eq n 0
+    ret false
+  end
+  if gt n DOC_MAX_PATH
+    ret false
+  end
+  if gt n len src
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 1024
+    put docDirBuf i get src i
+    i = add i 1
+  end
+  put docDirLen 0 n
+  ret true
+end
+
+fn doc_dev_present path view uchar * to bool
+  fdl = fopen path 0 len path DOC_O_RDONLY 0
+  if ge fdl 0
+    ign = fclose int fdl
+    ret true
+  end
+  if or eq fdl DOC_EACCES eq fdl DOC_EPERM
+    ret true
+  end
+  ret false
+end
+
+fn doc_dri_present to bool
+  if doc_dev_present docT_dev_dri0
+    ret true
+  end
+  ret doc_dev_present docT_dev_dri1
+end
+
+fn doc_is_dir path view uchar * n ulong to bool
+  if not core_path_safe path n
+    ret false
+  end
+  flags = or DOC_O_RDONLY DOC_O_DIRECTORY
+  fdl = fopen path 0 n flags 0
+  if lt fdl 0
+    ret false
+  end
+  ign = fclose int fdl
+  ret true
+end
+
+fn doc_join rel view uchar * to ulong
+  dl = get docDirLen 0
+  rl = len rel
+  if or eq dl 0 gt dl DOC_MAX_PATH
+    ret 0
+  end
+  need_slash = true
+  if eq get docDirBuf sub dl 1 47
+    need_slash = false
+  end
+  extra = ulong 0
+  if need_slash
+    extra = 1
+  end
+  tot = add add dl extra rl
+  if gt tot DOC_MAX_PATH
+    ret 0
+  end
+  i = ulong 0
+  while lt i dl bound 1024
+    put docPathBuf i get docDirBuf i
+    i = add i 1
+  end
+  p = dl
+  if need_slash
+    put docPathBuf p 47
+    p = add p 1
+  end
+  j = ulong 0
+  while lt j rl bound 256
+    put docPathBuf add p j get rel j
+    j = add j 1
+  end
+  ret tot
+end
+
+fn doc_is_hex64 buf view uchar * to bool
+  if lt len buf 64
+    ret false
+  end
+  for i ulong 64
+    c = get buf i
+    is_d = and ge c 48 le c 57
+    is_l = and ge c 97 le c 102
+    if not or is_d is_l
+      ret false
+    end
+  end
+  ret true
+end
+
+fn doc_eq64 a view uchar * b view uchar * to bool
+  if or lt len a 64 lt len b 64
+    ret false
+  end
+  for i ulong 64
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn doc_tsv_get tsv view uchar * n ulong key view uchar * dst edit uchar * dst_cap ulong to ulong
+  kl = len key
+  p = ulong 0
+  while lt p n bound 512
+    ls = p
+    while and lt p n ne get tsv p 10 bound 1024
+      p = add p 1
+    end
+    le0 = p
+    if lt p n
+      p = add p 1
+    end
+    tb = ls
+    while and lt tb le0 ne get tsv tb 9 bound 512
+      tb = add tb 1
+    end
+    if and eq sub tb ls kl lt add tb 1 le0
+      ok = true
+      k = ulong 0
+      while lt k kl bound 128
+        if ne get tsv add ls k get key k
+          ok = false
+          break
+        end
+        k = add k 1
+      end
+      if ok
+        vs = add tb 1
+        vl = sub le0 vs
+        if and gt vl 0 eq get tsv sub le0 1 13
+          vl = sub vl 1
+        end
+        if or eq vl 0 gt vl dst_cap
+          ret 0
+        end
+        m = ulong 0
+        while lt m vl bound 256
+          put dst m get tsv add vs m
+          m = add m 1
+        end
+        ret vl
+      end
+    end
+  end
+  ret 0
+end
+
+fn doc_check_release_tsv pin_omc edit uchar * pin_lic edit uchar * to bool
+  plen = doc_join docT_p_tsv
+  if eq plen 0
+    ret false
+  end
+  tsv = new uchar DOC_TSV_CAP 0
+  sz = core_read_exact_n docPathBuf plen tsv DOC_TSV_CAP
+  if le sz 0
+    ret false
+  end
+  n = ulong sz
+  ol = doc_tsv_get tsv n docT_k_omc_sha pin_omc 64
+  if ne ol 64
+    ret false
+  end
+  if not doc_is_hex64 pin_omc
+    ret false
+  end
+  ll = doc_tsv_get tsv n docT_k_lic_sha pin_lic 64
+  if ne ll 64
+    ret false
+  end
+  if not doc_is_hex64 pin_lic
+    ret false
+  end
+  ret true
+end
+
+fn doc_check_file_sha256 rel view uchar * pin view uchar * has_pin bool buf edit uchar * cap ulong to bool
+  plen = doc_join rel
+  if eq plen 0
+    ret false
+  end
+  sz = core_read_exact_n docPathBuf plen buf cap
+  if le sz 0
+    ret false
+  end
+  dig = new uchar 32 0
+  hex = new uchar 64 0
+  if not core_sha256_buf buf ulong sz dig
+    ret false
+  end
+  if not core_sha256_hex dig hex
+    ret false
+  end
+  if has_pin
+    ret doc_eq64 hex pin
+  end
+  ret true
+end
+
+fn doc_check_omc_sha256 pin view uchar * has_pin bool chunk edit uchar * to bool
+  plen = doc_join docT_p_omc
+  if eq plen 0
+    ret false
+  end
+  if not core_path_safe docPathBuf plen
+    ret false
+  end
+  fdl = fopen docPathBuf 0 plen DOC_O_RDONLY 0
+  if lt fdl 0
+    ret false
+  end
+  fd = int fdl
+  core_sha256_begin
+  tot = ulong 0
+  while true bound 4096
+    r = read fd chunk 0 DOC_CHUNK_CAP
+    if lt r 0
+      ign_c0 = fclose fd
+      ret false
+    end
+    if eq r 0
+      break
+    end
+    rn = ulong r
+    tot = add tot rn
+    i = ulong 0
+    while lt i rn bound 65536
+      core_sha256_push_byte get chunk i
+      i = add i 1
+    end
+  end
+  ign_c1 = fclose fd
+  if eq tot 0
+    ret false
+  end
+  bits = mul get coreShaTlen 0 8
+  core_sha256_push_byte 0x80
+  while ne get coreShaBlen 0 56 bound 128
+    core_sha256_push_byte 0
+  end
+  for k ulong 8
+    core_sha256_push_byte uchar and shr bits mul sub 7 k 8 255
+  end
+  dig = new uchar 32 0
+  hex = new uchar 64 0
+  for j ulong 8
+    hv = get coreShaH j
+    o = mul j 4
+    put dig o uchar and shr hv 24 255
+    put dig add o 1 uchar and shr hv 16 255
+    put dig add o 2 uchar and shr hv 8 255
+    put dig add o 3 uchar and hv 255
+  end
+  if not core_sha256_hex dig hex
+    ret false
+  end
+  if has_pin
+    ret doc_eq64 hex pin
+  end
+  ret true
+end
+
+fn doc_check_elf rel view uchar * to bool
+  plen = doc_join rel
+  if eq plen 0
+    ret false
+  end
+  if not core_path_safe docPathBuf plen
+    ret false
+  end
+  fdl = fopen docPathBuf 0 plen DOC_O_RDONLY 0
+  if lt fdl 0
+    ret false
+  end
+  fd = int fdl
+  r = read fd docElfHdr 0 4
+  ign = fclose fd
+  if ne r 4
+    ret false
+  end
+  if ne get docElfHdr 0 127
+    ret false
+  end
+  if ne get docElfHdr 1 69
+    ret false
+  end
+  if ne get docElfHdr 2 76
+    ret false
+  end
+  if ne get docElfHdr 3 70
+    ret false
+  end
+  ret true
+end
+
+fn main to int
+  ign_def = doc_set_dir docT_dot len docT_dot
+  want_help = false
+  has_dir = false
+
+  ac = ulong argcnt
+  idx = ulong 1
+  while lt idx ac bound 64
+    an = argread idx docArgBuf 0 1028
+    if lt an 0
+      doc_put_s 2 docT_e_flag
+      ret 2
+    end
+    al = ulong an
+    if or doc_eq_text docArgBuf al docT_f_help doc_eq_text docArgBuf al docT_f_h
+      want_help = true
+      idx = add idx 1
+      continue
+    end
+    if doc_eq_text docArgBuf al docT_f_dir
+      if has_dir
+        doc_put_s 2 docT_e_dir_dup
+        ret 2
+      end
+      idx = add idx 1
+      if ge idx ac
+        doc_put_s 2 docT_e_dir_val
+        ret 2
+      end
+      dn = argread idx docArgBuf 0 1028
+      if le dn 0
+        doc_put_s 2 docT_e_dir_val
+        ret 2
+      end
+      if not doc_set_dir docArgBuf ulong dn
+        doc_put_s 2 docT_e_dir_val
+        ret 2
+      end
+      has_dir = true
+      idx = add idx 1
+      continue
+    end
+    doc_put_s 2 docT_e_flag
+    ret 2
+  end
+
+  if want_help
+    doc_put_s 1 docT_usage
+    ret 0
+  end
+
+  dlen = get docDirLen 0
+  if not doc_is_dir docDirBuf dlen
+    doc_put_s 2 docT_e_dir_open
+    ret 3
+  end
+
+  has_nv = doc_dev_present docT_dev_nv
+  has_kfd = doc_dev_present docT_dev_kfd
+  has_dri = doc_dri_present
+
+  pinOmc = new uchar 64 0
+  pinLic = new uchar 64 0
+  licBuf = new uchar DOC_LIC_CAP 0
+  chunkBuf = new uchar DOC_CHUNK_CAP 0
+
+  ok_tsv = doc_check_release_tsv pinOmc pinLic
+  ok_lic = doc_check_file_sha256 docT_p_lic pinLic ok_tsv licBuf DOC_LIC_CAP
+  ok_omc = doc_check_omc_sha256 pinOmc ok_tsv chunkBuf
+  ok_cli = doc_check_elf docT_p_cli
+  ok_ui = doc_check_elf docT_p_ui
+  ok_media = doc_check_elf docT_p_media
+  ok_flux3 = doc_check_elf docT_p_flux3
+  ok_ltx25 = doc_check_elf docT_p_ltx25
+
+  is_ok = and and ok_omc ok_lic ok_tsv
+
+  doc_put_s 1 docT_hdr
+  doc_emit_dev docT_k_nv has_nv
+  doc_emit_dev docT_k_kfd has_kfd
+  doc_emit_dev docT_k_dri has_dri
+  doc_emit_item docT_k_omc ok_omc
+  doc_emit_item docT_k_lic ok_lic
+  doc_emit_item docT_k_tsv ok_tsv
+  doc_emit_item docT_k_cli ok_cli
+  doc_emit_item docT_k_ui ok_ui
+  doc_emit_item docT_k_media ok_media
+  doc_emit_item docT_k_flux3 ok_flux3
+  doc_emit_item docT_k_ltx25 ok_ltx25
+  doc_put_s 1 docT_k_status
+  if is_ok
+    doc_put_s 1 docT_st_ok
+  else
+    doc_put_s 1 docT_st_deg
+  end
+  ret 0
+end
