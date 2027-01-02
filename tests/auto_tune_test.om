@@ -1,0 +1,643 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note Pure-Omega integration & negative-control test for bin/auto-tune.
+
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_TRUNC int 512
+const MODE_0644 int 420
+
+global g_pout uchar 8
+global g_av uchar 2048
+global g_av_n ulong 1
+global g_av_c ulong 1
+global g_st uchar 4
+global g_out uchar 16384
+global g_out_n ulong 1
+
+global g_buf uchar 32768
+global g_buf_n ulong 1
+global g_raw uchar 2048
+global g_crc_tab uint 256
+global g_crc_init ulong 1
+
+text t_bin "./bin/auto-tune"
+text t_devnull "/dev/null"
+text t_f_wav "--wav"
+text t_f_png "--png"
+text t_f_ver "--version"
+text t_f_help "--help"
+text t_f_bogus "--bogus"
+
+text t_p_wav_ok "/tmp/at_test_ok.wav"
+text t_p_wav_tune "/tmp/at_test_tune.wav"
+text t_p_wav_zero "/tmp/at_test_zero.wav"
+text t_p_wav_trunc "/tmp/at_test_trunc.wav"
+text t_p_wav_miss "/tmp/at_test_nonexistent_99999.wav"
+text t_p_png_ok "/tmp/at_test_ok.png"
+text t_p_png_tune "/tmp/at_test_tune.png"
+text t_p_png_flat "/tmp/at_test_flat.png"
+text t_p_png_bad "/tmp/at_test_bad.png"
+
+text t_s_ver "omega-auto-tune"
+text t_s_hdr_wav "autotune wav\n"
+text t_s_hdr_png "autotune png\n"
+text t_s_pass "status PASS\n"
+text t_s_tune "status TUNE\n"
+text t_s_fail "status FAIL\n"
+text t_s_act_none "action none\n"
+text t_s_act_master "action master\n"
+text t_s_act_refine "action refine\n"
+text t_s_act_retry "action retry\n"
+text t_s_tcfg "tune_cfg "
+text t_s_tsteps "tune_steps "
+text t_s_err "error\nmessage "
+
+text t_ok "AUTO_TUNE_TEST PASS\n"
+text t_f1 "AUTO_TUNE_TEST FAIL: valid WAV PASS\n"
+text t_f2 "AUTO_TUNE_TEST FAIL: quiet DC-biased WAV TUNE/master\n"
+text t_f3 "AUTO_TUNE_TEST FAIL: valid PNG PASS\n"
+text t_f4 "AUTO_TUNE_TEST FAIL: low-contrast PNG TUNE/refine\n"
+text t_f5 "AUTO_TUNE_TEST FAIL: NC silent WAV FAIL/retry\n"
+text t_f6 "AUTO_TUNE_TEST FAIL: NC truncated WAV\n"
+text t_f7 "AUTO_TUNE_TEST FAIL: NC corrupt PNG magic\n"
+text t_f8 "AUTO_TUNE_TEST FAIL: NC flat PNG FAIL/retry\n"
+text t_f9 "AUTO_TUNE_TEST FAIL: NC --bogus flag\n"
+text t_f10 "AUTO_TUNE_TEST FAIL: NC missing file\n"
+text t_f11 "AUTO_TUNE_TEST FAIL: --version/--help\n"
+text t_fw "AUTO_TUNE_TEST FAIL: fixture write\n"
+
+fn put_s fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn fd_le buf view uchar * off ulong to int
+b0 = uint get buf off
+b1 = uint get buf add off 1
+b2 = uint get buf add off 2
+b3 = uint get buf add off 3
+ret int or or or b0 shl b1 8 shl b2 16 shl b3 24
+end
+
+fn av_reset to void
+put g_av_n 0 2
+put g_av_c 0 0
+end
+
+fn av_push s view uchar * to void
+p = get g_av_n 0
+n = len s
+put g_av p uchar and n 255
+put g_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 256
+put g_av add add p 2 i get s i
+i = add i 1
+end
+put g_av_n 0 add add p 2 n
+c = add get g_av_c 0 1
+put g_av_c 0 c
+put g_av 0 uchar and c 255
+put g_av 1 uchar and shr c 8 255
+end
+
+fn contains_pat buf view uchar * blen ulong pat view uchar * to int
+pl = len pat
+if or eq pl 0 gt pl blen
+ret 0
+end
+lim = add sub blen pl 1
+i = ulong 0
+while lt i lim bound 16384
+ok = int 1
+j = ulong 0
+while lt j pl bound 256
+if ne get buf add i j get pat j
+ok = int 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn run_cmd quiet_err int to int
+put g_out_n 0 0
+if lt pipefds g_pout 0 8 0 0
+ret -10
+end
+out_r = fd_le g_pout 0
+out_w = fd_le g_pout 4
+pid = fork
+if lt pid 0
+c0 = fclose out_r
+c1 = fclose out_w
+ret -11
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+ign_cw = fclose out_w
+end
+if ne quiet_err 0
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if ge dn 0
+dn_i = int dn
+ign_de = dupfd dn_i 2 0
+ign_dc = fclose dn_i
+end
+end
+ign_or = fclose out_r
+ex0 = execprog g_av 0 get g_av_n 0
+exit 127
+end
+p1 = fclose out_w
+tot = ulong 0
+while lt tot 16380 bound 1024
+rd = read out_r g_out tot sub 16380 tot
+if lt rd 0
+if eq rd -4
+continue
+end
+break
+end
+if eq rd 0
+break
+end
+tot = add tot ulong rd
+end
+p3 = fclose out_r
+put g_out_n 0 tot
+w = waitpid int pid g_st 0 4 0
+if ne w pid
+ret -12
+end
+if ne get g_st 0 0
+ret -13
+end
+ret int get g_st 1
+end
+
+fn buf_reset to void
+put g_buf_n 0 0
+end
+
+fn buf_u8 v ulong to void
+p = get g_buf_n 0
+put g_buf p uchar and v 255
+put g_buf_n 0 add p 1
+end
+
+fn buf_u16_le v ulong to void
+buf_u8 and v 255
+buf_u8 and shr v 8 255
+end
+
+fn buf_u32_le v ulong to void
+buf_u8 and v 255
+buf_u8 and shr v 8 255
+buf_u8 and shr v 16 255
+buf_u8 and shr v 24 255
+end
+
+fn buf_u32_be v ulong to void
+buf_u8 and shr v 24 255
+buf_u8 and shr v 16 255
+buf_u8 and shr v 8 255
+buf_u8 and v 255
+end
+
+fn write_buf_file path view uchar * to int
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdl = fopen path 0 len path fl MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+tot = get g_buf_n 0
+p = ulong 0
+while lt p tot bound 4096
+w = write fd g_buf p sub tot p
+if le w 0
+ign_c = fclose fd
+ret -1
+end
+p = add p ulong w
+end
+ign_c2 = fclose fd
+ret 0
+end
+
+fn crc_init to void
+if ne get g_crc_init 0 0
+ret
+end
+i = ulong 0
+while lt i 256 bound 256
+c = uint i
+k = ulong 0
+while lt k 8 bound 8
+if ne and c 1 0
+c = xor shr c 1 3988292384
+else
+c = shr c 1
+end
+k = add k 1
+end
+put g_crc_tab i c
+i = add i 1
+end
+put g_crc_init 0 1
+end
+
+fn crc32_buf start ulong n ulong to ulong
+crc_init
+c = uint 4294967295
+i = ulong 0
+while lt i n bound 4096
+b = uint get g_buf add start i
+idx = ulong and xor c b 255
+c = xor get g_crc_tab idx shr c 8
+i = add i 1
+end
+ret ulong xor c 4294967295
+end
+
+note mode: 0=balanced PASS, 1=quiet DC-biased TUNE, 2=silent FAIL, 3=truncated
+fn make_wav path view uchar * mode ulong to int
+buf_reset
+nsamp = ulong 4000
+data_sz = mul nsamp 2
+riff_sz = add 36 data_sz
+
+note "RIFF"
+buf_u8 82
+buf_u8 73
+buf_u8 70
+buf_u8 70
+buf_u32_le riff_sz
+note "WAVE"
+buf_u8 87
+buf_u8 65
+buf_u8 86
+buf_u8 69
+note "fmt "
+buf_u8 102
+buf_u8 109
+buf_u8 116
+buf_u8 32
+buf_u32_le 16
+buf_u16_le 1
+buf_u16_le 1
+buf_u32_le 44100
+buf_u32_le 88200
+buf_u16_le 2
+buf_u16_le 16
+note "data"
+buf_u8 100
+buf_u8 97
+buf_u8 116
+buf_u8 97
+buf_u32_le data_sz
+
+if eq mode 3
+note Truncated: write only 16 bytes of sample data despite data_sz=8000
+k = ulong 0
+while lt k 16 bound 32
+buf_u8 0
+k = add k 1
+end
+ret write_buf_file path
+end
+
+i = ulong 0
+while lt i nsamp bound 8192
+s = long 0
+if eq mode 0
+note Balanced wave: +/-10000 alternating every 8 samples (RMS=10000, peak=10000, dc=0)
+if eq and shr i 3 1 0
+s = long 10000
+else
+s = long -10000
+end
+else
+if eq mode 1
+note Quiet + DC-biased: 1200 +/- 200 (RMS~1216, peak=1400, dc=1200)
+if eq and shr i 3 1 0
+s = long 1400
+else
+s = long 1000
+end
+else
+s = long 0
+end
+end
+u = ulong 0
+if lt s 0
+u = ulong add s 65536
+else
+u = ulong s
+end
+buf_u16_le u
+i = add i 1
+end
+ret write_buf_file path
+end
+
+note mode: 0=sharp high-contrast PASS, 1=washed-out low-contrast TUNE, 2=flat FAIL
+fn make_png path view uchar * mode ulong to int
+w = ulong 16
+h = ulong 16
+row_bytes = add 1 mul w 3
+raw_len = mul h row_bytes
+
+s1 = ulong 1
+s2 = ulong 0
+ip = ulong 0
+y = ulong 0
+while lt y h bound 32
+put g_raw ip 0
+ip = add ip 1
+s2 = rem add s2 s1 65521
+x = ulong 0
+while lt x w bound 32
+v = uchar 128
+if eq mode 0
+if eq and add x y 1 0
+v = uchar 40
+else
+v = uchar 220
+end
+else
+if eq mode 1
+if eq and add x y 1 0
+v = uchar 112
+else
+v = uchar 148
+end
+else
+v = uchar 128
+end
+end
+put g_raw ip v
+put g_raw add ip 1 v
+put g_raw add ip 2 v
+s1 = rem add s1 ulong v 65521
+s2 = rem add s2 s1 65521
+s1 = rem add s1 ulong v 65521
+s2 = rem add s2 s1 65521
+s1 = rem add s1 ulong v 65521
+s2 = rem add s2 s1 65521
+ip = add ip 3
+x = add x 1
+end
+y = add y 1
+end
+adler = or shl s2 16 s1
+
+buf_reset
+note PNG signature
+buf_u8 137
+buf_u8 80
+buf_u8 78
+buf_u8 71
+buf_u8 13
+buf_u8 10
+buf_u8 26
+buf_u8 10
+
+note IHDR
+buf_u32_be 13
+ihdr_s = get g_buf_n 0
+buf_u32_be 1229472850
+buf_u32_be w
+buf_u32_be h
+buf_u8 8
+buf_u8 2
+buf_u8 0
+buf_u8 0
+buf_u8 0
+buf_u32_be crc32_buf ihdr_s 17
+
+note IDAT (single stored zlib block)
+idat_len = add 11 raw_len
+buf_u32_be idat_len
+idat_s = get g_buf_n 0
+buf_u32_be 1229209940
+buf_u8 120
+buf_u8 1
+buf_u8 1
+buf_u16_le raw_len
+buf_u16_le xor raw_len 65535
+k = ulong 0
+while lt k raw_len bound 2048
+buf_u8 ulong get g_raw k
+k = add k 1
+end
+buf_u32_be adler
+buf_u32_be crc32_buf idat_s add idat_len 4
+
+note IEND
+buf_u32_be 0
+buf_u32_be 1229278788
+buf_u32_be 2923585666
+
+ret write_buf_file path
+end
+
+fn make_bad_png path view uchar * to int
+buf_reset
+k = ulong 0
+while lt k 48 bound 64
+buf_u8 add 65 rem k 26
+k = add k 1
+end
+ret write_buf_file path
+end
+
+fn main to int
+note Generate synthetic fixtures in /tmp
+if lt make_wav t_p_wav_ok 0 0
+put_s 2 t_fw
+ret 20
+end
+if lt make_wav t_p_wav_tune 1 0
+put_s 2 t_fw
+ret 21
+end
+if lt make_wav t_p_wav_zero 2 0
+put_s 2 t_fw
+ret 22
+end
+if lt make_wav t_p_wav_trunc 3 0
+put_s 2 t_fw
+ret 23
+end
+if lt make_png t_p_png_ok 0 0
+put_s 2 t_fw
+ret 24
+end
+if lt make_png t_p_png_tune 1 0
+put_s 2 t_fw
+ret 25
+end
+if lt make_png t_p_png_flat 2 0
+put_s 2 t_fw
+ret 26
+end
+if lt make_bad_png t_p_png_bad 0
+put_s 2 t_fw
+ret 27
+end
+
+note Test 1: Valid balanced WAV -> exit 0, status PASS, action none
+av_reset
+av_push t_bin
+av_push t_f_wav
+av_push t_p_wav_ok
+rc1 = run_cmd 0
+n1 = get g_out_n 0
+if or ne rc1 0 or eq contains_pat g_out n1 t_s_hdr_wav 0 or eq contains_pat g_out n1 t_s_pass 0 eq contains_pat g_out n1 t_s_act_none 0
+put_s 2 t_f1
+ret 1
+end
+
+note Test 2: Quiet DC-biased WAV -> exit 0, status TUNE, action master
+av_reset
+av_push t_bin
+av_push t_f_wav
+av_push t_p_wav_tune
+rc2 = run_cmd 0
+n2 = get g_out_n 0
+if or ne rc2 0 or eq contains_pat g_out n2 t_s_tune 0 eq contains_pat g_out n2 t_s_act_master 0
+put_s 2 t_f2
+ret 2
+end
+
+note Test 3: Valid sharp high-contrast PNG -> exit 0, status PASS, action none
+av_reset
+av_push t_bin
+av_push t_f_png
+av_push t_p_png_ok
+rc3 = run_cmd 0
+n3 = get g_out_n 0
+if or ne rc3 0 or eq contains_pat g_out n3 t_s_hdr_png 0 or eq contains_pat g_out n3 t_s_pass 0 eq contains_pat g_out n3 t_s_act_none 0
+put_s 2 t_f3
+ret 3
+end
+
+note Test 4: Low-contrast washed-out PNG -> exit 0, status TUNE, action refine, tune_cfg/tune_steps
+av_reset
+av_push t_bin
+av_push t_f_png
+av_push t_p_png_tune
+rc4 = run_cmd 0
+n4 = get g_out_n 0
+if or ne rc4 0 or eq contains_pat g_out n4 t_s_tune 0 or eq contains_pat g_out n4 t_s_act_refine 0 or eq contains_pat g_out n4 t_s_tcfg 0 eq contains_pat g_out n4 t_s_tsteps 0
+put_s 2 t_f4
+ret 4
+end
+
+note Negative-control 1: All-zero silent WAV -> non-zero exit, status FAIL, action retry
+av_reset
+av_push t_bin
+av_push t_f_wav
+av_push t_p_wav_zero
+rc5 = run_cmd 0
+n5 = get g_out_n 0
+if or eq rc5 0 or eq contains_pat g_out n5 t_s_fail 0 eq contains_pat g_out n5 t_s_act_retry 0
+put_s 2 t_f5
+ret 5
+end
+
+note Negative-control 2: Truncated/corrupt WAV -> non-zero exit, error block
+av_reset
+av_push t_bin
+av_push t_f_wav
+av_push t_p_wav_trunc
+rc6 = run_cmd 1
+n6 = get g_out_n 0
+if or eq rc6 0 eq contains_pat g_out n6 t_s_err 0
+put_s 2 t_f6
+ret 6
+end
+
+note Negative-control 3: Corrupt PNG magic -> non-zero exit, error block
+av_reset
+av_push t_bin
+av_push t_f_png
+av_push t_p_png_bad
+rc7 = run_cmd 1
+n7 = get g_out_n 0
+if or eq rc7 0 eq contains_pat g_out n7 t_s_err 0
+put_s 2 t_f7
+ret 7
+end
+
+note Negative-control 4: Flat/blank solid-gray PNG -> non-zero exit, status FAIL, action retry
+av_reset
+av_push t_bin
+av_push t_f_png
+av_push t_p_png_flat
+rc8 = run_cmd 0
+n8 = get g_out_n 0
+if or eq rc8 0 or eq contains_pat g_out n8 t_s_fail 0 eq contains_pat g_out n8 t_s_act_retry 0
+put_s 2 t_f8
+ret 8
+end
+
+note Negative-control 5: --bogus flag -> non-zero exit, error block
+av_reset
+av_push t_bin
+av_push t_f_bogus
+rc9 = run_cmd 1
+n9 = get g_out_n 0
+if or eq rc9 0 eq contains_pat g_out n9 t_s_err 0
+put_s 2 t_f9
+ret 9
+end
+
+note Negative-control 6: Missing input file -> non-zero exit, error block
+av_reset
+av_push t_bin
+av_push t_f_wav
+av_push t_p_wav_miss
+rc10 = run_cmd 1
+n10 = get g_out_n 0
+if or eq rc10 0 eq contains_pat g_out n10 t_s_err 0
+put_s 2 t_f10
+ret 10
+end
+
+note CLI --version and --help -> exit 0
+av_reset
+av_push t_bin
+av_push t_f_ver
+rc11a = run_cmd 0
+n11a = get g_out_n 0
+if or ne rc11a 0 eq contains_pat g_out n11a t_s_ver 0
+put_s 2 t_f11
+ret 11
+end
+
+av_reset
+av_push t_bin
+av_push t_f_help
+rc11b = run_cmd 0
+if ne rc11b 0
+put_s 2 t_f11
+ret 12
+end
+
+put_s 1 t_ok
+ret 0
+end

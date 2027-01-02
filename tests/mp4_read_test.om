@@ -17,6 +17,7 @@ text t_mr_ok "MP4_READ_TEST PASS\n"
 text t_mr_bin "bin/om-media"
 text t_mr_spv "bin/spv2mp4"
 text t_mr_aud "audio"
+text t_mr_mst "master"
 text t_mr_out "--out"
 text t_mr_ver "--verify"
 text t_mr_null "/dev/null"
@@ -26,6 +27,13 @@ text t_mr_bwav "/tmp/sp_m4a_bad.wav"
 text t_mr_bm4a "/tmp/sp_m4a_bad.m4a"
 text t_mr_cwav "/tmp/sp_m4a_corrupt.wav"
 text t_mr_cm4a "/tmp/sp_m4a_corrupt.m4a"
+text t_mr_qwav "/tmp/mrt_quiet.wav"
+text t_mr_mwav "/tmp/mrt_mastered.wav"
+text t_mr_mm4a "/tmp/mrt_mastered.m4a"
+text t_mr_swav "/tmp/mrt_silent.wav"
+text t_mr_sowav "/tmp/mrt_silent_out.wav"
+text t_mr_mcwav "/tmp/mrt_corrupt.wav"
+text t_mr_mcowav "/tmp/mrt_corrupt_out.wav"
 
 fn mrt_av_reset to void
 put g_mrt_av 0 uchar 0
@@ -372,6 +380,265 @@ end
 ret 0
 end
 
+fn mrt_rd_s16_in off ulong to long
+u = or ulong get g_in off shl ulong get g_in add off 1 8
+if ge u 32768
+ret sub long u 65536
+end
+ret long u
+end
+
+fn mrt_write_custom_wav path view uchar * nsamp ulong amp long dc_off long add_spike int to int
+data_sz = mul nsamp 4
+tot = add 44 data_sz
+er = enlarge g_out tot
+if lt er 0
+ret -1
+end
+put g_out 0 82
+put g_out 1 73
+put g_out 2 70
+put g_out 3 70
+mrt_put_u32_le 4 add 36 data_sz
+put g_out 8 87
+put g_out 9 65
+put g_out 10 86
+put g_out 11 69
+put g_out 12 102
+put g_out 13 109
+put g_out 14 116
+put g_out 15 32
+mrt_put_u32_le 16 16
+mrt_put_u16_le 20 1
+mrt_put_u16_le 22 2
+mrt_put_u32_le 24 48000
+mrt_put_u32_le 28 192000
+mrt_put_u16_le 32 4
+mrt_put_u16_le 34 16
+put g_out 36 100
+put g_out 37 97
+put g_out 38 116
+put g_out 39 97
+mrt_put_u32_le 40 data_sz
+i = ulong 0
+while lt i nsamp bound 65536
+sl = dc_off
+sr = dc_off
+if gt amp 0
+pl = rem mul i 440 48000
+tl = long pl
+if gt pl 24000
+tl = sub long 48000 long pl
+end
+tl = sub tl long 12000
+sl = add dc_off div mul tl amp 12000
+pr = rem mul i 660 48000
+tr = long pr
+if gt pr 24000
+tr = sub long 48000 long pr
+end
+tr = sub tr long 12000
+sr = add dc_off div mul tr amp 12000
+end
+if ne add_spike 0
+if eq i 100
+sl = add sl 5000
+sr = add sr 5000
+end
+if eq i 101
+sl = sub sl 5000
+sr = sub sr 5000
+end
+end
+if lt sl 0
+sl = add sl 65536
+end
+if lt sr 0
+sr = add sr 65536
+end
+ul = and ulong sl 65535
+ur = and ulong sr 65535
+o = add 44 mul i 4
+mrt_put_u16_le o ul
+mrt_put_u16_le add o 2 ur
+i = add i 1
+end
+put g_out_len 0 tot
+n = len path
+k = ulong 0
+while lt k n bound 256
+put g_path2 k get path k
+k = add k 1
+end
+put g_path2_n 0 n
+ret file_write_all 2
+end
+
+fn mrt_test_master to int
+note Positive test 1: Quiet DC-biased stereo WAV (amp 800 + DC +2000 + balanced transient) -> mastered WAV
+if lt mrt_write_custom_wav t_mr_qwav 9600 800 2000 1 0
+ret 50
+end
+z0 = unlink t_mr_mwav 0 len t_mr_mwav
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_qwav
+mrt_av_push t_mr_out
+mrt_av_push t_mr_mwav
+rc1 = mrt_run_quiet
+if ne rc1 0
+z1 = unlink t_mr_qwav 0 len t_mr_qwav
+z2 = unlink t_mr_mwav 0 len t_mr_mwav
+ret 51
+end
+
+n = len t_mr_mwav
+k = ulong 0
+while lt k n bound 256
+put g_path1 k get t_mr_mwav k
+k = add k 1
+end
+put g_path1_n 0 n
+if lt file_read_all 1 0
+z3 = unlink t_mr_qwav 0 len t_mr_qwav
+z4 = unlink t_mr_mwav 0 len t_mr_mwav
+ret 52
+end
+z5 = unlink t_mr_mwav 0 len t_mr_mwav
+
+if ne get g_in_len 0 38444
+z6 = unlink t_mr_qwav 0 len t_mr_qwav
+ret 53
+end
+if or ne get g_in 0 82 or ne get g_in 1 73 or ne get g_in 2 70 ne get g_in 3 70
+z7 = unlink t_mr_qwav 0 len t_mr_qwav
+ret 54
+end
+if or ne get g_in 8 87 or ne get g_in 9 65 or ne get g_in 10 86 ne get g_in 11 69
+z8 = unlink t_mr_qwav 0 len t_mr_qwav
+ret 55
+end
+
+sum_l = long 0
+sum_r = long 0
+sum_sq = ulong 0
+peak = ulong 0
+i = ulong 0
+while lt i 9600 bound 65536
+off = add 44 mul i 4
+sl = mrt_rd_s16_in off
+sr = mrt_rd_s16_in add off 2
+sum_l = add sum_l sl
+sum_r = add sum_r sr
+al = sl
+if lt al 0
+al = sub 0 al
+end
+ar = sr
+if lt ar 0
+ar = sub 0 ar
+end
+ual = ulong al
+uar = ulong ar
+if gt ual peak
+peak = ual
+end
+if gt uar peak
+peak = uar
+end
+sum_sq = add sum_sq add mul ual ual mul uar uar
+i = add i 1
+end
+
+mean_l = div sum_l 9600
+mean_r = div sum_r 9600
+if lt mean_l 0
+mean_l = sub 0 mean_l
+end
+if lt mean_r 0
+mean_r = sub 0 mean_r
+end
+if or ge mean_l 32 ge mean_r 32
+z9 = unlink t_mr_qwav 0 len t_mr_qwav
+ret 56
+end
+
+mean_sq = div sum_sq 19200
+note RMS must be in [3000, 7500] (9000000 <= mean_sq <= 56250000)
+if or lt mean_sq 9000000 gt mean_sq 56250000
+z10 = unlink t_mr_qwav 0 len t_mr_qwav
+ret 57
+end
+note Soft-clip limiter must engage on transient (> 26000) with zero hard clipping (<= 29500)
+if or le peak 26000 gt peak 29500
+z11 = unlink t_mr_qwav 0 len t_mr_qwav
+ret 58
+end
+
+note Positive test 2: Master directly to M4A and verify via spv2mp4 --verify
+z12 = unlink t_mr_mm4a 0 len t_mr_mm4a
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_qwav
+mrt_av_push t_mr_out
+mrt_av_push t_mr_mm4a
+rc2 = mrt_run_quiet
+z13 = unlink t_mr_qwav 0 len t_mr_qwav
+if ne rc2 0
+z14 = unlink t_mr_mm4a 0 len t_mr_mm4a
+ret 59
+end
+mrt_av_reset
+mrt_av_push t_mr_spv
+mrt_av_push t_mr_ver
+mrt_av_push t_mr_mm4a
+rc_v = mrt_run_quiet
+z15 = unlink t_mr_mm4a 0 len t_mr_mm4a
+if ne rc_v 0
+ret 60
+end
+
+note Negative-control mutant A: all-zero silent WAV must fail closed with zero output file
+if lt mrt_write_custom_wav t_mr_swav 9600 0 0 0 0
+ret 61
+end
+z16 = unlink t_mr_sowav 0 len t_mr_sowav
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_swav
+mrt_av_push t_mr_out
+mrt_av_push t_mr_sowav
+rc_sil = mrt_run_quiet
+z17 = unlink t_mr_swav 0 len t_mr_swav
+if or eq rc_sil 0 ne mrt_exists t_mr_sowav 0
+z18 = unlink t_mr_sowav 0 len t_mr_sowav
+ret 62
+end
+
+note Negative-control mutant B: truncated/corrupt WAV must fail closed with zero output file
+if lt mrt_write_wav t_mr_mcwav 9600 144 0
+ret 63
+end
+z19 = unlink t_mr_mcowav 0 len t_mr_mcowav
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_mcwav
+mrt_av_push t_mr_out
+mrt_av_push t_mr_mcowav
+rc_cor = mrt_run_quiet
+z20 = unlink t_mr_mcwav 0 len t_mr_mcwav
+if or eq rc_cor 0 ne mrt_exists t_mr_mcowav 0
+z21 = unlink t_mr_mcowav 0 len t_mr_mcowav
+ret 64
+end
+
+ret 0
+end
+
 fn main to int
 crc32_init
 ac = argcnt
@@ -414,6 +681,10 @@ end
 m4a_rc = mrt_test_m4a
 if ne m4a_rc 0
 ret m4a_rc
+end
+mst_rc = mrt_test_master
+if ne mst_rc 0
+ret mst_rc
 end
 put_t 1 t_mr_ok
 ret 0

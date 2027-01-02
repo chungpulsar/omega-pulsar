@@ -1,0 +1,534 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/kfd_ctx.om (Linux /dev/kfd AMD RDNA 3/4 compute context, 64 KiB VA allocator,
+note                       4 AMDKFD_IOC_* ABI 1.23 struct builders, 64B HSA AQL dispatch packet)
+note Composes with src/gpu/rdna3_arch.om + src/gpu/rdna3_enc.om + src/gpu/kfd_ctx.om.
+note Live AMD RDNA 3/4 /dev/kfd silicon execution is BLOCKED_HARDWARE on non-AMD hosts.
+
+text t_kfd_ctx_pass "KFD_CTX_TEST PASS\n"
+text t_kfd_ctx_fail "KFD_CTX_TEST FAIL step="
+
+fn kfdct_fail step ulong to int
+  ign = write 2 t_kfd_ctx_fail 0 len t_kfd_ctx_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn test_kfd_lifecycle_and_va to int
+  ctx = new ulong KFDC_CTX_WORDS 0
+
+  note 1. Init for RX 7900 XTX (Navi 31, gfx1100, 24 GB)
+  if ne kfd_ctx_init ctx 1001 RDNA3_GFX_NAVI31 24 KFDC_ERR_OK
+    ret kfdct_fail 1
+  end
+  if not kfd_ctx_is_valid ctx
+    ret kfdct_fail 2
+  end
+  if or ne kfd_ctx_gpu_id ctx 1001 ne kfd_ctx_gfx_id ctx RDNA3_GFX_NAVI31
+    ret kfdct_fail 3
+  end
+  if or ne kfd_ctx_gen ctx 11 ne kfd_ctx_vram_gb ctx 24
+    ret kfdct_fail 4
+  end
+  if ne kfd_ctx_budget_bytes ctx mul ulong 24 1073741824
+    ret kfdct_fail 5
+  end
+  if ne kfd_ctx_wave_size ctx KFDC_WAVE32
+    ret kfdct_fail 6
+  end
+
+  note 2. 64 KiB page-aligned VRAM bump allocations (1B -> 65536B, 65537B -> 131072B)
+  if ne kfd_ctx_alloc_vram ctx 1 KFDC_ERR_OK
+    ret kfdct_fail 7
+  end
+  if or ne kfd_ctx_last_va ctx KFDC_VA_BASE ne kfd_ctx_last_size ctx 65536
+    ret kfdct_fail 8
+  end
+  if ne kfd_ctx_last_handle ctx 1
+    ret kfdct_fail 9
+  end
+  if ne kfd_ctx_alloc_vram ctx 65537 KFDC_ERR_OK
+    ret kfdct_fail 10
+  end
+  if or ne kfd_ctx_last_va ctx add KFDC_VA_BASE 65536 ne kfd_ctx_last_size ctx 131072
+    ret kfdct_fail 11
+  end
+  if ne kfd_ctx_last_handle ctx 2
+    ret kfdct_fail 12
+  end
+  if ne kfd_ctx_alloc_bytes ctx 196608
+    ret kfdct_fail 13
+  end
+  if ne kfd_ctx_va_cursor ctx add KFDC_VA_BASE 196608
+    ret kfdct_fail 14
+  end
+  if ne kfd_ctx_free_bytes ctx sub mul ulong 24 1073741824 196608
+    ret kfdct_fail 15
+  end
+
+  note 3. Switch GPUs across all supported VRAM tiers (20/16/12/8 GB) & RDNA 3/4 targets
+  if ne kfd_ctx_set_gpu ctx 1002 RDNA3_GFX_NAVI31 20 KFDC_ERR_OK
+    ret kfdct_fail 16
+  end
+  if ne kfd_ctx_vram_gb ctx 20
+    ret kfdct_fail 17
+  end
+  if ne kfd_ctx_set_gpu ctx 1003 RDNA3_GFX_NAVI32 16 KFDC_ERR_OK
+    ret kfdct_fail 18
+  end
+  if or ne kfd_ctx_gfx_id ctx RDNA3_GFX_NAVI32 ne kfd_ctx_vram_gb ctx 16
+    ret kfdct_fail 19
+  end
+  if ne kfd_ctx_set_gpu ctx 1004 RDNA3_GFX_NAVI32 12 KFDC_ERR_OK
+    ret kfdct_fail 20
+  end
+  if ne kfd_ctx_vram_gb ctx 12
+    ret kfdct_fail 21
+  end
+  if ne kfd_ctx_set_gpu ctx 1005 KFDC_GFX_PHOENIX 8 KFDC_ERR_OK
+    ret kfdct_fail 22
+  end
+  if or ne kfd_ctx_gen ctx 11 ne kfd_ctx_vram_gb ctx 8
+    ret kfdct_fail 23
+  end
+  if ne kfd_ctx_set_gpu ctx 1006 RDNA3_GFX_NAVI48 16 KFDC_ERR_OK
+    ret kfdct_fail 24
+  end
+  if or ne kfd_ctx_gen ctx 12 ne kfd_ctx_gpu_id ctx 1006
+    ret kfdct_fail 25
+  end
+
+  note 4. Wave64 mode switch & close lifecycle
+  if ne kfd_ctx_set_wave_size ctx KFDC_WAVE64 KFDC_ERR_OK
+    ret kfdct_fail 26
+  end
+  if ne kfd_ctx_wave_size ctx KFDC_WAVE64
+    ret kfdct_fail 27
+  end
+  if ne kfd_ctx_close ctx KFDC_ERR_OK
+    ret kfdct_fail 28
+  end
+  if kfd_ctx_is_valid ctx
+    ret kfdct_fail 29
+  end
+  ret 0
+end
+
+fn test_kfd_ioctl_packets to int
+  ctx = new ulong KFDC_CTX_WORDS 0
+  if ne kfd_ctx_init ctx 4201 RDNA3_GFX_NAVI48 16 KFDC_ERR_OK
+    ret kfdct_fail 30
+  end
+
+  note 1. AMDKFD_IOC_ALLOC_MEMORY_OF_GPU (40 bytes = 0xc0284b16)
+  p_alloc = new uchar 64 0xff
+  mflags = or or RDNA3_KFD_MEM_VRAM RDNA3_KFD_MEM_WRITABLE RDNA3_KFD_MEM_EXECUTABLE
+  if ne kfd_build_alloc_mem ctx p_alloc 64 KFDC_VA_BASE 131072 mflags KFDC_ERR_OK
+    ret kfdct_fail 31
+  end
+  if or ne kfdc_get_u64 p_alloc 0 KFDC_VA_BASE ne kfdc_get_u64 p_alloc 8 131072
+    ret kfdct_fail 32
+  end
+  if or ne kfdc_get_u64 p_alloc 16 0 ne kfdc_get_u64 p_alloc 24 0
+    ret kfdct_fail 33
+  end
+  if or ne kfdc_get_u32 p_alloc 32 4201 ne kfdc_get_u32 p_alloc 36 mflags
+    ret kfdct_fail 34
+  end
+
+  note 2. AMDKFD_IOC_MAP_MEMORY_TO_GPU (24 bytes = 0xc0184b18)
+  p_map = new uchar 32 0xff
+  dev_ptr = ulong 0x00007f0000001000
+  if ne kfd_build_map_mem ctx p_map 32 0xdeadbeef1234 0x00007f0000001000 1 KFDC_ERR_OK
+    ret kfdct_fail 35
+  end
+  if or ne kfdc_get_u64 p_map 0 0xdeadbeef1234 ne kfdc_get_u64 p_map 8 dev_ptr
+    ret kfdct_fail 36
+  end
+  if or ne kfdc_get_u32 p_map 16 1 ne kfdc_get_u32 p_map 20 0
+    ret kfdct_fail 37
+  end
+
+  note 3. AMDKFD_IOC_CREATE_QUEUE (96 bytes = 0xc0604b02, ABI 1.23)
+  p_q = new uchar 128 0xff
+  qreq = new ulong KFDC_QREQ_WORDS 0
+  ring_va = add KFDC_VA_BASE 262144
+  wptr_va = add KFDC_VA_BASE 524288
+  rptr_va = add KFDC_VA_BASE 524296
+  eop_va = add KFDC_VA_BASE 589824
+  kfd_queue_reset qreq
+  kfd_queue_set_ring qreq ring_va 65536 wptr_va rptr_va
+  kfd_queue_set_opts qreq RDNA3_KFD_QUEUE_TYPE_COMPUTE_AQL 100 7 eop_va
+  if ne kfd_build_create_queue ctx p_q 128 qreq KFDC_ERR_OK
+    ret kfdct_fail 38
+  end
+  if or ne kfdc_get_u64 p_q 0 ring_va ne kfdc_get_u64 p_q 8 wptr_va
+    ret kfdct_fail 39
+  end
+  if or ne kfdc_get_u64 p_q 16 rptr_va ne kfdc_get_u64 p_q 24 0
+    ret kfdct_fail 40
+  end
+  if or ne kfdc_get_u32 p_q 32 65536 ne kfdc_get_u32 p_q 36 4201
+    ret kfdct_fail 41
+  end
+  if or ne kfdc_get_u32 p_q 40 RDNA3_KFD_QUEUE_TYPE_COMPUTE_AQL ne kfdc_get_u32 p_q 44 100
+    ret kfdct_fail 42
+  end
+  if or ne kfdc_get_u32 p_q 48 7 ne kfdc_get_u32 p_q 52 0
+    ret kfdct_fail 43
+  end
+  if or ne kfdc_get_u64 p_q 56 eop_va ne kfdc_get_u64 p_q 64 4096
+    ret kfdct_fail 44
+  end
+  if or ne kfdc_get_u64 p_q 72 0 or ne kfdc_get_u32 p_q 80 0 or ne kfdc_get_u32 p_q 84 0 or ne kfdc_get_u32 p_q 88 0 ne kfdc_get_u32 p_q 92 0
+    ret kfdct_fail 45
+  end
+
+  note 4. AMDKFD_IOC_DESTROY_QUEUE (8 bytes = 0xc0084b03)
+  p_dq = new uchar 16 0xff
+  if ne kfd_build_destroy_queue ctx p_dq 16 9 KFDC_ERR_OK
+    ret kfdct_fail 46
+  end
+  if or ne kfdc_get_u32 p_dq 0 9 ne kfdc_get_u32 p_dq 4 0
+    ret kfdct_fail 47
+  end
+  ret 0
+end
+
+fn test_e2e_mock_rdna3_dispatch to int
+  note 1. Encode a real RDNA 3 (GFX11) vector-add compute kernel via rdna3_enc.om
+  r3_reset
+  note Load A, B, C base pointers from kernarg buffer (s[0:1]) into s[4:5], s[6:7], s[8:9]
+  if not r3_s_load_b64 4 0 R3_SSRC_NULL 0
+    ret kfdct_fail 50
+  end
+  if not r3_s_load_b64 6 0 R3_SSRC_NULL 8
+    ret kfdct_fail 51
+  end
+  if not r3_s_load_b64 8 0 R3_SSRC_NULL 16
+    ret kfdct_fail 52
+  end
+  if not r3_s_waitcnt 63 7 0
+    ret kfdct_fail 53
+  end
+  note Compute byte offset v1 = v0 * 4, load A[i] -> v2, B[i] -> v3, v4 = v2 + v3, store C[i]
+  if not r3_v_mul_lo_u32 1 r3_vreg 0 r3_inline_u 4
+    ret kfdct_fail 54
+  end
+  if not r3_global_load_b32 2 1 4 0
+    ret kfdct_fail 55
+  end
+  if not r3_global_load_b32 3 1 6 0
+    ret kfdct_fail 56
+  end
+  if not r3_s_waitcnt 0 7 63
+    ret kfdct_fail 57
+  end
+  if not r3_v_add_f32 4 r3_vreg 2 3
+    ret kfdct_fail 58
+  end
+  if not r3_global_store_b32 1 4 8 0
+    ret kfdct_fail 59
+  end
+  if not r3_s_endpgm
+    ret kfdct_fail 60
+  end
+  if ne r3_get_err R3_ERR_NONE
+    ret kfdct_fail 61
+  end
+  code_words = r3_get_words
+  if eq code_words 0
+    ret kfdct_fail 62
+  end
+  code_bytes = mul code_words 4
+
+  note 2. Init RX 7900 XTX (Navi 31, 24 GB) context and allocate VRAM buffers + kernarg + kernel + ring
+  ctx = new ulong KFDC_CTX_WORDS 0
+  if ne kfd_ctx_init ctx 7900 RDNA3_GFX_NAVI31 24 KFDC_ERR_OK
+    ret kfdct_fail 63
+  end
+  if ne kfd_ctx_alloc_vram ctx 65536 KFDC_ERR_OK
+    ret kfdct_fail 64
+  end
+  va_a = kfd_ctx_last_va ctx
+  if ne kfd_ctx_alloc_vram ctx 65536 KFDC_ERR_OK
+    ret kfdct_fail 65
+  end
+  va_b = kfd_ctx_last_va ctx
+  if ne kfd_ctx_alloc_vram ctx 65536 KFDC_ERR_OK
+    ret kfdct_fail 66
+  end
+  va_c = kfd_ctx_last_va ctx
+  if ne kfd_ctx_alloc_vram ctx code_bytes KFDC_ERR_OK
+    ret kfdct_fail 67
+  end
+  va_kobj = kfd_ctx_last_va ctx
+  if ne kfd_ctx_alloc_vram ctx 256 KFDC_ERR_OK
+    ret kfdct_fail 68
+  end
+  va_karg = kfd_ctx_last_va ctx
+  if ne kfd_ctx_alloc_vram ctx 65536 KFDC_ERR_OK
+    ret kfdct_fail 69
+  end
+  va_ring = kfd_ctx_last_va ctx
+  if or eq va_a 0 or eq va_b 0 eq va_c 0
+    ret kfdct_fail 70
+  end
+  if or not kfd_is_aligned va_kobj KFDC_KERNEL_OBJ_ALIGN not kfd_is_aligned va_karg KFDC_KERNARG_ALIGN
+    ret kfdct_fail 71
+  end
+
+  note 3. Build 64-byte HSA AQL dispatch packet (Wave32, 1D, wg=256x1x1, grid=16384x1x1, LDS=8192)
+  cfg = new ulong KFDC_AQL_CFG_WORDS 0
+  kfd_aql_cfg_reset cfg
+  kfd_aql_cfg_set_wg cfg 1 256 1 1
+  kfd_aql_cfg_set_grid cfg 16384 1 1
+  kfd_aql_cfg_set_mem cfg 64 8192
+  kfd_aql_cfg_set_kernel cfg va_kobj va_karg 0x0000100000000040
+  kfd_aql_cfg_set_sync cfg 1 RDNA3_HSA_FENCE_SCOPE_SYSTEM RDNA3_HSA_FENCE_SCOPE_SYSTEM KFDC_WAVE32
+
+  pkt = new uchar 64 0xff
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_OK
+    ret kfdct_fail 72
+  end
+  if not kfd_validate_aql_dispatch pkt 64 KFDC_WAVE32
+    ret kfdct_fail 73
+  end
+
+  note 4. Verify every field of the 64-byte AQL packet
+  want_hdr = or or or RDNA3_HSA_PACKET_TYPE_KERNEL_DISPATCH shl uint 1 8 shl uint 2 9 shl uint 2 11
+  if or ne kfdc_get_u16 pkt 0 want_hdr ne kfdc_get_u16 pkt 2 1
+    ret kfdct_fail 74
+  end
+  if or ne kfdc_get_u16 pkt 4 256 or ne kfdc_get_u16 pkt 6 1 or ne kfdc_get_u16 pkt 8 1 ne kfdc_get_u16 pkt 10 0
+    ret kfdct_fail 75
+  end
+  if or ne kfdc_get_u32 pkt 12 16384 or ne kfdc_get_u32 pkt 16 1 ne kfdc_get_u32 pkt 20 1
+    ret kfdct_fail 76
+  end
+  if or ne kfdc_get_u32 pkt 24 64 ne kfdc_get_u32 pkt 28 8192
+    ret kfdct_fail 77
+  end
+  if or ne kfdc_get_u64 pkt 32 va_kobj ne kfdc_get_u64 pkt 40 va_karg
+    ret kfdct_fail 78
+  end
+  if or ne kfdc_get_u64 pkt 48 0 ne kfdc_get_u64 pkt 56 0x0000100000000040
+    ret kfdct_fail 79
+  end
+
+  note 5. Cross-check binary packet against rdna3_arch.om amd_aql_validate (16 x uint32 view)
+  pkt_u32 = new uint 16 0
+  for i ulong 16 bound 16
+    put pkt_u32 i kfdc_get_u32 pkt mul i 4
+  end
+  if not amd_aql_validate pkt_u32
+    ret kfdct_fail 80
+  end
+
+  note 6. Also verify Wave64 2D dispatch (wg=16x16x1 = 256, grid=128x128x1, LDS=65536)
+  kfd_aql_cfg_set_wg cfg 2 16 16 1
+  kfd_aql_cfg_set_grid cfg 128 128 1
+  kfd_aql_cfg_set_mem cfg 0 65536
+  kfd_aql_cfg_set_sync cfg 0 RDNA3_HSA_FENCE_SCOPE_AGENT RDNA3_HSA_FENCE_SCOPE_AGENT KFDC_WAVE64
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_OK
+    ret kfdct_fail 81
+  end
+  if not kfd_validate_aql_dispatch pkt 64 KFDC_WAVE64
+    ret kfdct_fail 82
+  end
+  if eq va_ring 0
+    ret kfdct_fail 83
+  end
+  ret 0
+end
+
+fn test_kfd_negative_control_mutants to int
+  pkt = new uchar 128 0
+  cfg = new ulong KFDC_AQL_CFG_WORDS 0
+  qreq = new ulong KFDC_QREQ_WORDS 0
+  kfd_aql_cfg_reset cfg
+
+  note Mutant 1: Uninitialized context must fail closed on every operation
+  uninit = new ulong KFDC_CTX_WORDS 0
+  if ne kfd_ctx_alloc_vram uninit 65536 KFDC_ERR_UNINIT
+    ret kfdct_fail 100
+  end
+  if ne kfd_build_alloc_mem uninit pkt 64 KFDC_VA_BASE 65536 RDNA3_KFD_MEM_VRAM KFDC_ERR_UNINIT
+    ret kfdct_fail 101
+  end
+  if ne kfd_build_map_mem uninit pkt 64 1 0x1000 1 KFDC_ERR_UNINIT
+    ret kfdct_fail 102
+  end
+  if ne kfd_build_create_queue uninit pkt 128 qreq KFDC_ERR_UNINIT
+    ret kfdct_fail 103
+  end
+  if ne kfd_build_destroy_queue uninit pkt 16 1 KFDC_ERR_UNINIT
+    ret kfdct_fail 104
+  end
+  if ne kfd_build_aql_dispatch uninit pkt 64 cfg KFDC_ERR_UNINIT
+    ret kfdct_fail 105
+  end
+  if ne kfd_ctx_close uninit KFDC_ERR_UNINIT
+    ret kfdct_fail 106
+  end
+
+  note Setup valid 8 GB RX 7600 (Navi 33) context for remaining mutants
+  ctx = new ulong KFDC_CTX_WORDS 0
+  if ne kfd_ctx_init ctx 7600 RDNA3_GFX_NAVI33 8 KFDC_ERR_OK
+    ret kfdct_fail 107
+  end
+
+  note Mutant 2: 0-byte VRAM allocation must fail closed
+  if ne kfd_ctx_alloc_vram ctx 0 KFDC_ERR_BAD_ARG
+    ret kfdct_fail 108
+  end
+  if ne kfd_build_alloc_mem ctx pkt 64 KFDC_VA_BASE 0 RDNA3_KFD_MEM_VRAM KFDC_ERR_BAD_ARG
+    ret kfdct_fail 109
+  end
+
+  note Mutant 3: OOM exceeding VRAM budget (9 GiB > 8 GiB on RX 7600)
+  nine_gib = mul ulong 9 1073741824
+  if ne kfd_ctx_alloc_vram ctx nine_gib KFDC_ERR_OOM
+    ret kfdct_fail 110
+  end
+  if ne kfd_ctx_alloc_bytes ctx 0
+    ret kfdct_fail 111
+  end
+
+  note Mutant 4: Unaligned kernel object VA (not 256B-aligned) & unaligned kernarg VA
+  kfd_aql_cfg_reset cfg
+  kfd_aql_cfg_set_wg cfg 1 64 1 1
+  kfd_aql_cfg_set_grid cfg 64 1 1
+  kfd_aql_cfg_set_mem cfg 0 0
+  kfd_aql_cfg_set_kernel cfg add KFDC_VA_BASE 64 KFDC_VA_BASE 0
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_ALIGN
+    ret kfdct_fail 112
+  end
+  kfd_aql_cfg_set_kernel cfg add KFDC_VA_BASE 128 KFDC_VA_BASE 0
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_ALIGN
+    ret kfdct_fail 113
+  end
+  kfd_aql_cfg_set_kernel cfg KFDC_VA_BASE add KFDC_VA_BASE 4 0
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_ALIGN
+    ret kfdct_fail 114
+  end
+
+  note Mutant 5: Workgroup > 1024 threads (32 * 32 * 2 = 2048)
+  kfd_aql_cfg_set_kernel cfg KFDC_VA_BASE KFDC_VA_BASE 0
+  kfd_aql_cfg_set_wg cfg 3 32 32 2
+  kfd_aql_cfg_set_grid cfg 32 32 2
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_GEOMETRY
+    ret kfdct_fail 115
+  end
+
+  note Mutant 6: LDS > 64 KiB (65537 bytes)
+  kfd_aql_cfg_set_wg cfg 1 256 1 1
+  kfd_aql_cfg_set_grid cfg 256 1 1
+  kfd_aql_cfg_set_mem cfg 0 65537
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_GEOMETRY
+    ret kfdct_fail 116
+  end
+
+  note Mutant 7: Invalid wave size (16, 48, 128)
+  kfd_aql_cfg_set_mem cfg 0 4096
+  kfd_aql_cfg_set_sync cfg 0 RDNA3_HSA_FENCE_SCOPE_SYSTEM RDNA3_HSA_FENCE_SCOPE_SYSTEM 16
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_GEOMETRY
+    ret kfdct_fail 117
+  end
+  if ne kfd_ctx_set_wave_size ctx 48 KFDC_ERR_GEOMETRY
+    ret kfdct_fail 118
+  end
+  kfd_aql_cfg_set_sync cfg 0 RDNA3_HSA_FENCE_SCOPE_SYSTEM RDNA3_HSA_FENCE_SCOPE_SYSTEM KFDC_WAVE32
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_OK
+    ret kfdct_fail 119
+  end
+  if kfd_validate_aql_dispatch pkt 64 128
+    ret kfdct_fail 120
+  end
+
+  note Mutant 8: Truncated output buffers fail closed with KFDC_ERR_OVERFLOW
+  if ne kfd_build_aql_dispatch ctx pkt 63 cfg KFDC_ERR_OVERFLOW
+    ret kfdct_fail 121
+  end
+  if ne kfd_build_alloc_mem ctx pkt 39 KFDC_VA_BASE 65536 RDNA3_KFD_MEM_VRAM KFDC_ERR_OVERFLOW
+    ret kfdct_fail 122
+  end
+  if ne kfd_build_map_mem ctx pkt 23 1 0x1000 1 KFDC_ERR_OVERFLOW
+    ret kfdct_fail 123
+  end
+  kfd_queue_reset qreq
+  kfd_queue_set_ring qreq KFDC_VA_BASE 65536 add KFDC_VA_BASE 8 add KFDC_VA_BASE 16
+  kfd_queue_set_opts qreq RDNA3_KFD_QUEUE_TYPE_COMPUTE_AQL 100 0 0
+  if ne kfd_build_create_queue ctx pkt 95 qreq KFDC_ERR_OVERFLOW
+    ret kfdct_fail 124
+  end
+  if ne kfd_build_destroy_queue ctx pkt 7 1 KFDC_ERR_OVERFLOW
+    ret kfdct_fail 125
+  end
+
+  note Mutant 9: Corrupted AQL packet header/type or reserved fields fail validation
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_OK
+    ret kfdct_fail 126
+  end
+  put pkt 0 uchar RDNA3_HSA_PACKET_TYPE_INVALID
+  if kfd_validate_aql_dispatch pkt 64 KFDC_WAVE32
+    ret kfdct_fail 127
+  end
+  put pkt 0 uchar RDNA3_HSA_PACKET_TYPE_KERNEL_DISPATCH
+  put pkt 1 or get pkt 1 0x20
+  if kfd_validate_aql_dispatch pkt 64 KFDC_WAVE32
+    ret kfdct_fail 128
+  end
+  if ne kfd_build_aql_dispatch ctx pkt 64 cfg KFDC_ERR_OK
+    ret kfdct_fail 129
+  end
+  put pkt 48 1
+  if kfd_validate_aql_dispatch pkt 64 KFDC_WAVE32
+    ret kfdct_fail 130
+  end
+
+  note Mutant 10: Unsupported gfx_id, invalid VRAM tier, and non-pow2 queue ring size
+  bad_ctx = new ulong KFDC_CTX_WORDS 0
+  if ne kfd_ctx_init bad_ctx 999 0x1030 16 KFDC_ERR_BAD_ARCH
+    ret kfdct_fail 131
+  end
+  if ne kfd_ctx_init bad_ctx 999 RDNA3_GFX_NAVI33 24 KFDC_ERR_BAD_ARG
+    ret kfdct_fail 132
+  end
+  if ne kfd_ctx_init bad_ctx 999 RDNA3_GFX_NAVI31 32 KFDC_ERR_BAD_ARG
+    ret kfdct_fail 133
+  end
+  kfd_queue_reset qreq
+  kfd_queue_set_ring qreq KFDC_VA_BASE 12288 add KFDC_VA_BASE 8 add KFDC_VA_BASE 16
+  kfd_queue_set_opts qreq RDNA3_KFD_QUEUE_TYPE_COMPUTE_AQL 100 0 0
+  if ne kfd_build_create_queue ctx pkt 128 qreq KFDC_ERR_ALIGN
+    ret kfdct_fail 134
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_kfd_lifecycle_and_va
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_kfd_ioctl_packets
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_e2e_mock_rdna3_dispatch
+  if ne r2 0
+    ret r2
+  end
+  r3 = test_kfd_negative_control_mutants
+  if ne r3 0
+    ret r3
+  end
+  ign = write 1 t_kfd_ctx_pass 0 len t_kfd_ctx_pass
+  ret 0
+end

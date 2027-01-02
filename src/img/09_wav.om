@@ -1,4 +1,227 @@
 note SPDX-License-Identifier: MIT
-note Shared stereo 16-bit PCM WAV buffer for spv2mp4.
+note Shared stereo 16-bit PCM WAV buffer, writer, and Pure-Omega DSP mastering pass.
 
 global wav_pcm uchar *
+
+fn wav_rd_s16 off ulong to long
+u = or ulong get wav_pcm off shl ulong get wav_pcm add off 1 8
+if ge u 32768
+ret sub long u 65536
+end
+ret long u
+end
+
+fn wav_wr_s16 off ulong v long to void
+c = v
+if lt c -32768
+c = long -32768
+end
+if gt c 32767
+c = long 32767
+end
+if lt c 0
+c = add c 65536
+end
+u = ulong c
+put wav_pcm off uchar and u 255
+put wav_pcm add off 1 uchar and shr u 8 255
+end
+
+fn wav_isqrt_u64 n ulong to ulong
+if eq n 0
+ret 0
+end
+res = ulong 0
+bit = shl ulong 1 62
+while gt bit n bound 32
+bit = shr bit 2
+end
+while ne bit 0 bound 32
+t = add res bit
+if ge n t
+n = sub n t
+res = add shr res 1 bit
+else
+res = shr res 1
+end
+bit = shr bit 2
+end
+ret res
+end
+
+fn wav_soft_clip v long to long
+is_neg = int 0
+mag = v
+if lt mag 0
+is_neg = int 1
+mag = sub 0 mag
+end
+if gt mag 26000
+exc = ulong sub mag 26000
+y = add 26000 div mul 3200 exc add 3200 exc
+mag = long y
+end
+if ne is_neg 0
+ret sub 0 mag
+end
+ret mag
+end
+
+note Pure-Omega in-place studio DSP mastering on stereo 16-bit PCM in wav_pcm.
+note Step 1: Per-channel DC-offset removal.
+note Step 2: Stereo RMS normalization toward ~-14 dBFS (RMS 6500, capped at 8x / +18 dB; fails closed if RMS < 16).
+note Step 3: Smooth-knee soft-clip peak limiter (knee 26000, ceiling 29200 / -1 dBFS, zero hard clipping).
+fn wav_master_pcm16 nsamp ulong to int
+if or eq nsamp 0 gt nsamp 67108864
+ret -1
+end
+
+sum_l = long 0
+sum_r = long 0
+i = ulong 0
+while lt i nsamp bound 67108864
+off = mul i 4
+sum_l = add sum_l wav_rd_s16 off
+sum_r = add sum_r wav_rd_s16 add off 2
+i = add i 1
+end
+dc_l = div sum_l long nsamp
+dc_r = div sum_r long nsamp
+
+sum_sq = ulong 0
+i = ulong 0
+while lt i nsamp bound 67108864
+off = mul i 4
+sl = sub wav_rd_s16 off dc_l
+sr = sub wav_rd_s16 add off 2 dc_r
+if lt sl -32768
+sl = long -32768
+end
+if gt sl 32767
+sl = long 32767
+end
+if lt sr -32768
+sr = long -32768
+end
+if gt sr 32767
+sr = long 32767
+end
+wav_wr_s16 off sl
+wav_wr_s16 add off 2 sr
+al = sl
+if lt al 0
+al = sub 0 al
+end
+ar = sr
+if lt ar 0
+ar = sub 0 ar
+end
+sum_sq = add sum_sq add mul ulong al ulong al mul ulong ar ulong ar
+i = add i 1
+end
+
+mean_sq = div sum_sq mul nsamp 2
+rms = wav_isqrt_u64 mean_sq
+if lt rms 16
+ret -1
+end
+
+gain_q12 = div mul ulong 6500 4096 rms
+if gt gain_q12 32768
+gain_q12 = ulong 32768
+end
+lgain = long gain_q12
+
+i = ulong 0
+while lt i nsamp bound 67108864
+off = mul i 4
+sl = div mul wav_rd_s16 off lgain 4096
+sr = div mul wav_rd_s16 add off 2 lgain 4096
+wav_wr_s16 off wav_soft_clip sl
+wav_wr_s16 add off 2 wav_soft_clip sr
+i = add i 1
+end
+ret 0
+end
+
+fn wav_out_u16_le off ulong v ulong to void
+put g_out off uchar and v 255
+put g_out add off 1 uchar and shr v 8 255
+end
+
+fn wav_out_u32_le off ulong v ulong to void
+put g_out off uchar and v 255
+put g_out add off 1 uchar and shr v 8 255
+put g_out add off 2 uchar and shr v 16 255
+put g_out add off 3 uchar and shr v 24 255
+end
+
+note Write stereo 16-bit PCM WAV from wav_pcm[0..nsamp*4] to path[off..off+plen].
+fn wav_write_pcm16 path view uchar * off ulong plen ulong nsamp ulong sr ulong to int
+if or eq plen 0 or eq nsamp 0 gt nsamp 67108864
+ret -1
+end
+if or lt sr 8000 gt sr 192000
+ret -1
+end
+data_sz = mul nsamp 4
+tot = add 44 data_sz
+er = enlarge g_out tot
+if lt er 0
+ret -1
+end
+
+put g_out 0 82
+put g_out 1 73
+put g_out 2 70
+put g_out 3 70
+wav_out_u32_le 4 add 36 data_sz
+put g_out 8 87
+put g_out 9 65
+put g_out 10 86
+put g_out 11 69
+
+put g_out 12 102
+put g_out 13 109
+put g_out 14 116
+put g_out 15 32
+wav_out_u32_le 16 16
+wav_out_u16_le 20 1
+wav_out_u16_le 22 2
+wav_out_u32_le 24 sr
+wav_out_u32_le 28 mul sr 4
+wav_out_u16_le 32 4
+wav_out_u16_le 34 16
+
+put g_out 36 100
+put g_out 37 97
+put g_out 38 116
+put g_out 39 97
+wav_out_u32_le 40 data_sz
+
+k = ulong 0
+while lt k data_sz bound 268435456
+put g_out add 44 k get wav_pcm k
+k = add k 1
+end
+put g_out_len 0 tot
+
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdl = fopen path off plen fl MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+p = ulong 0
+while lt p tot bound 10000000
+wn = write fd g_out p sub tot p
+if le wn 0
+ign0 = fclose fd
+ign_u = unlink path off plen
+ret -1
+end
+p = add p ulong wn
+end
+ign1 = fclose fd
+ret 0
+end

@@ -1,0 +1,618 @@
+note SPDX-License-Identifier: MIT
+note OmegaPulsar Pure-Omega Closed-Loop Image & Audio Quality Analyzer / Auto-Tuner (bin/auto-tune).
+note Composes after src/img/{01_io,02_deflate,03_png}.om.
+note Usage:
+note   auto-tune --wav <file.wav>
+note   auto-tune --png <file.png>
+note   auto-tune --version | --help
+
+global at_arg uchar 512
+
+text at_t_ver "omega-auto-tune 1.0.0\n"
+text at_t_help "Usage: auto-tune [--wav <file.wav> | --png <file.png> | --version | --help]\nAnalyzes 16-bit PCM WAV or PNG quality and emits a plain-text autotune block.\n"
+
+text at_f_wav "--wav"
+text at_f_png "--png"
+text at_f_ver "--version"
+text at_f_v "-v"
+text at_f_help "--help"
+text at_f_h "-h"
+
+text at_t_err_hdr "error\nmessage "
+text at_t_nl "\n"
+
+text at_e_usage "usage: expected --wav <file>, --png <file>, --version, or --help"
+text at_e_flag "unknown argument"
+text at_e_open "failed to read input file"
+text at_e_wav_trunc "truncated or empty wav file"
+text at_e_wav_magic "invalid wav header (expected RIFF/WAVE)"
+text at_e_wav_fmt "unsupported or missing wav fmt chunk (require 16-bit PCM 1-2ch 8k-96kHz)"
+text at_e_wav_data "missing or invalid wav data chunk"
+text at_e_png_dec "invalid or unsupported png file"
+
+text at_k_hdr_wav "autotune wav\n"
+text at_k_hdr_png "autotune png\n"
+text at_k_status "status "
+text at_k_score "score "
+text at_k_sr "sample_rate "
+text at_k_ch "channels "
+text at_k_dur "duration_ms "
+text at_k_rms "rms "
+text at_k_peak "peak "
+text at_k_dc "dc "
+text at_k_clip "clipped "
+text at_k_w "width "
+text at_k_h "height "
+text at_k_luma "luma "
+text at_k_range "range "
+text at_k_contrast "contrast "
+text at_k_sharp "sharpness "
+text at_k_bpct "black_pct "
+text at_k_wpct "white_pct "
+text at_k_tcfg "tune_cfg "
+text at_k_tsteps "tune_steps "
+text at_k_act "action "
+
+text at_v_pass "PASS\n"
+text at_v_tune "TUNE\n"
+text at_v_fail "FAIL\n"
+text at_v_none "none\n"
+text at_v_master "master\n"
+text at_v_refine "refine\n"
+text at_v_retry "retry\n"
+
+text at_cfg_35 "3.5\n"
+text at_cfg_40 "4.0\n"
+text at_cfg_45 "4.5\n"
+text at_cfg_50 "5.0\n"
+text at_cfg_55 "5.5\n"
+
+fn at_err msg view uchar * to void
+put_t 1 at_t_err_hdr
+put_t 1 msg
+put_t 1 at_t_nl
+end
+
+fn at_kv_u64 key view uchar * val ulong to void
+put_t 1 key
+put_u64 1 val
+put_t 1 at_t_nl
+end
+
+fn at_arg_eq idx ulong s view uchar * to int
+n = argread idx at_arg 0 510
+if ne n long len s
+ret 0
+end
+i = ulong 0
+sn = len s
+while lt i sn bound 64
+if ne get at_arg i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn at_load_file idx ulong to int
+n = argread idx at_arg 0 510
+if le n 0
+ret -1
+end
+un = ulong n
+i = ulong 0
+while lt i un bound 512
+put g_path1 i get at_arg i
+i = add i 1
+end
+put g_path1_n 0 un
+ret file_read_all 1
+end
+
+fn at_isqrt n ulong to ulong
+if eq n 0
+ret 0
+end
+res = ulong 0
+bit = ulong 4611686018427387904
+while gt bit n bound 64
+bit = shr bit 2
+end
+while ne bit 0 bound 64
+t = add res bit
+if ge n t
+n = sub n t
+res = add shr res 1 bit
+else
+res = shr res 1
+end
+bit = shr bit 2
+end
+ret res
+end
+
+fn at_analyze_wav to int
+tot = get g_in_len 0
+if le tot 44
+at_err at_e_wav_trunc
+ret 1
+end
+
+note Verify RIFF (82,73,70,70) and WAVE (87,65,86,69)
+if or ne get g_in 0 82 or ne get g_in 1 73 or ne get g_in 2 70 ne get g_in 3 70
+at_err at_e_wav_magic
+ret 1
+end
+if or ne get g_in 8 87 or ne get g_in 9 65 or ne get g_in 10 86 ne get g_in 11 69
+at_err at_e_wav_magic
+ret 1
+end
+
+fmt_ok = ulong 0
+data_ok = ulong 0
+ch = ulong 0
+sr = ulong 0
+bps = ulong 0
+data_off = ulong 0
+data_sz = ulong 0
+
+cpos = ulong 12
+while le add cpos 8 tot bound 256
+c0 = ulong get g_in cpos
+c1 = ulong get g_in add cpos 1
+c2 = ulong get g_in add cpos 2
+c3 = ulong get g_in add cpos 3
+csz = rd_u32_le add cpos 4
+rem_b = sub tot add cpos 8
+if gt csz rem_b
+at_err at_e_wav_trunc
+ret 1
+end
+
+note Match "fmt " (102, 109, 116, 32)
+if and eq c0 102 and eq c1 109 and eq c2 116 eq c3 32
+if lt csz 16
+at_err at_e_wav_fmt
+ret 1
+end
+ftag = rd_u16_le add cpos 8
+ch = rd_u16_le add cpos 10
+sr = rd_u32_le add cpos 12
+bps = rd_u16_le add cpos 22
+if or ne ftag 1 ne bps 16
+at_err at_e_wav_fmt
+ret 1
+end
+if or lt ch 1 gt ch 2
+at_err at_e_wav_fmt
+ret 1
+end
+if or lt sr 8000 gt sr 96000
+at_err at_e_wav_fmt
+ret 1
+end
+fmt_ok = ulong 1
+end
+
+note Match "data" (100, 97, 116, 97)
+if and eq c0 100 and eq c1 97 and eq c2 116 eq c3 97
+data_off = add cpos 8
+data_sz = csz
+data_ok = ulong 1
+end
+
+nxt = add add cpos 8 csz
+if ne and csz 1 0
+nxt = add nxt 1
+end
+if le nxt cpos
+break
+end
+cpos = nxt
+end
+
+if eq fmt_ok 0
+at_err at_e_wav_fmt
+ret 1
+end
+if or eq data_ok 0 eq data_sz 0
+at_err at_e_wav_data
+ret 1
+end
+
+frame_bytes = mul ch 2
+if or lt data_sz frame_bytes ne rem data_sz frame_bytes 0
+at_err at_e_wav_data
+ret 1
+end
+
+nsamp = div data_sz 2
+frames = div nsamp ch
+dur_ms = div mul frames 1000 sr
+
+sum_s = long 0
+sum_sq = ulong 0
+peak = ulong 0
+clipped = ulong 0
+min_s = long 32767
+max_s = long -32768
+
+i = ulong 0
+while lt i nsamp bound 67108864
+soff = add data_off mul i 2
+u = rd_u16_le soff
+s = long u
+if ge s 32768
+s = sub s 65536
+end
+sum_s = add sum_s s
+if lt s min_s
+min_s = s
+end
+if gt s max_s
+max_s = s
+end
+as = s
+if lt as 0
+as = sub 0 as
+end
+uabs = ulong as
+sum_sq = add sum_sq mul uabs uabs
+if gt uabs peak
+peak = uabs
+end
+if ge uabs 32767
+clipped = add clipped 1
+end
+i = add i 1
+end
+
+rms = at_isqrt div sum_sq nsamp
+dc_l = div sum_s long nsamp
+if lt dc_l 0
+dc_l = sub 0 dc_l
+end
+dc = ulong dc_l
+span_l = sub max_s min_s
+span = ulong 0
+if gt span_l 0
+span = ulong span_l
+end
+clip_pct = div mul clipped 100 nsamp
+clip_pm = div mul clipped 1000 nsamp
+
+note Classify WAV quality: 0=PASS, 1=TUNE, 2=FAIL
+verdict = ulong 0
+score = ulong 100
+
+if or lt rms 32 or lt peak 64 lt span 32
+verdict = ulong 2
+score = ulong 0
+else
+if ge clip_pct 50
+verdict = ulong 2
+score = ulong 10
+else
+need_tune = ulong 0
+pen = ulong 0
+if or lt rms 1500 lt peak 4000
+need_tune = ulong 1
+pen = add pen 25
+end
+if ge dc 512
+need_tune = ulong 1
+pen = add pen 20
+end
+if or gt rms 18000 ge clip_pm 1
+need_tune = ulong 1
+pen = add pen 20
+end
+if ne need_tune 0
+verdict = ulong 1
+if gt pen 75
+score = ulong 25
+else
+score = sub 100 pen
+if ge score 80
+score = ulong 75
+end
+end
+else
+verdict = ulong 0
+note Minor deductions within PASS band (80..100)
+if gt dc 64
+pen = add pen 5
+end
+if lt rms 3000
+pen = add pen 5
+end
+if gt rms 14000
+pen = add pen 5
+end
+if gt pen 20
+score = ulong 80
+else
+score = sub 100 pen
+end
+end
+end
+end
+
+put_t 1 at_k_hdr_wav
+put_t 1 at_k_status
+if eq verdict 0
+put_t 1 at_v_pass
+else
+if eq verdict 1
+put_t 1 at_v_tune
+else
+put_t 1 at_v_fail
+end
+end
+at_kv_u64 at_k_score score
+at_kv_u64 at_k_sr sr
+at_kv_u64 at_k_ch ch
+at_kv_u64 at_k_dur dur_ms
+at_kv_u64 at_k_rms rms
+at_kv_u64 at_k_peak peak
+at_kv_u64 at_k_dc dc
+at_kv_u64 at_k_clip clipped
+put_t 1 at_k_act
+if eq verdict 0
+put_t 1 at_v_none
+ret 0
+end
+if eq verdict 1
+put_t 1 at_v_master
+ret 0
+end
+put_t 1 at_v_retry
+ret 1
+end
+
+fn at_px_luma o ulong to ulong
+r = ulong get g_rgba o
+g = ulong get g_rgba add o 1
+b = ulong get g_rgba add o 2
+ret shr add add mul 77 r mul 150 g mul 29 b 8
+end
+
+fn at_abs_u64 a ulong b ulong to ulong
+if ge a b
+ret sub a b
+end
+ret sub b a
+end
+
+fn at_analyze_png to int
+if lt png_decode 0
+at_err at_e_png_dec
+ret 1
+end
+w = get g_w 0
+h = get g_h 0
+if or eq w 0 eq h 0
+at_err at_e_png_dec
+ret 1
+end
+
+np = mul w h
+sum_y = ulong 0
+sum_y2 = ulong 0
+min_y = ulong 255
+max_y = ulong 0
+black_cnt = ulong 0
+white_cnt = ulong 0
+sum_grad = ulong 0
+grad_cnt = ulong 0
+
+y = ulong 0
+while lt y h bound 4096
+row = mul y w
+x = ulong 0
+while lt x w bound 4096
+o = mul add row x 4
+lv = at_px_luma o
+sum_y = add sum_y lv
+sum_y2 = add sum_y2 mul lv lv
+if lt lv min_y
+min_y = lv
+end
+if gt lv max_y
+max_y = lv
+end
+if le lv 8
+black_cnt = add black_cnt 1
+end
+if ge lv 247
+white_cnt = add white_cnt 1
+end
+if and lt add x 1 w lt add y 1 h
+lx = at_px_luma add o 4
+ly = at_px_luma mul add add row w x 4
+sum_grad = add sum_grad add at_abs_u64 lv lx at_abs_u64 lv ly
+grad_cnt = add grad_cnt 1
+end
+x = add x 1
+end
+y = add y 1
+end
+
+luma = div sum_y np
+rng = sub max_y min_y
+mean_sq = div sum_y2 np
+luma_sq = mul luma luma
+var_y = ulong 0
+if gt mean_sq luma_sq
+var_y = sub mean_sq luma_sq
+end
+contrast = at_isqrt var_y
+sharp = ulong 0
+if gt grad_cnt 0
+sharp = div sum_grad grad_cnt
+end
+black_pct = div mul black_cnt 100 np
+white_pct = div mul white_cnt 100 np
+
+note Classify PNG quality: 0=PASS, 1=TUNE, 2=FAIL
+note cfg_idx: 0=3.5, 1=4.0, 2=4.5, 3=5.0, 4=5.5
+verdict = ulong 0
+score = ulong 100
+cfg_idx = ulong 1
+tsteps = ulong 20
+
+if or lt rng 16 or lt contrast 4 or ge black_pct 95 ge white_pct 95
+verdict = ulong 2
+score = ulong 10
+cfg_idx = ulong 4
+tsteps = ulong 28
+else
+need_tune = ulong 0
+pen = ulong 0
+if or lt rng 80 lt contrast 18
+need_tune = ulong 1
+pen = add pen 25
+cfg_idx = ulong 3
+tsteps = ulong 24
+end
+if or lt luma 32 gt black_pct 45
+need_tune = ulong 1
+pen = add pen 20
+cfg_idx = ulong 2
+tsteps = ulong 24
+end
+if or gt luma 224 gt white_pct 45
+need_tune = ulong 1
+pen = add pen 20
+cfg_idx = ulong 0
+tsteps = ulong 24
+end
+if lt sharp 6
+need_tune = ulong 1
+pen = add pen 15
+if lt tsteps 28
+tsteps = ulong 28
+end
+end
+
+if ne need_tune 0
+verdict = ulong 1
+if gt pen 65
+score = ulong 35
+else
+score = sub 100 pen
+if ge score 80
+score = ulong 75
+end
+end
+else
+verdict = ulong 0
+if or lt luma 60 gt luma 196
+pen = add pen 5
+end
+if lt rng 140
+pen = add pen 5
+end
+if lt sharp 12
+pen = add pen 5
+end
+if gt pen 20
+score = ulong 80
+else
+score = sub 100 pen
+end
+end
+end
+
+put_t 1 at_k_hdr_png
+put_t 1 at_k_status
+if eq verdict 0
+put_t 1 at_v_pass
+else
+if eq verdict 1
+put_t 1 at_v_tune
+else
+put_t 1 at_v_fail
+end
+end
+at_kv_u64 at_k_score score
+at_kv_u64 at_k_w w
+at_kv_u64 at_k_h h
+at_kv_u64 at_k_luma luma
+at_kv_u64 at_k_range rng
+at_kv_u64 at_k_contrast contrast
+at_kv_u64 at_k_sharp sharp
+at_kv_u64 at_k_bpct black_pct
+at_kv_u64 at_k_wpct white_pct
+put_t 1 at_k_tcfg
+if eq cfg_idx 0
+put_t 1 at_cfg_35
+else
+if eq cfg_idx 1
+put_t 1 at_cfg_40
+else
+if eq cfg_idx 2
+put_t 1 at_cfg_45
+else
+if eq cfg_idx 3
+put_t 1 at_cfg_50
+else
+put_t 1 at_cfg_55
+end
+end
+end
+end
+at_kv_u64 at_k_tsteps tsteps
+put_t 1 at_k_act
+if eq verdict 0
+put_t 1 at_v_none
+ret 0
+end
+if eq verdict 1
+put_t 1 at_v_refine
+ret 0
+end
+put_t 1 at_v_retry
+ret 1
+end
+
+fn main to int
+ac = argcnt
+if le ac 1
+at_err at_e_usage
+ret 2
+end
+if eq ac 2
+if or eq at_arg_eq 1 at_f_ver 1 eq at_arg_eq 1 at_f_v 1
+put_t 1 at_t_ver
+ret 0
+end
+if or eq at_arg_eq 1 at_f_help 1 eq at_arg_eq 1 at_f_h 1
+put_t 1 at_t_help
+ret 0
+end
+at_err at_e_flag
+ret 2
+end
+if ne ac 3
+at_err at_e_flag
+ret 2
+end
+if eq at_arg_eq 1 at_f_wav 1
+if lt at_load_file 2 0
+at_err at_e_open
+ret 1
+end
+ret at_analyze_wav
+end
+if eq at_arg_eq 1 at_f_png 1
+if lt at_load_file 2 0
+at_err at_e_open
+ret 1
+end
+ret at_analyze_png
+end
+at_err at_e_flag
+ret 2
+end

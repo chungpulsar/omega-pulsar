@@ -1,0 +1,982 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Bare-Metal Linux /dev/kfd (AMD RDNA 3 gfx1100-gfx1103 & RDNA 4 gfx1200-gfx1201)
+note Compute Context, 64 KiB Page-Aligned GPU VA & VRAM Bump Allocator,
+note AMDKFD_IOC_* ABI 1.23 IOCTL Request Struct Builders (ALLOC_MEMORY_OF_GPU,
+note MAP_MEMORY_TO_GPU, CREATE_QUEUE, DESTROY_QUEUE), and 64-byte HSA AQL Kernel
+note Dispatch Packet Builder & Validator.
+note Composes after src/gpu/rdna3_arch.om. Uses KFDC_ / kfd_ctx_ / kfd_build_ / kfdc_ prefixes.
+note Live AMD RDNA 3/4 /dev/kfd silicon execution is BLOCKED_HARDWARE on non-AMD hosts.
+
+note =========================================================================
+note Fail-Closed Error Codes
+note =========================================================================
+const KFDC_ERR_OK       uint 0
+const KFDC_ERR_UNINIT   uint 1
+const KFDC_ERR_BAD_ARG  uint 2
+const KFDC_ERR_BAD_ARCH uint 3
+const KFDC_ERR_OOM      uint 4
+const KFDC_ERR_ALIGN    uint 5
+const KFDC_ERR_GEOMETRY uint 6
+const KFDC_ERR_OVERFLOW uint 7
+const KFDC_ERR_STATE    uint 8
+
+note =========================================================================
+note Context Struct Layout (ulong[32]) & Hardware / ABI 1.23 Constants
+note =========================================================================
+const KFDC_CTX_WORDS ulong 32
+const KFDC_CTX_MAGIC ulong 0x4b46444354583031
+const KFDC_STATE_CLOSED ulong 0
+const KFDC_STATE_READY  ulong 1
+
+const KFDC_F_MAGIC        ulong 0
+const KFDC_F_STATE        ulong 1
+const KFDC_F_FD           ulong 2
+const KFDC_F_GPU_ID       ulong 3
+const KFDC_F_GFX_ID       ulong 4
+const KFDC_F_GEN          ulong 5
+const KFDC_F_VRAM_GB      ulong 6
+const KFDC_F_BUDGET_BYTES ulong 7
+const KFDC_F_ALLOC_BYTES  ulong 8
+const KFDC_F_VA_BASE      ulong 9
+const KFDC_F_VA_CURSOR    ulong 10
+const KFDC_F_VA_LIMIT     ulong 11
+const KFDC_F_NEXT_HANDLE  ulong 12
+const KFDC_F_NEXT_QUEUE   ulong 13
+const KFDC_F_ALLOC_COUNT  ulong 14
+const KFDC_F_LAST_ERR     ulong 15
+const KFDC_F_WAVE_SIZE    ulong 16
+const KFDC_F_LDS_MAX      ulong 17
+const KFDC_F_PAGE_BYTES   ulong 18
+const KFDC_F_LAST_VA      ulong 19
+const KFDC_F_LAST_SIZE    ulong 20
+const KFDC_F_LAST_HANDLE  ulong 21
+
+note Additional RDNA 3 APU target (gfx1103 Phoenix/Hawk Point)
+const KFDC_GFX_PHOENIX ulong 0x1103
+
+note Wavefront sizes, page & alignment constraints
+const KFDC_WAVE32           uint 32
+const KFDC_WAVE64           uint 64
+const KFDC_PAGE_BYTES       ulong 65536
+const KFDC_RING_ALIGN       ulong 4096
+const KFDC_KERNEL_OBJ_ALIGN ulong 256
+const KFDC_KERNARG_ALIGN    ulong 16
+const KFDC_PTR_ALIGN        ulong 8
+const KFDC_DEV_PTR_ALIGN    ulong 4
+
+note GPU VA range (4 GiB .. 256 TiB, 64 KiB page-aligned) & allocator cap
+const KFDC_VA_BASE    ulong 0x0000000100000000
+const KFDC_MAX_ALLOCS ulong 64
+
+note Linux /dev/kfd ABI 1.23 ioctl struct sizes (bytes)
+const KFDC_SZ_ALLOC_MEM     ulong 40
+const KFDC_SZ_MAP_MEM       ulong 24
+const KFDC_SZ_CREATE_QUEUE  ulong 96
+const KFDC_SZ_DESTROY_QUEUE ulong 8
+const KFDC_SZ_AQL_DISPATCH  ulong 64
+
+note Allowed KFD memory flags mask (VRAM|GTT|USERPTR|DOORBELL|AQL_QUEUE|PUBLIC|EXECUTABLE|WRITABLE)
+const KFDC_MEM_FLAGS_MASK uint 0xe800000f
+const KFDC_MAX_MAP_DEVS   uint 16
+const KFDC_MAX_QUEUE_PRIO uint 15
+const KFDC_MIN_RING_BYTES uint 4096
+const KFDC_MAX_RING_BYTES uint 16777216
+
+note CREATE_QUEUE request array indices (ulong[8])
+const KFDC_QREQ_WORDS     ulong 8
+const KFDC_Q_RING_BASE    ulong 0
+const KFDC_Q_RING_SIZE    ulong 1
+const KFDC_Q_WPTR_ADDR    ulong 2
+const KFDC_Q_RPTR_ADDR    ulong 3
+const KFDC_Q_TYPE         ulong 4
+const KFDC_Q_PERCENTAGE   ulong 5
+const KFDC_Q_PRIORITY     ulong 6
+const KFDC_Q_EOP_ADDR     ulong 7
+
+note AQL Dispatch config array indices (ulong[16])
+const KFDC_AQL_CFG_WORDS  ulong 16
+const KFDC_A_DIMS         ulong 0
+const KFDC_A_BARRIER      ulong 1
+const KFDC_A_ACQ_FENCE    ulong 2
+const KFDC_A_REL_FENCE    ulong 3
+const KFDC_A_WG_X         ulong 4
+const KFDC_A_WG_Y         ulong 5
+const KFDC_A_WG_Z         ulong 6
+const KFDC_A_GRID_X       ulong 7
+const KFDC_A_GRID_Y       ulong 8
+const KFDC_A_GRID_Z       ulong 9
+const KFDC_A_PRIV_BYTES   ulong 10
+const KFDC_A_GROUP_BYTES  ulong 11
+const KFDC_A_KERNEL_OBJ   ulong 12
+const KFDC_A_KERNARG_ADDR ulong 13
+const KFDC_A_SIGNAL       ulong 14
+const KFDC_A_WAVE_SIZE    ulong 15
+
+note =========================================================================
+note Little-Endian Byte Packing Helpers (distinct kfdc_ prefix)
+note =========================================================================
+
+fn kfdc_zero buf edit uchar * n ulong to void
+  for i ulong n bound 256
+    put buf i 0
+  end
+end
+
+fn kfdc_put_u16 buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn kfdc_put_u32 buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn kfdc_put_u64 buf edit uchar * off ulong v ulong to void
+  for i ulong 8 bound 8
+    put buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn kfdc_get_u16 buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = shl uint get buf add off 1 8
+  ret or b0 b1
+end
+
+fn kfdc_get_u32 buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = shl uint get buf add off 1 8
+  b2 = shl uint get buf add off 2 16
+  b3 = shl uint get buf add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn kfdc_get_u64 buf view uchar * off ulong to ulong
+  r = ulong 0
+  for i ulong 8 bound 8
+    r = or r shl ulong get buf add off i mul i 8
+  end
+  ret r
+end
+
+note =========================================================================
+note Architecture, VRAM Tier & Geometry Helpers
+note =========================================================================
+
+fn kfd_gfx_supported gfx_id ulong to bool
+  if amd_is_supported gfx_id
+    ret true
+  end
+  if eq gfx_id KFDC_GFX_PHOENIX
+    ret true
+  end
+  ret false
+end
+
+fn kfd_gfx_gen gfx_id ulong to ulong
+  if eq gfx_id KFDC_GFX_PHOENIX
+    ret 11
+  end
+  ret amd_chip_gen gfx_id
+end
+
+fn kfd_vram_tier_valid vram_gb ulong to bool
+  if eq vram_gb 8
+    ret true
+  end
+  if eq vram_gb 12
+    ret true
+  end
+  if eq vram_gb 16
+    ret true
+  end
+  if eq vram_gb 20
+    ret true
+  end
+  if eq vram_gb 24
+    ret true
+  end
+  ret false
+end
+
+fn kfd_vram_valid_for_gfx gfx_id ulong vram_gb ulong to bool
+  if not kfd_vram_tier_valid vram_gb
+    ret false
+  end
+  if eq gfx_id KFDC_GFX_PHOENIX
+    ret and ge vram_gb 8 le vram_gb 16
+  end
+  if not amd_is_supported gfx_id
+    ret false
+  end
+  lo = amd_chip_min_vram_gb gfx_id
+  hi = amd_chip_max_vram_gb gfx_id
+  ret and ge vram_gb lo le vram_gb hi
+end
+
+fn kfd_wave_valid wave_size uint to bool
+  if eq wave_size KFDC_WAVE32
+    ret true
+  end
+  if eq wave_size KFDC_WAVE64
+    ret true
+  end
+  ret false
+end
+
+fn kfd_is_pow2_u32 v uint to bool
+  if eq v 0
+    ret false
+  end
+  ret eq and v sub v 1 0
+end
+
+note =========================================================================
+note Context Validation, Lifecycle & Accessors
+note =========================================================================
+
+fn kfd_ctx_is_valid ctx view ulong * to bool
+  if ne get ctx KFDC_F_MAGIC KFDC_CTX_MAGIC
+    ret false
+  end
+  if ne get ctx KFDC_F_STATE KFDC_STATE_READY
+    ret false
+  end
+  if eq get ctx KFDC_F_GPU_ID 0
+    ret false
+  end
+  if not kfd_gfx_supported get ctx KFDC_F_GFX_ID
+    ret false
+  end
+  ret true
+end
+
+fn kfd_ctx_init ctx edit ulong * gpu_id uint gfx_id ulong vram_gb ulong to uint
+  for i ulong KFDC_CTX_WORDS bound 32
+    put ctx i 0
+  end
+  if eq gpu_id 0
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_BAD_ARG
+    ret KFDC_ERR_BAD_ARG
+  end
+  if not kfd_gfx_supported gfx_id
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_BAD_ARCH
+    ret KFDC_ERR_BAD_ARCH
+  end
+  if not kfd_vram_valid_for_gfx gfx_id vram_gb
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_BAD_ARG
+    ret KFDC_ERR_BAD_ARG
+  end
+  gen = kfd_gfx_gen gfx_id
+  budget = mul vram_gb 1073741824
+  put ctx KFDC_F_MAGIC KFDC_CTX_MAGIC
+  put ctx KFDC_F_STATE KFDC_STATE_READY
+  put ctx KFDC_F_FD 0
+  put ctx KFDC_F_GPU_ID ulong gpu_id
+  put ctx KFDC_F_GFX_ID gfx_id
+  put ctx KFDC_F_GEN gen
+  put ctx KFDC_F_VRAM_GB vram_gb
+  put ctx KFDC_F_BUDGET_BYTES budget
+  put ctx KFDC_F_ALLOC_BYTES 0
+  put ctx KFDC_F_VA_BASE KFDC_VA_BASE
+  put ctx KFDC_F_VA_CURSOR KFDC_VA_BASE
+  put ctx KFDC_F_VA_LIMIT RDNA3_VA_BITS_LIMIT
+  put ctx KFDC_F_NEXT_HANDLE 1
+  put ctx KFDC_F_NEXT_QUEUE 1
+  put ctx KFDC_F_ALLOC_COUNT 0
+  put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OK
+  put ctx KFDC_F_WAVE_SIZE ulong KFDC_WAVE32
+  put ctx KFDC_F_LDS_MAX ulong RDNA3_MAX_LDS_BYTES
+  put ctx KFDC_F_PAGE_BYTES KFDC_PAGE_BYTES
+  put ctx KFDC_F_LAST_VA 0
+  put ctx KFDC_F_LAST_SIZE 0
+  put ctx KFDC_F_LAST_HANDLE 0
+  ret KFDC_ERR_OK
+end
+
+fn kfd_ctx_set_gpu ctx edit ulong * gpu_id uint gfx_id ulong vram_gb ulong to uint
+  if not kfd_ctx_is_valid ctx
+    ret KFDC_ERR_UNINIT
+  end
+  if eq gpu_id 0
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_BAD_ARG
+    ret KFDC_ERR_BAD_ARG
+  end
+  if not kfd_gfx_supported gfx_id
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_BAD_ARCH
+    ret KFDC_ERR_BAD_ARCH
+  end
+  if not kfd_vram_valid_for_gfx gfx_id vram_gb
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_BAD_ARG
+    ret KFDC_ERR_BAD_ARG
+  end
+  new_budget = mul vram_gb 1073741824
+  if gt get ctx KFDC_F_ALLOC_BYTES new_budget
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OOM
+    ret KFDC_ERR_OOM
+  end
+  put ctx KFDC_F_GPU_ID ulong gpu_id
+  put ctx KFDC_F_GFX_ID gfx_id
+  put ctx KFDC_F_GEN kfd_gfx_gen gfx_id
+  put ctx KFDC_F_VRAM_GB vram_gb
+  put ctx KFDC_F_BUDGET_BYTES new_budget
+  put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OK
+  ret KFDC_ERR_OK
+end
+
+fn kfd_ctx_set_wave_size ctx edit ulong * wave_size uint to uint
+  if not kfd_ctx_is_valid ctx
+    ret KFDC_ERR_UNINIT
+  end
+  if not kfd_wave_valid wave_size
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_GEOMETRY
+    ret KFDC_ERR_GEOMETRY
+  end
+  put ctx KFDC_F_WAVE_SIZE ulong wave_size
+  put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OK
+  ret KFDC_ERR_OK
+end
+
+fn kfd_ctx_close ctx edit ulong * to uint
+  if not kfd_ctx_is_valid ctx
+    ret KFDC_ERR_UNINIT
+  end
+  for i ulong KFDC_CTX_WORDS bound 32
+    put ctx i 0
+  end
+  ret KFDC_ERR_OK
+end
+
+fn kfd_ctx_last_err ctx view ulong * to uint
+  ret uint get ctx KFDC_F_LAST_ERR
+end
+
+fn kfd_ctx_gpu_id ctx view ulong * to uint
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret uint get ctx KFDC_F_GPU_ID
+end
+
+fn kfd_ctx_gfx_id ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx KFDC_F_GFX_ID
+end
+
+fn kfd_ctx_gen ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx KFDC_F_GEN
+end
+
+fn kfd_ctx_vram_gb ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx KFDC_F_VRAM_GB
+end
+
+fn kfd_ctx_budget_bytes ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx KFDC_F_BUDGET_BYTES
+end
+
+fn kfd_ctx_alloc_bytes ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx KFDC_F_ALLOC_BYTES
+end
+
+fn kfd_ctx_free_bytes ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  b = get ctx KFDC_F_BUDGET_BYTES
+  u = get ctx KFDC_F_ALLOC_BYTES
+  if ge u b
+    ret 0
+  end
+  ret sub b u
+end
+
+fn kfd_ctx_va_cursor ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx KFDC_F_VA_CURSOR
+end
+
+fn kfd_ctx_last_va ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx KFDC_F_LAST_VA
+end
+
+fn kfd_ctx_last_size ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx KFDC_F_LAST_SIZE
+end
+
+fn kfd_ctx_last_handle ctx view ulong * to ulong
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx KFDC_F_LAST_HANDLE
+end
+
+fn kfd_ctx_wave_size ctx view ulong * to uint
+  if not kfd_ctx_is_valid ctx
+    ret 0
+  end
+  ret uint get ctx KFDC_F_WAVE_SIZE
+end
+
+note =========================================================================
+note 64 KiB Page-Aligned GPU VA Bump Allocator
+note =========================================================================
+
+fn kfd_is_aligned addr ulong align ulong to bool
+  if eq align 0
+    ret false
+  end
+  ret eq rem addr align 0
+end
+
+fn kfd_align_page size ulong to ulong
+  if eq size 0
+    ret 0
+  end
+  pg = KFDC_PAGE_BYTES
+  pad = sub pg 1
+  if gt size sub ulong 0xffffffffffffffff pad
+    ret 0
+  end
+  ret mul div add size pad pg pg
+end
+
+fn kfd_ctx_alloc_vram ctx edit ulong * req_bytes ulong to uint
+  if not kfd_ctx_is_valid ctx
+    ret KFDC_ERR_UNINIT
+  end
+  if eq req_bytes 0
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_BAD_ARG
+    ret KFDC_ERR_BAD_ARG
+  end
+  if ge get ctx KFDC_F_ALLOC_COUNT KFDC_MAX_ALLOCS
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OOM
+    ret KFDC_ERR_OOM
+  end
+  aligned = kfd_align_page req_bytes
+  if eq aligned 0
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OVERFLOW
+    ret KFDC_ERR_OVERFLOW
+  end
+  used = get ctx KFDC_F_ALLOC_BYTES
+  budget = get ctx KFDC_F_BUDGET_BYTES
+  if ge used budget
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OOM
+    ret KFDC_ERR_OOM
+  end
+  if gt aligned sub budget used
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OOM
+    ret KFDC_ERR_OOM
+  end
+  cur = get ctx KFDC_F_VA_CURSOR
+  lim = get ctx KFDC_F_VA_LIMIT
+  if not kfd_is_aligned cur KFDC_PAGE_BYTES
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_ALIGN
+    ret KFDC_ERR_ALIGN
+  end
+  if ge cur lim
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OOM
+    ret KFDC_ERR_OOM
+  end
+  if gt aligned sub lim cur
+    put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OOM
+    ret KFDC_ERR_OOM
+  end
+  handle = get ctx KFDC_F_NEXT_HANDLE
+  put ctx KFDC_F_NEXT_HANDLE add handle 1
+  put ctx KFDC_F_VA_CURSOR add cur aligned
+  put ctx KFDC_F_ALLOC_BYTES add used aligned
+  put ctx KFDC_F_ALLOC_COUNT add get ctx KFDC_F_ALLOC_COUNT 1
+  put ctx KFDC_F_LAST_VA cur
+  put ctx KFDC_F_LAST_SIZE aligned
+  put ctx KFDC_F_LAST_HANDLE handle
+  put ctx KFDC_F_LAST_ERR ulong KFDC_ERR_OK
+  ret KFDC_ERR_OK
+end
+
+note =========================================================================
+note Linux AMDKFD_IOC_* ABI 1.23 IOCTL Request Struct Builders
+note   1. AMDKFD_IOC_ALLOC_MEMORY_OF_GPU (40B = 0xc0284b16)
+note   2. AMDKFD_IOC_MAP_MEMORY_TO_GPU   (24B = 0xc0184b18)
+note   3. AMDKFD_IOC_CREATE_QUEUE        (96B = 0xc0604b02)
+note   4. AMDKFD_IOC_DESTROY_QUEUE       ( 8B = 0xc0084b03)
+note =========================================================================
+
+note AMDKFD_IOC_ALLOC_MEMORY_OF_GPU (40B):
+note   [0..7]   va_addr     (u64, 64 KiB aligned GPU VA in [va_base, va_limit))
+note   [8..15]  size        (u64, > 0, 64 KiB aligned, <= budget)
+note   [16..23] handle      (u64, kernel out = 0)
+note   [24..31] mmap_offset (u64, kernel out = 0)
+note   [32..35] gpu_id      (u32, ctx.gpu_id)
+note   [36..39] flags       (u32, non-zero subset of KFDC_MEM_FLAGS_MASK)
+fn kfd_build_alloc_mem ctx view ulong * dst edit uchar * cap ulong va_addr ulong size ulong flags uint to uint
+  if not kfd_ctx_is_valid ctx
+    ret KFDC_ERR_UNINIT
+  end
+  if lt cap KFDC_SZ_ALLOC_MEM
+    ret KFDC_ERR_OVERFLOW
+  end
+  if eq size 0
+    ret KFDC_ERR_BAD_ARG
+  end
+  if not kfd_is_aligned va_addr KFDC_PAGE_BYTES
+    ret KFDC_ERR_ALIGN
+  end
+  if not kfd_is_aligned size KFDC_PAGE_BYTES
+    ret KFDC_ERR_ALIGN
+  end
+  vbase = get ctx KFDC_F_VA_BASE
+  vlim = get ctx KFDC_F_VA_LIMIT
+  if lt va_addr vbase
+    ret KFDC_ERR_BAD_ARG
+  end
+  if ge va_addr vlim
+    ret KFDC_ERR_BAD_ARG
+  end
+  if gt size sub vlim va_addr
+    ret KFDC_ERR_OVERFLOW
+  end
+  if gt size get ctx KFDC_F_BUDGET_BYTES
+    ret KFDC_ERR_OOM
+  end
+  if eq flags 0
+    ret KFDC_ERR_BAD_ARG
+  end
+  if ne and flags xor KFDC_MEM_FLAGS_MASK 0xffffffff 0
+    ret KFDC_ERR_BAD_ARG
+  end
+  gpu_id = uint get ctx KFDC_F_GPU_ID
+  kfdc_zero dst KFDC_SZ_ALLOC_MEM
+  kfdc_put_u64 dst 0 va_addr
+  kfdc_put_u64 dst 8 size
+  kfdc_put_u64 dst 16 0
+  kfdc_put_u64 dst 24 0
+  kfdc_put_u32 dst 32 gpu_id
+  kfdc_put_u32 dst 36 flags
+  ret KFDC_ERR_OK
+end
+
+note AMDKFD_IOC_MAP_MEMORY_TO_GPU (24B):
+note   [0..7]   handle               (u64, non-zero BO handle)
+note   [8..15]  device_ids_array_ptr (u64, non-zero 4B-aligned ptr)
+note   [16..19] n_devices            (u32, 1..KFDC_MAX_MAP_DEVS)
+note   [20..23] n_success            (u32, kernel out = 0)
+fn kfd_build_map_mem ctx view ulong * dst edit uchar * cap ulong handle ulong dev_ids_ptr ulong n_devices uint to uint
+  if not kfd_ctx_is_valid ctx
+    ret KFDC_ERR_UNINIT
+  end
+  if lt cap KFDC_SZ_MAP_MEM
+    ret KFDC_ERR_OVERFLOW
+  end
+  if eq handle 0
+    ret KFDC_ERR_BAD_ARG
+  end
+  if eq dev_ids_ptr 0
+    ret KFDC_ERR_BAD_ARG
+  end
+  if not kfd_is_aligned dev_ids_ptr KFDC_DEV_PTR_ALIGN
+    ret KFDC_ERR_ALIGN
+  end
+  if or eq n_devices 0 gt n_devices KFDC_MAX_MAP_DEVS
+    ret KFDC_ERR_BAD_ARG
+  end
+  kfdc_zero dst KFDC_SZ_MAP_MEM
+  kfdc_put_u64 dst 0 handle
+  kfdc_put_u64 dst 8 dev_ids_ptr
+  kfdc_put_u32 dst 16 n_devices
+  kfdc_put_u32 dst 20 0
+  ret KFDC_ERR_OK
+end
+
+note AMDKFD_IOC_CREATE_QUEUE (96B, ABI 1.22+/1.23):
+note   [0..7]   ring_base_address        (u64, non-zero, 4 KiB aligned)
+note   [8..15]  write_pointer_address    (u64, non-zero, 8B aligned)
+note   [16..23] read_pointer_address     (u64, non-zero, 8B aligned)
+note   [24..31] doorbell_offset          (u64, kernel out = 0)
+note   [32..35] ring_size                (u32, power-of-2, 4 KiB..16 MiB)
+note   [36..39] gpu_id                   (u32, ctx.gpu_id)
+note   [40..43] queue_type               (u32, 0=COMPUTE, 1=SDMA, 2=COMPUTE_AQL)
+note   [44..47] queue_percentage         (u32, 1..100)
+note   [48..51] queue_priority           (u32, 0..15)
+note   [52..55] queue_id                 (u32, kernel out = 0)
+note   [56..63] eop_buffer_address       (u64, 0 or 4 KiB aligned)
+note   [64..71] eop_buffer_size          (u64, 4096 if eop_addr != 0 else 0)
+note   [72..79] ctx_save_restore_address (u64 = 0)
+note   [80..83] ctx_save_restore_size    (u32 = 0)
+note   [84..87] ctl_stack_size           (u32 = 0)
+note   [88..91] sdma_engine_id           (u32 = 0)
+note   [92..95] pad                      (u32 = 0)
+fn kfd_queue_reset req edit ulong * to void
+  for i ulong KFDC_QREQ_WORDS bound 8
+    put req i 0
+  end
+end
+
+fn kfd_queue_set_ring req edit ulong * ring_base ulong ring_size uint wptr_addr ulong rptr_addr ulong to void
+  put req KFDC_Q_RING_BASE ring_base
+  put req KFDC_Q_RING_SIZE ulong ring_size
+  put req KFDC_Q_WPTR_ADDR wptr_addr
+  put req KFDC_Q_RPTR_ADDR rptr_addr
+end
+
+fn kfd_queue_set_opts req edit ulong * qtype uint pct uint prio uint eop_addr ulong to void
+  put req KFDC_Q_TYPE ulong qtype
+  put req KFDC_Q_PERCENTAGE ulong pct
+  put req KFDC_Q_PRIORITY ulong prio
+  put req KFDC_Q_EOP_ADDR eop_addr
+end
+
+fn kfd_build_create_queue ctx view ulong * dst edit uchar * cap ulong req view ulong * to uint
+  if not kfd_ctx_is_valid ctx
+    ret KFDC_ERR_UNINIT
+  end
+  if lt cap KFDC_SZ_CREATE_QUEUE
+    ret KFDC_ERR_OVERFLOW
+  end
+  ring_base = get req KFDC_Q_RING_BASE
+  ring_size = uint get req KFDC_Q_RING_SIZE
+  wptr = get req KFDC_Q_WPTR_ADDR
+  rptr = get req KFDC_Q_RPTR_ADDR
+  qtype = uint get req KFDC_Q_TYPE
+  pct = uint get req KFDC_Q_PERCENTAGE
+  prio = uint get req KFDC_Q_PRIORITY
+  eop_addr = get req KFDC_Q_EOP_ADDR
+  if eq ring_base 0
+    ret KFDC_ERR_BAD_ARG
+  end
+  if not kfd_is_aligned ring_base KFDC_RING_ALIGN
+    ret KFDC_ERR_ALIGN
+  end
+  if or lt ring_size KFDC_MIN_RING_BYTES gt ring_size KFDC_MAX_RING_BYTES
+    ret KFDC_ERR_BAD_ARG
+  end
+  if not kfd_is_pow2_u32 ring_size
+    ret KFDC_ERR_ALIGN
+  end
+  if or eq wptr 0 eq rptr 0
+    ret KFDC_ERR_BAD_ARG
+  end
+  if not kfd_is_aligned wptr KFDC_PTR_ALIGN
+    ret KFDC_ERR_ALIGN
+  end
+  if not kfd_is_aligned rptr KFDC_PTR_ALIGN
+    ret KFDC_ERR_ALIGN
+  end
+  if gt qtype RDNA3_KFD_QUEUE_TYPE_COMPUTE_AQL
+    ret KFDC_ERR_BAD_ARG
+  end
+  if or eq pct 0 gt pct 100
+    ret KFDC_ERR_BAD_ARG
+  end
+  if gt prio KFDC_MAX_QUEUE_PRIO
+    ret KFDC_ERR_BAD_ARG
+  end
+  eop_sz = ulong 0
+  if ne eop_addr 0
+    if not kfd_is_aligned eop_addr KFDC_RING_ALIGN
+      ret KFDC_ERR_ALIGN
+    end
+    eop_sz = ulong 4096
+  end
+  gpu_id = uint get ctx KFDC_F_GPU_ID
+  kfdc_zero dst KFDC_SZ_CREATE_QUEUE
+  kfdc_put_u64 dst 0 ring_base
+  kfdc_put_u64 dst 8 wptr
+  kfdc_put_u64 dst 16 rptr
+  kfdc_put_u64 dst 24 0
+  kfdc_put_u32 dst 32 ring_size
+  kfdc_put_u32 dst 36 gpu_id
+  kfdc_put_u32 dst 40 qtype
+  kfdc_put_u32 dst 44 pct
+  kfdc_put_u32 dst 48 prio
+  kfdc_put_u32 dst 52 0
+  kfdc_put_u64 dst 56 eop_addr
+  kfdc_put_u64 dst 64 eop_sz
+  kfdc_put_u64 dst 72 0
+  kfdc_put_u32 dst 80 0
+  kfdc_put_u32 dst 84 0
+  kfdc_put_u32 dst 88 0
+  kfdc_put_u32 dst 92 0
+  ret KFDC_ERR_OK
+end
+
+note AMDKFD_IOC_DESTROY_QUEUE (8B):
+note   [0..3] queue_id (u32, non-zero)
+note   [4..7] pad      (u32 = 0)
+fn kfd_build_destroy_queue ctx view ulong * dst edit uchar * cap ulong queue_id uint to uint
+  if not kfd_ctx_is_valid ctx
+    ret KFDC_ERR_UNINIT
+  end
+  if lt cap KFDC_SZ_DESTROY_QUEUE
+    ret KFDC_ERR_OVERFLOW
+  end
+  if eq queue_id 0
+    ret KFDC_ERR_BAD_ARG
+  end
+  kfdc_zero dst KFDC_SZ_DESTROY_QUEUE
+  kfdc_put_u32 dst 0 queue_id
+  kfdc_put_u32 dst 4 0
+  ret KFDC_ERR_OK
+end
+
+note =========================================================================
+note 64-byte HSA AQL Kernel Dispatch Packet Builder & Validator
+note   [0..1]   header (u16): type[7:0]=2, barrier[8], acq[10:9], rel[12:11]
+note   [2..3]   setup  (u16): dimensions[1:0] (1..3)
+note   [4..5]   workgroup_size_x (u16)
+note   [6..7]   workgroup_size_y (u16)
+note   [8..9]   workgroup_size_z (u16)
+note   [10..11] reserved0 (u16 = 0)
+note   [12..15] grid_size_x (u32)
+note   [16..19] grid_size_y (u32)
+note   [20..23] grid_size_z (u32)
+note   [24..27] private_segment_size (u32)
+note   [28..31] group_segment_size (u32, LDS <= 65536)
+note   [32..39] kernel_object (u64, non-zero, 256B aligned, < 256 TiB)
+note   [40..47] kernarg_address (u64, 16B aligned, < 256 TiB)
+note   [48..55] reserved2 (u64 = 0)
+note   [56..63] completion_signal (u64)
+note =========================================================================
+
+fn kfd_aql_cfg_reset cfg edit ulong * to void
+  for i ulong KFDC_AQL_CFG_WORDS bound 16
+    put cfg i 0
+  end
+  put cfg KFDC_A_DIMS 1
+  put cfg KFDC_A_ACQ_FENCE ulong RDNA3_HSA_FENCE_SCOPE_SYSTEM
+  put cfg KFDC_A_REL_FENCE ulong RDNA3_HSA_FENCE_SCOPE_SYSTEM
+  put cfg KFDC_A_WAVE_SIZE ulong KFDC_WAVE32
+end
+
+fn kfd_aql_cfg_set_wg cfg edit ulong * dims uint wgx uint wgy uint wgz uint to void
+  put cfg KFDC_A_DIMS ulong dims
+  put cfg KFDC_A_WG_X ulong wgx
+  put cfg KFDC_A_WG_Y ulong wgy
+  put cfg KFDC_A_WG_Z ulong wgz
+end
+
+fn kfd_aql_cfg_set_grid cfg edit ulong * gx uint gy uint gz uint to void
+  put cfg KFDC_A_GRID_X ulong gx
+  put cfg KFDC_A_GRID_Y ulong gy
+  put cfg KFDC_A_GRID_Z ulong gz
+end
+
+fn kfd_aql_cfg_set_mem cfg edit ulong * priv_bytes uint group_bytes uint to void
+  put cfg KFDC_A_PRIV_BYTES ulong priv_bytes
+  put cfg KFDC_A_GROUP_BYTES ulong group_bytes
+end
+
+fn kfd_aql_cfg_set_kernel cfg edit ulong * kernel_obj ulong kernarg_addr ulong sig ulong to void
+  put cfg KFDC_A_KERNEL_OBJ kernel_obj
+  put cfg KFDC_A_KERNARG_ADDR kernarg_addr
+  put cfg KFDC_A_SIGNAL sig
+end
+
+fn kfd_aql_cfg_set_sync cfg edit ulong * barrier uint acq uint rel uint wave_size uint to void
+  put cfg KFDC_A_BARRIER ulong barrier
+  put cfg KFDC_A_ACQ_FENCE ulong acq
+  put cfg KFDC_A_REL_FENCE ulong rel
+  put cfg KFDC_A_WAVE_SIZE ulong wave_size
+end
+
+fn kfd_build_aql_dispatch ctx view ulong * dst edit uchar * cap ulong cfg view ulong * to uint
+  if not kfd_ctx_is_valid ctx
+    ret KFDC_ERR_UNINIT
+  end
+  if lt cap KFDC_SZ_AQL_DISPATCH
+    ret KFDC_ERR_OVERFLOW
+  end
+  dims = uint get cfg KFDC_A_DIMS
+  barrier = uint get cfg KFDC_A_BARRIER
+  acq = uint get cfg KFDC_A_ACQ_FENCE
+  rel = uint get cfg KFDC_A_REL_FENCE
+  wgx = uint get cfg KFDC_A_WG_X
+  wgy = uint get cfg KFDC_A_WG_Y
+  wgz = uint get cfg KFDC_A_WG_Z
+  gx = uint get cfg KFDC_A_GRID_X
+  gy = uint get cfg KFDC_A_GRID_Y
+  gz = uint get cfg KFDC_A_GRID_Z
+  priv_b = uint get cfg KFDC_A_PRIV_BYTES
+  grp_b = uint get cfg KFDC_A_GROUP_BYTES
+  kobj = get cfg KFDC_A_KERNEL_OBJ
+  karg = get cfg KFDC_A_KERNARG_ADDR
+  sig = get cfg KFDC_A_SIGNAL
+  wave = uint get cfg KFDC_A_WAVE_SIZE
+  if not kfd_wave_valid wave
+    ret KFDC_ERR_GEOMETRY
+  end
+  if or lt dims 1 gt dims 3
+    ret KFDC_ERR_GEOMETRY
+  end
+  if gt barrier 1
+    ret KFDC_ERR_BAD_ARG
+  end
+  if or gt acq RDNA3_HSA_FENCE_SCOPE_SYSTEM gt rel RDNA3_HSA_FENCE_SCOPE_SYSTEM
+    ret KFDC_ERR_BAD_ARG
+  end
+  if or eq wgx 0 or eq wgy 0 eq wgz 0
+    ret KFDC_ERR_GEOMETRY
+  end
+  if or gt wgx RDNA3_MAX_WORKGROUP_SIZE or gt wgy RDNA3_MAX_WORKGROUP_SIZE gt wgz RDNA3_MAX_WORKGROUP_SIZE
+    ret KFDC_ERR_GEOMETRY
+  end
+  wg_total = mul mul ulong wgx ulong wgy ulong wgz
+  if gt wg_total ulong RDNA3_MAX_WORKGROUP_SIZE
+    ret KFDC_ERR_GEOMETRY
+  end
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret KFDC_ERR_GEOMETRY
+  end
+  if eq dims 1
+    if or ne wgy 1 or ne wgz 1 or ne gy 1 ne gz 1
+      ret KFDC_ERR_GEOMETRY
+    end
+  end
+  if eq dims 2
+    if or ne wgz 1 ne gz 1
+      ret KFDC_ERR_GEOMETRY
+    end
+  end
+  if gt grp_b RDNA3_MAX_LDS_BYTES
+    ret KFDC_ERR_GEOMETRY
+  end
+  if or eq kobj 0 ge kobj RDNA3_VA_BITS_LIMIT
+    ret KFDC_ERR_BAD_ARG
+  end
+  if not kfd_is_aligned kobj KFDC_KERNEL_OBJ_ALIGN
+    ret KFDC_ERR_ALIGN
+  end
+  if ge karg RDNA3_VA_BITS_LIMIT
+    ret KFDC_ERR_BAD_ARG
+  end
+  if not kfd_is_aligned karg KFDC_KERNARG_ALIGN
+    ret KFDC_ERR_ALIGN
+  end
+  hdr = or RDNA3_HSA_PACKET_TYPE_KERNEL_DISPATCH shl barrier 8
+  hdr = or hdr shl acq 9
+  hdr = or hdr shl rel 11
+  kfdc_zero dst KFDC_SZ_AQL_DISPATCH
+  kfdc_put_u16 dst 0 hdr
+  kfdc_put_u16 dst 2 dims
+  kfdc_put_u16 dst 4 wgx
+  kfdc_put_u16 dst 6 wgy
+  kfdc_put_u16 dst 8 wgz
+  kfdc_put_u16 dst 10 0
+  kfdc_put_u32 dst 12 gx
+  kfdc_put_u32 dst 16 gy
+  kfdc_put_u32 dst 20 gz
+  kfdc_put_u32 dst 24 priv_b
+  kfdc_put_u32 dst 28 grp_b
+  kfdc_put_u64 dst 32 kobj
+  kfdc_put_u64 dst 40 karg
+  kfdc_put_u64 dst 48 0
+  kfdc_put_u64 dst 56 sig
+  ret KFDC_ERR_OK
+end
+
+fn kfd_validate_aql_dispatch buf view uchar * buf_len ulong wave_size uint to bool
+  if lt buf_len KFDC_SZ_AQL_DISPATCH
+    ret false
+  end
+  if not kfd_wave_valid wave_size
+    ret false
+  end
+  hdr = kfdc_get_u16 buf 0
+  setup = kfdc_get_u16 buf 2
+  ptype = and hdr 0xff
+  if ne ptype RDNA3_HSA_PACKET_TYPE_KERNEL_DISPATCH
+    ret false
+  end
+  if ne and hdr 0xe000 0
+    ret false
+  end
+  acq = and shr hdr 9 3
+  rel = and shr hdr 11 3
+  if or gt acq RDNA3_HSA_FENCE_SCOPE_SYSTEM gt rel RDNA3_HSA_FENCE_SCOPE_SYSTEM
+    ret false
+  end
+  if ne and setup 0xfffc 0
+    ret false
+  end
+  dims = and setup 3
+  if or lt dims 1 gt dims 3
+    ret false
+  end
+  wgx = kfdc_get_u16 buf 4
+  wgy = kfdc_get_u16 buf 6
+  wgz = kfdc_get_u16 buf 8
+  res0 = kfdc_get_u16 buf 10
+  if ne res0 0
+    ret false
+  end
+  if or eq wgx 0 or eq wgy 0 eq wgz 0
+    ret false
+  end
+  wg_total = mul mul ulong wgx ulong wgy ulong wgz
+  if gt wg_total ulong RDNA3_MAX_WORKGROUP_SIZE
+    ret false
+  end
+  gx = kfdc_get_u32 buf 12
+  gy = kfdc_get_u32 buf 16
+  gz = kfdc_get_u32 buf 20
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  if eq dims 1
+    if or ne wgy 1 or ne wgz 1 or ne gy 1 ne gz 1
+      ret false
+    end
+  end
+  if eq dims 2
+    if or ne wgz 1 ne gz 1
+      ret false
+    end
+  end
+  grp_b = kfdc_get_u32 buf 28
+  if gt grp_b RDNA3_MAX_LDS_BYTES
+    ret false
+  end
+  kobj = kfdc_get_u64 buf 32
+  if or eq kobj 0 ge kobj RDNA3_VA_BITS_LIMIT
+    ret false
+  end
+  if not kfd_is_aligned kobj KFDC_KERNEL_OBJ_ALIGN
+    ret false
+  end
+  karg = kfdc_get_u64 buf 40
+  if ge karg RDNA3_VA_BITS_LIMIT
+    ret false
+  end
+  if not kfd_is_aligned karg KFDC_KERNARG_ALIGN
+    ret false
+  end
+  if ne kfdc_get_u64 buf 48 0
+    ret false
+  end
+  ret true
+end
