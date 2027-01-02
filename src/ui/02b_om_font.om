@@ -1,0 +1,617 @@
+note SPDX-License-Identifier: MIT
+note OmegaPulsar 02b_om_font.om: Pure-Omega vector stroke font & anti-aliased RGBA rasterizer.
+note Glyph data (t_omf_data / Afdata) and integer sine table (t_omf_sines / Afsines)
+note credited to Drake Stapleton (drakestapleton/omega-mv/aienux/allen/font-data.om, MIT).
+note
+note Format: 95 printable ASCII glyphs (32..126) separated by '|'.
+note   w<N>                proportional advance width on 0..20 cap-height grid (descenders to 27)
+note   M x,y               move pen
+note   L x,y               line stroke
+note   A cx,cy,rx,ry,a0,a1 elliptical arc (degrees; 0=+x, 90=+y)
+note   D x,y               dot
+note RGBA buffer layout: [R, G, B, A] bytes per pixel; rgba_packed = (R<<24)|(G<<16)|(B<<8)|A.
+
+const OMF_MIN_PX uint 6
+const OMF_MAX_PX uint 256
+const OMF_MAX_DIM uint 4096
+const OMF_GRID_H uint 20
+const OMF_FP long 256
+const OMF_COV_CAP ulong 163840
+
+global g_omf_ready uint 1
+global g_omf_off ulong 96
+global g_omf_adv uint 95
+global g_omf_sin int 91
+global g_omf_cov uchar 163840
+global g_omf_parse_pos ulong 1
+global g_omf_bbox int 4
+global g_omf_pen long 2
+global g_omf_arc int 6
+global g_omf_scfg uint 6
+
+text t_omf_data "w6|w6 M3,0 L3,14 D3,20|w10 M3,0 L3,5 M7,0 L7,5|w15 M6,2 L4,20 M11,2 L9,20 M2,8 L13,8 M1,14 L12,14|w15 A8,5,5,5,-30,-270 A8,15,5,5,270,510 M8,-2 L8,22|w16 A4,4,2,3,0,360 A12,16,2,3,0,360 M13,1 L3,19|w16 M14,20 L5,9 A7,5,3,4,150,400 L3,14 A7,15,4,5,180,60 L13,11|w6 M3,0 L3,5|w9 A10,10,6,12,240,120|w9 A-1,10,6,12,-60,60|w14 M7,2 L7,10 M3,4 L11,8 M11,4 L3,8|w14 M2,12 L12,12 M7,7 L7,17|w6 M3,19 L2,23|w11 M2,13 L9,13|w6 D3,20|w12 M10,0 L2,20|w14 A7,10,5,10,0,360|w14 M3,4 L8,0 L8,20|w14 A7,6,5,6,200,400 L2,20 L12,20|w14 A7,5,5,5,200,450 A7,15,5,5,270,520|w14 M10,20 L10,0 L1,14 L13,14|w14 M12,0 L4,0 L4,9 A7,14,5,6,235,520|w14 A7,14,5,6,0,360 M10,0 L3,11|w14 M2,0 L12,0 L5,20|w14 A7,5,4,5,0,360 A7,15,5,5,0,360|w14 A7,6,5,6,0,360 M4,20 L11,9|w6 D3,8 D3,20|w6 D3,8 M3,19 L2,23|w14 M12,6 L2,12 L12,18|w14 M2,10 L12,10 M2,15 L12,15|w14 M2,6 L12,12 L2,18|w14 A7,5,5,5,190,450 L7,14 D7,20|w19 A9,12,3,4,0,360 M12,8 L12,14 A14,14,2,2,180,0 A9,11,7,9,0,-300|w16 M2,20 L8,0 L14,20 M4,13 L12,13|w15 M2,0 L2,20 M2,0 L8,0 A8,5,4,5,270,450 L2,10 M2,10 L9,10 A9,15,4,5,270,450 L2,20|w17 A9,10,7,10,45,315|w16 M2,0 L2,20 M2,0 L6,0 A6,10,8,10,270,450 L2,20|w14 M12,0 L2,0 L2,20 L12,20 M2,10 L10,10|w13 M12,0 L2,0 L2,20 M2,10 L10,10|w18 A9,10,7,10,-45,-360 M11,10 L16,10|w16 M2,0 L2,20 M14,0 L14,20 M2,10 L14,10|w6 M3,0 L3,20|w13 M10,0 L10,14 A6,14,4,6,0,180|w15 M2,0 L2,20 M13,0 L2,12 M6,8 L14,20|w13 M2,0 L2,20 L12,20|w20 M2,20 L2,0 L10,14 L18,0 L18,20|w16 M2,20 L2,0 L14,20 L14,0|w20 A10,10,8,10,0,360|w15 M2,20 L2,0 L8,0 A8,5,5,5,270,450 L2,10|w20 A10,10,8,10,0,360 M12,14 L18,21|w15 M2,20 L2,0 L8,0 A8,5,5,5,270,450 L2,10 M8,10 L14,20|w16 A8,5,5,5,-30,-270 A8,15,5,5,270,510|w16 M1,0 L15,0 M8,0 L8,20|w16 M2,0 L2,13 A8,13,6,7,180,0 L14,0|w16 M1,0 L8,20 L15,0|w22 M1,0 L6,20 L11,0 L16,20 L21,0|w16 M2,0 L14,20 M14,0 L2,20|w16 M1,0 L8,10 L15,0 M8,10 L8,20|w16 M2,0 L14,0 L2,20 L14,20|w9 M7,-1 L3,-1 L3,21 L7,21|w12 M2,0 L10,20|w9 M2,-1 L6,-1 L6,21 L2,21|w12 M2,8 L6,1 L10,8|w14 M1,23 L13,23|w7 M2,0 L4,4|w15 A7,14,5,6,0,360 M12,8 L12,20|w15 M2,0 L2,20 A7,14,5,6,0,360|w13 A7,14,5,6,40,320|w15 A7,14,5,6,0,360 M12,0 L12,20|w14 M2,14 L12,14 A7,14,5,6,0,-320|w11 M5,20 L5,4 A9,4,4,4,180,300 M2,8 L10,8|w15 A7,14,5,6,0,360 M12,8 L12,22 A7,22,5,5,0,150|w15 M2,0 L2,20 A7,13,5,5,180,360 L12,20|w6 M3,8 L3,20 D3,3|w7 M4,8 L4,22 A0,22,4,5,0,120 D4,3|w13 M2,0 L2,20 M11,8 L2,15 M5,13 L12,20|w6 M3,0 L3,20|w21 M2,8 L2,20 A6,12,4,4,180,360 L10,20 A14,12,4,4,180,360 L18,20|w15 M2,8 L2,20 A7,13,5,5,180,360 L12,20|w14 A7,14,5,6,0,360|w15 M2,8 L2,27 A7,14,5,6,0,360|w15 A7,14,5,6,0,360 M12,8 L12,27|w10 M2,8 L2,20 A7,13,5,5,180,290|w14 A7,11,4,3,-30,-270 A7,17,4,3,270,510|w11 M5,2 L5,17 A8,17,3,3,180,40 M2,8 L10,8|w15 M2,8 L2,15 A7,15,5,5,180,0 M12,8 L12,20|w14 M2,8 L7,20 L12,8|w20 M2,8 L6,20 L10,8 L14,20 L18,8|w14 M2,8 L12,20 M12,8 L2,20|w14 M2,8 L7,20 M12,8 L4,27|w14 M2,8 L12,8 L2,20 L12,20|w10 M8,-1 L6,0 L6,8 L4,10 L6,12 L6,20 L8,21|w6 M3,-1 L3,23|w10 M2,-1 L4,0 L4,8 L6,10 L4,12 L4,20 L2,21|w14 M2,13 L5,11 L9,14 L12,12|"
+text t_omf_sines "0 286 572 857 1143 1428 1713 1997 2280 2563 2845 3126 3406 3686 3964 4240 4516 4790 5063 5334 5604 5872 6138 6402 6664 6924 7182 7438 7692 7943 8192 8438 8682 8923 9162 9397 9630 9860 10087 10311 10531 10749 10963 11174 11381 11585 11786 11982 12176 12365 12551 12733 12911 13085 13255 13421 13583 13741 13894 14044 14189 14330 14466 14598 14726 14849 14968 15082 15191 15296 15396 15491 15582 15668 15749 15826 15897 15964 16026 16083 16135 16182 16225 16262 16294 16322 16344 16362 16374 16382 16384 "
+
+fn omf_init to void
+if eq get g_omf_ready 0 1
+ret
+end
+slen = len t_omf_sines
+sp = ulong 0
+si = ulong 0
+while and lt sp slen lt si 91 bound 1024
+while lt sp slen bound 1024
+if ne get t_omf_sines sp 32
+break
+end
+sp = add sp 1
+end
+if ge sp slen
+break
+end
+v = int 0
+while lt sp slen bound 16
+sc_b = get t_omf_sines sp
+if or lt sc_b 48 gt sc_b 57
+break
+end
+v = add mul v 10 sub int sc_b 48
+sp = add sp 1
+end
+put g_omf_sin si v
+si = add si 1
+end
+
+dlen = len t_omf_data
+put g_omf_off 0 0
+gi = ulong 0
+dp = ulong 0
+while and lt dp dlen lt gi 95 bound 8192
+if eq get t_omf_data dp 124
+gi = add gi 1
+put g_omf_off gi add dp 1
+end
+dp = add dp 1
+end
+
+g = ulong 0
+while lt g 95 bound 96
+p = get g_omf_off g
+e = get g_omf_off add g 1
+w = uint 6
+if lt p e
+if eq get t_omf_data p 119
+p = add p 1
+wv = uint 0
+while lt p e bound 8
+db = get t_omf_data p
+if or lt db 48 gt db 57
+break
+end
+wv = add mul wv 10 sub uint db 48
+p = add p 1
+end
+if gt wv 0
+w = wv
+end
+end
+end
+put g_omf_adv g w
+g = add g 1
+end
+put g_omf_ready 0 1
+end
+
+fn omf_sin_deg deg int to int
+d = rem deg 360
+if lt d 0
+d = add d 360
+end
+if le d 90
+ret get g_omf_sin ulong d
+end
+if le d 180
+ret get g_omf_sin ulong sub 180 d
+end
+if le d 270
+ret sub 0 get g_omf_sin ulong sub d 180
+end
+ret sub 0 get g_omf_sin ulong sub 360 d
+end
+
+fn omf_cos_deg deg int to int
+ret omf_sin_deg add deg 90
+end
+
+fn omf_isqrt n long to long
+if le n 0
+ret 0
+end
+x = n
+y = shr add x 1 1
+while lt y x bound 64
+x = y
+y = shr add x div n x 1
+end
+ret x
+end
+
+fn omf_parse_int end_pos ulong to int
+p = get g_omf_parse_pos 0
+while lt p end_pos bound 64
+c = get t_omf_data p
+if and ne c 32 ne c 44
+break
+end
+p = add p 1
+end
+negf = int 0
+if lt p end_pos
+if eq get t_omf_data p 45
+negf = int 1
+p = add p 1
+end
+end
+val = int 0
+while lt p end_pos bound 16
+c2 = get t_omf_data p
+if or lt c2 48 gt c2 57
+break
+end
+val = add mul val 10 sub int c2 48
+p = add p 1
+end
+put g_omf_parse_pos 0 p
+if eq negf 1
+ret sub 0 val
+end
+ret val
+end
+
+fn omf_stamp_capsule ax long ay long bx long by long r_q8 long to void
+bx0 = get g_omf_bbox 0
+by0 = get g_omf_bbox 1
+bx1 = get g_omf_bbox 2
+by1 = get g_omf_bbox 3
+bw = sub bx1 bx0
+
+min_x = ax
+max_x = bx
+if lt bx ax
+min_x = bx
+max_x = ax
+end
+min_y = ay
+max_y = by
+if lt by ay
+min_y = by
+max_y = ay
+end
+
+r_out = add r_q8 128
+r_in = sub r_q8 128
+r_out2 = mul r_out r_out
+r_in2 = long 0
+if gt r_in 0
+r_in2 = mul r_in r_in
+end
+
+px0 = sub int div sub min_x r_out OMF_FP 1
+py0 = sub int div sub min_y r_out OMF_FP 1
+px1 = add int div add max_x add r_out 255 OMF_FP 2
+py1 = add int div add max_y add r_out 255 OMF_FP 2
+if lt px0 bx0
+px0 = bx0
+end
+if lt py0 by0
+py0 = by0
+end
+if gt px1 bx1
+px1 = bx1
+end
+if gt py1 by1
+py1 = by1
+end
+if or ge px0 px1 ge py0 py1
+ret
+end
+
+abx = sub bx ax
+aby = sub by ay
+ab2 = add mul abx abx mul aby aby
+
+py = py0
+while lt py py1 bound 512
+py_q8 = add mul long py OMF_FP 128
+row_off = mul ulong sub py by0 ulong bw
+px = px0
+while lt px px1 bound 512
+px_q8 = add mul long px OMF_FP 128
+apx = sub px_q8 ax
+apy = sub py_q8 ay
+dx = apx
+dy = apy
+if gt ab2 0
+dot = add mul apx abx mul apy aby
+if ge dot ab2
+dx = sub px_q8 bx
+dy = sub py_q8 by
+else
+if gt dot 0
+cx = add ax div mul dot abx ab2
+cy = add ay div mul dot aby ab2
+dx = sub px_q8 cx
+dy = sub py_q8 cy
+end
+end
+end
+d2 = add mul dx dx mul dy dy
+if lt d2 r_out2
+cov = uint 0
+if and gt r_in 0 le d2 r_in2
+cov = uint 255
+else
+d_q8 = omf_isqrt d2
+rem_q8 = sub r_out d_q8
+if gt rem_q8 0
+cval = div add mul rem_q8 255 128 OMF_FP
+if gt cval 255
+cval = long 255
+end
+cov = uint cval
+end
+end
+if gt cov 0
+idx = add row_off ulong sub px bx0
+if gt cov uint get g_omf_cov idx
+put g_omf_cov idx uchar cov
+end
+end
+end
+px = add px 1
+end
+py = add py 1
+end
+end
+
+fn omf_stroke_arc ox long oy long px_h long r_q8 long to void
+cx = get g_omf_arc 0
+cy = get g_omf_arc 1
+rx = get g_omf_arc 2
+ry = get g_omf_arc 3
+a0 = get g_omf_arc 4
+a1 = get g_omf_arc 5
+span = sub a1 a0
+aspan = span
+if lt aspan 0
+aspan = sub 0 aspan
+end
+steps = div aspan 6
+if lt steps 4
+steps = int 4
+end
+if gt steps 96
+steps = int 96
+end
+c0 = omf_cos_deg a0
+s0 = omf_sin_deg a0
+base_x = add ox div mul mul long cx px_h OMF_FP 20
+base_y = add oy div mul mul long cy px_h OMF_FP 20
+prev_x = add base_x div mul mul mul long rx px_h OMF_FP long c0 327680
+prev_y = add base_y div mul mul mul long ry px_h OMF_FP long s0 327680
+
+k = int 1
+while le k steps bound 100
+ang = add a0 div mul span k steps
+ck = omf_cos_deg ang
+sk = omf_sin_deg ang
+cur_x = add base_x div mul mul mul long rx px_h OMF_FP long ck 327680
+cur_y = add base_y div mul mul mul long ry px_h OMF_FP long sk 327680
+omf_stamp_capsule prev_x prev_y cur_x cur_y r_q8
+prev_x = cur_x
+prev_y = cur_y
+k = add k 1
+end
+put g_omf_pen 0 prev_x
+put g_omf_pen 1 prev_y
+end
+
+fn omf_glyph_advance ch uint px_h uint to uint
+if or lt px_h OMF_MIN_PX gt px_h OMF_MAX_PX
+ret 0
+end
+if or lt ch 32 gt ch 126
+ret 0
+end
+omf_init
+adv = get g_omf_adv ulong sub ch 32
+sc = div add mul adv px_h 10 OMF_GRID_H
+if eq sc 0
+ret 1
+end
+ret sc
+end
+
+fn omf_measure_str s view uchar * slen ulong px_h uint to uint
+if or lt px_h OMF_MIN_PX gt px_h OMF_MAX_PX
+ret 0
+end
+if gt slen len s
+ret 0
+end
+omf_init
+tot = uint 0
+i = ulong 0
+while lt i slen bound 65536
+b0 = uint get s i
+if and eq b0 226 le add i 3 slen
+b1 = uint get s add i 1
+b2 = uint get s add i 2
+if and eq b1 128 or eq b2 147 eq b2 148
+tot = add tot omf_glyph_advance 45 px_h
+i = add i 3
+continue
+end
+end
+if and ge b0 32 le b0 126
+tot = add tot omf_glyph_advance b0 px_h
+end
+i = add i 1
+end
+ret tot
+end
+
+fn omf_validate_cfg dst view uchar * cfg view uint * to int
+if lt len cfg 6
+ret -1
+end
+dw = get cfg 0
+dh = get cfg 1
+px_h = get cfg 4
+if or eq dw 0 eq dh 0
+ret -2
+end
+if or gt dw OMF_MAX_DIM gt dh OMF_MAX_DIM
+ret -3
+end
+if or lt px_h OMF_MIN_PX gt px_h OMF_MAX_PX
+ret -4
+end
+need = mul mul ulong dw ulong dh 4
+if lt len dst need
+ret -5
+end
+ret 0
+end
+
+fn omf_draw_glyph_rgba dst edit uchar * cfg view uint * ch uint to int
+vr = omf_validate_cfg dst cfg
+if lt vr 0
+ret vr
+end
+if or lt ch 32 gt ch 126
+ret -6
+end
+omf_init
+dw = get cfg 0
+dh = get cfg 1
+gx0 = get cfg 2
+gy0 = get cfg 3
+px_h = get cfg 4
+rgba = get cfg 5
+
+adv = omf_glyph_advance ch px_h
+if eq ch 32
+ret int adv
+end
+
+r_q8 = div mul long px_h OMF_FP 21
+if lt px_h 10
+if lt r_q8 140
+r_q8 = long 140
+end
+else
+if lt r_q8 160
+r_q8 = long 160
+end
+end
+r_dot_q8 = div mul r_q8 5 4
+
+pad = add int div add r_dot_q8 255 OMF_FP 2
+bx0 = sub sub int gx0 int div mul 3 px_h OMF_GRID_H pad
+by0 = sub sub int gy0 int div mul 3 px_h OMF_GRID_H pad
+bx1 = add add int gx0 int div add mul 24 px_h 19 OMF_GRID_H pad
+by1 = add add int gy0 int div add mul 29 px_h 19 OMF_GRID_H pad
+if lt bx0 0
+bx0 = int 0
+end
+if lt by0 0
+by0 = int 0
+end
+if gt bx1 int dw
+bx1 = int dw
+end
+if gt by1 int dh
+by1 = int dh
+end
+if or ge bx0 bx1 ge by0 by1
+ret int adv
+end
+
+bw = ulong sub bx1 bx0
+bh = ulong sub by1 by0
+area = mul bw bh
+if gt area OMF_COV_CAP
+ret -7
+end
+
+zi = ulong 0
+while lt zi area bound 163840
+put g_omf_cov zi uchar 0
+zi = add zi 1
+end
+
+put g_omf_bbox 0 bx0
+put g_omf_bbox 1 by0
+put g_omf_bbox 2 bx1
+put g_omf_bbox 3 by1
+
+ox = mul long gx0 OMF_FP
+oy = mul long gy0 OMF_FP
+px_hl = long px_h
+
+gidx = ulong sub ch 32
+p = get g_omf_off gidx
+end_pos = get g_omf_off add gidx 1
+if lt p end_pos
+if eq get t_omf_data p 119
+p = add p 1
+while lt p end_pos bound 8
+db2 = get t_omf_data p
+if or lt db2 48 gt db2 57
+break
+end
+p = add p 1
+end
+end
+end
+
+put g_omf_parse_pos 0 p
+put g_omf_pen 0 ox
+put g_omf_pen 1 oy
+
+while lt get g_omf_parse_pos 0 end_pos bound 256
+cp = get g_omf_parse_pos 0
+cmd = get t_omf_data cp
+if or eq cmd 32 eq cmd 124
+put g_omf_parse_pos 0 add cp 1
+continue
+end
+put g_omf_parse_pos 0 add cp 1
+if eq cmd 77
+mx = omf_parse_int end_pos
+my = omf_parse_int end_pos
+put g_omf_pen 0 add ox div mul mul long mx px_hl OMF_FP 20
+put g_omf_pen 1 add oy div mul mul long my px_hl OMF_FP 20
+else
+if eq cmd 76
+lx = omf_parse_int end_pos
+ly = omf_parse_int end_pos
+nx = add ox div mul mul long lx px_hl OMF_FP 20
+ny = add oy div mul mul long ly px_hl OMF_FP 20
+omf_stamp_capsule get g_omf_pen 0 get g_omf_pen 1 nx ny r_q8
+put g_omf_pen 0 nx
+put g_omf_pen 1 ny
+else
+if eq cmd 68
+dx = omf_parse_int end_pos
+dy = omf_parse_int end_pos
+nx = add ox div mul mul long dx px_hl OMF_FP 20
+ny = add oy div mul mul long dy px_hl OMF_FP 20
+omf_stamp_capsule nx ny nx ny r_dot_q8
+put g_omf_pen 0 nx
+put g_omf_pen 1 ny
+else
+if eq cmd 65
+put g_omf_arc 0 omf_parse_int end_pos
+put g_omf_arc 1 omf_parse_int end_pos
+put g_omf_arc 2 omf_parse_int end_pos
+put g_omf_arc 3 omf_parse_int end_pos
+put g_omf_arc 4 omf_parse_int end_pos
+put g_omf_arc 5 omf_parse_int end_pos
+omf_stroke_arc ox oy px_hl r_q8
+end
+end
+end
+end
+end
+
+sr = and shr rgba 24 255
+sg = and shr rgba 16 255
+sb = and shr rgba 8 255
+sa = and rgba 255
+
+cy_i = by0
+while lt cy_i by1 bound 512
+cov_row = mul ulong sub cy_i by0 bw
+dst_row = mul mul ulong cy_i ulong dw 4
+cx_i = bx0
+while lt cx_i bx1 bound 512
+cov = uint get g_omf_cov add cov_row ulong sub cx_i bx0
+if gt cov 0
+a = div add mul cov sa 127 255
+if gt a 0
+ia = sub 255 a
+off = add dst_row mul ulong cx_i 4
+dr = uint get dst off
+dg = uint get dst add off 1
+db = uint get dst add off 2
+da = uint get dst add off 3
+nr = div add add mul sr a mul dr ia 127 255
+ng = div add add mul sg a mul dg ia 127 255
+nb = div add add mul sb a mul db ia 127 255
+na = add a div add mul da ia 127 255
+if gt na 255
+na = uint 255
+end
+put dst off uchar nr
+put dst add off 1 uchar ng
+put dst add off 2 uchar nb
+put dst add off 3 uchar na
+end
+end
+cx_i = add cx_i 1
+end
+cy_i = add cy_i 1
+end
+
+ret int adv
+end
+
+fn omf_draw_str_rgba dst edit uchar * cfg view uint * s view uchar * slen ulong to int
+vr = omf_validate_cfg dst cfg
+if lt vr 0
+ret vr
+end
+if gt slen len s
+ret -8
+end
+omf_init
+put g_omf_scfg 0 get cfg 0
+put g_omf_scfg 1 get cfg 1
+put g_omf_scfg 2 get cfg 2
+put g_omf_scfg 3 get cfg 3
+put g_omf_scfg 4 get cfg 4
+put g_omf_scfg 5 get cfg 5
+
+cx = get cfg 2
+tot = uint 0
+i = ulong 0
+while lt i slen bound 65536
+b0 = uint get s i
+ch = uint 0
+step = ulong 1
+if and eq b0 226 le add i 3 slen
+b1 = uint get s add i 1
+b2 = uint get s add i 2
+if and eq b1 128 or eq b2 147 eq b2 148
+ch = uint 45
+step = ulong 3
+end
+end
+if and eq ch 0 and ge b0 32 le b0 126
+ch = b0
+end
+if gt ch 0
+put g_omf_scfg 2 cx
+adv = omf_draw_glyph_rgba dst g_omf_scfg ch
+if lt adv 0
+ret adv
+end
+cx = add cx uint adv
+tot = add tot uint adv
+end
+i = add i step
+end
+ret int tot
+end

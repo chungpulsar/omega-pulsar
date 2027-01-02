@@ -1,0 +1,465 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega FP8 (F8_E4M3) Safetensors Loader & Live RTX 4090 Dispatch Parity Test.
+note Verifies:
+note   1. Synthetic Safetensors buffer with __metadata__, 64x128 F8_E4M3 weights,
+note      per-row F32 scale [64], scalar F32 scale [1] broadcast, and omitted scale (default 1.0).
+note   2. Zero-expansion packing into spv_fp8.om B_u32[64, 32] layout.
+note   3. Live RTX 4090 dispatch of emit_fp8_e4m3_gemm_buf (when /dev/nvidiactl is present;
+note      clean CPU parity fallback on host-only machines) checking all 4096 outputs
+note      against exact CPU fp8_e4m3_decode_f32 reference (max_abs_err < 1e-4).
+note   4. 11 fail-closed negative-control mutants.
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note                 sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, fp8_nvfp4.om,
+note                 spv_fp8.om, fp8_loader.om.
+
+text fp8ltDevNv      "/dev/nvidiactl"
+text fp8ltWNameMain  "proj.weight"
+text fp8ltWNameSc    "scalar.weight"
+text fp8ltWNameNoSc  "noscale.weight"
+text fp8ltWNameMiss  "does.not.exist"
+text fp8ltWNameBad   "bad.weight"
+
+text fp8ltHdrMain    "{'__metadata__':{'format':'pt'},'proj.weight':{'dtype':'F8_E4M3','shape':[64,128],'data_offsets':[0,8192]},'proj.weight.scale':{'dtype':'F32','shape':[64],'data_offsets':[8192,8448]},'scalar.weight':{'dtype':'F8_E4M3','shape':[64,128],'data_offsets':[0,8192]},'scalar.weight_scale':{'dtype':'F32','shape':[1],'data_offsets':[8448,8452]},'noscale.weight':{'dtype':'F8_E4M3','shape':[64,128],'data_offsets':[0,8192]}}"
+text fp8ltHdrBf16    "{'bad.weight':{'dtype':'BF16','shape':[64,128],'data_offsets':[0,16384]}}"
+text fp8ltHdrBadK    "{'bad.weight':{'dtype':'F8_E4M3','shape':[64,126],'data_offsets':[0,8064]}}"
+text fp8ltHdrOobOff  "{'bad.weight':{'dtype':'F8_E4M3','shape':[64,128],'data_offsets':[0,999999]}}"
+text fp8ltHdrRevOff  "{'bad.weight':{'dtype':'F8_E4M3','shape':[64,128],'data_offsets':[100,50]}}"
+text fp8ltHdrBadSc   "{'bad.weight':{'dtype':'F8_E4M3','shape':[4,8],'data_offsets':[0,32]},'bad.weight.scale':{'dtype':'F32','shape':[1],'data_offsets':[32,36]}}"
+
+text fp8ltMsgGpu     "FP8_LOADER_TEST mode=RTX4090_LIVE max_abs_err="
+text fp8ltMsgHost    "FP8_LOADER_TEST mode=HOST_CPU max_abs_err="
+text fp8ltMsgMid     " scalar_err="
+text fp8ltMsgMut     " mutants=11/11\nFP8_LOADER_TEST PASS\n"
+text fp8ltMsgFail    "FP8_LOADER_TEST FAIL step="
+
+global fp8ltA        f32 8192
+global fp8ltB_raw    uchar 8192
+global fp8ltS_row    f32 64
+global fp8ltC        f32 4096
+
+fn fp8lt_die code ulong to void
+  ign1 = write 1 fp8ltMsgFail 0 len fp8ltMsgFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn fp8lt_write_err err f32 to void
+  scaled = ulong mul err 1000000.0f32
+  if gt scaled 999999
+    scaled = ulong 999999
+  end
+  buf = new uchar 8 0
+  put buf 0 48
+  put buf 1 46
+  divv = ulong 100000
+  for i ulong 6 bound 6
+    dig = div scaled divv
+    scaled = rem scaled divv
+    put buf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 buf 0 8
+end
+
+fn fp8lt_write_u64_le dst edit uchar * off ulong v ulong to void
+  for i ulong 8 bound 8
+    put dst add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn fp8lt_write_f32_le dst edit uchar * off ulong v f32 to void
+  u = bitcast uint v
+  put dst off uchar and u 255
+  put dst add off 1 uchar and shr u 8 255
+  put dst add off 2 uchar and shr u 16 255
+  put dst add off 3 uchar and shr u 24 255
+end
+
+fn fp8lt_build_st dst edit uchar * hdr view uchar * data_bytes ulong to ulong
+  hlen = len hdr
+  fp8lt_write_u64_le dst 0 hlen
+  for i ulong hlen bound 4096
+    ch = get hdr i
+    if eq ch 39
+      ch = uchar 34
+    end
+    put dst add 8 i ch
+  end
+  ret add add 8 hlen data_bytes
+end
+
+fn fp8lt_has_nvidia_gpu to bool
+  fdl = fopen fp8ltDevNv 0 len fp8ltDevNv 0 0
+  if ge fdl 0
+    ign = fclose int fdl
+    ret true
+  end
+  ret false
+end
+
+fn fp8lt_cpu_ref r ulong c ulong K ulong scales view f32 * to f32
+  acc = 0.0f32
+  rowA = mul r K
+  rowB = mul c K
+  for k ulong K bound 128
+    a = get fp8ltA add rowA k
+    w = fp8_e4m3_decode_f32 get fp8ltB_raw add rowB k
+    acc = add acc mul a w
+  end
+  ret mul acc get scales c
+end
+
+fn fp8lt_cpu_packed_gemm M ulong N ulong K ulong b_u32 view uint * scales view f32 * to void
+  K4 = shr K 2
+  for r ulong M bound 64
+    rowA = mul r K
+    for c ulong N bound 64
+      acc = 0.0f32
+      rowB4 = mul c K4
+      for k4 ulong K4 bound 32
+        w32 = get b_u32 add rowB4 k4
+        k0 = shl k4 2
+        b0 = uchar and w32 255
+        b1 = uchar and shr w32 8 255
+        b2 = uchar and shr w32 16 255
+        b3 = uchar and shr w32 24 255
+        acc = add acc mul get fp8ltA add rowA k0 fp8_e4m3_decode_f32 b0
+        acc = add acc mul get fp8ltA add rowA add k0 1 fp8_e4m3_decode_f32 b1
+        acc = add acc mul get fp8ltA add rowA add k0 2 fp8_e4m3_decode_f32 b2
+        acc = add acc mul get fp8ltA add rowA add k0 3 fp8_e4m3_decode_f32 b3
+      end
+      put fp8ltC add mul r N c mul acc get scales c
+    end
+  end
+end
+
+fn fp8lt_verify_c M ulong N ulong K ulong scales view f32 * err_step ulong to f32
+  max_err = 0.0f32
+  for r ulong M bound 64
+    for c ulong N bound 64
+      got = get fp8ltC add mul r N c
+      if not fp8_is_finite_f32 got
+        fp8lt_die err_step
+      end
+      ref = fp8lt_cpu_ref r c K scales
+      err = fp8_abs_f32 sub got ref
+      if gt err max_err
+        max_err = err
+      end
+      if gt err 0.0001f32
+        fp8lt_die add err_step 1
+      end
+    end
+  end
+  ret max_err
+end
+
+fn fp8lt_run_mutants to void
+  mut_buf = new uchar 20480 0
+  mut_desc = new ulong 8 0
+  mut_s = new f32 64 0.0f32
+
+  note Mutant 1: Truncated 8-byte header (blen = 6)
+  if fp8l_parse_safetensors mut_buf 6
+    fp8lt_die 41
+  end
+
+  note Mutant 2: Header length past EOF (hlen = 999999 on 64-byte buffer)
+  fp8lt_write_u64_le mut_buf 0 999999
+  if fp8l_parse_safetensors mut_buf 64
+    fp8lt_die 42
+  end
+
+  note Mutant 3: Header length > 16 MiB (16777217)
+  fp8lt_write_u64_le mut_buf 0 16777217
+  if fp8l_parse_safetensors mut_buf 64
+    fp8lt_die 43
+  end
+
+  note Mutant 4: Wrong dtype "BF16" on weight lookup
+  mlen4 = fp8lt_build_st mut_buf fp8ltHdrBf16 16384
+  if not fp8l_parse_safetensors mut_buf mlen4
+    fp8lt_die 44
+  end
+  if fp8l_load_weight_desc mut_buf mlen4 fp8ltWNameBad len fp8ltWNameBad mut_desc
+    fp8lt_die 45
+  end
+
+  note Mutant 5: K not multiple of 4 (shape [64, 126])
+  mlen5 = fp8lt_build_st mut_buf fp8ltHdrBadK 8064
+  if not fp8l_parse_safetensors mut_buf mlen5
+    fp8lt_die 46
+  end
+  if fp8l_load_weight_desc mut_buf mlen5 fp8ltWNameBad len fp8ltWNameBad mut_desc
+    fp8lt_die 47
+  end
+
+  note Mutant 6: data_offsets past EOF ([0, 999999])
+  mlen6 = fp8lt_build_st mut_buf fp8ltHdrOobOff 64
+  if fp8l_parse_safetensors mut_buf mlen6
+    fp8lt_die 48
+  end
+
+  note Mutant 7: start > end ([100, 50])
+  mlen7 = fp8lt_build_st mut_buf fp8ltHdrRevOff 256
+  if fp8l_parse_safetensors mut_buf mlen7
+    fp8lt_die 49
+  end
+
+  note Mutant 8: Zero scale (0.0f32)
+  mlen8 = fp8lt_build_st mut_buf fp8ltHdrBadSc 36
+  db8 = add 8 len fp8ltHdrBadSc
+  fp8lt_write_f32_le mut_buf add db8 32 0.0f32
+  if not fp8l_parse_safetensors mut_buf mlen8
+    fp8lt_die 50
+  end
+  if fp8l_load_scale mut_buf fp8ltWNameBad 4 mut_s 64
+    fp8lt_die 51
+  end
+
+  note Mutant 9: Negative scale (-0.25f32)
+  fp8lt_write_f32_le mut_buf add db8 32 neg 0.25f32
+  if fp8l_load_scale mut_buf fp8ltWNameBad 4 mut_s 64
+    fp8lt_die 52
+  end
+
+  note Mutant 10: NaN scale (0x7fc00000)
+  fp8lt_write_f32_le mut_buf add db8 32 bitcast f32 uint 0x7fc00000
+  if fp8l_load_scale mut_buf fp8ltWNameBad 4 mut_s 64
+    fp8lt_die 53
+  end
+
+  note Mutant 11: Missing tensor name
+  if fp8l_load_weight_desc mut_buf mlen8 fp8ltWNameMiss len fp8ltWNameMiss mut_desc
+    fp8lt_die 54
+  end
+end
+
+fn main to int
+  M = ulong 64
+  N = ulong 64
+  K = ulong 128
+  K4 = ulong 32
+
+  note Fill activations A[64, 128] with exact dyadic values in [-0.5, 0.5]
+  for i ulong mul M K bound 8192
+    v = sub long rem add mul i 13 5 17 8
+    if eq v 0
+      v = long 1
+    end
+    put fp8ltA i mul f32 v 0.0625f32
+  end
+
+  note Fill FP8 weights B[64, 128] covering all 254 finite E4M3FN codes + encoded values
+  for k ulong K bound 128
+    c0 = uchar k
+    if eq k 127
+      c0 = uchar 0x00
+    end
+    put fp8ltB_raw k c0
+    c1 = uchar add 128 k
+    if eq k 127
+      c1 = uchar 0x80
+    end
+    put fp8ltB_raw add K k c1
+  end
+  for r0 ulong sub N 2 bound 62
+    row = add r0 2
+    for k ulong K bound 128
+      idx = add mul row K k
+      sv = sub long rem add mul row 17 mul k 11 31 15
+      wf = mul f32 sv 0.125f32
+      if eq rem k 11 0
+        wf = mul f32 sub long rem add row k 7 3 0.001953125f32
+      end
+      put fp8ltB_raw idx fp8_e4m3_encode_f32 wf
+    end
+  end
+
+  note Fill positive per-row FP32 scales S[64]
+  for c ulong N bound 64
+    sc = mul f32 add rem add mul c 5 1 11 1 0.0625f32
+    if lt c 2
+      sc = 0.0625f32
+    end
+    put fp8ltS_row c sc
+  end
+
+  note Build synthetic Safetensors buffer: [header | B(8192B) | S_row(256B) | S_scalar(4B)]
+  st_buf = new uchar 32768 0
+  b_u32 = new uint 2048 0
+  s_out = new f32 64 0.0f32
+  desc = new ulong 8 0
+
+  st_len = fp8lt_build_st st_buf fp8ltHdrMain 8452
+  dbase = add 8 len fp8ltHdrMain
+  for i ulong 8192 bound 8192
+    put st_buf add dbase i get fp8ltB_raw i
+  end
+  for c ulong 64 bound 64
+    fp8lt_write_f32_le st_buf add add dbase 8192 mul c 4 get fp8ltS_row c
+  end
+  fp8lt_write_f32_le st_buf add dbase 8448 0.25f32
+
+  note ===== 1. Parse Safetensors & Load Weight Descriptor + Per-Row Scales =====
+  if not fp8l_parse_safetensors st_buf st_len
+    fp8lt_die 1
+  end
+  if ne fp8l_tensor_count 5
+    fp8lt_die 2
+  end
+  if not fp8l_load_weight_desc st_buf st_len fp8ltWNameMain len fp8ltWNameMain desc
+    fp8lt_die 3
+  end
+  if or ne get desc 0 N or ne get desc 1 K ne get desc 2 K4
+    fp8lt_die 4
+  end
+  if not fp8l_load_scale st_buf fp8ltWNameMain N s_out 64
+    fp8lt_die 5
+  end
+  for c ulong N bound 64
+    if gt fp8_abs_f32 sub get s_out c get fp8ltS_row c 0.000001f32
+      fp8lt_die 6
+    end
+  end
+
+  note ===== 2. Zero-Expansion Pack [N, K] FP8 Bytes -> B_u32[N, K/4] =====
+  if not fp8l_pack_u32_weights st_buf st_len desc b_u32 2048
+    fp8lt_die 7
+  end
+
+  note ===== 3. Verify Omitted Scale Defaults to 1.0f32 =====
+  s_def = new f32 64 0.0f32
+  if not fp8l_load_scale st_buf fp8ltWNameNoSc N s_def 64
+    fp8lt_die 8
+  end
+  for c ulong N bound 64
+    if ne get s_def c 1.0f32
+      fp8lt_die 9
+    end
+  end
+
+  note ===== 4. Load Scalar [1] Scale Broadcast (0.25f32 -> S[64]) =====
+  s_sc = new f32 64 0.0f32
+  if not fp8l_load_scale st_buf fp8ltWNameSc N s_sc 64
+    fp8lt_die 10
+  end
+  for c ulong N bound 64
+    if ne get s_sc c 0.25f32
+      fp8lt_die 11
+    end
+  end
+
+  note ===== 5. Live RTX 4090 Dispatch (or Host CPU Parity Fallback) =====
+  max_err_row = 0.0f32
+  max_err_sc = 0.0f32
+  used_gpu = false
+
+  if fp8lt_has_nvidia_gpu
+    if not vk_init 16777216 16777216 1048576 4194304
+      fp8lt_die 12
+    end
+    spv_sz = emit_fp8_e4m3_gemm_buf 16
+    pipe = vk_create_pipeline SPV_BASE spv_sz
+    if eq pipe 0
+      fp8lt_die 13
+    end
+    base = get vkState 14
+    stg = add base 16384
+
+    note Upload A[64, 128] -> WORK[0]
+    for i ulong 8192 bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint get fp8ltA i
+    end
+    if not vk_upload VK_BUF_WORK 0 stg 32768
+      fp8lt_die 14
+    end
+
+    note Upload packed B_u32[2048] directly from fp8l_pack_u32_weights -> WT[0]
+    for w ulong 2048 bound 2048
+      vk_w32 add 16384 mul w 4 get b_u32 w
+    end
+    if not vk_upload VK_BUF_WT 0 stg 8192
+      fp8lt_die 15
+    end
+
+    note Upload per-row scale S[64] -> WT[8192] (u32 offset 2048)
+    for c ulong 64 bound 64
+      vk_w32 add 16384 mul c 4 bitcast uint get s_out c
+    end
+    if not vk_upload VK_BUF_WT 8192 stg 256
+      fp8lt_die 16
+    end
+
+    note Push constants: M=64, N=64, K4=32, offA=0, offB=0, offScale=2048, offC=8192
+    vk_w32 3072 uint M
+    vk_w32 3076 uint N
+    vk_w32 3080 uint K4
+    vk_w32 3084 0
+    vk_w32 3088 0
+    vk_w32 3092 2048
+    vk_w32 3096 8192
+    if not vk_cmd_begin
+      fp8lt_die 17
+    end
+    vk_cmd_dispatch pipe 3072 SPVFP8_PC_BYTES div add N 15 16 div add M 15 16 1
+    if not vk_cmd_submit_wait
+      fp8lt_die 18
+    end
+    if not vk_download stg VK_BUF_WORK 32768 16384
+      fp8lt_die 19
+    end
+    for i ulong 4096 bound 4096
+      put fp8ltC i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    max_err_row = fp8lt_verify_c M N K s_out 20
+
+    note Live RTX 4090 dispatch for scalar-scale broadcast S_sc[64] = 0.25f32
+    for c ulong 64 bound 64
+      vk_w32 add 16384 mul c 4 bitcast uint get s_sc c
+    end
+    if not vk_upload VK_BUF_WT 8192 stg 256
+      fp8lt_die 22
+    end
+    if not vk_cmd_begin
+      fp8lt_die 23
+    end
+    vk_cmd_dispatch pipe 3072 SPVFP8_PC_BYTES div add N 15 16 div add M 15 16 1
+    if not vk_cmd_submit_wait
+      fp8lt_die 24
+    end
+    if not vk_download stg VK_BUF_WORK 32768 16384
+      fp8lt_die 25
+    end
+    for i ulong 4096 bound 4096
+      put fp8ltC i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    max_err_sc = fp8lt_verify_c M N K s_sc 26
+    used_gpu = true
+  else
+    fp8lt_cpu_packed_gemm M N K b_u32 s_out
+    max_err_row = fp8lt_verify_c M N K s_out 30
+    fp8lt_cpu_packed_gemm M N K b_u32 s_sc
+    max_err_sc = fp8lt_verify_c M N K s_sc 32
+  end
+
+  note ===== 6. Run 11 Fail-Closed Negative-Control Mutants =====
+  fp8lt_run_mutants
+
+  if used_gpu
+    ign1 = write 1 fp8ltMsgGpu 0 len fp8ltMsgGpu
+  else
+    ign1 = write 1 fp8ltMsgHost 0 len fp8ltMsgHost
+  end
+  fp8lt_write_err max_err_row
+  ign2 = write 1 fp8ltMsgMid 0 len fp8ltMsgMid
+  fp8lt_write_err max_err_sc
+  ign3 = write 1 fp8ltMsgMut 0 len fp8ltMsgMut
+  ret 0
+end

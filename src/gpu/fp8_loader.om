@@ -1,0 +1,763 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega FP8 (F8_E4M3) Safetensors Weight Loader & Packed u32 GPU Upload Bridge.
+note Parses Safetensors 8-byte header-len + JSON metadata directly from an in-memory buffer,
+note locates named "F8_E4M3" [N, K] weight tensors and optional "F32" scale tensors
+note (<name>.scale / <name>.weight_scale / weight_scale; [N] or [1] broadcast, default 1.0),
+note enforces fail-closed validation, and packs FP8 weights directly into spv_fp8.om's
+note B_u32[N, K/4] layout with zero host FP32 expansion.
+note Uses FP8L_ / fp8l_ prefixes for zero collision with st_read.om, fp8_nvfp4.om, and spv_fp8.om.
+
+const FP8L_MAX_TENSORS ulong 512
+const FP8L_NAMES_CAP   ulong 65536
+const FP8L_MAX_HDR     ulong 16777216
+const FP8L_MAX_DIM     ulong 1048576
+
+const FP8L_DT_UNKNOWN  uint 0
+const FP8L_DT_F8_E4M3  uint 1
+const FP8L_DT_F32      uint 2
+const FP8L_DT_F16      uint 3
+const FP8L_DT_BF16     uint 4
+const FP8L_DT_OTHER    uint 9
+
+global fp8l_count      ulong 1
+global fp8l_data_base  ulong 1
+global fp8l_buf_len    ulong 1
+global fp8l_names_pos  ulong 1
+global fp8l_names      uchar 65536
+global fp8l_name_off   ulong 512
+global fp8l_name_len   ulong 512
+global fp8l_dtype      uint 512
+global fp8l_ndim       uint 512
+global fp8l_d0         ulong 512
+global fp8l_d1         ulong 512
+global fp8l_d2         ulong 512
+global fp8l_d3         ulong 512
+global fp8l_off_start  ulong 512
+global fp8l_off_end    ulong 512
+global fp8l_pos        ulong 1
+global fp8l_hdr_end    ulong 1
+global fp8l_tmp_name   uchar 512
+
+text fp8l_key_meta     "__metadata__"
+text fp8l_key_dtype    "dtype"
+text fp8l_key_shape    "shape"
+text fp8l_key_offsets  "data_offsets"
+text fp8l_dt_e4m3      "F8_E4M3"
+text fp8l_dt_f32       "F32"
+text fp8l_dt_f16       "F16"
+text fp8l_dt_bf16      "BF16"
+text fp8l_suf_scale    ".scale"
+text fp8l_suf_wscale   ".weight_scale"
+text fp8l_suf_weight   ".weight"
+text fp8l_key_wscale   "weight_scale"
+
+fn fp8l_reset to void
+  put fp8l_count 0 0
+  put fp8l_data_base 0 0
+  put fp8l_buf_len 0 0
+  put fp8l_names_pos 0 0
+  put fp8l_pos 0 0
+  put fp8l_hdr_end 0 0
+end
+
+fn fp8l_skip_ws buf view uchar * to void
+  p = get fp8l_pos 0
+  n = get fp8l_hdr_end 0
+  while lt p n bound 16777216
+    c = get buf p
+    if or eq c 32 or eq c 10 or eq c 13 eq c 9
+      p = add p 1
+    else
+      break
+    end
+  end
+  put fp8l_pos 0 p
+end
+
+note Parse JSON string at fp8l_pos. Returns (start << 32) | len, or 0 on failure.
+fn fp8l_parse_str buf view uchar * to ulong
+  fp8l_skip_ws buf
+  p = get fp8l_pos 0
+  n = get fp8l_hdr_end 0
+  if or ge p n ne get buf p 34
+    ret 0
+  end
+  p = add p 1
+  s0 = p
+  while lt p n bound 4096
+    c = get buf p
+    if eq c 92
+      p = add p 2
+    else
+      if eq c 34
+        slen = sub p s0
+        put fp8l_pos 0 add p 1
+        ret or shl s0 32 slen
+      else
+        p = add p 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn fp8l_parse_u64 buf view uchar * out_val edit ulong * to bool
+  fp8l_skip_ws buf
+  p = get fp8l_pos 0
+  n = get fp8l_hdr_end 0
+  if ge p n
+    ret false
+  end
+  c0 = get buf p
+  if or lt c0 48 gt c0 57
+    ret false
+  end
+  v = ulong 0
+  digits = ulong 0
+  while lt p n bound 32
+    c = get buf p
+    if and ge c 48 le c 57
+      if gt digits 19
+        ret false
+      end
+      d = ulong sub c 48
+      if gt v 1844674407370955161
+        ret false
+      end
+      v = add mul v 10 d
+      digits = add digits 1
+      p = add p 1
+    else
+      break
+    end
+  end
+  put fp8l_pos 0 p
+  put out_val 0 v
+  ret true
+end
+
+fn fp8l_skip_val buf view uchar * to bool
+  fp8l_skip_ws buf
+  p = get fp8l_pos 0
+  n = get fp8l_hdr_end 0
+  if ge p n
+    ret false
+  end
+  c = get buf p
+  if eq c 34
+    sp = fp8l_parse_str buf
+    ret ne sp 0
+  end
+  if or eq c 123 eq c 91
+    open_c = c
+    close_c = uchar 125
+    if eq open_c 91
+      close_c = uchar 93
+    end
+    dep = ulong 1
+    p = add p 1
+    in_s = false
+    while and lt p n gt dep 0 bound 16777216
+      ch = get buf p
+      if in_s
+        if eq ch 92
+          p = add p 1
+        else
+          if eq ch 34
+            in_s = false
+          end
+        end
+      else
+        if eq ch 34
+          in_s = true
+        else
+          if eq ch open_c
+            dep = add dep 1
+          else
+            if eq ch close_c
+              dep = sub dep 1
+            end
+          end
+        end
+      end
+      p = add p 1
+    end
+    if ne dep 0
+      ret false
+    end
+    put fp8l_pos 0 p
+    ret true
+  end
+  start_p = p
+  while lt p n bound 64
+    ch = get buf p
+    if or eq ch 44 or eq ch 125 or eq ch 93 or eq ch 32 or eq ch 10 or eq ch 13 eq ch 9
+      break
+    end
+    p = add p 1
+  end
+  if eq p start_p
+    ret false
+  end
+  put fp8l_pos 0 p
+  ret true
+end
+
+fn fp8l_buf_eq buf view uchar * off ulong slen ulong s view uchar * to bool
+  if ne slen len s
+    ret false
+  end
+  for i ulong slen bound 64
+    if ne get buf add off i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fp8l_parse_tensor_obj buf view uchar * ti ulong avail ulong to bool
+  fp8l_skip_ws buf
+  p = get fp8l_pos 0
+  n = get fp8l_hdr_end 0
+  if or ge p n ne get buf p 123
+    ret false
+  end
+  put fp8l_pos 0 add p 1
+
+  has_dt = false
+  has_sh = false
+  has_off = false
+  closed = false
+  uv = new ulong 1 0
+
+  while lt get fp8l_pos 0 n bound 32
+    fp8l_skip_ws buf
+    p = get fp8l_pos 0
+    if ge p n
+      break
+    end
+    if eq get buf p 125
+      put fp8l_pos 0 add p 1
+      closed = true
+      break
+    end
+    if eq get buf p 44
+      put fp8l_pos 0 add p 1
+      fp8l_skip_ws buf
+      p2 = get fp8l_pos 0
+      if and lt p2 n eq get buf p2 125
+        put fp8l_pos 0 add p2 1
+        closed = true
+        break
+      end
+    end
+    fk = fp8l_parse_str buf
+    if eq fk 0
+      ret false
+    end
+    foff = shr fk 32
+    flen = and fk 0xffffffff
+    fp8l_skip_ws buf
+    p = get fp8l_pos 0
+    if or ge p n ne get buf p 58
+      ret false
+    end
+    put fp8l_pos 0 add p 1
+
+    if fp8l_buf_eq buf foff flen fp8l_key_dtype
+      dv = fp8l_parse_str buf
+      if eq dv 0
+        ret false
+      end
+      doff = shr dv 32
+      dlen = and dv 0xffffffff
+      dt = FP8L_DT_OTHER
+      if fp8l_buf_eq buf doff dlen fp8l_dt_e4m3
+        dt = FP8L_DT_F8_E4M3
+      else
+        if fp8l_buf_eq buf doff dlen fp8l_dt_f32
+          dt = FP8L_DT_F32
+        else
+          if fp8l_buf_eq buf doff dlen fp8l_dt_f16
+            dt = FP8L_DT_F16
+          else
+            if fp8l_buf_eq buf doff dlen fp8l_dt_bf16
+              dt = FP8L_DT_BF16
+            end
+          end
+        end
+      end
+      put fp8l_dtype ti dt
+      has_dt = true
+    else
+      if fp8l_buf_eq buf foff flen fp8l_key_shape
+        fp8l_skip_ws buf
+        p = get fp8l_pos 0
+        if or ge p n ne get buf p 91
+          ret false
+        end
+        put fp8l_pos 0 add p 1
+        nd = uint 0
+        sh_closed = false
+        while lt get fp8l_pos 0 n bound 16
+          fp8l_skip_ws buf
+          p = get fp8l_pos 0
+          if ge p n
+            break
+          end
+          if eq get buf p 93
+            put fp8l_pos 0 add p 1
+            sh_closed = true
+            break
+          end
+          if eq get buf p 44
+            put fp8l_pos 0 add p 1
+            fp8l_skip_ws buf
+          end
+          if not fp8l_parse_u64 buf uv
+            ret false
+          end
+          dv64 = get uv 0
+          if eq nd 0
+            put fp8l_d0 ti dv64
+          end
+          if eq nd 1
+            put fp8l_d1 ti dv64
+          end
+          if eq nd 2
+            put fp8l_d2 ti dv64
+          end
+          if eq nd 3
+            put fp8l_d3 ti dv64
+          end
+          if ge nd 4
+            ret false
+          end
+          nd = add nd 1
+        end
+        if not sh_closed
+          ret false
+        end
+        put fp8l_ndim ti nd
+        has_sh = true
+      else
+        if fp8l_buf_eq buf foff flen fp8l_key_offsets
+          fp8l_skip_ws buf
+          p = get fp8l_pos 0
+          if or ge p n ne get buf p 91
+            ret false
+          end
+          put fp8l_pos 0 add p 1
+          if not fp8l_parse_u64 buf uv
+            ret false
+          end
+          s_off = get uv 0
+          fp8l_skip_ws buf
+          p = get fp8l_pos 0
+          if or ge p n ne get buf p 44
+            ret false
+          end
+          put fp8l_pos 0 add p 1
+          if not fp8l_parse_u64 buf uv
+            ret false
+          end
+          e_off = get uv 0
+          fp8l_skip_ws buf
+          p = get fp8l_pos 0
+          if or ge p n ne get buf p 93
+            ret false
+          end
+          put fp8l_pos 0 add p 1
+          if or gt s_off e_off gt e_off avail
+            ret false
+          end
+          put fp8l_off_start ti s_off
+          put fp8l_off_end ti e_off
+          has_off = true
+        else
+          if not fp8l_skip_val buf
+            ret false
+          end
+        end
+      end
+    end
+  end
+
+  if or not closed or not has_dt or not has_sh not has_off
+    ret false
+  end
+  ret true
+end
+
+note Parse Safetensors binary buffer [8-byte LE header len | JSON header | tensor data].
+note Fail-closed on truncated header, header > 16 MiB, header past EOF, invalid JSON,
+note start > end, or data_offsets past EOF.
+fn fp8l_parse_safetensors buf view uchar * blen ulong to bool
+  fp8l_reset
+  if le blen 8
+    ret false
+  end
+  hlen = ulong 0
+  for i ulong 8 bound 8
+    hlen = or hlen shl ulong get buf i mul i 8
+  end
+  if or eq hlen 0 gt hlen FP8L_MAX_HDR
+    ret false
+  end
+  if gt hlen sub blen 8
+    ret false
+  end
+  dbase = add 8 hlen
+  avail = sub blen dbase
+  put fp8l_pos 0 8
+  put fp8l_hdr_end 0 dbase
+
+  fp8l_skip_ws buf
+  p0 = get fp8l_pos 0
+  if or ge p0 dbase ne get buf p0 123
+    fp8l_reset
+    ret false
+  end
+  put fp8l_pos 0 add p0 1
+
+  closed_root = false
+  while lt get fp8l_pos 0 dbase bound 2048
+    fp8l_skip_ws buf
+    p = get fp8l_pos 0
+    if ge p dbase
+      break
+    end
+    if eq get buf p 125
+      put fp8l_pos 0 add p 1
+      closed_root = true
+      break
+    end
+    if eq get buf p 44
+      put fp8l_pos 0 add p 1
+      fp8l_skip_ws buf
+      p2 = get fp8l_pos 0
+      if and lt p2 dbase eq get buf p2 125
+        put fp8l_pos 0 add p2 1
+        closed_root = true
+        break
+      end
+    end
+
+    kpack = fp8l_parse_str buf
+    if eq kpack 0
+      fp8l_reset
+      ret false
+    end
+    koff = shr kpack 32
+    klen = and kpack 0xffffffff
+    if or eq klen 0 gt klen 256
+      fp8l_reset
+      ret false
+    end
+    fp8l_skip_ws buf
+    p = get fp8l_pos 0
+    if or ge p dbase ne get buf p 58
+      fp8l_reset
+      ret false
+    end
+    put fp8l_pos 0 add p 1
+
+    if fp8l_buf_eq buf koff klen fp8l_key_meta
+      if not fp8l_skip_val buf
+        fp8l_reset
+        ret false
+      end
+    else
+      ti = get fp8l_count 0
+      if ge ti FP8L_MAX_TENSORS
+        fp8l_reset
+        ret false
+      end
+      npos = get fp8l_names_pos 0
+      if gt add npos klen FP8L_NAMES_CAP
+        fp8l_reset
+        ret false
+      end
+      put fp8l_name_off ti npos
+      put fp8l_name_len ti klen
+      for j ulong klen bound 256
+        put fp8l_names add npos j get buf add koff j
+      end
+      put fp8l_names_pos 0 add npos klen
+      put fp8l_dtype ti FP8L_DT_UNKNOWN
+      put fp8l_ndim ti 0
+      put fp8l_d0 ti 0
+      put fp8l_d1 ti 0
+      put fp8l_d2 ti 0
+      put fp8l_d3 ti 0
+      put fp8l_off_start ti 0
+      put fp8l_off_end ti 0
+
+      if not fp8l_parse_tensor_obj buf ti avail
+        fp8l_reset
+        ret false
+      end
+      put fp8l_count 0 add ti 1
+    end
+  end
+
+  if not closed_root
+    fp8l_reset
+    ret false
+  end
+  put fp8l_data_base 0 dbase
+  put fp8l_buf_len 0 blen
+  ret true
+end
+
+fn fp8l_tensor_count to ulong
+  ret get fp8l_count 0
+end
+
+fn fp8l_find_tensor name view uchar * nlen ulong to long
+  nt = get fp8l_count 0
+  for i ulong nt bound 512
+    if eq get fp8l_name_len i nlen
+      off = get fp8l_name_off i
+      ok = true
+      for j ulong nlen bound 256
+        if ne get fp8l_names add off j get name j
+          ok = false
+          break
+        end
+      end
+      if ok
+        ret long i
+      end
+    end
+  end
+  ret -1
+end
+
+fn fp8l_is_valid_scale_f32 x f32 to bool
+  bits = bitcast uint x
+  if eq and bits 0x7f800000 0x7f800000
+    ret false
+  end
+  ret gt x 0.0f32
+end
+
+fn fp8l_read_f32_le buf view uchar * off ulong to f32
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  b2 = uint get buf add off 2
+  b3 = uint get buf add off 3
+  u = or b0 or shl b1 8 or shl b2 16 shl b3 24
+  ret bitcast f32 u
+end
+
+note Locate and validate a named 2D "F8_E4M3" weight tensor [N, K] with K % 4 == 0.
+note Writes out_desc[0..4] = [N, K, K/4, abs_data_off, n_bytes].
+fn fp8l_load_weight_desc buf view uchar * blen ulong name view uchar * nlen ulong out_desc edit ulong * to bool
+  dbase = get fp8l_data_base 0
+  if or le dbase 8 gt dbase blen
+    ret false
+  end
+  idx = fp8l_find_tensor name nlen
+  if lt idx 0
+    ret false
+  end
+  ti = ulong idx
+  if ne get fp8l_dtype ti FP8L_DT_F8_E4M3
+    ret false
+  end
+  if ne get fp8l_ndim ti 2
+    ret false
+  end
+  n_rows = get fp8l_d0 ti
+  k_cols = get fp8l_d1 ti
+  if or eq n_rows 0 or eq k_cols 0 ne rem k_cols 4 0
+    ret false
+  end
+  if or gt n_rows FP8L_MAX_DIM gt k_cols FP8L_MAX_DIM
+    ret false
+  end
+  need_bytes = mul n_rows k_cols
+  s_off = get fp8l_off_start ti
+  e_off = get fp8l_off_end ti
+  if or gt s_off e_off ne sub e_off s_off need_bytes
+    ret false
+  end
+  if gt e_off sub blen dbase
+    ret false
+  end
+  put out_desc 0 n_rows
+  put out_desc 1 k_cols
+  put out_desc 2 shr k_cols 2
+  put out_desc 3 add dbase s_off
+  put out_desc 4 need_bytes
+  ret true
+end
+
+fn fp8l_load_scale_idx buf view uchar * ti ulong n_rows ulong out_scale edit f32 * out_cap ulong to bool
+  dbase = get fp8l_data_base 0
+  blen = get fp8l_buf_len 0
+  if or le dbase 8 or gt dbase blen or eq n_rows 0 lt out_cap n_rows
+    ret false
+  end
+  if ne get fp8l_dtype ti FP8L_DT_F32
+    ret false
+  end
+  nd = get fp8l_ndim ti
+  elems = ulong 0
+  if eq nd 0
+    elems = ulong 1
+  else
+    if eq nd 1
+      d0 = get fp8l_d0 ti
+      if eq d0 1
+        elems = ulong 1
+      else
+        if eq d0 n_rows
+          elems = n_rows
+        else
+          ret false
+        end
+      end
+    else
+      ret false
+    end
+  end
+  need_bytes = mul elems 4
+  s_off = get fp8l_off_start ti
+  e_off = get fp8l_off_end ti
+  if or gt s_off e_off ne sub e_off s_off need_bytes
+    ret false
+  end
+  if gt e_off sub blen dbase
+    ret false
+  end
+  abs_off = add dbase s_off
+  if eq elems 1
+    sv = fp8l_read_f32_le buf abs_off
+    if not fp8l_is_valid_scale_f32 sv
+      ret false
+    end
+    for r ulong n_rows bound 1048576
+      put out_scale r sv
+    end
+    ret true
+  end
+  for r ulong n_rows bound 1048576
+    sv = fp8l_read_f32_le buf add abs_off mul r 4
+    if not fp8l_is_valid_scale_f32 sv
+      ret false
+    end
+    put out_scale r sv
+  end
+  ret true
+end
+
+fn fp8l_build_suffixed base view uchar * blen ulong suf view uchar * to ulong
+  slen = len suf
+  tot = add blen slen
+  if or eq blen 0 gt tot 512
+    ret 0
+  end
+  for i ulong blen bound 256
+    put fp8l_tmp_name i get base i
+  end
+  for j ulong slen bound 64
+    put fp8l_tmp_name add blen j get suf j
+  end
+  ret tot
+end
+
+fn fp8l_ends_with name view uchar * nlen ulong suf view uchar * to bool
+  slen = len suf
+  if le nlen slen
+    ret false
+  end
+  off = sub nlen slen
+  for i ulong slen bound 64
+    if ne get name add off i get suf i
+      ret false
+    end
+  end
+  ret true
+end
+
+note Load optional "F32" scale tensor for a weight tensor into out_scale[0..n_rows-1].
+note Lookup order: <name>.scale, <name>.weight_scale, <prefix>.weight_scale / <prefix>.scale
+note (when <name> ends with ".weight"), or "weight_scale". Broadcasts scalar [1] to [N].
+note Defaults to 1.0f32 when no scale tensor is present; fails closed on invalid scale tensor.
+fn fp8l_load_scale buf view uchar * name view uchar * n_rows ulong out_scale edit f32 * out_cap ulong to bool
+  nlen = len name
+  if or eq n_rows 0 lt out_cap n_rows
+    ret false
+  end
+  tlen = fp8l_build_suffixed name nlen fp8l_suf_scale
+  if gt tlen 0
+    idx = fp8l_find_tensor fp8l_tmp_name tlen
+    if ge idx 0
+      ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+    end
+  end
+  tlen = fp8l_build_suffixed name nlen fp8l_suf_wscale
+  if gt tlen 0
+    idx = fp8l_find_tensor fp8l_tmp_name tlen
+    if ge idx 0
+      ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+    end
+  end
+  if fp8l_ends_with name nlen fp8l_suf_weight
+    plen = sub nlen len fp8l_suf_weight
+    tlen = fp8l_build_suffixed name plen fp8l_suf_wscale
+    if gt tlen 0
+      idx = fp8l_find_tensor fp8l_tmp_name tlen
+      if ge idx 0
+        ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+      end
+    end
+    tlen = fp8l_build_suffixed name plen fp8l_suf_scale
+    if gt tlen 0
+      idx = fp8l_find_tensor fp8l_tmp_name tlen
+      if ge idx 0
+        ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+      end
+    end
+  end
+  idx = fp8l_find_tensor fp8l_key_wscale len fp8l_key_wscale
+  if ge idx 0
+    ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+  end
+  for r ulong n_rows bound 1048576
+    put out_scale r 1.0f32
+  end
+  ret true
+end
+
+note Pack [N, K] FP8 weight bytes directly from Safetensors buffer into spv_fp8.om's
+note B_u32[N, K/4] layout (4 FP8 bytes per u32, little-endian) with zero host FP32 expansion.
+note desc[0..4] = [N, K, K/4, data_off, n_bytes] (produced by fp8l_load_weight_desc).
+fn fp8l_pack_u32_weights buf view uchar * blen ulong desc view ulong * dst_u32 edit uint * dst_cap_u32 ulong to bool
+  n_rows = get desc 0
+  k_cols = get desc 1
+  data_off = get desc 3
+  if or eq n_rows 0 or eq k_cols 0 ne rem k_cols 4 0
+    ret false
+  end
+  if or gt n_rows FP8L_MAX_DIM gt k_cols FP8L_MAX_DIM
+    ret false
+  end
+  n_bytes = mul n_rows k_cols
+  n_u32 = shr n_bytes 2
+  if or lt dst_cap_u32 n_u32 or gt data_off blen gt n_bytes sub blen data_off
+    ret false
+  end
+  for w ulong n_u32 bound 16777216
+    p = add data_off shl w 2
+    b0 = uint get buf p
+    b1 = uint get buf add p 1
+    b2 = uint get buf add p 2
+    b3 = uint get buf add p 3
+    word = or b0 or shl b1 8 or shl b2 16 shl b3 24
+    put dst_u32 w word
+  end
+  ret true
+end

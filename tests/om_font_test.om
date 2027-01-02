@@ -1,0 +1,243 @@
+note SPDX-License-Identifier: MIT
+note OmegaPulsar om_font_test.om: Pure-Omega vector stroke font & AA rasterizer test.
+note Composes with hdr om2 + src/ui/02b_om_font.om + tests/om_font_test.om.
+
+const OMFT_W uint 1280
+const OMFT_H uint 240
+const OMFT_BG_R uchar 18
+const OMFT_BG_G uchar 22
+const OMFT_BG_B uchar 32
+const OMFT_FG_R uint 240
+const OMFT_FG_G uint 246
+const OMFT_FG_B uint 255
+const OMFT_FG_RGBA uint 4042719231
+
+global g_omft_cfg uint 6
+global g_omft_short uint 5
+global g_omft_ctrl uchar 4
+
+text t_omft_str "OmegaPulsar 1.6.0 — Pure OM Vector Font!"
+text t_omft_pass "OM_FONT_TEST PASS\n"
+
+fn omft_clear_bg fb edit uchar * to void
+tot = mul ulong OMFT_W ulong OMFT_H
+i = ulong 0
+while lt i tot bound 307200
+o = mul i 4
+put fb o OMFT_BG_R
+put fb add o 1 OMFT_BG_G
+put fb add o 2 OMFT_BG_B
+put fb add o 3 uchar 255
+i = add i 1
+end
+end
+
+fn omft_check_band fb view uchar * y0 uint y1 uint to int
+full_px = uint 0
+aa_px = uint 0
+y = y0
+while lt y y1 bound 240
+row = mul mul ulong y ulong OMFT_W 4
+x = uint 0
+while lt x OMFT_W bound 1280
+r = uint get fb add row mul ulong x 4
+if eq r OMFT_FG_R
+full_px = add full_px 1
+else
+if and gt r uint OMFT_BG_R lt r OMFT_FG_R
+aa_px = add aa_px 1
+end
+end
+x = add x 1
+end
+y = add y 1
+end
+if or eq full_px 0 eq aa_px 0
+ret -1
+end
+ret 0
+end
+
+fn omft_set_cfg dw uint dh uint x uint y uint px_h uint rgba uint to void
+put g_omft_cfg 0 dw
+put g_omft_cfg 1 dh
+put g_omft_cfg 2 x
+put g_omft_cfg 3 y
+put g_omft_cfg 4 px_h
+put g_omft_cfg 5 rgba
+end
+
+fn main to int
+fb = new uchar 1228800 0
+small_fb = new uchar 64 0
+omft_clear_bg fb
+
+note Positive 1: proportional advance widths ('W' > 'i', 'm' > 'l') at 14px, 24px, 48px
+if le omf_glyph_advance 87 14 omf_glyph_advance 105 14
+ret 1
+end
+if le omf_glyph_advance 87 24 omf_glyph_advance 105 24
+ret 2
+end
+if le omf_glyph_advance 87 48 omf_glyph_advance 105 48
+ret 3
+end
+if le omf_glyph_advance 109 24 omf_glyph_advance 108 24
+ret 4
+end
+
+note Positive 2: render at 14px, 24px, 48px and verify measure == draw + full & AA pixels
+m14 = omf_measure_str t_omft_str len t_omft_str 14
+m24 = omf_measure_str t_omft_str len t_omft_str 24
+m48 = omf_measure_str t_omft_str len t_omft_str 48
+if or eq m14 0 or le m24 m14 le m48 m24
+ret 5
+end
+
+omft_set_cfg OMFT_W OMFT_H 24 16 14 OMFT_FG_RGBA
+w14 = omf_draw_str_rgba fb g_omft_cfg t_omft_str len t_omft_str
+if ne w14 int m14
+ret 6
+end
+if lt omft_check_band fb 12 44 0
+ret 7
+end
+
+omft_set_cfg OMFT_W OMFT_H 24 56 24 OMFT_FG_RGBA
+w24 = omf_draw_str_rgba fb g_omft_cfg t_omft_str len t_omft_str
+if ne w24 int m24
+ret 8
+end
+if lt omft_check_band fb 50 96 0
+ret 9
+end
+
+omft_set_cfg OMFT_W OMFT_H 24 116 48 OMFT_FG_RGBA
+w48 = omf_draw_str_rgba fb g_omft_cfg t_omft_str len t_omft_str
+if ne w48 int m48
+ret 10
+end
+if lt omft_check_band fb 110 196 0
+ret 11
+end
+
+note Positive 3: edge clipping at bottom-right corner without crash
+omft_set_cfg OMFT_W OMFT_H sub OMFT_W 4 sub OMFT_H 4 24 OMFT_FG_RGBA
+wclip = omf_draw_str_rgba fb g_omft_cfg t_omft_str len t_omft_str
+if ne wclip int m24
+ret 12
+end
+
+note Negative-control mutant 1: px_h = 0 MUST fail closed
+if ne omf_glyph_advance 65 0 0
+ret 21
+end
+if ne omf_measure_str t_omft_str len t_omft_str 0 0
+ret 22
+end
+omft_set_cfg OMFT_W OMFT_H 10 10 0 OMFT_FG_RGBA
+if ge omf_draw_glyph_rgba fb g_omft_cfg 65 0
+ret 23
+end
+if ge omf_draw_str_rgba fb g_omft_cfg t_omft_str len t_omft_str 0
+ret 24
+end
+
+note Negative-control mutant 2: px_h = 5 (< 6) MUST fail closed
+if ne omf_glyph_advance 65 5 0
+ret 25
+end
+if ne omf_measure_str t_omft_str len t_omft_str 5 0
+ret 26
+end
+omft_set_cfg OMFT_W OMFT_H 10 10 5 OMFT_FG_RGBA
+if ge omf_draw_glyph_rgba fb g_omft_cfg 65 0
+ret 27
+end
+if ge omf_draw_str_rgba fb g_omft_cfg t_omft_str len t_omft_str 0
+ret 28
+end
+
+note Negative-control mutant 3: px_h = 257 (> 256) MUST fail closed
+if ne omf_glyph_advance 65 257 0
+ret 29
+end
+if ne omf_measure_str t_omft_str len t_omft_str 257 0
+ret 30
+end
+omft_set_cfg OMFT_W OMFT_H 10 10 257 OMFT_FG_RGBA
+if ge omf_draw_glyph_rgba fb g_omft_cfg 65 0
+ret 31
+end
+if ge omf_draw_str_rgba fb g_omft_cfg t_omft_str len t_omft_str 0
+ret 32
+end
+
+note Negative-control mutant 4: dst_w = 0 MUST fail closed
+omft_set_cfg 0 OMFT_H 0 0 24 OMFT_FG_RGBA
+if ge omf_draw_glyph_rgba fb g_omft_cfg 65 0
+ret 33
+end
+if ge omf_draw_str_rgba fb g_omft_cfg t_omft_str len t_omft_str 0
+ret 34
+end
+
+note Negative-control mutant 5: dst_h = 0 MUST fail closed
+omft_set_cfg OMFT_W 0 0 0 24 OMFT_FG_RGBA
+if ge omf_draw_glyph_rgba fb g_omft_cfg 65 0
+ret 35
+end
+if ge omf_draw_str_rgba fb g_omft_cfg t_omft_str len t_omft_str 0
+ret 36
+end
+
+note Negative-control mutant 6: truncated dst buffer MUST fail closed
+omft_set_cfg 100 100 0 0 24 OMFT_FG_RGBA
+if ge omf_draw_glyph_rgba small_fb g_omft_cfg 65 0
+ret 37
+end
+if ge omf_draw_str_rgba small_fb g_omft_cfg t_omft_str len t_omft_str 0
+ret 38
+end
+
+note Negative-control mutant 7: cfg too short (< 6 elements) MUST fail closed
+put g_omft_short 0 OMFT_W
+put g_omft_short 1 OMFT_H
+put g_omft_short 2 0
+put g_omft_short 3 0
+put g_omft_short 4 24
+if ge omf_draw_glyph_rgba fb g_omft_short 65 0
+ret 39
+end
+if ge omf_draw_str_rgba fb g_omft_short t_omft_str len t_omft_str 0
+ret 40
+end
+
+note Negative-control mutant 8: control char ch = 7 handled safely & fails closed
+if ne omf_glyph_advance 7 24 0
+ret 41
+end
+omft_set_cfg OMFT_W OMFT_H 10 10 24 OMFT_FG_RGBA
+if ge omf_draw_glyph_rgba fb g_omft_cfg 7 0
+ret 42
+end
+put g_omft_ctrl 0 uchar 7
+put g_omft_ctrl 1 uchar 65
+put g_omft_ctrl 2 uchar 7
+put g_omft_ctrl 3 uchar 0
+wctrl = omf_draw_str_rgba fb g_omft_cfg g_omft_ctrl 4
+if ne wctrl int omf_glyph_advance 65 24
+ret 43
+end
+
+note Negative-control mutant 9: slen > len s MUST fail closed
+if ne omf_measure_str t_omft_str add len t_omft_str 1 24 0
+ret 44
+end
+if ge omf_draw_str_rgba fb g_omft_cfg t_omft_str add len t_omft_str 1 0
+ret 45
+end
+
+ign = write 1 t_omft_pass 0 len t_omft_pass
+ret 0
+end
