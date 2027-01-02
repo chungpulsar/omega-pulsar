@@ -6,7 +6,7 @@
 
 ### **0 Python. 0 PyTorch. 0 C/C++. 0 Rust. 0 CUDA. 0 Vulkan. 0 libc. 0 ffmpeg.**
 
-*A local AI image & 22B video/audio studio in `1.8 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.*
+*A local AI image & 22B video/audio studio (`8–24 GB VRAM`) in `1.8 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.*
 
 [chungpulsar.com](https://chungpulsar.com/) · [X (@chungpulsar)](https://x.com/chungpulsar) · [GitHub Sponsors](https://github.com/sponsors/chungpulsar) · **MIT Open Source** · **Ω** Built in [Omega `2.1.7`](https://omegese.com/) ([`omega-compiler`](https://github.com/drakestapleton/omega-compiler) by [Drake Stapleton](https://x.com/drakestapleton))
 
@@ -20,7 +20,7 @@
 
 ```text
 Typical AI Stack : Browser → Electron → Python → PyTorch → CUDA → cuDNN → Vulkan → FFmpeg   (~12 GB)
-OmegaPulsar 1.1  : Pure-Omega Static ELFs ──▶ Linux Kernel (/dev/nvidia*, /dev/dri, /dev/snd) (~1.8 MB)
+OmegaPulsar 1.2  : Pure-Omega Static ELFs ──▶ Linux Kernel (/dev/nvidia*, /dev/dri, /dev/snd) (~1.8 MB)
 ```
 
 ```bash
@@ -32,7 +32,7 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 
 ![OmegaPulsar 1.1.0 — Pulsar Cosmic Studio UI](docs/ui-pulsar.png)
 
-**Deep Dives:** [SM_89 Postmortem & Benchmarks](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · [Direct-to-Kernel DRM/ALSA I/O](docs/DIRECT-KERNEL-IO.md) · [Brand & Logo Guide](docs/BRAND-AND-LOGO.md) · [Project Plan](docs/PROJECT-PLAN.md) · [Compatibility Matrix](docs/COMPATIBILITY.md) · [`1.0.0` Schema Freeze (`ADR-0007`)](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)
+**Deep Dives:** [Getting Started](docs/GETTING-STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [SM_89 Postmortem & Benchmarks](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · [Direct-to-Kernel DRM/ALSA I/O](docs/DIRECT-KERNEL-IO.md) · [Brand & Logo Guide](docs/BRAND-AND-LOGO.md) · [Project Plan](docs/PROJECT-PLAN.md) · [Compatibility Matrix](docs/COMPATIBILITY.md) · [`1.0.0` Schema Freeze (`ADR-0007`)](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)
 
 ---
 
@@ -61,7 +61,7 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 - **Direct `/dev/nvidia*` `SM_89` Compiler:** Compiles ~35 SPIR-V shaders in `~4 ms` to Ada Tensor-Core SASS (`HMMA`, FlashAttention-2, full-VRAM `ltx25-22b`).
 - **Dual Zero-VRAM Studio UIs:** Wayland (`omegapulsar-ui`) + **zero-socket** bare-metal Linux DRM/KMS + raw ALSA (`omegapulsar-drm`), with 4 built-in themes (`Lunar`, `Pulsar`, `Darkroom`, `Daylight`).
 - **Pure-Omega Media & Vector Stack:** Clean-room H.264 + AAC-LC `.mp4` / lossless `.spv` recorder (`omegapulsar-rec`), all-in-one PNG/SVG/SPV1/WAV media CLI (`bin/om-media`: `drawtext`, `fit`, `overlay`, `svg2png`, `png2spv`, `spv-edit`, `encode`), and `oMGa` verifier (`bin/spv2mp4`).
-- **6/6 Drake's Laws `PASS`:** 100% offline, zero `make`, `127/127` fail-closed `UB_AUDIT_TEST`, `17/17` + `16/16` mutant `RELEASE_GATE`, frozen `1.0.0` schemas ([ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). Single-GPU scope: Linux x86-64 RTX 4090 (`sm_89`); other GPUs/OSes `NOT_RUN` ([COMPATIBILITY.md](docs/COMPATIBILITY.md)).
+- **6/6 Drake's Laws `PASS`:** 100% offline, zero `make`, `127/127` fail-closed `UB_AUDIT_TEST`, `17/17` + `16/16` mutant `RELEASE_GATE`, frozen `1.0.0` schemas ([ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). See [GPU & Architecture Status](#gpu--architecture-status) and [COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 | Binary | Size | Role |
 |---|---:|---|
@@ -73,6 +73,20 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 | `bin/spv2mp4` | `86 KB` | `SPV1` (+ `.wav`) → ISO BMFF H.264 + FLAC `.mp4` muxer & `oMGa` `--verify` |
 | `bin/omega-flux3-worker` | `603 KB` | Direct `sm_89` FLUX.3 Image Klein (`Q8_0` DiT + Qwen3-VL-4B + FLUX.2 VAE) worker |
 | `bin/omega-ltx25-worker` | `712 KB` | Direct `sm_89` LTX-2.5 22B Distilled (`Q6_K` DiT + Gemma-4 12B + Video/Audio VAEs) worker |
+
+## GPU & Architecture Status
+
+| Platform / Architecture | Status | Details |
+| :--- | :--- | :--- |
+| **Linux x86-64 (AMD Ryzen/EPYC & Intel CPUs)** | **`PASS`** | Static Pure-Omega ELFs (`0` Python, `0` CUDA, `0` FFmpeg, `0` libc) |
+| **NVIDIA Ada Lovelace (`sm_89`: RTX 4060 / 4070 / 4080 / 4090, 8–24 GB)** | **`PASS` / `VISUALLY_VERIFIED`** | Direct zero-`.so` workers across 8/12/16/24 GB VRAM tiers (`flux3-klein` bit-exact SHA-256 + `ltx25-22b` stereo audio & seamless `>5 s`, universal `om-media` Export MP4) |
+| **NVIDIA Ampere (`sm_86`: RTX 3060–3090, 8–24 GB)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `AMPERE_COMPUTE_B (0xc7c0)` + `SASS_VERSION=0x86` + `sm86_arch.om` (`SM86_TEST PASS`) — hardware testers welcome! |
+| **NVIDIA Blackwell (`sm_120`: RTX 5070–5090)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `bw_arch.om` + `sm120_enc.om` + `qmd_v5.om` + `spv_sm120_cc.om` (`BW_ARCH`/`SM120`/`SPV_SM120` `PASS`) — hardware testers welcome! |
+| **AMD RDNA 3/4 (RX 7000 / 9000)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `/dev/kfd` HSA AQL + `rdna3_arch.om` + `rdna3_enc.om` (`RDNA3_TEST PASS`) — hardware testers welcome! |
+| **Intel Arc (Alchemist / Battlemage)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `DRM_IOCTL_XE_*` `COMPUTE_WALKER` + `xe2_arch.om` + `xe2_enc.om` (`XE2_TEST PASS`) — hardware testers welcome! |
+| **Opt-in Universal Vulkan 1.1 Bridge (`--backend vk`)** | **`PASS` / `VISUALLY_VERIFIED`** *(flux3-klein)* | `vk_link_std.om` + `vk_rt_std.om` + `spv_vk_lower.om` (`VK_STD_TEST PASS`, live `flux3-klein` `VISUALLY_VERIFIED`) |
+
+We are actively porting, testing, and supporting all major GPUs and OSes (macOS / Windows) **100% open-source under MIT** — community hardware testers and PR contributors are warmly welcome!
 
 ## Build from Source (Linux x86-64)
 
@@ -97,11 +111,13 @@ OMC=./omc-x86_64 ./build test
 OmegaPulsar binaries are 100% offline (zero network code). Place local model weights under `models/{diffusion,llm,vae,ltx2.5}` matching `models/*.tsv` (verified by `WEIGHT_SHA_TEST`), then run from the repo root:
 
 ```bash
+./omegapulsar --check                                                         # verify GPU nodes, binaries & preset weights
 ./omegapulsar-ui                                                              # desktop Studio UI (Wayland)
 ./omegapulsar-drm                                                             # zero-socket DRM/KMS + ALSA kiosk UI (Linux VT)
 ./omegapulsar --model flux3-klein --size 1024x576 "a red fox in snow"         # one-shot image
+./omegapulsar --model flux3-klein --vram 8192 --size 1024x576 "misty cedar forest"  # 8 GB VRAM tier cap
 ./omegapulsar --model ltx25-22b --size 512x320 --frames 9 --audio "rain on neon asphalt"
-./bin/spv2mp4 out/0002.spv out/0002.mp4 && ./bin/spv2mp4 --verify out/0002.mp4
+./bin/om-media encode out/0002.spv --out out/0002.mp4 --audio auto            # universal H.264 + AAC-LC MP4 export
 ./omegapulsar --model flux3-klein                                             # interactive warm-VRAM REPL
 ./omegapulsar --daemon --model flux3-klein &                                  # persistent warm-VRAM CLI daemon (0.66s 1-shot!)
 ./omegapulsar --daemon-stop --model flux3-klein                               # stop daemon cleanly
@@ -187,7 +203,7 @@ UI shortcuts: `Ctrl+L` focuses the prompt, `Ctrl+Enter` manifests/runs, `Ctrl+B`
 <summary>CLI options and interactive commands (frozen per ADR-0007)</summary>
 
 ```
-Usage: ./omegapulsar [--model <preset-or-path>] [--worker <path>] [--size WxH] [--steps N] [--cfg <float>] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <png>] [--init <png>] [--mask <png|region:x,y,w,h>] [--region x,y,w,h] [--strength <float>] [--video] [--frames N] [--fps N] [--audio] [--models] [--recipe <id|last>] [--agent] [--pipe] [--debug] [--version] ["<prompt>"]
+Usage: ./omegapulsar [--model <name-or-path>] [--worker <path>] [--cfg <float>] [--size WxH] [--steps N] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <image>] [--vram <MiB>] [--backend <ada|vk>] [--check] [--debug] [--version] ["<prompt>"]
 ```
 With a prompt, OmegaPulsar runs one generation, prints `out/NNNN.png (X.XXs)` (or `.spv`), appends `recipes.tsv`, and exits `0`. Without a prompt, it starts interactive warm-VRAM REPL mode.
 
@@ -208,7 +224,9 @@ With a prompt, OmegaPulsar runs one generation, prints `out/NNNN.png (X.XXs)` (o
 | `--strength <float>` | Edit strength `0.0..1.0` (`0.95` masked default, `0.75` unmasked). |
 | `--video` / `--frames N` / `--fps N` / `--audio` | Video (`1..256` frames, `1..60` fps) and stereo 24 kHz `.wav` output (`ltx25-22b`). |
 | `--models` | Emit available presets from `models/*.tsv` and exit `0`. |
-| `--check` | Offline preflight check of NVIDIA device nodes and Pure-Omega binaries (`exit 0`). |
+| `--vram <MiB>` | Cap worker VRAM budget (`2048..131072`; forwards `OMEGAPULSAR_VRAM_MB=<N>`). |
+| `--backend <ada\|vk>` | Select worker backend (`ada` default direct `sm_89`; opt-in `vk` for Vulkan 1.1; honors `OMEGAPULSAR_BACKEND=vk`). |
+| `--check` | Offline preflight check of NVIDIA device nodes, Pure-Omega binaries, and `models/*.tsv` weights (`exit 0`). |
 | `--recipe <id\|last>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md` & [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). |
 | `--pipe` | Line-delimited warm-VRAM `stdin`/`stdout` protocol used by `omegapulsar-ui` / `omegapulsar-drm`. |
@@ -227,7 +245,7 @@ omega-pulsar/
   build.om              100% Pure-Omega self-hosted build, test, and release coordinator
   AGENTS.md             Agent-first CLI workflow & pinned omc SHA-256
   release/CURRENT.tsv   Pinned release version, omc 2.1.7 & LICENSE SHA-256
-  src/UNITS.tsv         1:1 registry of all 71 Pure-Omega source modules & owning gates
+  src/UNITS.tsv         1:1 registry of all 92 Pure-Omega source modules & owning gates
   src/*.om              Core CLI, REPL, presets, recipes, and --agent/--pipe/--daemon IPC
   src/os/00_linux.om    Raw Linux x86-64 syscall layer
   src/gpu/              Direct-to-silicon Ada SM_89 NVRM/UVM/QMDv3/DMA + SPIR-V -> SASS compiler
