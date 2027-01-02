@@ -130,7 +130,7 @@ fn nv4l_parse_u64 buf view uchar * out_val edit ulong * to bool
         ret false
       end
       d = ulong sub c 48
-      if gt v 1844674407370955161
+      if or gt v 1844674407370955161 and eq v 1844674407370955161 gt d 5
         ret false
       end
       v = add mul v 10 d
@@ -699,7 +699,7 @@ note or "weight_scale". Fails closed if missing or mismatched.
 fn nv4l_load_bscale_desc buf view uchar * name view uchar * n_rows ulong k_cols ulong out_desc edit ulong * to bool
   requires ge len out_desc 5
   nlen = len name
-  if or eq nlen 0 or eq n_rows 0 or eq k_cols 0 ne rem k_cols 16 0
+  if or eq nlen 0 or eq n_rows 0 or gt n_rows NV4L_MAX_DIM or eq k_cols 0 or gt k_cols NV4L_MAX_DIM ne rem k_cols 16 0
     ret false
   end
   tlen = nv4l_build_suffixed name nlen nv4l_suf_bscale
@@ -758,7 +758,7 @@ fn nv4l_load_tensor_scale_idx buf view uchar * ti ulong n_rows ulong out_scale e
   requires lt ti NV4L_MAX_TENSORS
   dbase = get nv4l_data_base 0
   blen = get nv4l_buf_len 0
-  if or le dbase 8 or gt dbase blen or gt blen len buf or eq n_rows 0 lt out_cap n_rows
+  if or le dbase 8 or gt dbase blen or gt blen len buf or eq n_rows 0 or gt n_rows NV4L_MAX_DIM lt out_cap n_rows
     ret false
   end
   if ne get nv4l_dtype ti NV4L_DT_F32
@@ -821,7 +821,7 @@ note "weight_scale_2", or "tensor_scale". Broadcasts scalar []/[1] to [N].
 note Defaults to 1.0f32 when omitted; fails closed on invalid dtype/shape/NaN/<=0 scale.
 fn nv4l_load_tensor_scale buf view uchar * name view uchar * n_rows ulong out_scale edit f32 * out_cap ulong to bool
   nlen = len name
-  if or eq n_rows 0 lt out_cap n_rows
+  if or eq n_rows 0 or gt n_rows NV4L_MAX_DIM lt out_cap n_rows
     ret false
   end
   tlen = nv4l_build_suffixed name nlen nv4l_suf_tscale
@@ -885,6 +885,9 @@ fn nv4l_pack_u32_weights buf view uchar * blen ulong desc view ulong * dst_u32 e
   end
   n_bytes = mul n_rows shr k_cols 1
   n_u32 = shr n_bytes 2
+  if gt n_u32 16777216
+    ret false
+  end
   if or gt blen len buf or lt dst_cap_u32 n_u32 or gt data_off blen gt n_bytes sub blen data_off
     ret false
   end
@@ -911,10 +914,10 @@ fn nv4l_pack_u32_bscales buf view uchar * blen ulong desc view ulong * dst_u32 e
   n_u32 = get desc 2
   data_off = get desc 3
   n_bytes = get desc 4
-  if or eq n_rows 0 or eq k16 0 ne mul n_rows k16 n_bytes
+  if or eq n_rows 0 or gt n_rows NV4L_MAX_DIM or eq k16 0 or gt k16 shr NV4L_MAX_DIM 4 ne mul n_rows k16 n_bytes
     ret false
   end
-  if ne n_u32 shr add n_bytes 3 2
+  if or ne n_u32 shr add n_bytes 3 2 gt n_u32 4194304
     ret false
   end
   if or gt blen len buf or lt dst_cap_u32 n_u32 or gt data_off blen gt n_bytes sub blen data_off
