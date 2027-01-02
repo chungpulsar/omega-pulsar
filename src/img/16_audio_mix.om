@@ -45,12 +45,16 @@ const AMIX_SOFT_HEADROOM    ulong 3200
 const AMIX_SOFT_CEIL        long 32767
 
 fn amix_rd_u16_le buf view uchar * off ulong to ulong
+  requires le add off 2 len buf
+  ensures le result 65535
   b0 = ulong get buf off
   b1 = ulong get buf add off 1
   ret or b0 shl b1 8
 end
 
 fn amix_rd_u32_le buf view uchar * off ulong to ulong
+  requires le add off 4 len buf
+  ensures le result 4294967295
   b0 = ulong get buf off
   b1 = ulong get buf add off 1
   b2 = ulong get buf add off 2
@@ -59,6 +63,8 @@ fn amix_rd_u32_le buf view uchar * off ulong to ulong
 end
 
 fn amix_rd_s16_le buf view uchar * off ulong to long
+  requires le add off 2 len buf
+  ensures and ge result -32768 le result 32767
   u = amix_rd_u16_le buf off
   if ge u 32768
     ret sub long u 65536
@@ -67,11 +73,13 @@ fn amix_rd_s16_le buf view uchar * off ulong to long
 end
 
 fn amix_wr_u16_le dst edit uchar * off ulong v ulong to void
+  requires le add off 2 len dst
   put dst off uchar and v 255
   put dst add off 1 uchar and shr v 8 255
 end
 
 fn amix_wr_u32_le dst edit uchar * off ulong v ulong to void
+  requires le add off 4 len dst
   put dst off uchar and v 255
   put dst add off 1 uchar and shr v 8 255
   put dst add off 2 uchar and shr v 16 255
@@ -79,6 +87,7 @@ fn amix_wr_u32_le dst edit uchar * off ulong v ulong to void
 end
 
 fn amix_wr_s16_le dst edit uchar * off ulong v long to void
+  requires le add off 2 len dst
   c = v
   if lt c -32767
     c = long -32767
@@ -93,6 +102,7 @@ fn amix_wr_s16_le dst edit uchar * off ulong v long to void
 end
 
 fn amix_soft_clip v long to long
+  ensures and ge result sub 0 AMIX_SOFT_CEIL le result AMIX_SOFT_CEIL
   is_neg = int 0
   mag = v
   if lt mag 0
@@ -120,6 +130,7 @@ note   out_meta[AMIX_META_DATA_OFF] = byte offset of PCM data chunk payload
 note   out_meta[AMIX_META_FRAMES]   = stereo sample frame count
 note Fail-closed: returns AMIX_OK (0) on valid WAV, nonzero AMIX_ERR_* otherwise.
 fn amix_parse_wav buf view uchar * blen ulong out_meta edit ulong * to int
+  ensures le result AMIX_ERR_META_CAP
   if lt len out_meta AMIX_META_LEN
     ret AMIX_ERR_META_CAP
   end
@@ -259,6 +270,7 @@ fn amix_parse_wav buf view uchar * blen ulong out_meta edit ulong * to int
 end
 
 fn amix_write_wav_hdr dst edit uchar * sr ulong data_sz ulong to void
+  requires ge len dst AMIX_HDR_BYTES
   note "RIFF"
   put dst 0 82
   put dst 1 73
@@ -314,6 +326,7 @@ note Requires matching sample rates (bg_sr == fg_sr, 24 kHz or 48 kHz).
 note Writes 44-byte RIFF/WAVE header + mixed stereo PCM16 frames to dst and returns total bytes
 note written, or 0 on any validation/capacity error (fail-closed).
 fn amix_mix_stereo_wav dst edit uchar * bg_wav view uchar * fg_wav view uchar * mix_cfg view ulong * to ulong
+  ensures le result len dst
   if lt len mix_cfg AMIX_CFG_LEN
     ret 0
   end

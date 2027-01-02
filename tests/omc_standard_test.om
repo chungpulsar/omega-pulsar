@@ -1,0 +1,491 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note tests/omc_standard_test.om: 100% Pure-Omega omc 2.1.7 compiler standards gate.
+note Verifies OMC_DIAGNOSTICS=2, OMC_RECEIPT=1 (om2=1 + non-zero program_id/contract_id/output_sha256),
+note omc check static typecheck mode (exit 0, zero binary), and 3 fail-closed negative-control mutants:
+note   NC1: type-mismatch with OMC_DIAGNOSTICS=2 -> non-zero exit + omc-diag 2 record
+note   NC2: requires gt x 0 called with 0 -> runtime trap 9 (exit 109)
+note   NC3: ensures gt result 0 returning 0 -> runtime trap 10 (exit 110)
+
+const O_RDONLY int 0
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_TRUNC int 512
+const MODE_0644 int 420
+
+global g_omc uchar 1024
+global g_omc_n ulong 1
+global g_av uchar 2048
+global g_av_n ulong 1
+global g_av_c ulong 1
+global g_ev uchar 1024
+global g_ev_n ulong 1
+global g_ev_c ulong 1
+global g_st uchar 4
+global g_buf uchar 16384
+
+text t_def_omc "./omc-x86_64"
+text t_f_tgt "--target"
+text t_x86 "x86linux"
+text t_f_out "--out"
+text t_env_diag2 "OMC_DIAGNOSTICS=2"
+text t_env_rcpt1 "OMC_RECEIPT=1"
+
+text t_p_ok_src "/tmp/omc_std_ok.om"
+text t_p_ok_bin "/tmp/omc_std_ok"
+text t_p_ok_out "/tmp/omc_std_ok_out.txt"
+text t_p_ok_err "/tmp/omc_std_ok_err.txt"
+text t_p_chk_src "/tmp/omc_std_chk.om"
+text t_p_chk_out "/tmp/omc_std_chk_out.txt"
+text t_p_chk_err "/tmp/omc_std_chk_err.txt"
+text t_p_m1_src "/tmp/omc_std_m1.om"
+text t_p_m1_bin "/tmp/omc_std_m1"
+text t_p_m1_err "/tmp/omc_std_m1_err.txt"
+text t_p_m2_src "/tmp/omc_std_m2.om"
+text t_p_m2_bin "/tmp/omc_std_m2"
+text t_p_m3_src "/tmp/omc_std_m3.om"
+text t_p_m3_bin "/tmp/omc_std_m3"
+text t_devnull "/dev/null"
+
+text t_src_ok "target x86linux\nom2 diag\nfn add_pos x int to int\nrequires gt x 0\nensures gt result 0\nret add x 1\nend\nfn main to int\nif ne add_pos 4 5\nret 1\nend\nret 0\nend\n"
+text t_src_chk "target x86linux\ncheck\nom2\nfn inc x int to int\nrequires ge x 0\nensures gt result 0\nret add x 1\nend\nfn main to int\nret inc 0\nend\n"
+text t_src_m1 "target x86linux\nom2\nfn main to int\nx = int 0\nx = ulong 1\nret 0\nend\n"
+text t_src_m2 "target x86linux\nom2\nfn need_pos x int to int\nrequires gt x 0\nret x\nend\nfn main to int\nret need_pos 0\nend\n"
+text t_src_m3 "target x86linux\nom2\nfn must_pos x int to int\nensures gt result 0\nret x\nend\nfn main to int\nret must_pos 0\nend\n"
+
+text t_k_rcpt "omc-receipt 1 "
+text t_k_om2 "om2=1"
+text t_k_pid "program_id="
+text t_k_cid "contract_id="
+text t_k_sha "output_sha256="
+text t_k_wdiag "omega-diag v1"
+text t_k_diag2 "omc-diag 2 "
+
+text t_pass "OMC_STANDARD_TEST PASS\n"
+text t_fail "OMC_STANDARD_TEST FAIL\n"
+
+fn put_s fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn av_reset to void
+put g_av 0 uchar 0
+put g_av 1 uchar 0
+put g_av_n 0 2
+put g_av_c 0 0
+end
+
+fn av_push buf view uchar * n ulong to void
+p = get g_av_n 0
+if gt add add p 2 n 2040
+ret
+end
+put g_av p uchar and n 255
+put g_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_av add add p 2 i get buf i
+i = add i 1
+end
+put g_av_n 0 add add p 2 n
+c = add get g_av_c 0 1
+put g_av_c 0 c
+put g_av 0 uchar and c 255
+put g_av 1 uchar and shr c 8 255
+end
+
+fn av_push_t s view uchar * to void
+av_push s len s
+end
+
+fn ev_reset to void
+put g_ev 0 uchar 0
+put g_ev 1 uchar 0
+put g_ev_n 0 2
+put g_ev_c 0 0
+end
+
+fn ev_push_t s view uchar * to void
+n = len s
+p = get g_ev_n 0
+if gt add add p 2 n 1020
+ret
+end
+put g_ev p uchar and n 255
+put g_ev add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 256
+put g_ev add add p 2 i get s i
+i = add i 1
+end
+put g_ev_n 0 add add p 2 n
+c = add get g_ev_c 0 1
+put g_ev_c 0 c
+put g_ev 0 uchar and c 255
+put g_ev 1 uchar and shr c 8 255
+end
+
+fn write_file path view uchar * data view uchar * to int
+fd = fopen path 0 len path or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt fd 0
+ret -1
+end
+w = write int fd data 0 len data
+z = fclose int fd
+if ne w long len data
+ret -1
+end
+ret 0
+end
+
+fn read_file_buf path view uchar * to long
+fd = fopen path 0 len path O_RDONLY 0
+if lt fd 0
+ret -1
+end
+n = read int fd g_buf 0 16384
+z = fclose int fd
+ret n
+end
+
+fn file_exists path view uchar * to int
+fd = fopen path 0 len path O_RDONLY 0
+if lt fd 0
+ret 0
+end
+z = fclose int fd
+ret 1
+end
+
+fn spawn_proc fi int fo int fe int use_ev int to int
+pid = fork
+if lt pid 0
+if ge fi 0
+z0 = fclose fi
+end
+if ge fo 0
+z1 = fclose fo
+end
+if ge fe 0
+z2 = fclose fe
+end
+ret -1
+end
+if eq pid 0
+if ge fi 0
+if ne dupfd fi 0 0 0
+exit 127
+end
+end
+if ge fo 0
+if ne dupfd fo 1 0 1
+exit 127
+end
+end
+if ge fe 0
+if ne dupfd fe 2 0 2
+exit 127
+end
+end
+if ne use_ev 0
+re = execenv g_av 0 get g_av_n 0 g_ev 0 get g_ev_n 0
+exit 127
+end
+rp = execprog g_av 0 get g_av_n 0
+exit 127
+end
+if ge fi 0
+z3 = fclose fi
+end
+if ge fo 0
+z4 = fclose fo
+end
+if ge fe 0
+z5 = fclose fe
+end
+w = waitpid int pid g_st 0 4 0
+if or ne w pid ne get g_st 0 0
+ret -1
+end
+ret int get g_st 1
+end
+
+fn find_sub buf view uchar * n ulong pat view uchar * to long
+pl = len pat
+if or eq pl 0 gt pl n
+ret -1
+end
+lim = add sub n pl 1
+i = ulong 0
+while lt i lim bound 16384
+ok = ulong 1
+j = ulong 0
+while lt j pl bound 64
+if ne get buf add i j get pat j
+ok = ulong 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret long i
+end
+i = add i 1
+end
+ret -1
+end
+
+fn is_hex c uchar to int
+if and ge c 48 le c 57
+ret 1
+end
+if and ge c 97 le c 102
+ret 1
+end
+ret 0
+end
+
+note Verify key=<64 hex chars> exists in g_buf[0..n) and is not all '0'
+fn has_nonzero_hex64 n ulong key view uchar * to int
+pos = find_sub g_buf n key
+if lt pos 0
+ret 0
+end
+vstart = add ulong pos len key
+if gt add vstart 64 n
+ret 0
+end
+nonzero = ulong 0
+i = ulong 0
+while lt i 64 bound 64
+c = get g_buf add vstart i
+if eq is_hex c 0
+ret 0
+end
+if ne c 48
+nonzero = ulong 1
+end
+i = add i 1
+end
+if eq nonzero 0
+ret 0
+end
+ret 1
+end
+
+fn std_cleanup to void
+z0 = unlink t_p_ok_src 0 len t_p_ok_src
+z1 = unlink t_p_ok_bin 0 len t_p_ok_bin
+z2 = unlink t_p_ok_out 0 len t_p_ok_out
+z3 = unlink t_p_ok_err 0 len t_p_ok_err
+z4 = unlink t_p_chk_src 0 len t_p_chk_src
+z5 = unlink t_p_chk_out 0 len t_p_chk_out
+z6 = unlink t_p_chk_err 0 len t_p_chk_err
+z7 = unlink t_p_m1_src 0 len t_p_m1_src
+z8 = unlink t_p_m1_bin 0 len t_p_m1_bin
+z9 = unlink t_p_m1_err 0 len t_p_m1_err
+z10 = unlink t_p_m2_src 0 len t_p_m2_src
+z11 = unlink t_p_m2_bin 0 len t_p_m2_bin
+z12 = unlink t_p_m3_src 0 len t_p_m3_src
+z13 = unlink t_p_m3_bin 0 len t_p_m3_bin
+end
+
+fn std_fail code int to int
+std_cleanup
+put_s 2 t_fail
+ret code
+end
+
+fn main to int
+if ge argcnt 2
+an = argread 1 g_omc 0 1020
+if le an 0
+ret std_fail 1
+end
+put g_omc_n 0 ulong an
+else
+i = ulong 0
+while lt i len t_def_omc bound 64
+put g_omc i get t_def_omc i
+i = add i 1
+end
+put g_omc_n 0 len t_def_omc
+end
+
+note 1. Positive: contracted OM-2 module with OMC_DIAGNOSTICS=2 + OMC_RECEIPT=1
+if lt write_file t_p_ok_src t_src_ok 0
+ret std_fail 10
+end
+fi = fopen t_p_ok_src 0 len t_p_ok_src O_RDONLY 0
+fo = fopen t_p_ok_out 0 len t_p_ok_out or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+fe = fopen t_p_ok_err 0 len t_p_ok_err or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if or lt fi 0 or lt fo 0 lt fe 0
+ret std_fail 11
+end
+av_reset
+av_push g_omc get g_omc_n 0
+av_push_t t_f_tgt
+av_push_t t_x86
+av_push_t t_f_out
+av_push_t t_p_ok_bin
+ev_reset
+ev_push_t t_env_diag2
+ev_push_t t_env_rcpt1
+if ne spawn_proc int fi int fo int fe 1 0
+ret std_fail 12
+end
+rn = read_file_buf t_p_ok_err
+if le rn 0
+ret std_fail 13
+end
+urn = ulong rn
+if lt find_sub g_buf urn t_k_rcpt 0
+ret std_fail 14
+end
+if lt find_sub g_buf urn t_k_om2 0
+ret std_fail 15
+end
+if eq has_nonzero_hex64 urn t_k_pid 0
+ret std_fail 16
+end
+if eq has_nonzero_hex64 urn t_k_cid 0
+ret std_fail 17
+end
+if eq has_nonzero_hex64 urn t_k_sha 0
+ret std_fail 18
+end
+av_reset
+av_push_t t_p_ok_bin
+if ne spawn_proc -1 -1 -1 0 0
+ret std_fail 19
+end
+
+note 2. Positive: omc check mode on valid program (exit 0, omega-diag v1, zero binary)
+if lt write_file t_p_chk_src t_src_chk 0
+ret std_fail 20
+end
+fi = fopen t_p_chk_src 0 len t_p_chk_src O_RDONLY 0
+fo = fopen t_p_chk_out 0 len t_p_chk_out or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+fe = fopen t_p_chk_err 0 len t_p_chk_err or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if or lt fi 0 or lt fo 0 lt fe 0
+ret std_fail 21
+end
+av_reset
+av_push g_omc get g_omc_n 0
+av_push_t t_f_tgt
+av_push_t t_x86
+ev_reset
+ev_push_t t_env_diag2
+if ne spawn_proc int fi int fo int fe 1 0
+ret std_fail 22
+end
+cn = read_file_buf t_p_chk_out
+if le cn 0
+ret std_fail 23
+end
+if lt find_sub g_buf ulong cn t_k_wdiag 0
+ret std_fail 24
+end
+if ge cn 4
+if and eq get g_buf 0 127 and eq get g_buf 1 69 and eq get g_buf 2 76 eq get g_buf 3 70
+ret std_fail 25
+end
+end
+cen = read_file_buf t_p_chk_err
+if ne cen 0
+ret std_fail 26
+end
+
+note 3. NC1: type-mismatch with OMC_DIAGNOSTICS=2 -> non-zero exit + omc-diag 2
+if lt write_file t_p_m1_src t_src_m1 0
+ret std_fail 30
+end
+z_rm1 = unlink t_p_m1_bin 0 len t_p_m1_bin
+fi = fopen t_p_m1_src 0 len t_p_m1_src O_RDONLY 0
+fe = fopen t_p_m1_err 0 len t_p_m1_err or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if or lt fi 0 lt fe 0
+ret std_fail 31
+end
+av_reset
+av_push g_omc get g_omc_n 0
+av_push_t t_f_tgt
+av_push_t t_x86
+av_push_t t_f_out
+av_push_t t_p_m1_bin
+ev_reset
+ev_push_t t_env_diag2
+rc1 = spawn_proc int fi -1 int fe 1
+if eq rc1 0
+ret std_fail 32
+end
+if ne file_exists t_p_m1_bin 0
+ret std_fail 33
+end
+m1n = read_file_buf t_p_m1_err
+if le m1n 0
+ret std_fail 34
+end
+if lt find_sub g_buf ulong m1n t_k_diag2 0
+ret std_fail 35
+end
+
+note 4. NC2: precondition violation (requires gt x 0 called with 0) -> trap 9 (exit 109)
+if lt write_file t_p_m2_src t_src_m2 0
+ret std_fail 40
+end
+fi = fopen t_p_m2_src 0 len t_p_m2_src O_RDONLY 0
+if lt fi 0
+ret std_fail 41
+end
+av_reset
+av_push g_omc get g_omc_n 0
+av_push_t t_f_tgt
+av_push_t t_x86
+av_push_t t_f_out
+av_push_t t_p_m2_bin
+ev_reset
+ev_push_t t_env_diag2
+if ne spawn_proc int fi -1 -1 1 0
+ret std_fail 42
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_p_m2_bin
+rc2 = spawn_proc -1 int dn -1 0
+if ne rc2 109
+ret std_fail 43
+end
+
+note 5. NC3: postcondition violation (ensures gt result 0 returning 0) -> trap 10 (exit 110)
+if lt write_file t_p_m3_src t_src_m3 0
+ret std_fail 50
+end
+fi = fopen t_p_m3_src 0 len t_p_m3_src O_RDONLY 0
+if lt fi 0
+ret std_fail 51
+end
+av_reset
+av_push g_omc get g_omc_n 0
+av_push_t t_f_tgt
+av_push_t t_x86
+av_push_t t_f_out
+av_push_t t_p_m3_bin
+ev_reset
+ev_push_t t_env_diag2
+if ne spawn_proc int fi -1 -1 1 0
+ret std_fail 52
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+av_reset
+av_push_t t_p_m3_bin
+rc3 = spawn_proc -1 int dn -1 0
+if ne rc3 110
+ret std_fail 53
+end
+
+std_cleanup
+put_s 1 t_pass
+ret 0
+end

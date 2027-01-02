@@ -4,7 +4,7 @@ om2
 note omegapulsar/build.om: 100% Pure-Omega declarative build & test coordinator (Omega 2.1.7+).
 note Reads build_targets.tsv and build_tests.tsv.
 note Bootstrap once:  ./omc-x86_64 --target x86linux --out build < build.om
-note Usage:           ./build [--target x86linux|a64linux|a64macos] [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|om-media|flux3-worker|ltx25-worker|gpu-workers|vk-workers|omav-tool|tools|test|test-gpu|release-gate|report|release|clean|help]
+note Usage:           ./build [--target x86linux|a64linux|a64macos] [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|om-media|flux3-worker|ltx25-worker|gpu-workers|vk-workers|omav-tool|tools|check|receipts|test|test-gpu|release-gate|report|release|clean|help]
 
 const O_RDONLY int 0
 const O_WRONLY int 1
@@ -24,6 +24,10 @@ global g_home_n ulong 1
 global g_av uchar 8192
 global g_av_n ulong 1
 global g_av_c ulong 1
+global g_ev uchar 1024
+global g_ev_n ulong 1
+global g_ev_c ulong 1
+global g_receipt_mode ulong 1
 global g_st uchar 4
 global g_io uchar 65536
 global g_tmp_fd int 1
@@ -87,8 +91,14 @@ text t_tmp_rlk "/tmp/sp_build_rlock"
 text t_tmp_tgpu "/tmp/sp_build_gpu_receipt"
 text t_tmp_bad "/tmp/sp_build_bad.spv"
 text t_tmp_badm "/tmp/sp_build_bad.mp4"
+text t_tmp_rcpt "/tmp/sp_build_rcpt.txt"
+text t_build_om "build.om"
 
 text t_om2_hdr "target x86linux\nom2\n"
+text t_chk_hdr "target x86linux\ncheck\n"
+text t_env_diag2 "OMC_DIAGNOSTICS=2"
+text t_env_rcpt1 "OMC_RECEIPT=1"
+text t_rcpt_pfx "omc-receipt 1 "
 text t_media_shim "const TH_BG uint 0\nconst TH_WHITEHI uint 39\nglobal g_bg_valid uint 1\n"
 text t_fn_main "fn main to int"
 text t_fn_unused "fn wl_main_unused to int"
@@ -177,6 +187,8 @@ text t_cmd_gpu "gpu-workers"
 text t_cmd_vkw "vk-workers"
 text t_cmd_omav "omav-tool"
 text t_cmd_tools "tools"
+text t_cmd_check "check"
+text t_cmd_receipts "receipts"
 text t_cmd_test "test"
 text t_cmd_tgpu "test-gpu"
 text t_cmd_rgate "release-gate"
@@ -205,11 +217,14 @@ text t_sh_c "-c"
 text t_rel_cmd "rm -rf /tmp/sp_rel && mkdir -p /tmp/sp_rel/omegapulsar/bin /tmp/sp_rel/omegapulsar/models /tmp/sp_rel/omegapulsar/src/ui dist && cp omegapulsar omegapulsar-ui omegapulsar-drm omegapulsar-rec README.md LICENSE AGENTS.md /tmp/sp_rel/omegapulsar/ && cp bin/spv2mp4 bin/om-media bin/omega-flux3-worker bin/omega-ltx25-worker /tmp/sp_rel/omegapulsar/bin/ && cp models/*.tsv /tmp/sp_rel/omegapulsar/models/ && cp src/ui/icon.png /tmp/sp_rel/omegapulsar/src/ui/ && chmod 0755 /tmp/sp_rel/omegapulsar/omegapulsar /tmp/sp_rel/omegapulsar/omegapulsar-ui /tmp/sp_rel/omegapulsar/omegapulsar-drm /tmp/sp_rel/omegapulsar/omegapulsar-rec /tmp/sp_rel/omegapulsar/bin/* && tar -C /tmp/sp_rel --sort=name --owner=0 --group=0 --numeric-owner --mtime='UTC 2026-01-01' -cf - omegapulsar | gzip -n -9 > dist/omegapulsar-linux-x86_64.tar.gz && (cd dist && sha256sum omegapulsar-linux-x86_64.tar.gz > omegapulsar-linux-x86_64.tar.gz.sha256) && rm -rf /tmp/sp_rel"
 
 text t_m_bld "BUILD "
+text t_m_chk "CHECK "
+text t_m_chkok "CHECK OK\n"
+text t_m_rcptok "RECEIPTS OK\n"
 text t_m_ok "OK\n"
 text t_m_fail "FAIL\n"
 text t_m_noomc "build: cannot find omc (set OMC=/path/to/omc)\n"
 text t_m_badtgt "build: --target requires one of: x86linux, a64linux, a64macos\n"
-text t_m_usage "Usage: ./build [--target x86linux|a64linux|a64macos] [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|om-media|flux3-worker|ltx25-worker|gpu-workers|vk-workers|omav-tool|tools|test|test-gpu|release-gate|report|release|clean|help]\n"
+text t_m_usage "Usage: ./build [--target x86linux|a64linux|a64macos] [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|om-media|flux3-worker|ltx25-worker|gpu-workers|vk-workers|omav-tool|tools|check|receipts|test|test-gpu|release-gate|report|release|clean|help]\n"
 text t_m_clean "CLEAN OK\n"
 text t_m_tpass "PURE_OMEGA_TEST PASS\n"
 text t_m_tgpuok "GPU_FEATURE_MATRIX_TEST PASS\n"
@@ -409,7 +424,56 @@ fn av_push_t s view uchar * to void
 av_push_at s 0 len s
 end
 
-fn spawn_cmd fi int fo int to int
+fn ev_reset to void
+put g_ev 0 uchar 0
+put g_ev 1 uchar 0
+put g_ev_n 0 2
+put g_ev_c 0 0
+end
+
+fn ev_push_t s view uchar * to void
+n = len s
+p = get g_ev_n 0
+put g_ev p uchar and n 255
+put g_ev add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 256
+put g_ev add add p 2 i get s i
+i = add i 1
+end
+put g_ev_n 0 add add p 2 n
+c = add get g_ev_c 0 1
+put g_ev_c 0 c
+put g_ev 0 uchar and c 255
+put g_ev 1 uchar and shr c 8 255
+end
+
+fn buf_has_text buf view uchar * n ulong pat view uchar * to int
+pl = len pat
+if or eq pl 0 gt pl n
+ret 0
+end
+lim = add sub n pl 1
+i = ulong 0
+while lt i lim bound 65536
+ok = ulong 1
+j = ulong 0
+while lt j pl bound 64
+if ne get buf add i j get pat j
+ok = ulong 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn spawn_cmd_env fi int fo int fe int use_ev int to int
 pid = fork
 if lt pid 0
 if ge fi 0
@@ -417,6 +481,9 @@ z0 = fclose fi
 end
 if ge fo 0
 z1 = fclose fo
+end
+if ge fe 0
+z1b = fclose fe
 end
 ret -1
 end
@@ -431,6 +498,15 @@ if ne dupfd fo 1 0 1
 exit 127
 end
 end
+if ge fe 0
+if ne dupfd fe 2 0 2
+exit 127
+end
+end
+if ne use_ev 0
+r_e = execenv g_av 0 get g_av_n 0 g_ev 0 get g_ev_n 0
+exit 127
+end
 r = execprog g_av 0 get g_av_n 0
 exit 127
 end
@@ -440,6 +516,9 @@ end
 if ge fo 0
 z3 = fclose fo
 end
+if ge fe 0
+z3b = fclose fe
+end
 w = waitpid int pid g_st 0 4 0
 if ne w pid
 ret -1
@@ -448,6 +527,10 @@ if ne get g_st 0 0
 ret -1
 end
 ret int get g_st 1
+end
+
+fn spawn_cmd fi int fo int to int
+ret spawn_cmd_env fi fo -1 0
 end
 
 fn tmp_begin to int
@@ -496,6 +579,43 @@ end
 
 fn tmp_append path view uchar * to int
 ret tmp_append_at path 0 len path
+end
+
+fn tmp_append_skip1_at path view uchar * off ulong plen ulong to int
+ifd = fopen path off plen O_RDONLY 0
+if lt ifd 0
+ret -1
+end
+ofd = get g_tmp_fd 0
+skipped = ulong 0
+while true bound 100000
+n = read int ifd g_io 0 65536
+if lt n 0
+z0 = fclose int ifd
+ret -1
+end
+if eq n 0
+break
+end
+p = ulong 0
+un = ulong n
+while and lt p un lt skipped 1 bound 65536
+if eq get g_io p 10
+skipped = add skipped 1
+end
+p = add p 1
+end
+while lt p un bound 10000
+w = write ofd g_io p sub un p
+if le w 0
+z1 = fclose int ifd
+ret -1
+end
+p = add p ulong w
+end
+end
+z2 = fclose int ifd
+ret 0
 end
 
 fn tmp_append_skip2_at path view uchar * off ulong plen ulong to int
@@ -652,7 +772,70 @@ av_push_t t_f_tgt
 av_push_sel_target
 av_push_t t_f_out
 av_push_at dst off dlen
-rc = spawn_cmd int ifd -1
+ev_reset
+ev_push_t t_env_diag2
+if ne get g_receipt_mode 0 0
+ev_push_t t_env_rcpt1
+rfd = fopen t_tmp_rcpt 0 len t_tmp_rcpt or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt rfd 0
+z1b = fclose int ifd
+z1c = unlink t_tmp_src 0 len t_tmp_src
+ret -1
+end
+rc = spawn_cmd_env int ifd -1 int rfd 1
+z2 = unlink t_tmp_src 0 len t_tmp_src
+rr = fopen t_tmp_rcpt 0 len t_tmp_rcpt O_RDONLY 0
+rn = long 0
+if ge rr 0
+rn = read int rr g_io 0 65536
+z2b = fclose int rr
+end
+z2c = unlink t_tmp_rcpt 0 len t_tmp_rcpt
+if ne rc 0
+if gt rn 0
+ign_e = write 2 g_io 0 ulong rn
+end
+ret rc
+end
+if le rn 0
+ret -1
+end
+if eq buf_has_text g_io ulong rn t_rcpt_pfx 0
+ret -1
+end
+put_s 1 t_m_ok
+ign_r = write 1 g_io 0 ulong rn
+ret 0
+end
+rc = spawn_cmd_env int ifd -1 -1 1
+z2 = unlink t_tmp_src 0 len t_tmp_src
+ret rc
+end
+
+fn run_check_tmp to int
+z0 = fclose get g_tmp_fd 0
+if lt patch_tmp_src_target 0
+z_p = unlink t_tmp_src 0 len t_tmp_src
+ret -1
+end
+ifd = fopen t_tmp_src 0 len t_tmp_src O_RDONLY 0
+if lt ifd 0
+z1 = unlink t_tmp_src 0 len t_tmp_src
+ret -1
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if lt dn 0
+z1b = fclose int ifd
+z1c = unlink t_tmp_src 0 len t_tmp_src
+ret -1
+end
+av_reset
+av_push g_omc get g_omc_n 0
+av_push_t t_f_tgt
+av_push_sel_target
+ev_reset
+ev_push_t t_env_diag2
+rc = spawn_cmd_env int ifd int dn -1 1
 z2 = unlink t_tmp_src 0 len t_tmp_src
 ret rc
 end
@@ -1117,7 +1300,9 @@ ret -1
 end
 end
 end
+if eq get g_receipt_mode 0 0
 put_s 1 t_m_ok
+end
 ret 0
 end
 
@@ -1290,7 +1475,9 @@ if ne spawn_cmd -1 -1 0
 put_s 2 t_m_fail
 ret -1
 end
+if eq get g_receipt_mode 0 0
 put_s 1 t_m_ok
+end
 ret 0
 end
 
@@ -1686,6 +1873,166 @@ fn build_target tgt view uchar * to int
 ret build_manifest_target tgt len tgt
 end
 
+fn check_build_om to int
+put_s 1 t_m_chk
+put_s 1 t_build_om
+put_s 1 t_sp
+if lt tmp_begin 0
+put_s 2 t_m_fail
+ret -1
+end
+ign_h = write get g_tmp_fd 0 t_chk_hdr 0 len t_chk_hdr
+if lt tmp_append_skip1_at t_build_om 0 len t_build_om 0
+tmp_abort
+put_s 2 t_m_fail
+ret -1
+end
+if ne run_check_tmp 0
+put_s 2 t_m_fail
+ret -1
+end
+if eq get g_receipt_mode 0 0
+put_s 1 t_m_ok
+end
+ret 0
+end
+
+fn check_manifest_target tgt view uchar * tlen ulong to int
+if lt load_manifest t_man_targets 0
+put_s 2 t_m_fail
+ret -1
+end
+put g_tgt_out_n 0 0
+mn = get g_man_n 0
+pos = ulong 0
+while lt pos mn bound 8192
+ls = pos
+while and lt pos mn ne get g_man pos 10 bound 4096
+pos = add pos 1
+end
+lend = pos
+if lt pos mn
+pos = add pos 1
+end
+pr = parse_man_line ls lend
+if lt pr 0
+put_s 2 t_m_fail
+ret -1
+end
+if eq pr 3
+if eq slice_eq_buf g_man get g_col 0 sub get g_col 1 get g_col 0 tgt 0 tlen 1
+k0 = get g_col 2
+kl = sub get g_col 3 k0
+v0 = get g_col 4
+vl = sub get g_col 5 v0
+if eq slice_eq_text g_man k0 kl t_k_out 1
+if or eq vl 0 gt vl 510
+put_s 2 t_m_fail
+ret -1
+end
+j = ulong 0
+while lt j vl bound 510
+put g_tgt_out j get g_man add v0 j
+j = add j 1
+end
+put g_tgt_out_n 0 vl
+end
+end
+end
+end
+if eq get g_tgt_out_n 0 0
+put_s 2 t_m_fail
+ret -1
+end
+put_s 1 t_m_chk
+ign_o = write 1 g_tgt_out 0 get g_tgt_out_n 0
+put_s 1 t_sp
+if lt tmp_begin 0
+put_s 2 t_m_fail
+ret -1
+end
+ign_h = write get g_tmp_fd 0 t_chk_hdr 0 len t_chk_hdr
+first_src = ulong 1
+pos = ulong 0
+while lt pos mn bound 8192
+ls = pos
+while and lt pos mn ne get g_man pos 10 bound 4096
+pos = add pos 1
+end
+lend = pos
+if lt pos mn
+pos = add pos 1
+end
+pr = parse_man_line ls lend
+if eq pr 3
+if eq slice_eq_buf g_man get g_col 0 sub get g_col 1 get g_col 0 tgt 0 tlen 1
+k0 = get g_col 2
+kl = sub get g_col 3 k0
+v0 = get g_col 4
+vl = sub get g_col 5 v0
+if and eq first_src 1 eq slice_eq_text g_man k0 kl t_k_src 1
+first_src = ulong 0
+if lt tmp_append_skip1_at g_man v0 vl 0
+tmp_abort
+put_s 2 t_m_fail
+ret -1
+end
+else
+if lt append_man_row 0
+tmp_abort
+put_s 2 t_m_fail
+ret -1
+end
+end
+end
+end
+end
+if ne run_check_tmp 0
+put_s 2 t_m_fail
+ret -1
+end
+if eq get g_receipt_mode 0 0
+put_s 1 t_m_ok
+end
+ret 0
+end
+
+fn run_check to int
+if lt check_build_om 0
+ret -1
+end
+if lt check_manifest_target t_cmd_cli len t_cmd_cli 0
+ret -1
+end
+if lt check_manifest_target t_cmd_mp4 len t_cmd_mp4 0
+ret -1
+end
+if lt check_manifest_target t_tgt_media len t_tgt_media 0
+ret -1
+end
+put_s 1 t_m_chkok
+ret 0
+end
+
+fn run_receipts to int
+put g_receipt_mode 0 1
+if lt build_target t_cmd_cli 0
+put g_receipt_mode 0 0
+ret -1
+end
+if lt build_target t_cmd_mp4 0
+put g_receipt_mode 0 0
+ret -1
+end
+if lt build_target t_tgt_media 0
+put g_receipt_mode 0 0
+ret -1
+end
+put g_receipt_mode 0 0
+put_s 1 t_m_rcptok
+ret 0
+end
+
 fn run_tests to int
 if lt build_target t_cmd_cli 0
 ret -1
@@ -1854,6 +2201,18 @@ ret 0
 end
 if or eq str_eq_arg t_cmd_omav 1 eq str_eq_arg t_cmd_tools 1
 if lt build_embedded t_app_omav t_out_omav 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_check 1
+if lt run_check 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_receipts 1
+if lt run_receipts 0
 ret 1
 end
 ret 0

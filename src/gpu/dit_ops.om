@@ -193,6 +193,7 @@ end
 note Plan O(N) tiled FlashAttention-2 scratch bytes vs naive O(N^2) score matrix bytes.
 note Populates global plan state; returns DITOP_OK or negative error code.
 fn ditop_flash_plan seq_len long head_dim long n_heads long br long bc long to int
+  ensures and ge result DITOP_ERR_ODD le result DITOP_OK
   put ditopPlanValid 0 0
   put ditopPlanFlashBytes 0 0
   put ditopPlanNaiveBytes 0 0
@@ -276,6 +277,7 @@ end
 note Configure active FlashAttention-2 dispatch parameters (fail-closed validation).
 note Must succeed (DITOP_OK) before calling ditop_flash_attn_f32(out, q, k, v).
 fn ditop_flash_config seq_len long head_dim long br long bc long causal int to int
+  ensures and ge result DITOP_ERR_ODD le result DITOP_OK
   put ditopCfgValid 0 0
   if le seq_len 0
     ret DITOP_ERR_DIM
@@ -317,6 +319,7 @@ note Online-softmax block-tiled FlashAttention-2 in O(N) memory (zero N*N matrix
 note Q, K, V, Out are row-major [seq_len, head_dim] f32 buffers.
 note Uses active config from ditop_flash_config(seq_len, head_dim, br, bc, causal).
 fn ditop_flash_attn_f32 dst edit f32 * q view f32 * k view f32 * v view f32 * to int
+  ensures and ge result DITOP_ERR_ODD le result DITOP_OK
   if ne get ditopCfgValid 0 1
     ret DITOP_ERR_DIM
   end
@@ -446,6 +449,7 @@ end
 note RMSNorm: out[i] = x[i] / sqrt(mean(x^2) + eps) * weight[i].
 note Fail-closed on n<=0, eps<=0, NaN inputs, or short buffers.
 fn ditop_rmsnorm_f32 dst edit f32 * x view f32 * weight view f32 * n long eps f32 to int
+  ensures and ge result DITOP_ERR_ODD le result DITOP_OK
   if le n 0
     ret DITOP_ERR_DIM
   end
@@ -481,6 +485,7 @@ note Rotary Position Embedding (RoPE) applied in-place to x[seq_len, head_dim].
 note Rotates interleaved pairs (2i, 2i+1) by angle pos * theta^(-2i/head_dim).
 note Fail-closed on seq_len<=0, head_dim<=0, odd head_dim, theta<=0, NaN inputs.
 fn ditop_rope_apply_f32 x edit f32 * seq_len long head_dim long theta f32 to int
+  ensures and ge result DITOP_ERR_ODD le result DITOP_OK
   if le seq_len 0
     ret DITOP_ERR_DIM
   end
@@ -537,6 +542,7 @@ end
 note SwiGLU activation: out[i] = silu(gate[i]) * up[i], where silu(g) = g / (1 + exp(-g)).
 note Fail-closed on n<=0, NaN inputs, or short buffers.
 fn ditop_swiglu_f32 dst edit f32 * gate view f32 * up view f32 * n long to int
+  ensures and ge result DITOP_ERR_ODD le result DITOP_OK
   if le n 0
     ret DITOP_ERR_DIM
   end
@@ -563,6 +569,7 @@ end
 
 note Pack separate shift[n], scale[n], gate[n] vectors into mod[3*n] for ditop_adaln_zero_f32.
 fn ditop_pack_adaln_mod mod edit f32 * shift view f32 * scale view f32 * gate view f32 * to int
+  ensures and ge result DITOP_ERR_ODD le result DITOP_OK
   n = len shift
   if or eq n 0 gt n DITOP_MAX_N
     ret DITOP_ERR_DIM
@@ -583,6 +590,7 @@ note mod[0..3*n-1] packs [shift[0..n-1], scale[0..n-1], gate[0..n-1]] (via ditop
 note Used across FLUX.3, LTX-2.5, Stable Audio, and ACE-Step DiT blocks.
 note Fail-closed on n<=0, NaN inputs, or short buffers.
 fn ditop_adaln_zero_f32 dst edit f32 * x view f32 * mod view f32 * n long to int
+  ensures and ge result DITOP_ERR_ODD le result DITOP_OK
   if le n 0
     ret DITOP_ERR_DIM
   end
