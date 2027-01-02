@@ -40,6 +40,12 @@ text lxwCacheRoot "cache"
 text lxwCacheDir "cache/prompts"
 text lxwDbgPcHit "[ltx25] prompt cache HIT (skipped Gemma-4 12B)"
 text lxwDbgPcCorrupt "[ltx25] prompt cache INVALID/CORRUPT (fallback to Gemma-4 12B)"
+text lxwStExt        ".safetensors"
+text lxwDbgCkptFp8   "[ltx25] safetensors checkpoint auto-detected: FP8 (F8_E4M3) zero-expansion"
+text lxwDbgCkptNv4   "[ltx25] safetensors checkpoint auto-detected: NVFP4 (U8+E4M3) zero-expansion"
+text lxwDbgCkptBf16  "[ltx25] safetensors checkpoint auto-detected: BF16/F16"
+
+const LXW_ST_CKPT_CAP ulong 16777216
 
 global lxwOom ulong 1
 global lxwAudioOnly ulong 1
@@ -49,6 +55,9 @@ global lxwPcUnTok ulong 1
 global lxwVramCliMb ulong 1
 global lxwSdmaPolicy uint 1
 global lxwEnvBuf uchar 64
+global lxwStCkptBuf  uchar 16777216
+global lxwCkptFmt    uint 1
+global lxwCkptRegCnt ulong 1
 
 global lxwWavPath uchar 512
 global lxwStatMean f32 128
@@ -732,6 +741,80 @@ end
 ret ltx_forward_all Tv Ta Tctx
 end
 
+fn lxw_path_is_safetensors path view uchar * plen ulong to bool
+slen = len lxwStExt
+if le plen slen
+ret false
+end
+off = sub plen slen
+for i ulong slen bound 16
+if ne get path add off i get lxwStExt i
+ret false
+end
+end
+ret true
+end
+
+note Top-level Safetensors quantized checkpoint loader for LTX-2.5 worker:
+note auto-detects F8_E4M3 vs NVFP4 U8+block_scale vs BF16/F16 and routes F8_E4M3 tensors directly
+note to ltx_register_fp8_tensor and NVFP4 tensors directly to ltx_register_nvfp4_tensor (zero host FP32 expansion).
+fn lxw_load_safetensors_ckpt path view uchar * plen ulong to bool
+put lxwCkptFmt 0 LTX_CKPT_FMT_UNKNOWN
+put lxwCkptRegCnt 0 0
+if or eq plen 0 gt plen 510
+ret false
+end
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+fd = int fdl
+fsz = fseek fd 0 2
+if or le fsz 8 gt ulong fsz LXW_ST_CKPT_CAP
+ign_lc0 = fclose fd
+ret false
+end
+ufsz = ulong fsz
+got = ulong 0
+while lt got ufsz bound 1024
+remb = sub ufsz got
+if gt remb 1048576
+remb = ulong 1048576
+end
+rr = pread fd lxwStCkptBuf got remb long got
+if le rr 0
+ign_lc1 = fclose fd
+ret false
+end
+got = add got ulong rr
+end
+ign_lc2 = fclose fd
+if ne got ufsz
+ret false
+end
+ltx_close_stream
+put ltxWtPos 0 0
+reg_out = new ulong 1 0
+fmt = ltx_load_safetensors_quant_buf lxwStCkptBuf ufsz 0 VK_BUF_WT reg_out
+put lxwCkptFmt 0 fmt
+if eq fmt LTX_CKPT_FMT_UNKNOWN
+ret false
+end
+if eq fmt LTX_CKPT_FMT_BF16_F16
+wio_dbg lxwDbgCkptBf16
+ret false
+end
+if eq fmt LTX_CKPT_FMT_FP8_E4M3
+wio_dbg lxwDbgCkptFp8
+else
+wio_dbg lxwDbgCkptNv4
+end
+put lxwCkptRegCnt 0 get reg_out 0
+put ltxDitLoaded 0 1
+put ltxResBlocks 0 48
+ret gt get reg_out 0 0
+end
+
 fn lxw_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong wantAud ulong to bool
 put lxwOom 0 0
 put spvoHasInit 0 0
@@ -1049,6 +1132,13 @@ end
 Tctx = get lxwLastTctx 0
 Tuctx = get lxwLastNegTctx 0
 if or needPrompt or needUncond eq get ltxDitLoaded 0 0
+if lxw_path_is_safetensors wioDiffPath get wioDiffLen 0
+if eq get ltxDitLoaded 0 0
+if not lxw_load_safetensors_ckpt wioDiffPath get wioDiffLen 0
+ret false
+end
+end
+else
 if not gguf_open wioDiffPath get wioDiffLen 0
 ret false
 end
@@ -1135,6 +1225,7 @@ gguf_close
 if lt get ltxResBlocks 0 48
 if not ltx_open_stream wioDiffPath get wioDiffLen 0
 ret false
+end
 end
 end
 end

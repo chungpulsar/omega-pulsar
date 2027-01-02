@@ -1,8 +1,19 @@
-const LTX_FA_SCRATCH_CAP ulong 536870912
+const LTX_FA_SCRATCH_CAP    ulong 536870912
+const LTX_TYPE_FP8_E4M3     uint 108
+const LTX_TYPE_NVFP4        uint 109
+const LTX_CKPT_FMT_UNKNOWN  uint 0
+const LTX_CKPT_FMT_FP8_E4M3 uint 1
+const LTX_CKPT_FMT_NVFP4    uint 2
+const LTX_CKPT_FMT_BF16_F16 uint 3
 
-global ltxUseFlashAttn   ulong 1
+global ltxUseFlashAttn    ulong 1
 global ltxUseSharedDitOps ulong 1
-global ltxExtPipes       ulong 9
+global ltxExtPipes        ulong 11
+global ltxDitScaleOff     ulong 8192
+global ltxDitBScaleOff    ulong 8192
+global ltxDitArena        ulong 8192
+global ltxNv4Offs         ulong 3
+global ltxCkptNameBuf     uchar 256
 
 fn ltx_set_flash_attn en ulong to void
 if ne en 0
@@ -70,7 +81,7 @@ ret spv_bytes
 end
 
 fn ltx_ensure_ext_pipes to bool
-if ne get ltxExtPipes 8 0
+if ne get ltxExtPipes 10 0
 ret true
 end
 put ltxExtPipes 0 vk_create_pipeline SPV_BASE emit_flash_attn_f32_buf 15
@@ -81,12 +92,14 @@ put ltxExtPipes 4 vk_create_pipeline SPV_BASE emit_ditop_rmsnorm_buf 15
 put ltxExtPipes 5 vk_create_pipeline SPV_BASE emit_ditop_rope_buf 15
 put ltxExtPipes 6 vk_create_pipeline SPV_BASE emit_ditop_swiglu_buf 15
 put ltxExtPipes 7 vk_create_pipeline SPV_BASE emit_ditop_adaln_zero_buf 15
-for i ulong 8
+put ltxExtPipes 8 vk_create_pipeline SPV_BASE emit_nvfp4_gemm_buf 16
+put ltxExtPipes 9 vk_create_pipeline SPV_BASE emit_nvfp4_gemm_buf 17
+for i ulong 10
 if eq get ltxExtPipes i 0
 ret false
 end
 end
-put ltxExtPipes 8 1
+put ltxExtPipes 10 1
 ret true
 end
 
@@ -117,6 +130,654 @@ vk_w32 3088 uint shr offB 2
 vk_w32 3092 uint shr offS 2
 vk_w32 3096 uint shr offC 2
 ret vko_disp get ltxExtPipes pSlot 7 div add N 15 16 div add M 15 16 1
+end
+
+note Direct Blackwell NVFP4 (E2M1 + E4M3 micro-block scale) GEMM dispatch via spv_nvfp4.om for LTX-2.5.
+note w_offs[0..2] = [offB, offBScale, offS] byte offsets inside arena ar (VK_BUF_WT or VK_BUF_LORA).
+note Fail-closed on invalid dims, K % 16 != 0, unaligned offsets, or unsupported arena.
+fn ltx_nvfp4_linear_direct M ulong N ulong K ulong offA ulong offC ulong w_offs view ulong * ar ulong to bool
+if or lt len w_offs 3 or eq M 0 or eq N 0 or eq K 0 ne rem K 16 0
+ret false
+end
+offB = get w_offs 0
+offBS = get w_offs 1
+offS = get w_offs 2
+if or ne and offA 3 0 or ne and offC 3 0 or ne and offB 3 0 or ne and offBS 3 0 ne and offS 3 0
+ret false
+end
+if not ltx_ensure_ext_pipes
+ret false
+end
+pSlot = ulong 8
+if eq ar VK_BUF_LORA
+pSlot = ulong 9
+else
+if ne ar VK_BUF_WT
+ret false
+end
+end
+vk_w32 3072 uint M
+vk_w32 3076 uint N
+vk_w32 3080 uint shr K 4
+vk_w32 3084 uint shr offA 2
+vk_w32 3088 uint shr offB 2
+vk_w32 3092 uint shr offBS 2
+vk_w32 3096 uint shr offS 2
+vk_w32 3100 uint shr offC 2
+ret vko_disp get ltxExtPipes pSlot 8 div add N 15 16 div add M 15 16 1
+end
+
+fn ltx_load_fp8_scale_n buf view uchar * name view uchar * nlen ulong n_rows ulong out_scale edit f32 * to bool
+out_cap = len out_scale
+if or eq n_rows 0 lt out_cap n_rows
+ret false
+end
+tlen = fp8l_build_suffixed name nlen fp8l_suf_scale
+if gt tlen 0
+idx = fp8l_find_tensor fp8l_tmp_name tlen
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+tlen = fp8l_build_suffixed name nlen fp8l_suf_wscale
+if gt tlen 0
+idx = fp8l_find_tensor fp8l_tmp_name tlen
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+if fp8l_ends_with name nlen fp8l_suf_weight
+plen = sub nlen len fp8l_suf_weight
+tlen = fp8l_build_suffixed name plen fp8l_suf_wscale
+if gt tlen 0
+idx = fp8l_find_tensor fp8l_tmp_name tlen
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+tlen = fp8l_build_suffixed name plen fp8l_suf_scale
+if gt tlen 0
+idx = fp8l_find_tensor fp8l_tmp_name tlen
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+end
+idx = fp8l_find_tensor fp8l_key_wscale len fp8l_key_wscale
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+for r ulong n_rows bound 16384
+put out_scale r 1.0f32
+end
+ret true
+end
+
+fn ltx_load_nv4_bscale_n buf view uchar * name view uchar * nlen ulong dims_pk ulong out_desc edit ulong * to bool
+n_rows = shr dims_pk 32
+k_cols = and dims_pk 0xffffffff
+if or eq nlen 0 or eq n_rows 0 or gt n_rows NV4L_MAX_DIM or eq k_cols 0 or gt k_cols NV4L_MAX_DIM ne rem k_cols 16 0
+ret false
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_bscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_wscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_scale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+if nv4l_ends_with name nlen nv4l_suf_weight
+plen = sub nlen len nv4l_suf_weight
+tlen = nv4l_build_suffixed name plen nv4l_suf_bscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+tlen = nv4l_build_suffixed name plen nv4l_suf_wscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+tlen = nv4l_build_suffixed name plen nv4l_suf_scale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+end
+idx = nv4l_find_tensor nv4l_key_wscale len nv4l_key_wscale
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+ret false
+end
+
+fn ltx_load_nv4_tscale_n buf view uchar * name view uchar * nlen ulong n_rows ulong out_scale edit f32 * to bool
+out_cap = len out_scale
+if or eq n_rows 0 or gt n_rows NV4L_MAX_DIM lt out_cap n_rows
+ret false
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_tscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_wscale2
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+if nv4l_ends_with name nlen nv4l_suf_weight
+plen = sub nlen len nv4l_suf_weight
+tlen = nv4l_build_suffixed name plen nv4l_suf_tscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+tlen = nv4l_build_suffixed name plen nv4l_suf_wscale2
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+end
+idx = nv4l_find_tensor nv4l_key_wscale2 len nv4l_key_wscale2
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+idx = nv4l_find_tensor nv4l_key_tscale len nv4l_key_tscale
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+for r ulong n_rows bound 16384
+put out_scale r 1.0f32
+end
+ret true
+end
+
+note Parse Safetensors F8_E4M3 weight tensor + optional F32 scale via fp8_loader.om,
+note upload packed B_u32[N, K/4] and S[N] to GPU arena with zero host FP32 expansion,
+note and register slot ti for live ltx_linear dispatch. Fail-closed on invalid dtype/shape/scale/OOB.
+fn ltx_register_fp8_tensor_n ti ulong st_buf view uchar * st_len ulong name view uchar * nlen ulong ar ulong to bool
+if or ge ti 8192 or le st_len 8 or gt st_len len st_buf or eq nlen 0 gt nlen len name
+ret false
+end
+if and ne ar VK_BUF_WT ne ar VK_BUF_LORA
+ret false
+end
+if not fp8l_parse_safetensors st_buf st_len
+ret false
+end
+desc = new ulong 8 0
+if not fp8l_load_weight_desc st_buf st_len name nlen desc
+ret false
+end
+n_rows = get desc 0
+k_cols = get desc 1
+data_off = get desc 3
+n_bytes = get desc 4
+if or eq n_rows 0 or gt n_rows 16384 or eq k_cols 0 ne rem k_cols 4 0
+ret false
+end
+scales = new f32 16384 0.0f32
+packed = new uint 8192 0
+if not ltx_load_fp8_scale_n st_buf name nlen n_rows scales
+ret false
+end
+curPos = get ltxWtPos 0
+cap = get vkBufSz VK_BUF_WT
+if eq ar VK_BUF_LORA
+curPos = get ltxEncPos 0
+cap = get vkBufSz VK_BUF_LORA
+end
+offB = and add curPos 255 not ulong 255
+offS = and add add offB n_bytes 255 not ulong 255
+sBytes = mul n_rows 4
+endPos = add offS sBytes
+if gt endPos cap
+ret false
+end
+stg = add get vkState 14 16384
+n_u32 = shr n_bytes 2
+if le n_u32 8192
+if not fp8l_pack_u32_weights st_buf st_len desc packed 8192
+ret false
+end
+for wi ulong n_u32 bound 8192
+vk_w32 add 16384 mul wi 4 get packed wi
+end
+if not vk_upload ar offB stg n_bytes
+ret false
+end
+else
+wDone = ulong 0
+while lt wDone n_u32 bound 4096
+chW = sub n_u32 wDone
+if gt chW 8192
+chW = ulong 8192
+end
+for wi ulong chW bound 8192
+p = add data_off shl add wDone wi 2
+b0 = uint get st_buf p
+b1 = uint get st_buf add p 1
+b2 = uint get st_buf add p 2
+b3 = uint get st_buf add p 3
+vk_w32 add 16384 mul wi 4 or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+if not vk_upload ar add offB shl wDone 2 stg shl chW 2
+ret false
+end
+wDone = add wDone chW
+end
+if ne wDone n_u32
+ret false
+end
+end
+sDone = ulong 0
+while lt sDone n_rows bound 4
+chS = sub n_rows sDone
+if gt chS 8192
+chS = ulong 8192
+end
+for si ulong chS bound 8192
+vk_w32 add 16384 mul si 4 bitcast uint get scales add sDone si
+end
+if not vk_upload ar add offS shl sDone 2 stg shl chS 2
+ret false
+end
+sDone = add sDone chS
+end
+if eq ar VK_BUF_LORA
+put ltxEncPos 0 endPos
+else
+put ltxWtPos 0 endPos
+end
+put ltxDitType ti LTX_TYPE_FP8_E4M3
+put ltxDitArena ti ar
+put ltxDitOff ti offB
+put ltxDitScaleOff ti offS
+put ltxDitBScaleOff ti 0
+put ltxDitD0 ti k_cols
+put ltxDitD1 ti n_rows
+ret true
+end
+
+fn ltx_register_fp8_tensor ti ulong st_buf view uchar * st_len ulong name view uchar * ar ulong to bool
+ret ltx_register_fp8_tensor_n ti st_buf st_len name len name ar
+end
+
+note Parse Safetensors packed NVFP4 U8 weight [N, K/2] + E4M3/U8 micro-block scale [N, K/16]
+note + optional F32 global tensor scale via nvfp4_loader.om, upload packed B_u32[N, K/8],
+note BScale_u32[(N*(K/16)+3)/4], and S[N] to GPU arena with zero host FP32 expansion,
+note and register slot ti for live ltx_linear dispatch. Fail-closed on invalid metadata/scales/OOB.
+fn ltx_register_nvfp4_tensor_n ti ulong st_buf view uchar * st_len ulong name view uchar * nlen ulong ar ulong to bool
+if or ge ti 8192 or le st_len 8 or gt st_len len st_buf or eq nlen 0 gt nlen len name
+ret false
+end
+if and ne ar VK_BUF_WT ne ar VK_BUF_LORA
+ret false
+end
+if not nv4l_parse_safetensors st_buf st_len
+ret false
+end
+w_desc = new ulong 8 0
+if not nv4l_load_weight_desc st_buf st_len name nlen w_desc
+ret false
+end
+n_rows = get w_desc 0
+k_cols = get w_desc 1
+w_data_off = get w_desc 3
+w_n_bytes = get w_desc 4
+if or eq n_rows 0 or gt n_rows 16384 or eq k_cols 0 ne rem k_cols 16 0
+ret false
+end
+bs_desc = new ulong 8 0
+if not ltx_load_nv4_bscale_n st_buf name nlen or shl n_rows 32 k_cols bs_desc
+ret false
+end
+bs_u32_words = get bs_desc 2
+bs_data_off = get bs_desc 3
+bs_n_bytes = get bs_desc 4
+scales = new f32 16384 0.0f32
+packed = new uint 8192 0
+if not ltx_load_nv4_tscale_n st_buf name nlen n_rows scales
+ret false
+end
+curPos = get ltxWtPos 0
+cap = get vkBufSz VK_BUF_WT
+if eq ar VK_BUF_LORA
+curPos = get ltxEncPos 0
+cap = get vkBufSz VK_BUF_LORA
+end
+offB = and add curPos 255 not ulong 255
+offBS = and add add offB w_n_bytes 255 not ulong 255
+bs_u32_bytes = shl bs_u32_words 2
+offS = and add add offBS bs_u32_bytes 255 not ulong 255
+sBytes = mul n_rows 4
+endPos = add offS sBytes
+if gt endPos cap
+ret false
+end
+stg = add get vkState 14 16384
+w_n_u32 = shr w_n_bytes 2
+if le w_n_u32 8192
+if not nv4l_pack_u32_weights st_buf st_len w_desc packed 8192
+ret false
+end
+for wi ulong w_n_u32 bound 8192
+vk_w32 add 16384 mul wi 4 get packed wi
+end
+if not vk_upload ar offB stg w_n_bytes
+ret false
+end
+else
+wDone = ulong 0
+while lt wDone w_n_u32 bound 4096
+chW = sub w_n_u32 wDone
+if gt chW 8192
+chW = ulong 8192
+end
+for wi ulong chW bound 8192
+p = add w_data_off shl add wDone wi 2
+b0 = uint get st_buf p
+b1 = uint get st_buf add p 1
+b2 = uint get st_buf add p 2
+b3 = uint get st_buf add p 3
+vk_w32 add 16384 mul wi 4 or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+if not vk_upload ar add offB shl wDone 2 stg shl chW 2
+ret false
+end
+wDone = add wDone chW
+end
+if ne wDone w_n_u32
+ret false
+end
+end
+if le bs_u32_words 8192
+if not nv4l_pack_u32_bscales st_buf st_len bs_desc packed 8192
+ret false
+end
+for bi ulong bs_u32_words bound 8192
+vk_w32 add 16384 mul bi 4 get packed bi
+end
+if not vk_upload ar offBS stg bs_u32_bytes
+ret false
+end
+else
+bsDone = ulong 0
+while lt bsDone bs_u32_words bound 1024
+chB = sub bs_u32_words bsDone
+if gt chB 8192
+chB = ulong 8192
+end
+for bi ulong chB bound 8192
+base_b = shl add bsDone bi 2
+word = uint 0
+for lane ulong 4 bound 4
+bidx = add base_b lane
+if lt bidx bs_n_bytes
+bv = get st_buf add bs_data_off bidx
+if not nv4l_is_valid_e4m3_scale bv
+ret false
+end
+word = or word shl uint bv mul lane 8
+end
+end
+vk_w32 add 16384 mul bi 4 word
+end
+if not vk_upload ar add offBS shl bsDone 2 stg shl chB 2
+ret false
+end
+bsDone = add bsDone chB
+end
+if ne bsDone bs_u32_words
+ret false
+end
+end
+sDone = ulong 0
+while lt sDone n_rows bound 4
+chS = sub n_rows sDone
+if gt chS 8192
+chS = ulong 8192
+end
+for si ulong chS bound 8192
+vk_w32 add 16384 mul si 4 bitcast uint get scales add sDone si
+end
+if not vk_upload ar add offS shl sDone 2 stg shl chS 2
+ret false
+end
+sDone = add sDone chS
+end
+if eq ar VK_BUF_LORA
+put ltxEncPos 0 endPos
+else
+put ltxWtPos 0 endPos
+end
+put ltxDitType ti LTX_TYPE_NVFP4
+put ltxDitArena ti ar
+put ltxDitOff ti offB
+put ltxDitBScaleOff ti offBS
+put ltxDitScaleOff ti offS
+put ltxDitD0 ti k_cols
+put ltxDitD1 ti n_rows
+ret true
+end
+
+fn ltx_register_nvfp4_tensor ti ulong st_buf view uchar * st_len ulong name view uchar * ar ulong to bool
+ret ltx_register_nvfp4_tensor_n ti st_buf st_len name len name ar
+end
+
+note Unified LTX-2.5 linear dispatcher supporting FP8 E4M3 (WT/LORA), NVFP4 (WT/LORA),
+note and all existing GGUF/BF16 weights via ltx_linear_dit without regressions.
+fn ltx_linear ti ulong M ulong offA ulong offC ulong to bool
+if or ge ti 8192 eq M 0
+ret false
+end
+gty = get ltxDitType ti
+if eq gty LTX_TYPE_NVFP4
+put ltxNv4Offs 0 get ltxDitOff ti
+put ltxNv4Offs 1 get ltxDitBScaleOff ti
+put ltxNv4Offs 2 get ltxDitScaleOff ti
+ret ltx_nvfp4_linear_direct M get ltxDitD1 ti get ltxDitD0 ti offA offC ltxNv4Offs get ltxDitArena ti
+end
+if eq gty LTX_TYPE_FP8_E4M3
+ret ltx_fp8_linear_direct M get ltxDitD1 ti get ltxDitD0 ti offA get ltxDitOff ti get ltxDitScaleOff ti offC get ltxDitArena ti
+end
+ret ltx_linear_dit ti M offA offC
+end
+
+note Block linear + bias dispatcher routing FP8/NVFP4 to ltx_linear and GGUF/BF16 to ltx_linear_blk_b.
+fn ltx_linear_blk_dispatch blkBase ulong ti ulong bTi ulong M ulong offA ulong offC ulong to bool
+if lt ti 8192
+gty = get ltxDitType ti
+if or eq gty LTX_TYPE_NVFP4 eq gty LTX_TYPE_FP8_E4M3
+if not ltx_linear ti M offA offC
+ret false
+end
+ret ltx_add_blk_bias blkBase offC bTi offC M get ltxDitD1 ti
+end
+end
+ret ltx_linear_blk_b blkBase ti bTi M offA offC
+end
+
+fn ltx_name_eq_lit name view uchar * nlen ulong lit view uchar * to bool
+if ne nlen len lit
+ret false
+end
+for i ulong nlen bound 64
+if ne get name i get lit i
+ret false
+end
+end
+ret true
+end
+
+note Returns true when a Safetensors tensor name is a companion scale tensor rather than a weight matrix.
+fn ltx_is_scale_tensor_name name view uchar * nlen ulong to bool
+if eq nlen 0
+ret false
+end
+if or nv4l_ends_with name nlen nv4l_suf_bscale or nv4l_ends_with name nlen nv4l_suf_wscale or nv4l_ends_with name nlen nv4l_suf_wscale2 or nv4l_ends_with name nlen nv4l_suf_tscale nv4l_ends_with name nlen nv4l_suf_scale
+ret true
+end
+if or ltx_name_eq_lit name nlen nv4l_key_wscale or ltx_name_eq_lit name nlen nv4l_key_wscale2 ltx_name_eq_lit name nlen nv4l_key_tscale
+ret true
+end
+ret false
+end
+
+note Auto-detect Safetensors checkpoint format (FP8 E4M3 vs NVFP4 U8+block_scale vs BF16/F16).
+note Fail-closed (returns LTX_CKPT_FMT_UNKNOWN) on corrupt header, invalid K alignment,
+note missing/mismatched NVFP4 micro-block scale, or unsupported dtype.
+fn ltx_detect_safetensors_format st_buf view uchar * st_len ulong to uint
+ensures le result LTX_CKPT_FMT_BF16_F16
+if or le st_len 8 gt st_len len st_buf
+ret LTX_CKPT_FMT_UNKNOWN
+end
+if not nv4l_parse_safetensors st_buf st_len
+ret LTX_CKPT_FMT_UNKNOWN
+end
+nt = nv4l_tensor_count
+if eq nt 0
+ret LTX_CKPT_FMT_UNKNOWN
+end
+n_nv4 = ulong 0
+n_fp8 = ulong 0
+n_bf16 = ulong 0
+w_desc = new ulong 8 0
+bs_desc = new ulong 8 0
+for i ulong nt bound 512
+nlen = get nv4l_name_len i
+noff = get nv4l_name_off i
+if or eq nlen 0 gt nlen 256
+ret LTX_CKPT_FMT_UNKNOWN
+end
+for j ulong nlen bound 256
+put ltxCkptNameBuf j get nv4l_names add noff j
+end
+if ltx_is_scale_tensor_name ltxCkptNameBuf nlen
+continue
+end
+dt = get nv4l_dtype i
+if eq dt NV4L_DT_U8
+if not nv4l_load_weight_desc st_buf st_len ltxCkptNameBuf nlen w_desc
+ret LTX_CKPT_FMT_UNKNOWN
+end
+if not ltx_load_nv4_bscale_n st_buf ltxCkptNameBuf nlen or shl get w_desc 0 32 get w_desc 1 bs_desc
+ret LTX_CKPT_FMT_UNKNOWN
+end
+n_nv4 = add n_nv4 1
+else
+if eq dt NV4L_DT_F8_E4M3
+if or ne get nv4l_ndim i 2 or eq get nv4l_d0 i 0 or eq get nv4l_d1 i 0 ne rem get nv4l_d1 i 4 0
+ret LTX_CKPT_FMT_UNKNOWN
+end
+n_fp8 = add n_fp8 1
+else
+if or eq dt NV4L_DT_BF16 eq dt NV4L_DT_F16
+n_bf16 = add n_bf16 1
+else
+if ne dt NV4L_DT_F32
+ret LTX_CKPT_FMT_UNKNOWN
+end
+end
+end
+end
+end
+if gt n_nv4 0
+ret LTX_CKPT_FMT_NVFP4
+end
+if gt n_fp8 0
+ret LTX_CKPT_FMT_FP8_E4M3
+end
+if gt n_bf16 0
+ret LTX_CKPT_FMT_BF16_F16
+end
+ret LTX_CKPT_FMT_UNKNOWN
+end
+
+note Auto-detect & load all FP8 (F8_E4M3) and NVFP4 (U8+E4M3) weight tensors from an in-memory
+note Safetensors checkpoint into slots base_ti.. with zero host FP32 expansion.
+note Returns detected format (LTX_CKPT_FMT_FP8_E4M3 / LTX_CKPT_FMT_NVFP4 / LTX_CKPT_FMT_BF16_F16)
+note or LTX_CKPT_FMT_UNKNOWN on any validation/registration failure (fail-closed).
+fn ltx_load_safetensors_quant_buf st_buf view uchar * st_len ulong base_ti ulong ar ulong out_reg edit ulong * to uint
+requires ge len out_reg 1
+ensures le result LTX_CKPT_FMT_BF16_F16
+put out_reg 0 0
+if or ge base_ti 8192 and ne ar VK_BUF_WT ne ar VK_BUF_LORA
+ret LTX_CKPT_FMT_UNKNOWN
+end
+fmt = ltx_detect_safetensors_format st_buf st_len
+if and ne fmt LTX_CKPT_FMT_FP8_E4M3 ne fmt LTX_CKPT_FMT_NVFP4
+ret fmt
+end
+if not nv4l_parse_safetensors st_buf st_len
+ret LTX_CKPT_FMT_UNKNOWN
+end
+nt = nv4l_tensor_count
+reg = ulong 0
+for i ulong nt bound 512
+nlen = get nv4l_name_len i
+noff = get nv4l_name_off i
+if or eq nlen 0 gt nlen 256
+ret LTX_CKPT_FMT_UNKNOWN
+end
+for j ulong nlen bound 256
+put ltxCkptNameBuf j get nv4l_names add noff j
+end
+if ltx_is_scale_tensor_name ltxCkptNameBuf nlen
+continue
+end
+dt = get nv4l_dtype i
+if or eq dt NV4L_DT_F8_E4M3 eq dt NV4L_DT_U8
+slot = add base_ti reg
+if ge slot 8192
+ret LTX_CKPT_FMT_UNKNOWN
+end
+if eq dt NV4L_DT_F8_E4M3
+if not ltx_register_fp8_tensor_n slot st_buf st_len ltxCkptNameBuf nlen ar
+ret LTX_CKPT_FMT_UNKNOWN
+end
+else
+if not ltx_register_nvfp4_tensor_n slot st_buf st_len ltxCkptNameBuf nlen ar
+ret LTX_CKPT_FMT_UNKNOWN
+end
+end
+reg = add reg 1
+end
+end
+if eq reg 0
+ret LTX_CKPT_FMT_UNKNOWN
+end
+put out_reg 0 reg
+ret fmt
 end
 
 note Shared DiT RMSNorm dispatch via spv_dit_ops.om (ltxExtPipes[4], VK_BUF_WORK byte offsets).
@@ -1128,15 +1789,15 @@ note Video Self-Attn -> 3D RoPE -> Cross-Attn -> FFN (fused Q6_K+bias via ltx_li
 if not ltx_vid_adaln 0 1 Tv
 ret false
 end
-if not ltx_linear_blk_b blkBase get ltxBlkTi bb get ltxBlkTi add bb 1 Tv LTX_W_XM LTX_W_Q
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi bb get ltxBlkTi add bb 1 Tv LTX_W_XM LTX_W_Q
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 2 get ltxBlkTi add bb 3 Tv LTX_W_XM LTX_W_K
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 2 get ltxBlkTi add bb 3 Tv LTX_W_XM LTX_W_K
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 4 get ltxBlkTi add bb 5 Tv LTX_W_XM LTX_W_V
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 4 get ltxBlkTi add bb 5 Tv LTX_W_XM LTX_W_V
 ret false
 end
 if not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 8 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv
@@ -1158,11 +1819,11 @@ ret false
 end
 g1w = get ltxBlkTi add bb 10
 if lt g1w 8192
-if or not ltx_linear_blk_b blkBase g1w get ltxBlkTi add bb 11 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_V_HEADS 128
+if or not ltx_linear_blk_dispatch blkBase g1w get ltxBlkTi add bb 11 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_V_HEADS 128
 ret false
 end
 end
-if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 6 get ltxBlkTi add bb 7 Tv LTX_W_O LTX_W_TMP not ltx_vid_gate_add 2 Tv
+if or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 6 get ltxBlkTi add bb 7 Tv LTX_W_O LTX_W_TMP not ltx_vid_gate_add 2 Tv
 ret false
 end
 note Video Cross-Attn with AdaLN (rows 6,7,8), prompt_scale_shift_table KV AdaLN, Q/K/V/O biases, Q/K RMSNorm, and to_gate_logits
@@ -1186,15 +1847,15 @@ ret false
 end
 vctxSrc = LTX_W_VCTX_M
 end
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 12 get ltxBlkTi add bb 13 Tv LTX_W_XM LTX_W_Q
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 12 get ltxBlkTi add bb 13 Tv LTX_W_XM LTX_W_Q
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 14 get ltxBlkTi add bb 15 Tctx vctxSrc LTX_W_K
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 14 get ltxBlkTi add bb 15 Tctx vctxSrc LTX_W_K
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 16 get ltxBlkTi add bb 17 Tctx vctxSrc LTX_W_V
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 16 get ltxBlkTi add bb 17 Tctx vctxSrc LTX_W_V
 ret false
 end
 if not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 20 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv
@@ -1209,11 +1870,11 @@ ret false
 end
 g2w = get ltxBlkTi add bb 22
 if lt g2w 8192
-if or not ltx_linear_blk_b blkBase g2w get ltxBlkTi add bb 23 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_V_HEADS 128
+if or not ltx_linear_blk_dispatch blkBase g2w get ltxBlkTi add bb 23 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_V_HEADS 128
 ret false
 end
 end
-if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 18 get ltxBlkTi add bb 19 Tv LTX_W_O LTX_W_TMP not ltx_vid_gate_add 8 Tv
+if or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 18 get ltxBlkTi add bb 19 Tv LTX_W_O LTX_W_TMP not ltx_vid_gate_add 8 Tv
 ret false
 end
 
@@ -1226,15 +1887,15 @@ note Audio Self-Attn (rows 0,1,2) with Q/K/V/O biases, Q/K RMSNorm, 1D Audio RoP
 if not vko_adaln get ltxPipes 4 LTX_W_AX LTX_W_ABMOD add LTX_W_ABMOD mul LTX_A_DIM 4 LTX_W_XM LTX_A_DIM LTX_EPS Ta
 ret false
 end
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 30 get ltxBlkTi add bb 31 Ta LTX_W_XM LTX_W_Q
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 30 get ltxBlkTi add bb 31 Ta LTX_W_XM LTX_W_Q
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 32 get ltxBlkTi add bb 33 Ta LTX_W_XM LTX_W_K
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 32 get ltxBlkTi add bb 33 Ta LTX_W_XM LTX_W_K
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 34 get ltxBlkTi add bb 35 Ta LTX_W_XM LTX_W_V
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 34 get ltxBlkTi add bb 35 Ta LTX_W_XM LTX_W_V
 ret false
 end
 if not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 38 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta
@@ -1256,11 +1917,11 @@ ret false
 end
 ag1w = get ltxBlkTi add bb 40
 if lt ag1w 8192
-if or not ltx_linear_blk_b blkBase ag1w get ltxBlkTi add bb 41 Ta LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
+if or not ltx_linear_blk_dispatch blkBase ag1w get ltxBlkTi add bb 41 Ta LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
 ret false
 end
 end
-if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 36 get ltxBlkTi add bb 37 Ta LTX_W_O LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 8 Ta LTX_A_DIM
+if or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 36 get ltxBlkTi add bb 37 Ta LTX_W_O LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 8 Ta LTX_A_DIM
 ret false
 end
 
@@ -1285,7 +1946,7 @@ ret false
 end
 actxSrc = LTX_W_ACTX_M
 end
-if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 42 get ltxBlkTi add bb 43 Ta LTX_W_XM LTX_W_Q or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 44 get ltxBlkTi add bb 45 Tctx actxSrc LTX_W_K not ltx_linear_blk_b blkBase get ltxBlkTi add bb 46 get ltxBlkTi add bb 47 Tctx actxSrc LTX_W_V
+if or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 42 get ltxBlkTi add bb 43 Ta LTX_W_XM LTX_W_Q or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 44 get ltxBlkTi add bb 45 Tctx actxSrc LTX_W_K not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 46 get ltxBlkTi add bb 47 Tctx actxSrc LTX_W_V
 ret false
 end
 if or not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 50 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 51 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Tctx
@@ -1296,11 +1957,11 @@ ret false
 end
 ag2w = get ltxBlkTi add bb 52
 if lt ag2w 8192
-if or not ltx_linear_blk_b blkBase ag2w get ltxBlkTi add bb 53 Ta LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
+if or not ltx_linear_blk_dispatch blkBase ag2w get ltxBlkTi add bb 53 Ta LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
 ret false
 end
 end
-if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 48 get ltxBlkTi add bb 49 Ta LTX_W_O LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 32 Ta LTX_A_DIM
+if or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 48 get ltxBlkTi add bb 49 Ta LTX_W_O LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 32 Ta LTX_A_DIM
 ret false
 end
 
@@ -1312,7 +1973,7 @@ note A2V: Video Q (4096->2048) attends to Audio KV (2048->2048) with 1D temporal
 if or not vko_adaln get ltxPipes 4 LTX_W_VX add LTX_W_AV_VBMOD mul LTX_V_DIM 4 LTX_W_AV_VBMOD LTX_W_XM LTX_V_DIM LTX_EPS Tv not vko_adaln get ltxPipes 4 LTX_W_AX add LTX_W_AV_ABMOD mul LTX_A_DIM 4 LTX_W_AV_ABMOD LTX_W_AX_M LTX_A_DIM LTX_EPS Ta
 ret false
 end
-if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 62 get ltxBlkTi add bb 63 Tv LTX_W_XM LTX_W_Q or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 64 get ltxBlkTi add bb 65 Ta LTX_W_AX_M LTX_W_K not ltx_linear_blk_b blkBase get ltxBlkTi add bb 66 get ltxBlkTi add bb 67 Ta LTX_W_AX_M LTX_W_V
+if or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 62 get ltxBlkTi add bb 63 Tv LTX_W_XM LTX_W_Q or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 64 get ltxBlkTi add bb 65 Ta LTX_W_AX_M LTX_W_K not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 66 get ltxBlkTi add bb 67 Ta LTX_W_AX_M LTX_W_V
 ret false
 end
 if or not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 70 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Tv not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 71 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Ta
@@ -1326,18 +1987,18 @@ ret false
 end
 a2vgw = get ltxBlkTi add bb 72
 if lt a2vgw 8192
-if or not ltx_linear_blk_b blkBase a2vgw get ltxBlkTi add bb 73 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_A_HEADS 64
+if or not ltx_linear_blk_dispatch blkBase a2vgw get ltxBlkTi add bb 73 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_A_HEADS 64
 ret false
 end
 end
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 68 get ltxBlkTi add bb 69 Tv LTX_W_O LTX_W_FFN
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 68 get ltxBlkTi add bb 69 Tv LTX_W_O LTX_W_FFN
 ret false
 end
 note V2A: Audio Q (2048->2048) attends to Video KV (4096->2048) with 1D temporal RoPE -> LTX_W_TMP
 if or not vko_adaln get ltxPipes 4 LTX_W_AX add LTX_W_AV_ABMOD mul LTX_A_DIM 12 add LTX_W_AV_ABMOD mul LTX_A_DIM 8 LTX_W_AX_M LTX_A_DIM LTX_EPS Ta not vko_adaln get ltxPipes 4 LTX_W_VX add LTX_W_AV_VBMOD mul LTX_V_DIM 12 add LTX_W_AV_VBMOD mul LTX_V_DIM 8 LTX_W_XM LTX_V_DIM LTX_EPS Tv
 ret false
 end
-if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 74 get ltxBlkTi add bb 75 Ta LTX_W_AX_M LTX_W_Q or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 76 get ltxBlkTi add bb 77 Tv LTX_W_XM LTX_W_K not ltx_linear_blk_b blkBase get ltxBlkTi add bb 78 get ltxBlkTi add bb 79 Tv LTX_W_XM LTX_W_V
+if or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 74 get ltxBlkTi add bb 75 Ta LTX_W_AX_M LTX_W_Q or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 76 get ltxBlkTi add bb 77 Tv LTX_W_XM LTX_W_K not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 78 get ltxBlkTi add bb 79 Tv LTX_W_XM LTX_W_V
 ret false
 end
 if or not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 82 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 83 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Tv
@@ -1351,11 +2012,11 @@ ret false
 end
 v2agw = get ltxBlkTi add bb 84
 if lt v2agw 8192
-if or not ltx_linear_blk_b blkBase v2agw get ltxBlkTi add bb 85 Ta LTX_W_AX_M LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
+if or not ltx_linear_blk_dispatch blkBase v2agw get ltxBlkTi add bb 85 Ta LTX_W_AX_M LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
 ret false
 end
 end
-if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 80 get ltxBlkTi add bb 81 Ta LTX_W_O LTX_W_TMP
+if not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 80 get ltxBlkTi add bb 81 Ta LTX_W_O LTX_W_TMP
 ret false
 end
 note Apply both gated A2V and V2A residuals simultaneously
@@ -1365,13 +2026,13 @@ end
 end
 
 note Video FFN
-if or not ltx_vid_adaln 3 4 Tv or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 24 get ltxBlkTi add bb 25 Tv LTX_W_XM LTX_W_FFN or not vko_gelu get ltxPipes 10 LTX_W_FFN mul Tv LTX_V_FFN or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 26 get ltxBlkTi add bb 27 Tv LTX_W_FFN LTX_W_TMP not ltx_vid_gate_add 5 Tv
+if or not ltx_vid_adaln 3 4 Tv or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 24 get ltxBlkTi add bb 25 Tv LTX_W_XM LTX_W_FFN or not vko_gelu get ltxPipes 10 LTX_W_FFN mul Tv LTX_V_FFN or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 26 get ltxBlkTi add bb 27 Tv LTX_W_FFN LTX_W_TMP not ltx_vid_gate_add 5 Tv
 ret false
 end
 
 note Audio FFN (rows 3,4,5) with AdaLN, biases, and GateAdd
 if gt Ta 0
-if or not vko_adaln get ltxPipes 4 LTX_W_AX add LTX_W_ABMOD mul LTX_A_DIM 12 add LTX_W_ABMOD mul LTX_A_DIM 16 LTX_W_XM LTX_A_DIM LTX_EPS Ta or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 54 get ltxBlkTi add bb 55 Ta LTX_W_XM LTX_W_FFN or not vko_gelu get ltxPipes 10 LTX_W_FFN mul Ta LTX_A_FFN or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 56 get ltxBlkTi add bb 57 Ta LTX_W_FFN LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 20 Ta LTX_A_DIM
+if or not vko_adaln get ltxPipes 4 LTX_W_AX add LTX_W_ABMOD mul LTX_A_DIM 12 add LTX_W_ABMOD mul LTX_A_DIM 16 LTX_W_XM LTX_A_DIM LTX_EPS Ta or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 54 get ltxBlkTi add bb 55 Ta LTX_W_XM LTX_W_FFN or not vko_gelu get ltxPipes 10 LTX_W_FFN mul Ta LTX_A_FFN or not ltx_linear_blk_dispatch blkBase get ltxBlkTi add bb 56 get ltxBlkTi add bb 57 Ta LTX_W_FFN LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 20 Ta LTX_A_DIM
 ret false
 end
 end

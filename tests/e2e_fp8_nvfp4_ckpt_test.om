@@ -1,0 +1,526 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega End-to-End FP8 (F8_E4M3) & NVFP4 (U8+E4M3) Safetensors Checkpoint Loader Test.
+note Verifies live RTX 4090 execution via ltx25_vk.om:
+note   1. Synthesizes realistic multi-tensor FP8 and NVFP4 .safetensors checkpoints in memory,
+note      auto-detects format (FP8 vs NVFP4 vs BF16/F16), registers all weight tensors with
+note      zero host FP32 expansion, dispatches via ltx_linear (WT & LORA arenas), verifies
+note      max_abs_err < 1e-4 against CPU fp8_nvfp4.om oracles, and reports microsecond timing.
+note   2. 5 fail-closed negative-control mutants:
+note      M1: Corrupt header (invalid JSON & oversized >16 MiB header len)
+note      M2: Mismatched scale shape (NVFP4 [64,4] bscale & FP8 [32] scale)
+note      M3: NaN scale (FP8 F32 0x7fc00000, NVFP4 E4M3 0x7f, NVFP4 F32 0x7fc00000)
+note      M4: Invalid K alignment (NVFP4 K=120, FP8 K=126, direct K=120)
+note      M5: Unsupported dtype (I32)
+
+const E2E_M        ulong 64
+const E2E_N        ulong 64
+const E2E_K        ulong 128
+const E2E_ELEMS    ulong 8192
+const E2E_NV4_W    ulong 4096
+const E2E_NV4_S    ulong 512
+const E2E_NV4_PACK ulong 4608
+
+text e2ePassPre   "E2E_FP8_NVFP4_CKPT_TEST PASS mode=RTX4090_LIVE fp8_err="
+text e2eMidNv4    " nvfp4_err="
+text e2eMidFp8Us  " fp8_us="
+text e2eMidNv4Us  " nvfp4_us="
+text e2ePassEnd   " mutants=5/5\n"
+text e2eFail      "E2E_FP8_NVFP4_CKPT_TEST FAIL step="
+
+text e2eBadName   "bad.weight"
+
+text e2eHdrFp8    "{'__metadata__':{'format':'fp8_e4m3'},'attn.q_proj.weight':{'dtype':'F8_E4M3','shape':[64,128],'data_offsets':[0,8192]},'attn.q_proj.weight_scale':{'dtype':'F32','shape':[64],'data_offsets':[8192,8448]},'attn.k_proj.weight':{'dtype':'F8_E4M3','shape':[64,128],'data_offsets':[8448,16640]},'attn.k_proj.weight_scale':{'dtype':'F32','shape':[1],'data_offsets':[16640,16644]}}"
+text e2eHdrNv4    "{'__metadata__':{'format':'nvfp4'},'ffn.gate.weight':{'dtype':'U8','shape':[64,64],'data_offsets':[0,4096]},'ffn.gate.block_scale':{'dtype':'F8_E4M3','shape':[64,8],'data_offsets':[4096,4608]},'ffn.gate.weight_scale_2':{'dtype':'F32','shape':[1],'data_offsets':[4608,4612]},'ffn.up.weight':{'dtype':'U8','shape':[64,64],'data_offsets':[4612,8708]},'ffn.up.weight_scale':{'dtype':'U8','shape':[64,8],'data_offsets':[8708,9220]},'ffn.up.tensor_scale':{'dtype':'F32','shape':[1],'data_offsets':[9220,9224]}}"
+text e2eHdrBf16   "{'proj.weight':{'dtype':'BF16','shape':[4,4],'data_offsets':[0,32]}}"
+
+text e2eHdrBadJ   "NOT_JSON_HEADER"
+text e2eHdrBadSh4 "{'bad.weight':{'dtype':'U8','shape':[64,64],'data_offsets':[0,4096]},'bad.weight_scale':{'dtype':'F8_E4M3','shape':[64,4],'data_offsets':[4096,4352]}}"
+text e2eHdrBadSh8 "{'bad.weight':{'dtype':'F8_E4M3','shape':[64,128],'data_offsets':[0,8192]},'bad.weight_scale':{'dtype':'F32','shape':[32],'data_offsets':[8192,8320]}}"
+text e2eHdrNan8   "{'bad.weight':{'dtype':'F8_E4M3','shape':[4,16],'data_offsets':[0,64]},'bad.weight_scale':{'dtype':'F32','shape':[1],'data_offsets':[64,68]}}"
+text e2eHdrNan4   "{'bad.weight':{'dtype':'U8','shape':[4,8],'data_offsets':[0,32]},'bad.weight_scale':{'dtype':'F8_E4M3','shape':[4,1],'data_offsets':[32,36]},'bad.weight_scale_2':{'dtype':'F32','shape':[1],'data_offsets':[36,40]}}"
+text e2eHdrBadK4  "{'bad.weight':{'dtype':'U8','shape':[64,60],'data_offsets':[0,3840]},'bad.weight_scale':{'dtype':'F8_E4M3','shape':[64,7],'data_offsets':[3840,4288]}}"
+text e2eHdrBadK8  "{'bad.weight':{'dtype':'F8_E4M3','shape':[64,126],'data_offsets':[0,8064]},'bad.weight_scale':{'dtype':'F32','shape':[1],'data_offsets':[8064,8068]}}"
+text e2eHdrBadDt  "{'bad.weight':{'dtype':'I32','shape':[4,4],'data_offsets':[0,64]}}"
+
+global e2eC_gpu   f32 4096
+global e2eNumBuf  uchar 32
+
+fn e2e_die code ulong to void
+  ign1 = write 1 e2eFail 0 len e2eFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn e2e_write_ulong v ulong to void
+  if eq v 0
+    put e2eNumBuf 0 48
+    ign0 = write 1 e2eNumBuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put e2eNumBuf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 32
+    ign1 = write 1 e2eNumBuf sub sub n 1 i 1
+  end
+end
+
+fn e2e_write_f32 val f32 to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  if gt whole 9
+    whole = ulong 9
+  end
+  frac = sub v f64 whole
+  scaled = ulong add mul frac f64 1000000.0 f64 0.5
+  if ge scaled 1000000
+    scaled = ulong 999999
+  end
+  put e2eNumBuf 0 uchar add 48 whole
+  put e2eNumBuf 1 46
+  divv = ulong 100000
+  remv = scaled
+  for i ulong 6 bound 6
+    dig = div remv divv
+    remv = rem remv divv
+    put e2eNumBuf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 e2eNumBuf 0 8
+end
+
+fn e2e_write_u64_le dst edit uchar * off ulong v ulong to void
+  for i ulong 8 bound 8
+    put dst add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn e2e_write_f32_le dst edit uchar * off ulong v f32 to void
+  u = bitcast uint v
+  put dst off uchar and u 255
+  put dst add off 1 uchar and shr u 8 255
+  put dst add off 2 uchar and shr u 16 255
+  put dst add off 3 uchar and shr u 24 255
+end
+
+fn e2e_build_st dst edit uchar * hdr view uchar * data_bytes ulong to ulong
+  hlen = len hdr
+  e2e_write_u64_le dst 0 hlen
+  for i ulong hlen bound 4096
+    ch = get hdr i
+    if eq ch 39
+      ch = uchar 34
+    end
+    put dst add 8 i ch
+  end
+  ret add add 8 hlen data_bytes
+end
+
+fn e2e_upload_work src view f32 * dst_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 16
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint get src add pos i
+    end
+    if not vk_upload VK_BUF_WORK add dst_bytes mul pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn e2e_download_c src_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 16
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK add src_bytes mul pos 4 mul ch 4
+      ret false
+    end
+    for i ulong ch bound 8192
+      put e2eC_gpu add pos i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn e2e_max_err got view f32 * ref view f32 * n ulong to f32
+  m = 0.0f32
+  for i ulong n bound 4096
+    vg = get got i
+    vr = get ref i
+    if or not fp8_is_finite_f32 vg not fp8_is_finite_f32 vr
+      ret 999.0f32
+    end
+    d = fp8_abs_f32 sub vg vr
+    if gt d m
+      m = d
+    end
+  end
+  ret m
+end
+
+note CPU oracle for FP8 E4M3 GEMM: C[m, n] = (sum_k A[m, k] * fp8_e4m3_decode_f32(B[n, k])) * S[n]
+fn e2e_fp8_cpu_ref a view f32 * b_fp8 view uchar * scales view f32 * out_c edit f32 * to void
+  for m ulong E2E_M bound 64
+    a_row = mul m E2E_K
+    c_row = mul m E2E_N
+    for n ulong E2E_N bound 64
+      b_row = mul n E2E_K
+      acc = 0.0f32
+      for k ulong E2E_K bound 128
+        w = fp8_e4m3_decode_f32 get b_fp8 add b_row k
+        acc = add acc mul get a add a_row k w
+      end
+      put out_c add c_row n mul acc get scales n
+    end
+  end
+end
+
+fn e2e_run_mutants to void
+  mut_buf = new uchar 16384 0
+  reg_out = new ulong 1 0
+  w_offs = new ulong 3 0
+
+  note Mutant 1: Corrupt header (invalid JSON & oversized >16 MiB header len) MUST fail closed
+  mlen1 = e2e_build_st mut_buf e2eHdrBadJ 64
+  if ne ltx_detect_safetensors_format mut_buf mlen1 LTX_CKPT_FMT_UNKNOWN
+    e2e_die 61
+  end
+  if ltx_register_fp8_tensor 100 mut_buf mlen1 e2eBadName VK_BUF_WT
+    e2e_die 62
+  end
+  if ltx_register_nvfp4_tensor 101 mut_buf mlen1 e2eBadName VK_BUF_WT
+    e2e_die 63
+  end
+  e2e_write_u64_le mut_buf 0 16777217
+  if ne ltx_detect_safetensors_format mut_buf 64 LTX_CKPT_FMT_UNKNOWN
+    e2e_die 64
+  end
+
+  note Mutant 2: Mismatched scale shape (NVFP4 [64,4] bscale & FP8 [32] scale) MUST fail closed
+  mlen2a = e2e_build_st mut_buf e2eHdrBadSh4 4352
+  if ne ltx_load_safetensors_quant_buf mut_buf mlen2a 102 VK_BUF_WT reg_out LTX_CKPT_FMT_UNKNOWN
+    e2e_die 65
+  end
+  mlen2b = e2e_build_st mut_buf e2eHdrBadSh8 8320
+  db2b = add 8 len e2eHdrBadSh8
+  for i ulong 32 bound 32
+    e2e_write_f32_le mut_buf add add db2b 8192 mul i 4 1.0f32
+  end
+  if ne ltx_load_safetensors_quant_buf mut_buf mlen2b 103 VK_BUF_WT reg_out LTX_CKPT_FMT_UNKNOWN
+    e2e_die 66
+  end
+
+  note Mutant 3: NaN scale (FP8 F32 NaN, NVFP4 E4M3 0x7f NaN, NVFP4 F32 NaN) MUST fail closed
+  mlen3a = e2e_build_st mut_buf e2eHdrNan8 68
+  db3a = add 8 len e2eHdrNan8
+  e2e_write_f32_le mut_buf add db3a 64 bitcast f32 uint 0x7fc00000
+  if ne ltx_load_safetensors_quant_buf mut_buf mlen3a 104 VK_BUF_WT reg_out LTX_CKPT_FMT_UNKNOWN
+    e2e_die 67
+  end
+  mlen3b = e2e_build_st mut_buf e2eHdrNan4 40
+  db3b = add 8 len e2eHdrNan4
+  for i ulong 4 bound 4
+    put mut_buf add add db3b 32 i uchar 0x7f
+  end
+  e2e_write_f32_le mut_buf add db3b 36 1.0f32
+  if ne ltx_load_safetensors_quant_buf mut_buf mlen3b 105 VK_BUF_WT reg_out LTX_CKPT_FMT_UNKNOWN
+    e2e_die 68
+  end
+  for i ulong 4 bound 4
+    put mut_buf add add db3b 32 i uchar 0x38
+  end
+  e2e_write_f32_le mut_buf add db3b 36 bitcast f32 uint 0x7fc00000
+  if ne ltx_load_safetensors_quant_buf mut_buf mlen3b 106 VK_BUF_WT reg_out LTX_CKPT_FMT_UNKNOWN
+    e2e_die 69
+  end
+
+  note Mutant 4: Invalid K alignment (NVFP4 K=120, FP8 K=126, direct K=120) MUST fail closed
+  mlen4a = e2e_build_st mut_buf e2eHdrBadK4 4288
+  if ne ltx_detect_safetensors_format mut_buf mlen4a LTX_CKPT_FMT_UNKNOWN
+    e2e_die 70
+  end
+  mlen4b = e2e_build_st mut_buf e2eHdrBadK8 8068
+  if ne ltx_detect_safetensors_format mut_buf mlen4b LTX_CKPT_FMT_UNKNOWN
+    e2e_die 71
+  end
+  if ltx_nvfp4_linear_direct 64 64 120 LTX_W_XM LTX_W_Q w_offs VK_BUF_WT
+    e2e_die 72
+  end
+
+  note Mutant 5: Unsupported dtype (I32) MUST fail closed
+  mlen5 = e2e_build_st mut_buf e2eHdrBadDt 64
+  if ne ltx_detect_safetensors_format mut_buf mlen5 LTX_CKPT_FMT_UNKNOWN
+    e2e_die 73
+  end
+  if ne ltx_load_safetensors_quant_buf mut_buf mlen5 107 VK_BUF_WT reg_out LTX_CKPT_FMT_UNKNOWN
+    e2e_die 74
+  end
+end
+
+fn main to int
+  note 1. Init RTX 4090 direct SM_89 context & build LTX-2.5 core + extended pipelines
+  if not vk_init 536870912 16777216 4194304 4194304
+    e2e_die 1
+  end
+  if or not ltx_build_pipes not ltx_ensure_ext_pipes
+    e2e_die 2
+  end
+  stg = add get vkState 14 16384
+
+  note 2. Prepare deterministic activations A[64, 128] & weights for FP8 + NVFP4
+  a_src = new f32 8192 0.0f32
+  b1_src = new f32 8192 0.0f32
+  b2_src = new f32 8192 0.0f32
+  a_deq = new f32 8192 0.0f32
+  b1_fp8 = new uchar 8192 0
+  b2_fp8 = new uchar 8192 0
+  s1_row = new f32 64 0.0f32
+  s2_row = new f32 64 0.0f32
+  c_ref_q = new f32 4096 0.0f32
+  c_ref_k = new f32 4096 0.0f32
+  a_nv4 = new uchar 4608 0
+  b1_nv4 = new uchar 4608 0
+  b2_nv4 = new uchar 4608 0
+  c_ref_g = new f32 4096 0.0f32
+  c_ref_u = new f32 4096 0.0f32
+  tscale = new f32 2 0.0f32
+  dims = new ulong 8 0
+  reg_out = new ulong 1 0
+  e2eStFp8 = new uchar 32768 0
+  e2eStNv4 = new uchar 32768 0
+
+  for i ulong E2E_ELEMS bound 8192
+    va = sub long rem add mul i 13 5 17 8
+    if eq va 0
+      va = long 1
+    end
+    put a_src i mul f32 va 0.125f32
+    vb1 = sub long rem add mul i 19 7 23 11
+    put b1_src i mul f32 vb1 0.25f32
+    vb2 = sub long rem add mul i 29 3 19 9
+    put b2_src i mul f32 vb2 0.2f32
+  end
+
+  note Quantize FP8 weights via fp8_nvfp4.om
+  if not fp8_quantize_tensor b1_src E2E_ELEMS b1_fp8 E2E_ELEMS tscale
+    e2e_die 3
+  end
+  s1_base = get tscale 0
+  for r ulong E2E_N bound 64
+    put s1_row r mul s1_base add 0.5f32 mul f32 rem r 8 0.125f32
+  end
+  if not fp8_quantize_tensor b2_src E2E_ELEMS b2_fp8 E2E_ELEMS tscale
+    e2e_die 4
+  end
+  s2_sc = get tscale 0
+  for r ulong E2E_N bound 64
+    put s2_row r s2_sc
+  end
+  e2e_fp8_cpu_ref a_src b1_fp8 s1_row c_ref_q
+  e2e_fp8_cpu_ref a_src b2_fp8 s2_row c_ref_k
+
+  note Build multi-tensor FP8 Safetensors checkpoint in e2eStFp8
+  fp8_len = e2e_build_st e2eStFp8 e2eHdrFp8 16644
+  db8 = add 8 len e2eHdrFp8
+  for i ulong E2E_ELEMS bound 8192
+    put e2eStFp8 add db8 i get b1_fp8 i
+  end
+  for r ulong E2E_N bound 64
+    e2e_write_f32_le e2eStFp8 add add db8 8192 mul r 4 get s1_row r
+  end
+  for i ulong E2E_ELEMS bound 8192
+    put e2eStFp8 add add db8 8448 i get b2_fp8 i
+  end
+  e2e_write_f32_le e2eStFp8 add db8 16640 s2_sc
+
+  note Auto-detect & load multi-tensor FP8 checkpoint into LTX-2.5 slots 0..1
+  put ltxWtPos 0 0
+  put ltxEncPos 0 0
+  if ne ltx_detect_safetensors_format e2eStFp8 fp8_len LTX_CKPT_FMT_FP8_E4M3
+    e2e_die 10
+  end
+  if ne ltx_load_safetensors_quant_buf e2eStFp8 fp8_len 0 VK_BUF_WT reg_out LTX_CKPT_FMT_FP8_E4M3
+    e2e_die 11
+  end
+  if ne get reg_out 0 2
+    e2e_die 12
+  end
+  if or ne get ltxDitType 0 LTX_TYPE_FP8_E4M3 ne get ltxDitType 1 LTX_TYPE_FP8_E4M3
+    e2e_die 13
+  end
+
+  note Dispatch both FP8 weights via ltx_linear on live RTX 4090 & verify < 1e-4
+  if not e2e_upload_work a_src LTX_W_XM E2E_ELEMS stg
+    e2e_die 14
+  end
+  if or not ltx_linear 0 E2E_M LTX_W_XM LTX_W_Q or not ltx_linear 1 E2E_M LTX_W_XM LTX_W_K not vko_flush
+    e2e_die 15
+  end
+  t0_8 = monons
+  for it ulong 10 bound 10
+    if or not ltx_linear 0 E2E_M LTX_W_XM LTX_W_Q not vko_flush
+      e2e_die 16
+    end
+  end
+  t1_8 = monons
+  fp8_us = div sub ulong t1_8 ulong t0_8 10000
+  if not e2e_download_c LTX_W_Q mul E2E_M E2E_N stg
+    e2e_die 17
+  end
+  err_q = e2e_max_err e2eC_gpu c_ref_q mul E2E_M E2E_N
+  if not e2e_download_c LTX_W_K mul E2E_M E2E_N stg
+    e2e_die 18
+  end
+  err_k = e2e_max_err e2eC_gpu c_ref_k mul E2E_M E2E_N
+  fp8_err = err_q
+  if gt err_k fp8_err
+    fp8_err = err_k
+  end
+  if ge fp8_err 0.0001f32
+    e2e_die 19
+  end
+
+  note 3. Quantize NVFP4 weights & compute exact CPU oracles via fp8_nvfp4.om nvfp4_matmul_ref
+  if not nvfp4_quantize_tensor a_src E2E_ELEMS a_nv4 E2E_NV4_PACK tscale
+    e2e_die 20
+  end
+  a_tscale = get tscale 0
+  if not nvfp4_dequantize_tensor a_nv4 E2E_NV4_PACK E2E_ELEMS a_tscale a_deq E2E_ELEMS
+    e2e_die 21
+  end
+  if not nvfp4_quantize_tensor b1_src E2E_ELEMS b1_nv4 E2E_NV4_PACK tscale
+    e2e_die 22
+  end
+  b1_tscale = get tscale 0
+  if not nvfp4_quantize_tensor b2_src E2E_ELEMS b2_nv4 E2E_NV4_PACK tscale
+    e2e_die 23
+  end
+  b2_tscale = get tscale 0
+
+  put dims 0 E2E_M
+  put dims 1 E2E_N
+  put dims 2 E2E_K
+  put dims 3 E2E_NV4_PACK
+  put dims 4 E2E_NV4_PACK
+  put dims 5 mul E2E_M E2E_N
+  put dims 6 ulong bitcast uint a_tscale
+  put dims 7 ulong bitcast uint b1_tscale
+  if not nvfp4_matmul_ref a_nv4 b1_nv4 dims c_ref_g
+    e2e_die 24
+  end
+  put dims 7 ulong bitcast uint b2_tscale
+  if not nvfp4_matmul_ref a_nv4 b2_nv4 dims c_ref_u
+    e2e_die 25
+  end
+
+  note Build multi-tensor NVFP4 Safetensors checkpoint in e2eStNv4
+  nv4_len = e2e_build_st e2eStNv4 e2eHdrNv4 9224
+  db4 = add 8 len e2eHdrNv4
+  for i ulong E2E_NV4_PACK bound 4608
+    put e2eStNv4 add db4 i get b1_nv4 i
+  end
+  e2e_write_f32_le e2eStNv4 add db4 4608 b1_tscale
+  for i ulong E2E_NV4_PACK bound 4608
+    put e2eStNv4 add add db4 4612 i get b2_nv4 i
+  end
+  e2e_write_f32_le e2eStNv4 add db4 9220 b2_tscale
+
+  note Auto-detect & load multi-tensor NVFP4 checkpoint into LTX-2.5 slots 10..11 (WT) and 20..21 (LORA)
+  if ne ltx_detect_safetensors_format e2eStNv4 nv4_len LTX_CKPT_FMT_NVFP4
+    e2e_die 26
+  end
+  if ne ltx_load_safetensors_quant_buf e2eStNv4 nv4_len 10 VK_BUF_WT reg_out LTX_CKPT_FMT_NVFP4
+    e2e_die 27
+  end
+  if ne get reg_out 0 2
+    e2e_die 28
+  end
+  if or ne get ltxDitType 10 LTX_TYPE_NVFP4 ne get ltxDitType 11 LTX_TYPE_NVFP4
+    e2e_die 29
+  end
+  if ne ltx_load_safetensors_quant_buf e2eStNv4 nv4_len 20 VK_BUF_LORA reg_out LTX_CKPT_FMT_NVFP4
+    e2e_die 30
+  end
+
+  note Dispatch NVFP4 weights via ltx_linear (WT & LORA) on live RTX 4090 & verify < 1e-4
+  if not e2e_upload_work a_deq LTX_W_XM E2E_ELEMS stg
+    e2e_die 31
+  end
+  if or not ltx_linear 10 E2E_M LTX_W_XM LTX_W_Q or not ltx_linear 11 E2E_M LTX_W_XM LTX_W_K or not ltx_linear 20 E2E_M LTX_W_XM LTX_W_O not vko_flush
+    e2e_die 32
+  end
+  t0_4 = monons
+  for it ulong 10 bound 10
+    if or not ltx_linear 10 E2E_M LTX_W_XM LTX_W_Q not vko_flush
+      e2e_die 33
+    end
+  end
+  t1_4 = monons
+  nv4_us = div sub ulong t1_4 ulong t0_4 10000
+  if not e2e_download_c LTX_W_Q mul E2E_M E2E_N stg
+    e2e_die 34
+  end
+  err_g = e2e_max_err e2eC_gpu c_ref_g mul E2E_M E2E_N
+  if not e2e_download_c LTX_W_K mul E2E_M E2E_N stg
+    e2e_die 35
+  end
+  err_u = e2e_max_err e2eC_gpu c_ref_u mul E2E_M E2E_N
+  if not e2e_download_c LTX_W_O mul E2E_M E2E_N stg
+    e2e_die 36
+  end
+  err_lora = e2e_max_err e2eC_gpu c_ref_g mul E2E_M E2E_N
+  nv4_err = err_g
+  if gt err_u nv4_err
+    nv4_err = err_u
+  end
+  if gt err_lora nv4_err
+    nv4_err = err_lora
+  end
+  if ge nv4_err 0.0001f32
+    e2e_die 37
+  end
+
+  note 4. Verify BF16 auto-detection
+  bf16_buf = new uchar 256 0
+  bf16_len = e2e_build_st bf16_buf e2eHdrBf16 32
+  if ne ltx_detect_safetensors_format bf16_buf bf16_len LTX_CKPT_FMT_BF16_F16
+    e2e_die 38
+  end
+
+  note 5. Run 5/5 fail-closed negative-control mutants
+  e2e_run_mutants
+
+  ign_a = write 1 e2ePassPre 0 len e2ePassPre
+  e2e_write_f32 fp8_err
+  ign_b = write 1 e2eMidNv4 0 len e2eMidNv4
+  e2e_write_f32 nv4_err
+  ign_c = write 1 e2eMidFp8Us 0 len e2eMidFp8Us
+  e2e_write_ulong fp8_us
+  ign_d = write 1 e2eMidNv4Us 0 len e2eMidNv4Us
+  e2e_write_ulong nv4_us
+  ign_e = write 1 e2ePassEnd 0 len e2ePassEnd
+  ret 0
+end

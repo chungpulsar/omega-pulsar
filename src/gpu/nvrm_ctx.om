@@ -699,3 +699,46 @@ fn ada_dma_copy dst_va ulong src_va ulong n ulong to bool
   end
   ret true
 end
+
+note Non-blocking DMA & Compute semaphore fence queries (for async copy-compute overlap)
+fn ada_dma_slot_fence slot ulong to uint
+  if ge slot 2
+    ret 0
+  end
+  ret get adaDmaPend slot
+end
+
+fn ada_dma_completed_fence slot ulong to uint
+  if ge slot 2
+    ret 0
+  end
+  m = get adaMMap get adaSlot 3
+  if le m 0
+    ret 0
+  end
+  ret uint mapget m mul add slot 1 16 4
+end
+
+fn ada_dma_poll_slot slot ulong to bool
+  if ge slot 2
+    ret false
+  end
+  seq = get adaDmaPend slot
+  if eq seq 0
+    ret true
+  end
+  m = get adaMMap get adaSlot 3
+  if eq mapget m mul add slot 1 16 4 ulong seq
+    put adaDmaPend slot 0
+    ret true
+  end
+  ret false
+end
+
+fn ada_compute_poll_async seq uint to bool
+  if le seq 1
+    ret eq seq 1
+  end
+  m = get adaMMap get adaSlot 3
+  ret eq mapget m 0 4 ulong seq
+end

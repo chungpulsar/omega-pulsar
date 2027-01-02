@@ -1,0 +1,637 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Async Copy-Queue Stream-DMA Overlap Verification & Live RTX 4090 Benchmark.
+note Verifies:
+note   1. Async double-buffered fence/epoch state machine (FREE -> COPYING -> READY -> IN_USE -> FREE)
+note      and overlap telemetry (sdma_overlap_cycles, sdma_stall_count, sdma_inflight_bytes).
+note   2. 5 fail-closed negative-control mutants (copy into IN_USE, acquire unready COPYING,
+note      mismatched layer_id, OOB slot >= 2, zero-byte/overflow transfer & zero fence).
+note   3. Live RTX 4090 (SM_89) double-buffered H2D Copy Engine (AMPERE_DMA_COPY_B 0xc7b5)
+note      + Compute Engine (ADA_COMPUTE_A 0xc9c0) GEMM overlap across 8 layers (32 MiB H2D)
+note      with 0-ULP IEEE-754 zero-corruption parity and microsecond timing.
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, stream_dma.om.
+
+const SDMAO_LAYERS      ulong 8
+const SDMAO_DIM         ulong 256
+const SDMAO_MAT_ELEMS   ulong 65536
+const SDMAO_MAT_BYTES   ulong 262144
+const SDMAO_XFER_BYTES  ulong 4194304
+const SDMAO_SLOT_STRIDE ulong 8388608
+const SDMAO_BIAS_OFF    ulong 16777216
+const SDMAO_BIAS_ELEM   ulong 4194304
+
+global sdmaoHostA   f32 65536
+global sdmaoHostB   f32 65536
+global sdmaoHostBi  f32 256
+global sdmaoHostC   f32 65536
+global sdmaoLayersB uchar 2097152
+global sdmaoNumBuf  uchar 32
+
+text t_sdmao_fail   "STREAM_DMA_OVERLAP_TEST FAIL step="
+text t_sdmao_pfx    "STREAM_DMA_OVERLAP_TEST PASS layers=8 xfer_mb=32 overlap_cycles="
+text t_sdmao_serial " serial_us="
+text t_sdmao_ovlp   " overlap_us="
+text t_sdmao_mut    " mutants=5/5 zero_ulp_err=0\n"
+
+fn sdmao_puts fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn sdmao_putu fd int v ulong to void
+  if eq v 0
+    put sdmaoNumBuf 0 48
+    ign0 = write fd sdmaoNumBuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put sdmaoNumBuf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i div n 2 bound 12
+    j = sub sub n 1 i
+    tmp = get sdmaoNumBuf i
+    put sdmaoNumBuf i get sdmaoNumBuf j
+    put sdmaoNumBuf j tmp
+    i = add i 1
+  end
+  ign1 = write fd sdmaoNumBuf 0 n
+end
+
+fn sdmao_fail step ulong to int
+  sdmao_puts 2 t_sdmao_fail
+  sdmao_putu 2 step
+  put sdmaoNumBuf 0 10
+  ign = write 2 sdmaoNumBuf 0 1
+  ret 1
+end
+
+note =========================================================================
+note SPIR-V 1.3 FP32 GEMM Shader (256x256x256): C = A @ B^T + bias
+note   pc[0]=M, pc[1]=N, pc[2]=K, pc[3]=offA(WORK), pc[4]=offB(WT), pc[5]=offBias(WT), pc[6]=offC(WORK)
+note =========================================================================
+fn sdmao_emit_gemm_spv to ulong
+  spv_preamble 120 16 16 1
+  spv_i3 43 6 40 3
+  spv_i3 43 6 41 4
+  spv_i3 43 6 42 5
+  spv_i3 43 6 43 6
+  spv_i3 43 6 44 4294967295
+
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  spv_i3 59 37 45 7
+  spv_i3 59 38 46 7
+
+  spv_i4 65 24 47 25 27
+  spv_i3 61 6 48 47
+  spv_i4 65 24 49 25 28
+  spv_i3 61 6 50 49
+
+  spv_load_pc 51 52 27
+  spv_load_pc 53 54 28
+  spv_load_pc 55 56 30
+  spv_load_pc 57 58 40
+  spv_load_pc 59 60 41
+  spv_load_pc 61 62 42
+  spv_load_pc 63 64 43
+
+  spv_i4 176 9 65 50 52
+  spv_i4 176 9 66 48 54
+  spv_i4 167 9 67 65 66
+  spv_i2 247 99 0
+  spv_i3 250 67 68 99
+
+  spv_i1 248 68
+  spv_i2 62 45 31
+  spv_i2 62 46 27
+  spv_i4 132 6 69 50 56
+  spv_i4 128 6 70 58 69
+  spv_i4 132 6 71 48 56
+  spv_i4 128 6 72 60 71
+  spv_i1 249 73
+
+  spv_i1 248 73
+  spv_i3 246 90 88 0
+  spv_i1 249 74
+
+  spv_i1 248 74
+  spv_i3 61 6 75 46
+  spv_i4 176 9 76 75 56
+  spv_i3 250 76 77 90
+
+  spv_i1 248 77
+  spv_i4 128 6 78 70 75
+  spv_load_u32 15 79 80 78
+  spv_i3 124 8 81 80
+  spv_i4 128 6 82 72 75
+  spv_load_u32 16 83 84 82
+  spv_i3 124 8 85 84
+  spv_i3 61 8 86 45
+  spv_i4 133 8 87 81 85
+  spv_i4 129 8 100 86 87
+  spv_i2 62 45 100
+  spv_i1 249 88
+
+  spv_i1 248 88
+  spv_i4 128 6 89 75 28
+  spv_i2 62 46 89
+  spv_i1 249 73
+
+  spv_i1 248 90
+  spv_i4 171 9 91 62 44
+  spv_i2 247 97 0
+  spv_i3 250 91 92 97
+
+  spv_i1 248 92
+  spv_i4 128 6 93 62 48
+  spv_load_u32 16 94 95 93
+  spv_i3 124 8 96 95
+  spv_i3 61 8 101 45
+  spv_i4 129 8 102 101 96
+  spv_i2 62 45 102
+  spv_i1 249 97
+
+  spv_i1 248 97
+  spv_i3 61 8 103 45
+  spv_i3 124 6 104 103
+  spv_i4 132 6 105 50 54
+  spv_i4 128 6 106 105 48
+  spv_i4 128 6 107 64 106
+  spv_store_u32 15 108 107 104
+  spv_i1 249 99
+
+  spv_i1 248 99
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+note =========================================================================
+note Part 1: Deterministic Async Double-Buffer State Machine & Telemetry Test
+note =========================================================================
+fn test_sdmao_state_machine to int
+  rc = sdma_ring_init SDMA_MIN_SLOT_BYTES 16 SDMA_MIN_SLOT_BYTES
+  if ne rc SDMA_OK
+    ret sdmao_fail 1
+  end
+  if or ne sdma_async_slot_state 0 SDMA_SLOT_FREE ne sdma_async_slot_state 1 SDMA_SLOT_FREE
+    ret sdmao_fail 2
+  end
+
+  note Prologue: begin async copy of layer 0 into slot 0 with fence 10
+  rc = sdma_async_begin_copy 0 0 SDMA_MIN_SLOT_BYTES 10
+  if ne rc SDMA_OK
+    ret sdmao_fail 3
+  end
+  if ne sdma_async_slot_state 0 SDMA_SLOT_COPYING
+    ret sdmao_fail 4
+  end
+  if ne sdma_inflight_bytes SDMA_MIN_SLOT_BYTES
+    ret sdmao_fail 5
+  end
+
+  layer = ulong 0
+  while lt layer 16 bound 16
+    cur_slot = and layer 1
+    nxt_slot = xor cur_slot 1
+    cur_fence = add 10 layer
+    nxt_fence = add 11 layer
+
+    rc = sdma_async_overlap_step layer 16 SDMA_MIN_SLOT_BYTES cur_fence nxt_fence
+    if ne rc SDMA_OK
+      ret sdmao_fail 6
+    end
+    if ne sdma_async_slot_state cur_slot SDMA_SLOT_IN_USE
+      ret sdmao_fail 7
+    end
+    if ne sdma_async_slot_layer cur_slot layer
+      ret sdmao_fail 8
+    end
+    if lt add layer 1 16
+      if ne sdma_async_slot_state nxt_slot SDMA_SLOT_COPYING
+        ret sdmao_fail 9
+      end
+      if ne sdma_async_slot_layer nxt_slot add layer 1
+        ret sdmao_fail 10
+      end
+      if ne sdma_inflight_bytes SDMA_MIN_SLOT_BYTES
+        ret sdmao_fail 11
+      end
+    else
+      if ne sdma_inflight_bytes 0
+        ret sdmao_fail 12
+      end
+    end
+
+    rc = sdma_async_release_compute cur_slot
+    if ne rc SDMA_OK
+      ret sdmao_fail 13
+    end
+    if ne sdma_async_slot_state cur_slot SDMA_SLOT_FREE
+      ret sdmao_fail 14
+    end
+    layer = add layer 1
+  end
+
+  if ne sdma_overlap_cycles 15
+    ret sdmao_fail 15
+  end
+  if ne sdma_stall_count 0
+    ret sdmao_fail 16
+  end
+  if ne sdma_inflight_bytes 0
+    ret sdmao_fail 17
+  end
+  if ne sdma_async_copy_count 16
+    ret sdmao_fail 18
+  end
+  if ne sdma_async_compute_count 16
+    ret sdmao_fail 19
+  end
+  if ne sdma_bytes_transferred mul 16 SDMA_MIN_SLOT_BYTES
+    ret sdmao_fail 20
+  end
+  if or ne sdma_async_slot_state 0 SDMA_SLOT_FREE ne sdma_async_slot_state 1 SDMA_SLOT_FREE
+    ret sdmao_fail 21
+  end
+  ret 0
+end
+
+note =========================================================================
+note Part 2: 5 Fail-Closed Negative-Control Mutants
+note =========================================================================
+fn test_sdmao_negative_mutants to int
+  rc = sdma_ring_init SDMA_MIN_SLOT_BYTES 16 SDMA_MIN_SLOT_BYTES
+  if ne rc SDMA_OK
+    ret sdmao_fail 30
+  end
+
+  note Mutant 1: Copying into an IN_USE slot (and copying into COPYING slot) fails closed
+  if ne sdma_async_begin_copy 0 0 4096 100 SDMA_OK
+    ret sdmao_fail 31
+  end
+  if ne sdma_async_begin_copy 0 2 4096 101 SDMA_ERR_SLOT_COPYING
+    ret sdmao_fail 32
+  end
+  if ne sdma_async_poll_copy 0 100 SDMA_OK
+    ret sdmao_fail 33
+  end
+  if ne sdma_async_acquire_compute 0 0 SDMA_OK
+    ret sdmao_fail 34
+  end
+  if ne sdma_async_begin_copy 0 2 4096 102 SDMA_ERR_SLOT_IN_USE
+    ret sdmao_fail 35
+  end
+
+  note Mutant 2: Acquiring a COPYING slot whose fence has not completed fails closed + tracks stalls
+  if ne sdma_async_begin_copy 1 1 4096 200 SDMA_OK
+    ret sdmao_fail 36
+  end
+  if ne sdma_async_poll_copy 1 199 SDMA_ERR_SLOT_COPYING
+    ret sdmao_fail 37
+  end
+  if ne sdma_async_acquire_compute 1 1 SDMA_ERR_SLOT_COPYING
+    ret sdmao_fail 38
+  end
+  if lt sdma_stall_count 2
+    ret sdmao_fail 39
+  end
+
+  note Mutant 3: Mismatched layer_id on acquire_compute fails closed
+  if ne sdma_async_poll_copy 1 200 SDMA_OK
+    ret sdmao_fail 40
+  end
+  if ne sdma_async_acquire_compute 1 3 SDMA_ERR_LAYER_MISMATCH
+    ret sdmao_fail 41
+  end
+  if ne sdma_async_acquire_compute 1 0 SDMA_ERR_LAYER_MISMATCH
+    ret sdmao_fail 42
+  end
+  if ne sdma_async_acquire_compute 1 1 SDMA_OK
+    ret sdmao_fail 43
+  end
+  if ne sdma_async_release_compute 0 SDMA_OK
+    ret sdmao_fail 44
+  end
+  if ne sdma_async_release_compute 1 SDMA_OK
+    ret sdmao_fail 45
+  end
+
+  note Mutant 4: OOB slot >= 2 rejected fail-closed across all async entrypoints
+  if ne sdma_async_begin_copy 2 0 4096 300 SDMA_ERR_SLOT_INVALID
+    ret sdmao_fail 46
+  end
+  if ne sdma_async_begin_copy 99 0 4096 301 SDMA_ERR_SLOT_INVALID
+    ret sdmao_fail 47
+  end
+  if ne sdma_async_poll_copy 2 300 SDMA_ERR_SLOT_INVALID
+    ret sdmao_fail 48
+  end
+  if ne sdma_async_acquire_compute 2 0 SDMA_ERR_SLOT_INVALID
+    ret sdmao_fail 49
+  end
+  if ne sdma_async_release_compute 2 SDMA_ERR_SLOT_INVALID
+    ret sdmao_fail 50
+  end
+
+  note Mutant 5: Zero-byte transfer, oversize/overflow transfer, and zero fence rejected fail-closed
+  if ne sdma_async_begin_copy 0 0 0 400 SDMA_ERR_ZERO_CAP
+    ret sdmao_fail 51
+  end
+  if ne sdma_async_begin_copy 0 0 add SDMA_MIN_SLOT_BYTES 1 401 SDMA_ERR_OOB_TRANSFER
+    ret sdmao_fail 52
+  end
+  if ne sdma_async_begin_copy 0 0 4096 0 SDMA_ERR_FENCE_INVALID
+    ret sdmao_fail 53
+  end
+  ret 0
+end
+
+note =========================================================================
+note Part 3: Live RTX 4090 Double-Buffered Copy-Compute Overlap Benchmark
+note =========================================================================
+
+fn sdmao_fill_layer_b layer ulong to void
+  lbase = mul layer SDMAO_MAT_BYTES
+  i = ulong 0
+  while lt i SDMAO_MAT_ELEMS bound 65536
+    v = f32 add 1 rem add mul i 3 mul layer 5 7
+    put sdmaoHostB i v
+    u = bitcast uint v
+    bo = add lbase mul i 4
+    put sdmaoLayersB bo uchar and u 255
+    put sdmaoLayersB add bo 1 uchar and shr u 8 255
+    put sdmaoLayersB add bo 2 uchar and shr u 16 255
+    put sdmaoLayersB add bo 3 uchar and shr u 24 255
+    i = add i 1
+  end
+end
+
+fn sdmao_dispatch_layer pipe ulong wt_elem_off ulong out_elem_off ulong repeats ulong to bool
+  vk_w32 3072 uint SDMAO_DIM
+  vk_w32 3076 uint SDMAO_DIM
+  vk_w32 3080 uint SDMAO_DIM
+  vk_w32 3084 0
+  vk_w32 3088 uint wt_elem_off
+  vk_w32 3092 uint SDMAO_BIAS_ELEM
+  vk_w32 3096 uint out_elem_off
+  if not vk_cmd_begin
+    ret false
+  end
+  rep = ulong 0
+  while lt rep repeats bound 32
+    vk_cmd_dispatch pipe 3072 28 16 16 1
+    rep = add rep 1
+  end
+  ret true
+end
+
+fn test_sdmao_live_gpu to int
+  note Init GPU: 16 MiB WORK, 32 MiB WT (2x8 MiB ping-pong + bias), 1 MiB LORA, 16 MiB STAGE (2x8 MiB)
+  if not vk_init 16777216 33554432 1048576 16777216
+    ret sdmao_fail 60
+  end
+
+  spv_sz = sdmao_emit_gemm_spv
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    ret sdmao_fail 61
+  end
+
+  note Prepare deterministic input matrix A and bias
+  i = ulong 0
+  while lt i SDMAO_MAT_ELEMS bound 65536
+    put sdmaoHostA i f32 add 1 rem i 5
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j SDMAO_DIM bound 256
+    put sdmaoHostBi j f32 add 10 j
+    j = add j 1
+  end
+
+  note Upload A -> WORK[0] and bias -> WT[16 MiB]
+  base = get vkState 14
+  stg = add base 16384
+  chunk_f = ulong 8192
+  off_f = ulong 0
+  while lt off_f SDMAO_MAT_ELEMS bound 8
+    ci = ulong 0
+    while lt ci chunk_f bound 8192
+      vk_w32 add 16384 mul ci 4 bitcast uint get sdmaoHostA add off_f ci
+      ci = add ci 1
+    end
+    if not vk_upload VK_BUF_WORK mul off_f 4 stg mul chunk_f 4
+      ret sdmao_fail 62
+    end
+    off_f = add off_f chunk_f
+  end
+  ci = ulong 0
+  while lt ci SDMAO_DIM bound 256
+    vk_w32 add 16384 mul ci 4 bitcast uint get sdmaoHostBi ci
+    ci = add ci 1
+  end
+  if not vk_upload VK_BUF_WT SDMAO_BIAS_OFF stg 1024
+    ret sdmao_fail 63
+  end
+
+  wt_va = get vkBufH VK_BUF_WT
+  st_va = get vkState 11
+
+  note Pre-populate all 8 layer weight matrices on host before timing
+  lay = ulong 0
+  while lt lay SDMAO_LAYERS bound 8
+    sdmao_fill_layer_b lay
+    lay = add lay 1
+  end
+
+  note Warmup 1 layer so clocks and caches are steady
+  vk_stage_write 0 sdmaoLayersB 0 SDMAO_MAT_BYTES
+  if not ada_dma_copy wt_va st_va SDMAO_XFER_BYTES
+    ret sdmao_fail 64
+  end
+  if not sdmao_dispatch_layer pipe 0 SDMAO_MAT_ELEMS 16
+    ret sdmao_fail 65
+  end
+  if not vk_cmd_submit_wait
+    ret sdmao_fail 66
+  end
+
+  note ---- Benchmark A: Serial (copy L -> wait -> compute L -> wait) across 8 layers ----
+  ts0 = monons
+  lay = ulong 0
+  while lt lay SDMAO_LAYERS bound 8
+    vk_stage_write 0 sdmaoLayersB mul lay SDMAO_MAT_BYTES SDMAO_MAT_BYTES
+    if not ada_dma_copy wt_va st_va SDMAO_XFER_BYTES
+      ret sdmao_fail 67
+    end
+    out_el = mul add lay 1 SDMAO_MAT_ELEMS
+    if not sdmao_dispatch_layer pipe 0 out_el 16
+      ret sdmao_fail 68
+    end
+    if not vk_cmd_submit_wait
+      ret sdmao_fail 69
+    end
+    lay = add lay 1
+  end
+  ts1 = monons
+  serial_us = ulong 0
+  if gt ts1 ts0
+    serial_us = div ulong sub ts1 ts0 1000
+  end
+
+  note ---- Benchmark B: True Async Double-Buffered Copy-Compute Overlap (8 layers) ----
+  rc = sdma_ring_init SDMAO_XFER_BYTES SDMAO_LAYERS SDMAO_XFER_BYTES
+  if ne rc SDMA_OK
+    ret sdmao_fail 70
+  end
+
+  to0 = monons
+
+  note Prologue: stage layer 0 into STAGE[0] and kick Copy Engine -> WT[0]
+  vk_stage_write 0 sdmaoLayersB 0 SDMAO_MAT_BYTES
+  if not ada_dma_kick_slot 0 wt_va st_va SDMAO_XFER_BYTES
+    ret sdmao_fail 71
+  end
+  f0 = ulong ada_dma_slot_fence 0
+  rc = sdma_async_begin_copy 0 0 SDMAO_XFER_BYTES f0
+  if ne rc SDMA_OK
+    ret sdmao_fail 72
+  end
+
+  lay = ulong 0
+  while lt lay SDMAO_LAYERS bound 8
+    cur_slot = and lay 1
+    nxt_slot = xor cur_slot 1
+
+    note Wait for Copy Engine on cur_slot and read live hardware semaphore fence
+    if not ada_dma_wait_slot cur_slot
+      ret sdmao_fail 73
+    end
+    cf = ulong ada_dma_completed_fence cur_slot
+
+    note Stage and kick layer L+1 on Copy Engine (Channel 1) into nxt_slot
+    nf = ulong 1
+    if lt add lay 1 SDMAO_LAYERS
+      nxt_off = mul nxt_slot SDMAO_SLOT_STRIDE
+      vk_stage_write nxt_off sdmaoLayersB mul add lay 1 SDMAO_MAT_BYTES SDMAO_MAT_BYTES
+      if not ada_dma_kick_slot nxt_slot add wt_va nxt_off add st_va nxt_off SDMAO_XFER_BYTES
+        ret sdmao_fail 74
+      end
+      nf = ulong ada_dma_slot_fence nxt_slot
+    end
+
+    rc = sdma_async_overlap_step lay SDMAO_LAYERS SDMAO_XFER_BYTES cf nf
+    if ne rc SDMA_OK
+      ret sdmao_fail 75
+    end
+
+    note Launch Compute Engine (Channel 0) 16x GEMM for layer L on WT[cur_slot] concurrently with Copy Engine!
+    wt_el = div mul cur_slot SDMAO_SLOT_STRIDE 4
+    out_el = mul add lay 1 SDMAO_MAT_ELEMS
+    if not sdmao_dispatch_layer pipe wt_el out_el 16
+      ret sdmao_fail 76
+    end
+    cseq = vk_cmd_submit_async
+    if eq cseq 0
+      ret sdmao_fail 77
+    end
+    if not vk_cmd_wait_async cseq
+      ret sdmao_fail 78
+    end
+
+    rc = sdma_async_release_compute cur_slot
+    if ne rc SDMA_OK
+      ret sdmao_fail 79
+    end
+    lay = add lay 1
+  end
+
+  to1 = monons
+  overlap_us = ulong 0
+  if gt to1 to0
+    overlap_us = div ulong sub to1 to0 1000
+  end
+
+  note Verify overlap telemetry invariants
+  if ne sdma_overlap_cycles sub SDMAO_LAYERS 1
+    ret sdmao_fail 80
+  end
+  if ne sdma_inflight_bytes 0
+    ret sdmao_fail 81
+  end
+  if ne sdma_bytes_transferred mul SDMAO_LAYERS SDMAO_XFER_BYTES
+    ret sdmao_fail 82
+  end
+  if or ne sdma_async_slot_state 0 SDMA_SLOT_FREE ne sdma_async_slot_state 1 SDMA_SLOT_FREE
+    ret sdmao_fail 83
+  end
+
+  note ---- Zero-Corruption Verification across ALL 8 layers (exact 0-ULP CPU parity) ----
+  lay = ulong 0
+  while lt lay SDMAO_LAYERS bound 8
+    sdmao_fill_layer_b lay
+    out_byte_off = mul add lay 1 SDMAO_MAT_BYTES
+    off_f = ulong 0
+    while lt off_f SDMAO_MAT_ELEMS bound 8
+      if not vk_download stg VK_BUF_WORK add out_byte_off mul off_f 4 mul chunk_f 4
+        ret sdmao_fail 84
+      end
+      ci = ulong 0
+      while lt ci chunk_f bound 8192
+        put sdmaoHostC add off_f ci bitcast f32 vk_r32 add 16384 mul ci 4
+        ci = add ci 1
+      end
+      off_f = add off_f chunk_f
+    end
+
+    r = ulong 0
+    while lt r SDMAO_DIM bound 8
+      c = ulong 0
+      while lt c SDMAO_DIM bound 256
+        acc = get sdmaoHostBi c
+        kk = ulong 0
+        while lt kk SDMAO_DIM bound 256
+          acc = add acc mul get sdmaoHostA add mul r SDMAO_DIM kk get sdmaoHostB add mul c SDMAO_DIM kk
+          kk = add kk 1
+        end
+        got = get sdmaoHostC add mul r SDMAO_DIM c
+        if ne bitcast uint got bitcast uint acc
+          ret sdmao_fail 85
+        end
+        c = add c 1
+      end
+      r = add r 32
+    end
+    lay = add lay 1
+  end
+
+  sdmao_puts 1 t_sdmao_pfx
+  sdmao_putu 1 sdma_overlap_cycles
+  sdmao_puts 1 t_sdmao_serial
+  sdmao_putu 1 serial_us
+  sdmao_puts 1 t_sdmao_ovlp
+  sdmao_putu 1 overlap_us
+  sdmao_puts 1 t_sdmao_mut
+  ret 0
+end
+
+fn main to int
+  r0 = test_sdmao_state_machine
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_sdmao_negative_mutants
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_sdmao_live_gpu
+  if ne r2 0
+    ret r2
+  end
+  ret 0
+end

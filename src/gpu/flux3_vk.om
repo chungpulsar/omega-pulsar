@@ -47,7 +47,7 @@ const F3_M_FINAL ulong 0xdd040000
 const F3_M_EIMG0 ulong 0xdd050000
 const F3_M_SIMG0 ulong 0xdd060000
 
-global f3Pipes ulong 29
+global f3Pipes ulong 30
 global f3UseFlashAttn ulong 1
 global f3UseSharedDitOps ulong 1
 global f3TensorOff ulong 1024
@@ -189,15 +189,19 @@ ret spv_bytes
 end
 
 fn f3_set_flash_attn en ulong to void
-if ne en 0
+if eq en 0
+put f3UseFlashAttn 0 0
+else
+if eq en 1
 put f3UseFlashAttn 0 1
 else
-put f3UseFlashAttn 0 0
+put f3UseFlashAttn 0 2
+end
 end
 end
 
 fn f3_get_flash_attn to ulong
-ensures le result 1
+ensures le result 2
 ret get f3UseFlashAttn 0
 end
 
@@ -214,13 +218,14 @@ ensures le result 1
 ret get f3UseSharedDitOps 0
 end
 
-note Compile all 29 Vulkan pipelines for FLUX.3 Klein:
+note Compile all 30 Vulkan pipelines for FLUX.3 Klein:
 note   0=Q8_0(WT0), 1=Q8_0(WT1), 2=BF16_GEMM, 3=CastBF16, 4=RMSNorm,
 note   5=AdaLN, 6=GateAdd, 7=RoPE128, 8=AttnHd128, 9=SwiGLU, 10=SiLU, 11=ResAdd,
 note   12..18=FusedQKNorm/ResGate/QKV/SplitQ8/RepackQ8,
 note   19=FlashAttn2(D=128 FP32), 20=HeadXpose128, 21=FP8_E4M3(WT0), 22=FP8_E4M3(WT1),
 note   23=SharedRMSNorm, 24=SharedRoPE, 25=SharedSwiGLU, 26=SharedAdaLNZero (spv_dit_ops.om),
-note   27=NVFP4_E2M1(WT0), 28=NVFP4_E2M1(WT1) (spv_nvfp4.om)
+note   27=NVFP4_E2M1(WT0), 28=NVFP4_E2M1(WT1) (spv_nvfp4.om),
+note   29=FlashAttn2(D=128 HMMA.16816 O(N) VRAM, spv_flash_attn.om)
 fn f3_build_pipes to bool
 put f3Pipes 0 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
 put f3Pipes 1 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 17
@@ -251,7 +256,8 @@ put f3Pipes 25 vk_create_pipeline SPV_BASE emit_ditop_swiglu_buf 15
 put f3Pipes 26 vk_create_pipeline SPV_BASE emit_ditop_adaln_zero_buf 15
 put f3Pipes 27 vk_create_pipeline SPV_BASE emit_nvfp4_gemm_buf 16
 put f3Pipes 28 vk_create_pipeline SPV_BASE emit_nvfp4_gemm_buf 17
-for i ulong 29
+put f3Pipes 29 vk_create_pipeline SPV_BASE emit_flash_attn_hmma128_buf 15
+for i ulong 30
 if eq get f3Pipes i 0
 ret false
 end
@@ -1373,10 +1379,11 @@ put f3TenD1 ti n_rows
 ret true
 end
 
-note Attention D=128 dispatcher with live A/B toggle:
+note Attention D=128 dispatcher with live A/B/C toggle:
 note   f3UseFlashAttn == 0: HMMA emit_dit_attn_hd128 (f3Pipes[8])
 note   f3UseFlashAttn == 1: O(N) VRAM FP32 Tiled FlashAttention-2 (spv_flash_attn.om, f3Pipes[19])
-note Fail-closed on invalid head dim (D != 128), zero T/H, unaligned offsets, or scratch overflow.
+note   f3UseFlashAttn == 2: O(N) VRAM HMMA.16816 Tiled FlashAttention-2 (spv_flash_attn.om, f3Pipes[29], zero transpose)
+note Fail-closed on invalid head dim (D != 128), zero T/H, unaligned offsets, or scratch/arena overflow.
 fn f3_attn_hd128 T ulong H ulong D ulong offQ ulong offK ulong offV ulong offO ulong scale_bits uint to bool
 if or eq T 0 or eq H 0 or gt H 64 ne D 128
 ret false
@@ -1384,7 +1391,8 @@ end
 if or ne and offQ 3 0 or ne and offK 3 0 or ne and offV 3 0 ne and offO 3 0
 ret false
 end
-if eq get f3UseFlashAttn 0 0
+fa_mode = get f3UseFlashAttn 0
+if eq fa_mode 0
 vk_w32 3072 uint shr offQ 2
 vk_w32 3076 uint shr offK 2
 vk_w32 3080 uint shr offV 2
@@ -1395,6 +1403,27 @@ vk_w32 3096 uint H
 vk_w32 3100 uint H
 vk_w32 3104 scale_bits
 ret f3_disp 8 9 div add T 63 64 H 1
+end
+if eq fa_mode 2
+if or ne and offQ 15 0 or ne and offK 15 0 or ne and offV 15 0 ne and offO 15 0
+ret false
+end
+if gt T div F3_FA_SCRATCH_CAP mul H 2048
+ret false
+end
+if eq get f3Pipes 29 0
+ret false
+end
+vk_w32 3072 uint shr offQ 2
+vk_w32 3076 uint shr offK 2
+vk_w32 3080 uint shr offV 2
+vk_w32 3084 uint shr offO 2
+vk_w32 3088 uint T
+vk_w32 3092 uint T
+vk_w32 3096 uint H
+vk_w32 3100 uint H
+vk_w32 3104 scale_bits
+ret f3_disp 29 9 div add T 63 64 H 1
 end
 if gt T div F3_FA_SCRATCH_CAP mul H 2048
 ret false

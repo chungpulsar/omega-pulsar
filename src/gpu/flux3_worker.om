@@ -48,6 +48,16 @@ text fwDbgPcBadN  "[flux3] prompt cache INVALID/CORRUPT (neg, fallback to Qwen3)
 text fwRef2xDbg "[flux3] refine-2x: upscaled "
 text fwRef2xX   "x"
 text fwRef2xArr " -> "
+text fwStExt    ".safetensors"
+text fwDbgCkptFp8  "[flux3] safetensors checkpoint auto-detected: FP8 (F8_E4M3) zero-expansion"
+text fwDbgCkptNv4  "[flux3] safetensors checkpoint auto-detected: NVFP4 (U8+E4M3) zero-expansion"
+text fwDbgCkptBf16 "[flux3] safetensors checkpoint auto-detected: BF16/F16"
+
+const FW_CKPT_FMT_UNKNOWN  uint 0
+const FW_CKPT_FMT_FP8_E4M3 uint 1
+const FW_CKPT_FMT_NVFP4    uint 2
+const FW_CKPT_FMT_BF16_F16 uint 3
+const FW_ST_CKPT_CAP       ulong 16777216
 
 global fwDiffPath uchar 512
 global fwDiffLen  ulong 1
@@ -103,6 +113,10 @@ global fwSdmaPolicy uint 1
 global fwRefEnv   uchar 64
 global fwRefSrc   uchar 7077888
 global fwRefStrip uchar 393216
+global fwStCkptBuf  uchar 16777216
+global fwStNameBuf  uchar 256
+global fwCkptFmt    uint 1
+global fwCkptRegCnt ulong 1
 
 fn fw_cos x f64 to f64
 twopi = f64 6.283185307179586
@@ -1189,6 +1203,685 @@ end
 ret true
 end
 
+fn fw_path_is_safetensors path view uchar * plen ulong to bool
+slen = len fwStExt
+if le plen slen
+ret false
+end
+off = sub plen slen
+for i ulong slen bound 16
+if ne get path add off i get fwStExt i
+ret false
+end
+end
+ret true
+end
+
+fn fw_name_eq_lit name view uchar * nlen ulong lit view uchar * to bool
+if ne nlen len lit
+ret false
+end
+for i ulong nlen bound 64
+if ne get name i get lit i
+ret false
+end
+end
+ret true
+end
+
+fn fw_is_scale_tensor_name name view uchar * nlen ulong to bool
+if eq nlen 0
+ret false
+end
+if or nv4l_ends_with name nlen nv4l_suf_bscale or nv4l_ends_with name nlen nv4l_suf_wscale or nv4l_ends_with name nlen nv4l_suf_wscale2 or nv4l_ends_with name nlen nv4l_suf_tscale nv4l_ends_with name nlen nv4l_suf_scale
+ret true
+end
+if or fw_name_eq_lit name nlen nv4l_key_wscale or fw_name_eq_lit name nlen nv4l_key_wscale2 fw_name_eq_lit name nlen nv4l_key_tscale
+ret true
+end
+ret false
+end
+
+fn fw_load_nv4_bscale_n buf view uchar * name view uchar * nlen ulong dims_pk ulong out_desc edit ulong * to bool
+n_rows = shr dims_pk 32
+k_cols = and dims_pk 0xffffffff
+if or eq nlen 0 or eq n_rows 0 or gt n_rows NV4L_MAX_DIM or eq k_cols 0 or gt k_cols NV4L_MAX_DIM ne rem k_cols 16 0
+ret false
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_bscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_wscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_scale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+if nv4l_ends_with name nlen nv4l_suf_weight
+plen = sub nlen len nv4l_suf_weight
+tlen = nv4l_build_suffixed name plen nv4l_suf_bscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+tlen = nv4l_build_suffixed name plen nv4l_suf_wscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+tlen = nv4l_build_suffixed name plen nv4l_suf_scale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+end
+end
+idx = nv4l_find_tensor nv4l_key_wscale len nv4l_key_wscale
+if ge idx 0
+ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+end
+ret false
+end
+
+fn fw_load_fp8_scale_n buf view uchar * name view uchar * nlen ulong n_rows ulong out_scale edit f32 * to bool
+out_cap = len out_scale
+if or eq n_rows 0 lt out_cap n_rows
+ret false
+end
+tlen = fp8l_build_suffixed name nlen fp8l_suf_scale
+if gt tlen 0
+idx = fp8l_find_tensor fp8l_tmp_name tlen
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+tlen = fp8l_build_suffixed name nlen fp8l_suf_wscale
+if gt tlen 0
+idx = fp8l_find_tensor fp8l_tmp_name tlen
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+if fp8l_ends_with name nlen fp8l_suf_weight
+plen = sub nlen len fp8l_suf_weight
+tlen = fp8l_build_suffixed name plen fp8l_suf_wscale
+if gt tlen 0
+idx = fp8l_find_tensor fp8l_tmp_name tlen
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+tlen = fp8l_build_suffixed name plen fp8l_suf_scale
+if gt tlen 0
+idx = fp8l_find_tensor fp8l_tmp_name tlen
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+end
+idx = fp8l_find_tensor fp8l_key_wscale len fp8l_key_wscale
+if ge idx 0
+ret fp8l_load_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+for r ulong n_rows bound 16384
+put out_scale r 1.0f32
+end
+ret true
+end
+
+fn fw_load_nv4_tscale_n buf view uchar * name view uchar * nlen ulong n_rows ulong out_scale edit f32 * to bool
+out_cap = len out_scale
+if or eq n_rows 0 or gt n_rows NV4L_MAX_DIM lt out_cap n_rows
+ret false
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_tscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+tlen = nv4l_build_suffixed name nlen nv4l_suf_wscale2
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+if nv4l_ends_with name nlen nv4l_suf_weight
+plen = sub nlen len nv4l_suf_weight
+tlen = nv4l_build_suffixed name plen nv4l_suf_tscale
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+tlen = nv4l_build_suffixed name plen nv4l_suf_wscale2
+if gt tlen 0
+idx = nv4l_find_tensor nv4l_tmp_name tlen
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+end
+end
+idx = nv4l_find_tensor nv4l_key_wscale2 len nv4l_key_wscale2
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+idx = nv4l_find_tensor nv4l_key_tscale len nv4l_key_tscale
+if ge idx 0
+ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+end
+for r ulong n_rows bound 16384
+put out_scale r 1.0f32
+end
+ret true
+end
+
+note Register a named F8_E4M3 tensor from in-memory Safetensors buffer into FLUX.3 slot ti (zero host FP32 expansion).
+note Routes known top-level FLUX.3 text names directly to f3_register_fp8_tensor and handles arbitrary names via fp8_loader.om.
+fn fw_register_fp8_slot ti ulong st_buf view uchar * st_len ulong name view uchar * nlen ulong ar ulong to bool
+if fw_name_eq_lit name nlen f3EmbImg
+ret f3_register_fp8_tensor ti st_buf st_len f3EmbImg ar
+end
+if fw_name_eq_lit name nlen f3TxtIn
+ret f3_register_fp8_tensor ti st_buf st_len f3TxtIn ar
+end
+if fw_name_eq_lit name nlen f3TimeIn0
+ret f3_register_fp8_tensor ti st_buf st_len f3TimeIn0 ar
+end
+if fw_name_eq_lit name nlen f3TimeIn2
+ret f3_register_fp8_tensor ti st_buf st_len f3TimeIn2 ar
+end
+if fw_name_eq_lit name nlen f3ModEImg
+ret f3_register_fp8_tensor ti st_buf st_len f3ModEImg ar
+end
+if fw_name_eq_lit name nlen f3ModETxt
+ret f3_register_fp8_tensor ti st_buf st_len f3ModETxt ar
+end
+if fw_name_eq_lit name nlen f3ModSImg
+ret f3_register_fp8_tensor ti st_buf st_len f3ModSImg ar
+end
+if fw_name_eq_lit name nlen f3ModSTxt
+ret f3_register_fp8_tensor ti st_buf st_len f3ModSTxt ar
+end
+if fw_name_eq_lit name nlen f3FinMod
+ret f3_register_fp8_tensor ti st_buf st_len f3FinMod ar
+end
+if fw_name_eq_lit name nlen f3FinLin
+ret f3_register_fp8_tensor ti st_buf st_len f3FinLin ar
+end
+if or ge ti 1024 or le st_len 8 eq nlen 0
+ret false
+end
+if and ne ar VK_BUF_WT ne ar VK_BUF_LORA
+ret false
+end
+if not fp8l_parse_safetensors st_buf st_len
+ret false
+end
+desc = new ulong 8 0
+if not fp8l_load_weight_desc st_buf st_len name nlen desc
+ret false
+end
+n_rows = get desc 0
+k_cols = get desc 1
+data_off = get desc 3
+n_bytes = get desc 4
+if or eq n_rows 0 or gt n_rows 16384 or eq k_cols 0 ne rem k_cols 4 0
+ret false
+end
+scales = new f32 16384 0.0f32
+packed = new uint 8192 0
+if not fw_load_fp8_scale_n st_buf name nlen n_rows scales
+ret false
+end
+curPos = get f3WtPos0 0
+cap = get vkBufSz VK_BUF_WT
+if eq ar VK_BUF_LORA
+curPos = get f3WtPos1 0
+cap = get vkBufSz VK_BUF_LORA
+end
+offB = and add curPos 255 not ulong 255
+offS = and add add offB n_bytes 255 not ulong 255
+sBytes = mul n_rows 4
+endPos = add offS sBytes
+if gt endPos cap
+ret false
+end
+stg = add get vkState 14 16384
+n_u32 = shr n_bytes 2
+if le n_u32 8192
+if not fp8l_pack_u32_weights st_buf st_len desc packed 8192
+ret false
+end
+for wi ulong n_u32 bound 8192
+vk_w32 add 16384 mul wi 4 get packed wi
+end
+if not vk_upload ar offB stg n_bytes
+ret false
+end
+else
+wDone = ulong 0
+while lt wDone n_u32 bound 4096
+chW = sub n_u32 wDone
+if gt chW 8192
+chW = ulong 8192
+end
+for wi ulong chW bound 8192
+p = add data_off shl add wDone wi 2
+b0 = uint get st_buf p
+b1 = uint get st_buf add p 1
+b2 = uint get st_buf add p 2
+b3 = uint get st_buf add p 3
+vk_w32 add 16384 mul wi 4 or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+if not vk_upload ar add offB shl wDone 2 stg shl chW 2
+ret false
+end
+wDone = add wDone chW
+end
+if ne wDone n_u32
+ret false
+end
+end
+sDone = ulong 0
+while lt sDone n_rows bound 4
+chS = sub n_rows sDone
+if gt chS 8192
+chS = ulong 8192
+end
+for si ulong chS bound 8192
+vk_w32 add 16384 mul si 4 bitcast uint get scales add sDone si
+end
+if not vk_upload ar add offS shl sDone 2 stg shl chS 2
+ret false
+end
+sDone = add sDone chS
+end
+if eq ar VK_BUF_LORA
+put f3WtPos1 0 endPos
+else
+put f3WtPos0 0 endPos
+end
+put f3TensorType ti F3_TYPE_FP8_E4M3
+put f3TensorArena ti ar
+put f3TensorOff ti offB
+put f3TensorScaleOff ti offS
+put f3TenD0 ti k_cols
+put f3TenD1 ti n_rows
+ret true
+end
+
+note Register a named NVFP4 tensor from in-memory Safetensors buffer into FLUX.3 slot ti (zero host FP32 expansion).
+note Routes known top-level FLUX.3 text names directly to f3_register_nvfp4_tensor and handles arbitrary names via nvfp4_loader.om.
+fn fw_register_nvfp4_slot ti ulong st_buf view uchar * st_len ulong name view uchar * nlen ulong ar ulong to bool
+if fw_name_eq_lit name nlen f3EmbImg
+ret f3_register_nvfp4_tensor ti st_buf st_len f3EmbImg ar
+end
+if fw_name_eq_lit name nlen f3TxtIn
+ret f3_register_nvfp4_tensor ti st_buf st_len f3TxtIn ar
+end
+if fw_name_eq_lit name nlen f3TimeIn0
+ret f3_register_nvfp4_tensor ti st_buf st_len f3TimeIn0 ar
+end
+if fw_name_eq_lit name nlen f3TimeIn2
+ret f3_register_nvfp4_tensor ti st_buf st_len f3TimeIn2 ar
+end
+if fw_name_eq_lit name nlen f3ModEImg
+ret f3_register_nvfp4_tensor ti st_buf st_len f3ModEImg ar
+end
+if fw_name_eq_lit name nlen f3ModETxt
+ret f3_register_nvfp4_tensor ti st_buf st_len f3ModETxt ar
+end
+if fw_name_eq_lit name nlen f3ModSImg
+ret f3_register_nvfp4_tensor ti st_buf st_len f3ModSImg ar
+end
+if fw_name_eq_lit name nlen f3ModSTxt
+ret f3_register_nvfp4_tensor ti st_buf st_len f3ModSTxt ar
+end
+if fw_name_eq_lit name nlen f3FinMod
+ret f3_register_nvfp4_tensor ti st_buf st_len f3FinMod ar
+end
+if fw_name_eq_lit name nlen f3FinLin
+ret f3_register_nvfp4_tensor ti st_buf st_len f3FinLin ar
+end
+if or ge ti 1024 or le st_len 8 eq nlen 0
+ret false
+end
+if and ne ar VK_BUF_WT ne ar VK_BUF_LORA
+ret false
+end
+if not nv4l_parse_safetensors st_buf st_len
+ret false
+end
+w_desc = new ulong 8 0
+if not nv4l_load_weight_desc st_buf st_len name nlen w_desc
+ret false
+end
+n_rows = get w_desc 0
+k_cols = get w_desc 1
+w_data_off = get w_desc 3
+w_n_bytes = get w_desc 4
+if or eq n_rows 0 or gt n_rows 16384 or eq k_cols 0 ne rem k_cols 16 0
+ret false
+end
+bs_desc = new ulong 8 0
+if not fw_load_nv4_bscale_n st_buf name nlen or shl n_rows 32 k_cols bs_desc
+ret false
+end
+bs_u32_words = get bs_desc 2
+bs_data_off = get bs_desc 3
+bs_n_bytes = get bs_desc 4
+scales = new f32 16384 0.0f32
+packed = new uint 8192 0
+if not fw_load_nv4_tscale_n st_buf name nlen n_rows scales
+ret false
+end
+curPos = get f3WtPos0 0
+cap = get vkBufSz VK_BUF_WT
+if eq ar VK_BUF_LORA
+curPos = get f3WtPos1 0
+cap = get vkBufSz VK_BUF_LORA
+end
+offB = and add curPos 255 not ulong 255
+offBS = and add add offB w_n_bytes 255 not ulong 255
+bs_u32_bytes = shl bs_u32_words 2
+offS = and add add offBS bs_u32_bytes 255 not ulong 255
+sBytes = mul n_rows 4
+endPos = add offS sBytes
+if gt endPos cap
+ret false
+end
+stg = add get vkState 14 16384
+w_n_u32 = shr w_n_bytes 2
+if le w_n_u32 8192
+if not nv4l_pack_u32_weights st_buf st_len w_desc packed 8192
+ret false
+end
+for wi ulong w_n_u32 bound 8192
+vk_w32 add 16384 mul wi 4 get packed wi
+end
+if not vk_upload ar offB stg w_n_bytes
+ret false
+end
+else
+wDone = ulong 0
+while lt wDone w_n_u32 bound 4096
+chW = sub w_n_u32 wDone
+if gt chW 8192
+chW = ulong 8192
+end
+for wi ulong chW bound 8192
+p = add w_data_off shl add wDone wi 2
+b0 = uint get st_buf p
+b1 = uint get st_buf add p 1
+b2 = uint get st_buf add p 2
+b3 = uint get st_buf add p 3
+vk_w32 add 16384 mul wi 4 or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+if not vk_upload ar add offB shl wDone 2 stg shl chW 2
+ret false
+end
+wDone = add wDone chW
+end
+if ne wDone w_n_u32
+ret false
+end
+end
+if le bs_u32_words 8192
+if not nv4l_pack_u32_bscales st_buf st_len bs_desc packed 8192
+ret false
+end
+for bi ulong bs_u32_words bound 8192
+vk_w32 add 16384 mul bi 4 get packed bi
+end
+if not vk_upload ar offBS stg bs_u32_bytes
+ret false
+end
+else
+bsDone = ulong 0
+while lt bsDone bs_u32_words bound 1024
+chB = sub bs_u32_words bsDone
+if gt chB 8192
+chB = ulong 8192
+end
+for bi ulong chB bound 8192
+base_b = shl add bsDone bi 2
+word = uint 0
+for lane ulong 4 bound 4
+bidx = add base_b lane
+if lt bidx bs_n_bytes
+bv = get st_buf add bs_data_off bidx
+if not nv4l_is_valid_e4m3_scale bv
+ret false
+end
+word = or word shl uint bv mul lane 8
+end
+end
+vk_w32 add 16384 mul bi 4 word
+end
+if not vk_upload ar add offBS shl bsDone 2 stg shl chB 2
+ret false
+end
+bsDone = add bsDone chB
+end
+if ne bsDone bs_u32_words
+ret false
+end
+end
+sDone = ulong 0
+while lt sDone n_rows bound 4
+chS = sub n_rows sDone
+if gt chS 8192
+chS = ulong 8192
+end
+for si ulong chS bound 8192
+vk_w32 add 16384 mul si 4 bitcast uint get scales add sDone si
+end
+if not vk_upload ar add offS shl sDone 2 stg shl chS 2
+ret false
+end
+sDone = add sDone chS
+end
+if eq ar VK_BUF_LORA
+put f3WtPos1 0 endPos
+else
+put f3WtPos0 0 endPos
+end
+put f3TensorType ti F3_TYPE_NVFP4
+put f3TensorArena ti ar
+put f3TensorOff ti offB
+put f3TensorBScaleOff ti offBS
+put f3TensorScaleOff ti offS
+put f3TenD0 ti k_cols
+put f3TenD1 ti n_rows
+ret true
+end
+
+note Auto-detect Safetensors checkpoint format (F8_E4M3 vs NVFP4 U8+block_scale vs BF16/F16).
+note Fail-closed on corrupt header, invalid K alignment, missing/mismatched scale, or unsupported dtype.
+fn fw_detect_safetensors_format st_buf view uchar * st_len ulong to uint
+ensures le result FW_CKPT_FMT_BF16_F16
+if or le st_len 8 gt st_len len st_buf
+ret FW_CKPT_FMT_UNKNOWN
+end
+if not nv4l_parse_safetensors st_buf st_len
+ret FW_CKPT_FMT_UNKNOWN
+end
+nt = nv4l_tensor_count
+if eq nt 0
+ret FW_CKPT_FMT_UNKNOWN
+end
+n_nv4 = ulong 0
+n_fp8 = ulong 0
+n_bf16 = ulong 0
+w_desc = new ulong 8 0
+bs_desc = new ulong 8 0
+for i ulong nt bound 512
+nlen = get nv4l_name_len i
+noff = get nv4l_name_off i
+if or eq nlen 0 gt nlen 256
+ret FW_CKPT_FMT_UNKNOWN
+end
+for j ulong nlen bound 256
+put fwStNameBuf j get nv4l_names add noff j
+end
+if fw_is_scale_tensor_name fwStNameBuf nlen
+continue
+end
+dt = get nv4l_dtype i
+if eq dt NV4L_DT_U8
+if not nv4l_load_weight_desc st_buf st_len fwStNameBuf nlen w_desc
+ret FW_CKPT_FMT_UNKNOWN
+end
+if not fw_load_nv4_bscale_n st_buf fwStNameBuf nlen or shl get w_desc 0 32 get w_desc 1 bs_desc
+ret FW_CKPT_FMT_UNKNOWN
+end
+n_nv4 = add n_nv4 1
+else
+if eq dt NV4L_DT_F8_E4M3
+if or ne get nv4l_ndim i 2 or eq get nv4l_d0 i 0 or eq get nv4l_d1 i 0 ne rem get nv4l_d1 i 4 0
+ret FW_CKPT_FMT_UNKNOWN
+end
+n_fp8 = add n_fp8 1
+else
+if or eq dt NV4L_DT_BF16 eq dt NV4L_DT_F16
+n_bf16 = add n_bf16 1
+else
+if ne dt NV4L_DT_F32
+ret FW_CKPT_FMT_UNKNOWN
+end
+end
+end
+end
+end
+if gt n_nv4 0
+ret FW_CKPT_FMT_NVFP4
+end
+if gt n_fp8 0
+ret FW_CKPT_FMT_FP8_E4M3
+end
+if gt n_bf16 0
+ret FW_CKPT_FMT_BF16_F16
+end
+ret FW_CKPT_FMT_UNKNOWN
+end
+
+note Top-level Safetensors quantized checkpoint loader for FLUX.3 worker:
+note auto-detects F8_E4M3 vs NVFP4 U8+block_scale vs BF16/F16 and routes F8_E4M3 tensors directly
+note to f3_register_fp8_tensor and NVFP4 tensors directly to f3_register_nvfp4_tensor (zero host FP32 expansion).
+fn fw_load_safetensors_ckpt path view uchar * plen ulong to bool
+put fwCkptFmt 0 FW_CKPT_FMT_UNKNOWN
+put fwCkptRegCnt 0 0
+if or eq plen 0 gt plen 510
+ret false
+end
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+fd = int fdl
+fsz = fseek fd 0 2
+if or le fsz 8 gt ulong fsz FW_ST_CKPT_CAP
+ign_fc0 = fclose fd
+ret false
+end
+ufsz = ulong fsz
+got = ulong 0
+while lt got ufsz bound 1024
+remb = sub ufsz got
+if gt remb 1048576
+remb = ulong 1048576
+end
+rr = pread fd fwStCkptBuf got remb long got
+if le rr 0
+ign_fc1 = fclose fd
+ret false
+end
+got = add got ulong rr
+end
+ign_fc2 = fclose fd
+if ne got ufsz
+ret false
+end
+fmt = fw_detect_safetensors_format fwStCkptBuf ufsz
+put fwCkptFmt 0 fmt
+if eq fmt FW_CKPT_FMT_UNKNOWN
+ret false
+end
+if eq fmt FW_CKPT_FMT_BF16_F16
+wio_dbg fwDbgCkptBf16
+ret false
+end
+if eq fmt FW_CKPT_FMT_FP8_E4M3
+wio_dbg fwDbgCkptFp8
+else
+wio_dbg fwDbgCkptNv4
+end
+if not nv4l_parse_safetensors fwStCkptBuf ufsz
+ret false
+end
+f3_close_stream
+put f3StreamMode 0 0
+put f3WtPos0 0 33554432
+put f3WtPos1 0 0
+nt = nv4l_tensor_count
+reg = ulong 0
+for i ulong nt bound 512
+nlen = get nv4l_name_len i
+noff = get nv4l_name_off i
+if or eq nlen 0 gt nlen 256
+ret false
+end
+for j ulong nlen bound 256
+put fwStNameBuf j get nv4l_names add noff j
+end
+if fw_is_scale_tensor_name fwStNameBuf nlen
+continue
+end
+dt = get nv4l_dtype i
+if or eq dt NV4L_DT_F8_E4M3 eq dt NV4L_DT_U8
+if ge reg 1024
+ret false
+end
+if eq dt NV4L_DT_F8_E4M3
+if not fw_register_fp8_slot reg fwStCkptBuf ufsz fwStNameBuf nlen VK_BUF_WT
+ret false
+end
+else
+if not fw_register_nvfp4_slot reg fwStCkptBuf ufsz fwStNameBuf nlen VK_BUF_WT
+ret false
+end
+end
+reg = add reg 1
+end
+end
+if eq reg 0
+ret false
+end
+put fwCkptRegCnt 0 reg
+ret true
+end
+
 fn fw_generate W ulong H ulong steps ulong seed ulong to int
 if eq get fwGpuOk 0 0
 if ne dfGpuInit true 0
@@ -1343,6 +2036,11 @@ end
 
 note 2. Load FLUX.3 Klein DiT (stays warm in VRAM across prompts!) + optional LoRA
 if eq get fwDitOk 0 0
+if fw_path_is_safetensors fwDiffPath get fwDiffLen 0
+if not fw_load_safetensors_ckpt fwDiffPath get fwDiffLen 0
+ret 13
+end
+else
 if not gguf_open fwDiffPath get fwDiffLen 0
 ret 12
 end
@@ -1354,6 +2052,7 @@ gguf_close
 if ne get f3StreamMode 0 0
 if not f3_open_stream fwDiffPath get fwDiffLen 0
 ret 13
+end
 end
 end
 put fwDitOk 0 1

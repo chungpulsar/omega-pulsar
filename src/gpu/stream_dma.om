@@ -36,9 +36,12 @@ const SDMA_MODE_NONE          uint 0
 const SDMA_MODE_STREAMING     uint 1
 const SDMA_MODE_RESIDENT      uint 2
 
-note Ping-pong slot states
+note Ping-pong slot states (legacy + async double-buffer fence/epoch states)
 const SDMA_SLOT_FREE          uint 0
 const SDMA_SLOT_PREFETCHED    uint 1
+const SDMA_SLOT_COPYING       uint 2
+const SDMA_SLOT_READY         uint 3
+const SDMA_SLOT_IN_USE        uint 4
 
 note Status codes (0 = OK, non-zero = fail-closed error)
 const SDMA_OK                 int 0
@@ -56,6 +59,11 @@ const SDMA_ERR_DUP_LAYER      int 11
 const SDMA_ERR_SLOT_INVALID   int 12
 const SDMA_ERR_ZERO_CAP       int 13
 const SDMA_ERR_OOB_TRANSFER   int 14
+const SDMA_ERR_SLOT_IN_USE    int 15
+const SDMA_ERR_SLOT_COPYING   int 16
+const SDMA_ERR_SLOT_NOT_READY int 17
+const SDMA_ERR_LAYER_MISMATCH int 18
+const SDMA_ERR_FENCE_INVALID  int 19
 
 note Runtime activation policy & auto-enable threshold
 const SDMA_POLICY_AUTO        uint 0
@@ -82,6 +90,17 @@ note Ping-pong slot state (indexed 0..1)
 global sdmaSlotState          uint 2
 global sdmaSlotLayer          ulong 2
 global sdmaSlotFence          ulong 2
+
+note Async double-buffer fence/epoch state (indexed 0..1)
+global sdmaAsyncState         uint 2
+global sdmaAsyncLayer         ulong 2
+global sdmaAsyncFence         ulong 2
+global sdmaAsyncBytes         ulong 2
+global sdmaOverlapCycles      ulong 1
+global sdmaStallCount         ulong 1
+global sdmaInflightBytes      ulong 1
+global sdmaAsyncCopyCount     ulong 1
+global sdmaAsyncComputeCount  ulong 1
 
 note State machine cursors & telemetry
 global sdmaNextPrefetchSlot   uint 1
@@ -135,6 +154,19 @@ fn sdma_ring_reset to void
   put sdmaOverlapCount 0 0
   put sdmaBytesTransferred 0 0
   put sdmaSwapsCompleted 0 0
+  put sdmaAsyncState 0 SDMA_SLOT_FREE
+  put sdmaAsyncState 1 SDMA_SLOT_FREE
+  put sdmaAsyncLayer 0 0
+  put sdmaAsyncLayer 1 0
+  put sdmaAsyncFence 0 0
+  put sdmaAsyncFence 1 0
+  put sdmaAsyncBytes 0 0
+  put sdmaAsyncBytes 1 0
+  put sdmaOverlapCycles 0 0
+  put sdmaStallCount 0 0
+  put sdmaInflightBytes 0 0
+  put sdmaAsyncCopyCount 0 0
+  put sdmaAsyncComputeCount 0 0
 end
 
 fn sdma_ring_init slot_bytes ulong num_layers ulong layer_bytes ulong to int
@@ -720,4 +752,272 @@ end
 
 fn sdma_swaps_completed to ulong
   ret get sdmaSwapsCompleted 0
+end
+
+note =========================================================================
+note 6. Async Double-Buffered Copy-Compute Overlap State Machine & Telemetry
+note =========================================================================
+
+fn sdma_async_reset to void
+  put sdmaAsyncState 0 SDMA_SLOT_FREE
+  put sdmaAsyncState 1 SDMA_SLOT_FREE
+  put sdmaAsyncLayer 0 0
+  put sdmaAsyncLayer 1 0
+  put sdmaAsyncFence 0 0
+  put sdmaAsyncFence 1 0
+  put sdmaAsyncBytes 0 0
+  put sdmaAsyncBytes 1 0
+  put sdmaOverlapCycles 0 0
+  put sdmaStallCount 0 0
+  put sdmaInflightBytes 0 0
+  put sdmaAsyncCopyCount 0 0
+  put sdmaAsyncComputeCount 0 0
+  put sdmaLastErr 0 SDMA_OK
+end
+
+note Begin non-blocking H2D copy of layer_id into double-buffer slot (0 or 1).
+note Fails closed on OOB slot, zero/oversize nbytes, zero fence, or busy/IN_USE slot.
+fn sdma_async_begin_copy slot ulong layer_id ulong nbytes ulong fence_id ulong to int
+  ensures and ge result SDMA_OK le result SDMA_ERR_FENCE_INVALID
+  if ge slot SDMA_SLOTS
+    put sdmaLastErr 0 SDMA_ERR_SLOT_INVALID
+    ret SDMA_ERR_SLOT_INVALID
+  end
+  if eq nbytes 0
+    put sdmaLastErr 0 SDMA_ERR_ZERO_CAP
+    ret SDMA_ERR_ZERO_CAP
+  end
+  cap = SDMA_MAX_SLOT_BYTES
+  if ne get sdmaInit 0 0
+    cap = get sdmaSlotBytes 0
+  end
+  if gt nbytes cap
+    put sdmaLastErr 0 SDMA_ERR_OOB_TRANSFER
+    ret SDMA_ERR_OOB_TRANSFER
+  end
+  if and ne get sdmaInit 0 0 ge layer_id get sdmaNumLayers 0
+    put sdmaLastErr 0 SDMA_ERR_RANGE
+    ret SDMA_ERR_RANGE
+  end
+  if eq fence_id 0
+    put sdmaLastErr 0 SDMA_ERR_FENCE_INVALID
+    ret SDMA_ERR_FENCE_INVALID
+  end
+
+  st = get sdmaAsyncState slot
+  if eq st SDMA_SLOT_IN_USE
+    put sdmaLastErr 0 SDMA_ERR_SLOT_IN_USE
+    ret SDMA_ERR_SLOT_IN_USE
+  end
+  if eq st SDMA_SLOT_COPYING
+    put sdmaLastErr 0 SDMA_ERR_SLOT_COPYING
+    ret SDMA_ERR_SLOT_COPYING
+  end
+  if ne st SDMA_SLOT_FREE
+    put sdmaLastErr 0 SDMA_ERR_SLOT_BUSY
+    ret SDMA_ERR_SLOT_BUSY
+  end
+
+  inflight = get sdmaInflightBytes 0
+  if gt nbytes sub SDMA_U64_MAX inflight
+    put sdmaLastErr 0 SDMA_ERR_OVERFLOW
+    ret SDMA_ERR_OVERFLOW
+  end
+
+  put sdmaAsyncState slot SDMA_SLOT_COPYING
+  put sdmaAsyncLayer slot layer_id
+  put sdmaAsyncFence slot fence_id
+  put sdmaAsyncBytes slot nbytes
+  put sdmaInflightBytes 0 add inflight nbytes
+  put sdmaAsyncCopyCount 0 add get sdmaAsyncCopyCount 0 1
+
+  other = xor slot 1
+  if eq get sdmaAsyncState other SDMA_SLOT_IN_USE
+    put sdmaOverlapCycles 0 add get sdmaOverlapCycles 0 1
+  end
+
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+note Non-blocking fence poll: transitions COPYING -> READY once completed_fence >= slot fence.
+note Returns SDMA_OK when READY/IN_USE, SDMA_ERR_SLOT_COPYING if still in flight (increments stall count).
+fn sdma_async_poll_copy slot ulong completed_fence ulong to int
+  ensures and ge result SDMA_OK le result SDMA_ERR_FENCE_INVALID
+  if ge slot SDMA_SLOTS
+    put sdmaLastErr 0 SDMA_ERR_SLOT_INVALID
+    ret SDMA_ERR_SLOT_INVALID
+  end
+  st = get sdmaAsyncState slot
+  if or eq st SDMA_SLOT_READY eq st SDMA_SLOT_IN_USE
+    put sdmaLastErr 0 SDMA_OK
+    ret SDMA_OK
+  end
+  if ne st SDMA_SLOT_COPYING
+    put sdmaLastErr 0 SDMA_ERR_SLOT_NOT_READY
+    ret SDMA_ERR_SLOT_NOT_READY
+  end
+
+  target = get sdmaAsyncFence slot
+  if lt completed_fence target
+    put sdmaStallCount 0 add get sdmaStallCount 0 1
+    put sdmaLastErr 0 SDMA_ERR_SLOT_COPYING
+    ret SDMA_ERR_SLOT_COPYING
+  end
+
+  nb = get sdmaAsyncBytes slot
+  inflight = get sdmaInflightBytes 0
+  if ge inflight nb
+    put sdmaInflightBytes 0 sub inflight nb
+  else
+    put sdmaInflightBytes 0 0
+  end
+  put sdmaBytesTransferred 0 add get sdmaBytesTransferred 0 nb
+  put sdmaAsyncState slot SDMA_SLOT_READY
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+note Acquire READY slot for compute of layer_id (transitions READY -> IN_USE).
+note Fails closed on COPYING (not yet ready), IN_USE, FREE, OOB slot, or mismatched layer_id.
+fn sdma_async_acquire_compute slot ulong layer_id ulong to int
+  ensures and ge result SDMA_OK le result SDMA_ERR_FENCE_INVALID
+  if ge slot SDMA_SLOTS
+    put sdmaLastErr 0 SDMA_ERR_SLOT_INVALID
+    ret SDMA_ERR_SLOT_INVALID
+  end
+  st = get sdmaAsyncState slot
+  if eq st SDMA_SLOT_COPYING
+    put sdmaStallCount 0 add get sdmaStallCount 0 1
+    put sdmaLastErr 0 SDMA_ERR_SLOT_COPYING
+    ret SDMA_ERR_SLOT_COPYING
+  end
+  if eq st SDMA_SLOT_IN_USE
+    put sdmaLastErr 0 SDMA_ERR_SLOT_IN_USE
+    ret SDMA_ERR_SLOT_IN_USE
+  end
+  if ne st SDMA_SLOT_READY
+    put sdmaLastErr 0 SDMA_ERR_SLOT_NOT_READY
+    ret SDMA_ERR_SLOT_NOT_READY
+  end
+  if ne get sdmaAsyncLayer slot layer_id
+    put sdmaLastErr 0 SDMA_ERR_LAYER_MISMATCH
+    ret SDMA_ERR_LAYER_MISMATCH
+  end
+
+  put sdmaAsyncState slot SDMA_SLOT_IN_USE
+  put sdmaActiveSlot 0 uint slot
+  put sdmaAsyncComputeCount 0 add get sdmaAsyncComputeCount 0 1
+
+  other = xor slot 1
+  if eq get sdmaAsyncState other SDMA_SLOT_COPYING
+    put sdmaOverlapCycles 0 add get sdmaOverlapCycles 0 1
+  end
+
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+note Release IN_USE compute slot back to FREE after GPU compute completes.
+fn sdma_async_release_compute slot ulong to int
+  ensures and ge result SDMA_OK le result SDMA_ERR_FENCE_INVALID
+  if ge slot SDMA_SLOTS
+    put sdmaLastErr 0 SDMA_ERR_SLOT_INVALID
+    ret SDMA_ERR_SLOT_INVALID
+  end
+  if ne get sdmaAsyncState slot SDMA_SLOT_IN_USE
+    put sdmaLastErr 0 SDMA_ERR_SLOT_NOT_READY
+    ret SDMA_ERR_SLOT_NOT_READY
+  end
+
+  put sdmaLastConsumedFence 0 get sdmaAsyncFence slot
+  put sdmaAsyncState slot SDMA_SLOT_FREE
+  put sdmaAsyncLayer slot 0
+  put sdmaAsyncFence slot 0
+  put sdmaAsyncBytes slot 0
+  put sdmaSwapsCompleted 0 add get sdmaSwapsCompleted 0 1
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+note Double-buffered overlap step for layer L = cur_layer:
+note   1. Polls slot (L & 1) against cur_completed_fence if COPYING.
+note   2. Acquires slot (L & 1) as IN_USE for layer L compute.
+note   3. If L+1 < total_layers, starts async copy of layer L+1 into slot ((L+1) & 1).
+fn sdma_async_overlap_step cur_layer ulong total_layers ulong next_nbytes ulong cur_completed_fence ulong next_fence_id ulong to int
+  ensures and ge result SDMA_OK le result SDMA_ERR_FENCE_INVALID
+  if or eq total_layers 0 ge cur_layer total_layers
+    put sdmaLastErr 0 SDMA_ERR_RANGE
+    ret SDMA_ERR_RANGE
+  end
+  cur_slot = and cur_layer 1
+  if eq get sdmaAsyncState cur_slot SDMA_SLOT_COPYING
+    rcp = sdma_async_poll_copy cur_slot cur_completed_fence
+    if ne rcp SDMA_OK
+      ret rcp
+    end
+  end
+  rca = sdma_async_acquire_compute cur_slot cur_layer
+  if ne rca SDMA_OK
+    ret rca
+  end
+  nxt_layer = add cur_layer 1
+  if lt nxt_layer total_layers
+    nxt_slot = and nxt_layer 1
+    rcb = sdma_async_begin_copy nxt_slot nxt_layer next_nbytes next_fence_id
+    if ne rcb SDMA_OK
+      ret rcb
+    end
+  end
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+fn sdma_async_slot_state slot ulong to uint
+  ensures le result SDMA_SLOT_IN_USE
+  if ge slot SDMA_SLOTS
+    ret SDMA_SLOT_FREE
+  end
+  ret get sdmaAsyncState slot
+end
+
+fn sdma_async_slot_layer slot ulong to ulong
+  if ge slot SDMA_SLOTS
+    ret 0
+  end
+  ret get sdmaAsyncLayer slot
+end
+
+fn sdma_async_slot_fence slot ulong to ulong
+  if ge slot SDMA_SLOTS
+    ret 0
+  end
+  ret get sdmaAsyncFence slot
+end
+
+fn sdma_async_slot_bytes slot ulong to ulong
+  if ge slot SDMA_SLOTS
+    ret 0
+  end
+  ret get sdmaAsyncBytes slot
+end
+
+fn sdma_overlap_cycles to ulong
+  ret get sdmaOverlapCycles 0
+end
+
+fn sdma_stall_count to ulong
+  ret get sdmaStallCount 0
+end
+
+fn sdma_inflight_bytes to ulong
+  ret get sdmaInflightBytes 0
+end
+
+fn sdma_async_copy_count to ulong
+  ret get sdmaAsyncCopyCount 0
+end
+
+fn sdma_async_compute_count to ulong
+  ret get sdmaAsyncComputeCount 0
 end
