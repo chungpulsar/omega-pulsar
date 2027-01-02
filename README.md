@@ -56,11 +56,11 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 <details>
 <summary>More RTX 4090 Benchmarks (Latency, Energy &amp; Silicon Utilization)</summary>
 
-![OmegaPulsar 0.8.0 vs 1.1.0 Inference Latency on RTX 4090](docs/bench-latency.svg)
+![OmegaPulsar 0.8.0 vs 1.7.0 Inference Latency on RTX 4090](docs/bench-latency.svg)
 
 ![OmegaPulsar Energy Efficiency and CUDA vs Pure Omega Footprint](docs/bench-energy.svg)
 
-![OmegaPulsar 1.1.0 Direct-to-Silicon SM_89 Hardware Utilization on Stock RTX 4090](docs/bench-silicon.svg)
+![OmegaPulsar 1.7.0 Direct-to-Silicon SM_89 Hardware Utilization on Stock RTX 4090](docs/bench-silicon.svg)
 
 </details>
 
