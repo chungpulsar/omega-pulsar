@@ -1,0 +1,235 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Shared Modular Core FIPS 180-4 SHA-256 (src/core/sha256.om).
+note Standalone hdr om2 module; uses CORE_ / core_ prefixes for zero symbol collisions.
+
+const CORE_SHA256_DIGEST_BYTES ulong 32
+const CORE_SHA256_HEX_BYTES    ulong 64
+const CORE_SHA256_MAX_BYTES    ulong 268435456
+
+global coreShaH    uint 8
+global coreShaK    uint 64
+global coreShaW    uint 64
+global coreShaBlk  uchar 64
+global coreShaBlen ulong 1
+global coreShaTlen ulong 1
+
+fn core_sha256_rotr x uint n uint to uint
+  ret or shr x n shl x sub 32 n
+end
+
+fn core_sha256_init_k to void
+  put coreShaK 0 0x428a2f98
+  put coreShaK 1 0x71374491
+  put coreShaK 2 0xb5c0fbcf
+  put coreShaK 3 0xe9b5dba5
+  put coreShaK 4 0x3956c25b
+  put coreShaK 5 0x59f111f1
+  put coreShaK 6 0x923f82a4
+  put coreShaK 7 0xab1c5ed5
+  put coreShaK 8 0xd807aa98
+  put coreShaK 9 0x12835b01
+  put coreShaK 10 0x243185be
+  put coreShaK 11 0x550c7dc3
+  put coreShaK 12 0x72be5d74
+  put coreShaK 13 0x80deb1fe
+  put coreShaK 14 0x9bdc06a7
+  put coreShaK 15 0xc19bf174
+  put coreShaK 16 0xe49b69c1
+  put coreShaK 17 0xefbe4786
+  put coreShaK 18 0x0fc19dc6
+  put coreShaK 19 0x240ca1cc
+  put coreShaK 20 0x2de92c6f
+  put coreShaK 21 0x4a7484aa
+  put coreShaK 22 0x5cb0a9dc
+  put coreShaK 23 0x76f988da
+  put coreShaK 24 0x983e5152
+  put coreShaK 25 0xa831c66d
+  put coreShaK 26 0xb00327c8
+  put coreShaK 27 0xbf597fc7
+  put coreShaK 28 0xc6e00bf3
+  put coreShaK 29 0xd5a79147
+  put coreShaK 30 0x06ca6351
+  put coreShaK 31 0x14292967
+  put coreShaK 32 0x27b70a85
+  put coreShaK 33 0x2e1b2138
+  put coreShaK 34 0x4d2c6dfc
+  put coreShaK 35 0x53380d13
+  put coreShaK 36 0x650a7354
+  put coreShaK 37 0x766a0abb
+  put coreShaK 38 0x81c2c92e
+  put coreShaK 39 0x92722c85
+  put coreShaK 40 0xa2bfe8a1
+  put coreShaK 41 0xa81a664b
+  put coreShaK 42 0xc24b8b70
+  put coreShaK 43 0xc76c51a3
+  put coreShaK 44 0xd192e819
+  put coreShaK 45 0xd6990624
+  put coreShaK 46 0xf40e3585
+  put coreShaK 47 0x106aa070
+  put coreShaK 48 0x19a4c116
+  put coreShaK 49 0x1e376c08
+  put coreShaK 50 0x2748774c
+  put coreShaK 51 0x34b0bcb5
+  put coreShaK 52 0x391c0cb3
+  put coreShaK 53 0x4ed8aa4a
+  put coreShaK 54 0x5b9cca4f
+  put coreShaK 55 0x682e6ff3
+  put coreShaK 56 0x748f82ee
+  put coreShaK 57 0x78a5636f
+  put coreShaK 58 0x84c87814
+  put coreShaK 59 0x8cc70208
+  put coreShaK 60 0x90befffa
+  put coreShaK 61 0xa4506ceb
+  put coreShaK 62 0xbef9a3f7
+  put coreShaK 63 0xc67178f2
+end
+
+fn core_sha256_begin to void
+  core_sha256_init_k
+  put coreShaH 0 0x6a09e667
+  put coreShaH 1 0xbb67ae85
+  put coreShaH 2 0x3c6ef372
+  put coreShaH 3 0xa54ff53a
+  put coreShaH 4 0x510e527f
+  put coreShaH 5 0x9b05688c
+  put coreShaH 6 0x1f83d9ab
+  put coreShaH 7 0x5be0cd19
+  put coreShaBlen 0 0
+  put coreShaTlen 0 0
+end
+
+fn core_sha256_compress to void
+  for i ulong 16
+    o = mul i 4
+    w0 = or shl uint get coreShaBlk o 24 or shl uint get coreShaBlk add o 1 16 or shl uint get coreShaBlk add o 2 8 uint get coreShaBlk add o 3
+    put coreShaW i w0
+  end
+  i = ulong 16
+  while lt i 64 bound 48
+    w15 = get coreShaW sub i 15
+    w2 = get coreShaW sub i 2
+    s0 = xor xor core_sha256_rotr w15 7 core_sha256_rotr w15 18 shr w15 3
+    s1 = xor xor core_sha256_rotr w2 17 core_sha256_rotr w2 19 shr w2 10
+    put coreShaW i add add get coreShaW sub i 16 s0 add get coreShaW sub i 7 s1
+    i = add i 1
+  end
+  a = get coreShaH 0
+  b = get coreShaH 1
+  c = get coreShaH 2
+  d = get coreShaH 3
+  e = get coreShaH 4
+  f = get coreShaH 5
+  g = get coreShaH 6
+  h = get coreShaH 7
+  for r ulong 64
+    s1_r = xor xor core_sha256_rotr e 6 core_sha256_rotr e 11 core_sha256_rotr e 25
+    ch = xor and e f and not e g
+    t1 = add add add add h s1_r ch get coreShaK r get coreShaW r
+    s0_r = xor xor core_sha256_rotr a 2 core_sha256_rotr a 13 core_sha256_rotr a 22
+    maj = xor xor and a b and a c and b c
+    t2 = add s0_r maj
+    h = g
+    g = f
+    f = e
+    e = add d t1
+    d = c
+    c = b
+    b = a
+    a = add t1 t2
+  end
+  put coreShaH 0 add get coreShaH 0 a
+  put coreShaH 1 add get coreShaH 1 b
+  put coreShaH 2 add get coreShaH 2 c
+  put coreShaH 3 add get coreShaH 3 d
+  put coreShaH 4 add get coreShaH 4 e
+  put coreShaH 5 add get coreShaH 5 f
+  put coreShaH 6 add get coreShaH 6 g
+  put coreShaH 7 add get coreShaH 7 h
+end
+
+fn core_sha256_push_byte b uchar to void
+  p = get coreShaBlen 0
+  put coreShaBlk p b
+  p = add p 1
+  put coreShaTlen 0 add get coreShaTlen 0 1
+  if eq p 64
+    core_sha256_compress
+    put coreShaBlen 0 0
+  else
+    put coreShaBlen 0 p
+  end
+end
+
+fn core_sha256_hex_nibble v uint to uchar
+  if lt v 10
+    ret uchar add 48 v
+  end
+  ret uchar add 87 v
+end
+
+note =========================================================================
+note Public API: core_sha256_buf, core_sha256_hex, core_sha256_eq
+note =========================================================================
+fn core_sha256_buf data view uchar * n ulong out32 edit uchar * to bool
+  if gt n len data
+    ret false
+  end
+  if gt n CORE_SHA256_MAX_BYTES
+    ret false
+  end
+  if lt len out32 CORE_SHA256_DIGEST_BYTES
+    ret false
+  end
+  core_sha256_begin
+  i = ulong 0
+  while lt i n bound 268435456
+    core_sha256_push_byte get data i
+    i = add i 1
+  end
+  bits = mul get coreShaTlen 0 8
+  core_sha256_push_byte 0x80
+  while ne get coreShaBlen 0 56 bound 128
+    core_sha256_push_byte 0
+  end
+  for k ulong 8
+    core_sha256_push_byte uchar and shr bits mul sub 7 k 8 255
+  end
+  for j ulong 8
+    hv = get coreShaH j
+    o = mul j 4
+    put out32 o uchar and shr hv 24 255
+    put out32 add o 1 uchar and shr hv 16 255
+    put out32 add o 2 uchar and shr hv 8 255
+    put out32 add o 3 uchar and hv 255
+  end
+  ret true
+end
+
+fn core_sha256_hex in32 view uchar * out64 edit uchar * to bool
+  if lt len in32 CORE_SHA256_DIGEST_BYTES
+    ret false
+  end
+  if lt len out64 CORE_SHA256_HEX_BYTES
+    ret false
+  end
+  for i ulong 32
+    bv = uint get in32 i
+    put out64 mul i 2 core_sha256_hex_nibble shr bv 4
+    put out64 add mul i 2 1 core_sha256_hex_nibble and bv 15
+  end
+  ret true
+end
+
+fn core_sha256_eq a32 view uchar * b32 view uchar * to bool
+  if lt len a32 CORE_SHA256_DIGEST_BYTES
+    ret false
+  end
+  if lt len b32 CORE_SHA256_DIGEST_BYTES
+    ret false
+  end
+  diff = uint 0
+  for i ulong 32
+    diff = or diff xor uint get a32 i uint get b32 i
+  end
+  ret eq diff 0
+end

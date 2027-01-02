@@ -1,15 +1,16 @@
-note Pure-Omega Vulkan 1.1 SPIR-V 1.3 GGUF Q8_0 + Q4_K GPU GEMM Parity Test.
-note Verifies live RTX 4090 execution of Q8_0 (34B/32w) and Q4_K (144B/256w) dequant-GEMM
-note against exact CPU GGML reference math!
+note Pure-Omega Vulkan 1.1 SPIR-V 1.3 GGUF Q8_0 + Q4_K + Q6_K GPU GEMM Parity Test.
+note Verifies live RTX 4090 execution of Q8_0 (34B/32w), Q4_K (144B/256w), and Q6_K (210B/256w)
+note dequant-GEMM against exact CPU GGML reference math + 1-byte negative-control mutant!
 note Composes after: vk_slot.om, vk_rt.om, spv_asm.om, spv_gguf.om.
 
-text ggtOk "PURE_OMEGA_VK_GGUF PASS (Q8_0 + Q4_K verified on GPU!)\n"
+text ggtOk "PURE_OMEGA_VK_GGUF PASS (Q8_0 + Q4_K + Q6_K verified on GPU!)\n"
 text ggtFail "PURE_OMEGA_VK_GGUF FAIL step="
 
 global ggtA f32 32768
 global ggtC f32 8192
 global ggtQ8 uchar 32768
 global ggtQ4 uchar 16384
+global ggtQ6 uchar 32768
 
 fn ggt_die code ulong to void
 ign1 = write 1 ggtFail 0 len ggtFail
@@ -26,6 +27,61 @@ if lt x 0.0f32
 ret neg x
 end
 ret x
+end
+
+fn ggt_is_nan_or_inf x f32 to bool
+bits = bitcast uint x
+ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn ggt_q6_cpu_ref r ulong c ulong nSb ulong K ulong to f32
+acc = 0.0f32
+for sb ulong nSb bound 4
+bo = mul add mul c nSb sb 210
+d = ggt_fp16_to_f32 or uint get ggtQ6 add bo 208 shl uint get ggtQ6 add bo 209 8
+for h ulong 2
+hql = add bo mul h 64
+hqh = add add bo 128 mul h 32
+hsc = add add bo 192 mul h 8
+ha = add add mul r K mul sb 256 mul h 128
+for l ulong 32
+is = shr l 4
+ql0 = ulong get ggtQ6 add hql l
+ql1 = ulong get ggtQ6 add add hql 32 l
+qh = ulong get ggtQ6 add hqh l
+q1 = sub long or and ql0 15 shl and qh 3 4 32
+q2 = sub long or and ql1 15 shl and shr qh 2 3 4 32
+q3 = sub long or shr ql0 4 shl and shr qh 4 3 4 32
+q4 = sub long or shr ql1 4 shl and shr qh 6 3 4 32
+s0 = long get ggtQ6 add hsc is
+if ge s0 128
+s0 = sub s0 256
+end
+s2 = long get ggtQ6 add add hsc is 2
+if ge s2 128
+s2 = sub s2 256
+end
+s4 = long get ggtQ6 add add hsc is 4
+if ge s4 128
+s4 = sub s4 256
+end
+s6 = long get ggtQ6 add add hsc is 6
+if ge s6 128
+s6 = sub s6 256
+end
+a0 = get ggtA add ha l
+a1 = get ggtA add add ha 32 l
+a2 = get ggtA add add ha 64 l
+a3 = get ggtA add add ha 96 l
+w0 = mul mul d f32 s0 f32 q1
+w1 = mul mul d f32 s2 f32 q2
+w2 = mul mul d f32 s4 f32 q3
+w3 = mul mul d f32 s6 f32 q4
+acc = add acc add add mul a0 w0 mul a1 w1 add mul a2 w2 mul a3 w3
+end
+end
+end
+ret acc
 end
 
 fn ggt_fp16_to_f32 h uint to f32
@@ -54,6 +110,10 @@ end
 p_q4 = vk_create_pipeline SPV_BASE emit_gguf_q4_k_gemm
 if eq p_q4 0
 ggt_die 3
+end
+p_q6 = vk_create_pipeline SPV_BASE emit_gguf_q6_k_gemm_buf 16 0
+if eq p_q6 0
+ggt_die 22
 end
 
 base = get vkState 14
@@ -339,6 +399,224 @@ end
 if gt ggt_abs sub get ggtC add mul r N3 c acc 0.002f32
 ggt_die 21
 end
+end
+end
+end
+
+note ===== TEST 4: GGUF Q6_K GEMM (M=32, N=32, K=512 => 2 super-blocks/row, 32*2*210 = 13440 bytes) =====
+M4 = ulong 32
+N4 = ulong 32
+nSb4 = ulong 2
+K4 = ulong 512
+nelA4 = mul M4 K4
+for i ulong nelA4 bound 16384
+put ggtA i mul f32 sub long rem add mul i 5 3 17 8 0.0625f32
+end
+note Guarantee A[0, 0] != 0.0 for deterministic 1-byte negative-control mutant!
+put ggtA 0 0.5f32
+
+totQ6_4 = mul mul N4 nSb4 210
+for sb ulong mul N4 nSb4 bound 64
+bo = mul sb 210
+note ql[0..127]: low 4 bits of all 256 weights
+for q ulong 128
+put ggtQ6 add bo q uchar and add mul sb 11 mul q 7 255
+end
+note qh[128..191]: high 2 bits of all 256 weights
+for h ulong 64
+put ggtQ6 add add bo 128 h uchar and add mul sb 5 mul h 13 255
+end
+note scales[192..207]: signed int8 scales in [-4..+4], never 0 on sb=0,s=0
+for s ulong 16
+sv = sub long rem add mul sb 3 mul s 5 9 4
+if and eq sb 0 eq s 0
+sv = long 3
+end
+put ggtQ6 add add bo 192 s uchar and sv 255
+end
+note fp16 d at [208..209]: alternating 0.00390625 (0x1c00) and 0.0078125 (0x2000)
+d16 = uint 0x1c00
+if eq and sb 1 1
+d16 = uint 0x2000
+end
+put ggtQ6 add bo 208 uchar and d16 255
+put ggtQ6 add bo 209 uchar and shr d16 8 255
+end
+
+note Upload A (16384 f32 = 65536 bytes in 2x 32768-byte chunks) -> WORK[0]
+done4 = ulong 0
+while lt done4 nelA4 bound 4
+ch4 = sub nelA4 done4
+if gt ch4 8192
+ch4 = ulong 8192
+end
+for i ulong ch4 bound 8192
+vk_w32 add 16384 mul i 4 bitcast uint get ggtA add done4 i
+end
+if not vk_upload VK_BUF_WORK mul done4 4 stg mul ch4 4
+ggt_die 23
+end
+done4 = add done4 ch4
+end
+
+note Upload Q6_K (13440 bytes) -> WT0[0]
+for i ulong totQ6_4 bound 16384
+put vkIo add 16384 i get ggtQ6 i
+end
+if not vk_upload VK_BUF_WT 0 stg totQ6_4
+ggt_die 24
+end
+
+note Dispatch Q6_K GEMM -> WORK[32768] (byte 131072)
+vk_w32 3072 uint M4
+vk_w32 3076 uint N4
+vk_w32 3080 uint nSb4
+vk_w32 3084 0
+vk_w32 3088 0
+vk_w32 3092 32768
+if not vk_cmd_begin
+ggt_die 25
+end
+vk_cmd_dispatch p_q6 3072 24 div add N4 63 64 div add M4 63 64 1
+if not vk_cmd_submit_wait
+ggt_die 26
+end
+if not vk_download stg VK_BUF_WORK 131072 mul mul M4 N4 4
+ggt_die 27
+end
+for i ulong mul M4 N4 bound 1024
+put ggtC i bitcast f32 vk_r32 add 16384 mul i 4
+end
+
+note Verify Q6_K against exact CPU GGML reference (max_abs_err < 1e-3, zero NaN/Inf)
+maxErrQ6 = 0.0f32
+for r ulong M4 bound 32
+for c ulong N4 bound 32
+got = get ggtC add mul r N4 c
+if ggt_is_nan_or_inf got
+ggt_die 28
+end
+ref = ggt_q6_cpu_ref r c nSb4 K4
+err = ggt_abs sub got ref
+if gt err maxErrQ6
+maxErrQ6 = err
+end
+if gt err 0.001f32
+ggt_die 29
+end
+end
+end
+
+note Save unmutated GPU C[0,0] and C[0,1] for negative-control mutant check
+q6_orig00 = get ggtC 0
+q6_orig01 = get ggtC 1
+
+note ===== NEGATIVE CONTROL: Flip 1 quantized byte in Q6_K block (ql[0] of col 0, sb 0) =====
+note Flipping low nibble by XOR 0x0f changes weight w[0,0] by +/- d*s0*15 => delta C[0,0] != 0!
+put ggtQ6 0 xor get ggtQ6 0 0x0f
+for i ulong totQ6_4 bound 16384
+put vkIo add 16384 i get ggtQ6 i
+end
+if not vk_upload VK_BUF_WT 0 stg totQ6_4
+ggt_die 30
+end
+if not vk_cmd_begin
+ggt_die 31
+end
+vk_cmd_dispatch p_q6 3072 24 div add N4 63 64 div add M4 63 64 1
+if not vk_cmd_submit_wait
+ggt_die 32
+end
+if not vk_download stg VK_BUF_WORK 131072 mul mul M4 N4 4
+ggt_die 33
+end
+q6_mut00 = bitcast f32 vk_r32 16384
+q6_mut01 = bitcast f32 vk_r32 16388
+if ggt_is_nan_or_inf q6_mut00
+ggt_die 34
+end
+note Must detect the 1-byte weight corruption (> 0.02 delta on C[0,0]) and match mutated CPU ref!
+if le ggt_abs sub q6_mut00 q6_orig00 0.02f32
+ggt_die 35
+end
+ref_mut00 = ggt_q6_cpu_ref 0 0 nSb4 K4
+if gt ggt_abs sub q6_mut00 ref_mut00 0.001f32
+ggt_die 36
+end
+note Neighboring column C[0,1] must remain unchanged!
+if gt ggt_abs sub q6_mut01 q6_orig01 0.000001f32
+ggt_die 37
+end
+
+note ===== TEST 5: GGUF Q6_K Odd/Multi-Tile Edge GEMM (M=17, N=65, K=256 => 2x1 workgroups, 65*210 = 13650 bytes) =====
+M5 = ulong 17
+N5 = ulong 65
+nSb5 = ulong 1
+K5 = ulong 256
+nelA5 = mul M5 K5
+for i ulong nelA5 bound 8192
+put ggtA i mul f32 sub long rem add mul i 7 1 17 8 0.0625f32
+end
+for i ulong nelA5 bound 8192
+vk_w32 add 16384 mul i 4 bitcast uint get ggtA i
+end
+if not vk_upload VK_BUF_WORK 0 stg mul nelA5 4
+ggt_die 38
+end
+totQ6_5 = mul mul N5 nSb5 210
+for sb ulong mul N5 nSb5 bound 128
+bo = mul sb 210
+for q ulong 128
+put ggtQ6 add bo q uchar and add mul sb 9 mul q 5 255
+end
+for h ulong 64
+put ggtQ6 add add bo 128 h uchar and add mul sb 3 mul h 11 255
+end
+for s ulong 16
+sv = sub long rem add mul sb 5 mul s 3 9 4
+put ggtQ6 add add bo 192 s uchar and sv 255
+end
+d16 = uint 0x1c00
+if eq and sb 1 1
+d16 = uint 0x2000
+end
+put ggtQ6 add bo 208 uchar and d16 255
+put ggtQ6 add bo 209 uchar and shr d16 8 255
+end
+for i ulong totQ6_5 bound 16384
+put vkIo add 16384 i get ggtQ6 i
+end
+if not vk_upload VK_BUF_WT 0 stg totQ6_5
+ggt_die 39
+end
+vk_w32 3072 uint M5
+vk_w32 3076 uint N5
+vk_w32 3080 uint nSb5
+vk_w32 3084 0
+vk_w32 3088 0
+vk_w32 3092 32768
+if not vk_cmd_begin
+ggt_die 40
+end
+vk_cmd_dispatch p_q6 3072 24 div add N5 63 64 div add M5 63 64 1
+if not vk_cmd_submit_wait
+ggt_die 41
+end
+if not vk_download stg VK_BUF_WORK 131072 mul mul M5 N5 4
+ggt_die 42
+end
+for i ulong mul M5 N5 bound 2048
+put ggtC i bitcast f32 vk_r32 add 16384 mul i 4
+end
+for r ulong M5 bound 17
+for c ulong N5 bound 65
+got = get ggtC add mul r N5 c
+if ggt_is_nan_or_inf got
+ggt_die 43
+end
+ref = ggt_q6_cpu_ref r c nSb5 K5
+if gt ggt_abs sub got ref 0.001f32
+ggt_die 44
 end
 end
 end

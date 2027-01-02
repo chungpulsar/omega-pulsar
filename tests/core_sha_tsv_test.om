@@ -1,0 +1,276 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Core SHA-256 & Safe TSV Test Suite (positive + 7 negative-control mutants).
+note Composes after hdr om2 + src/core/fs_atomic.om + src/core/sha256.om + src/core/tsv.om.
+
+text cstVec1In   ""
+text cstVec1Hex  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+text cstVec2In   "abc"
+text cstVec2Hex  "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+text cstVec3In   "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+text cstVec3Hex  "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+
+text cstTsvLf    "0001\tflux3\t1024x1024\tsunset over ocean\n"
+text cstTsvCrlf  "0001\tflux3\t1024x1024\tsunset over ocean\r\n"
+text cstCol0     "0001"
+text cstCol1     "flux3"
+text cstCol2     "1024x1024"
+text cstCol3     "sunset over ocean"
+
+text cstClean1   "omega-pulsar_v2.1.7/out/0001.png"
+text cstClean2   "a golden retriever on a sunny beach, 4k"
+
+text cstBadTab   "bad\tfield"
+text cstBadLf    "bad\nfield"
+text cstBadCr    "bad\rfield"
+
+text cstEmpty0   ""
+text cstEmptyLf  "\n"
+text cstEmptyCr  "\r\n"
+
+text cstPassMsg  "CORE_SHA_TSV_TEST PASS\n"
+text cstFailPfx  "CORE_SHA_TSV_TEST FAIL code="
+text cstNl       "\n"
+
+fn cst_fail code int to int
+  ign0 = write 1 cstFailPfx 0 len cstFailPfx
+  b = new uchar 16 0
+  v = ulong code
+  if eq v 0
+    put b 0 48
+    ign1 = write 1 b 0 1
+  else
+    n = ulong 0
+    while gt v 0 bound 16
+      put b n uchar add 48 rem v 10
+      v = div v 10
+      n = add n 1
+    end
+    for i ulong n bound 16
+      ign2 = write 1 b sub sub n 1 i 1
+    end
+  end
+  ign3 = write 1 cstNl 0 len cstNl
+  ret code
+end
+
+fn cst_slice_eq a view uchar * a_off ulong b view uchar * n ulong to bool
+  if gt a_off len a
+    ret false
+  end
+  if gt n sub len a a_off
+    ret false
+  end
+  if gt n len b
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 4096
+    if ne get a add a_off i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn cst_check_col line view uchar * line_len ulong col ulong want view uchar * to bool
+  out_off = new ulong 1 0
+  out_len = new ulong 1 0
+  ok = core_tsv_nth_field line line_len col out_off out_len
+  if ne ok 1
+    ret false
+  end
+  if ne get out_len 0 len want
+    ret false
+  end
+  ret cst_slice_eq line get out_off 0 want len want
+end
+
+fn main to int
+  dig1 = new uchar 32 0
+  dig2 = new uchar 32 0
+  dig3 = new uchar 32 0
+  digMut = new uchar 32 0
+  hexBuf = new uchar 64 0
+  mutIn = new uchar 3 0
+  nulField = new uchar 5 0
+  outOff = new ulong 1 0
+  outLen = new ulong 1 0
+
+  note =======================================================================
+  note Positive 1: NIST FIPS 180-4 Vector 1 ("")
+  note =======================================================================
+  if not core_sha256_buf cstVec1In 0 dig1
+    ret cst_fail 1
+  end
+  if not core_sha256_hex dig1 hexBuf
+    ret cst_fail 2
+  end
+  if not cst_slice_eq hexBuf 0 cstVec1Hex 64
+    ret cst_fail 3
+  end
+  if not core_sha256_eq dig1 dig1
+    ret cst_fail 4
+  end
+
+  note =======================================================================
+  note Positive 2: NIST FIPS 180-4 Vector 2 ("abc")
+  note =======================================================================
+  if not core_sha256_buf cstVec2In len cstVec2In dig2
+    ret cst_fail 5
+  end
+  if not core_sha256_hex dig2 hexBuf
+    ret cst_fail 6
+  end
+  if not cst_slice_eq hexBuf 0 cstVec2Hex 64
+    ret cst_fail 7
+  end
+
+  note =======================================================================
+  note Positive 3: NIST FIPS 180-4 Vector 3 (56-byte multi-block)
+  note =======================================================================
+  if not core_sha256_buf cstVec3In len cstVec3In dig3
+    ret cst_fail 8
+  end
+  if not core_sha256_hex dig3 hexBuf
+    ret cst_fail 9
+  end
+  if not cst_slice_eq hexBuf 0 cstVec3Hex 64
+    ret cst_fail 10
+  end
+
+  note =======================================================================
+  note Positive 4: core_tsv_nth_field & core_tsv_count_cols on 4-col LF & CRLF
+  note =======================================================================
+  if ne core_tsv_count_cols cstTsvLf len cstTsvLf 4
+    ret cst_fail 11
+  end
+  if not cst_check_col cstTsvLf len cstTsvLf 0 cstCol0
+    ret cst_fail 12
+  end
+  if not cst_check_col cstTsvLf len cstTsvLf 1 cstCol1
+    ret cst_fail 13
+  end
+  if not cst_check_col cstTsvLf len cstTsvLf 2 cstCol2
+    ret cst_fail 14
+  end
+  if not cst_check_col cstTsvLf len cstTsvLf 3 cstCol3
+    ret cst_fail 15
+  end
+
+  if ne core_tsv_count_cols cstTsvCrlf len cstTsvCrlf 4
+    ret cst_fail 16
+  end
+  if not cst_check_col cstTsvCrlf len cstTsvCrlf 0 cstCol0
+    ret cst_fail 17
+  end
+  if not cst_check_col cstTsvCrlf len cstTsvCrlf 1 cstCol1
+    ret cst_fail 18
+  end
+  if not cst_check_col cstTsvCrlf len cstTsvCrlf 2 cstCol2
+    ret cst_fail 19
+  end
+  if not cst_check_col cstTsvCrlf len cstTsvCrlf 3 cstCol3
+    ret cst_fail 20
+  end
+
+  note =======================================================================
+  note Positive 5: core_tsv_field_safe accepts clean strings and empty field
+  note =======================================================================
+  if ne core_tsv_field_safe cstClean1 0 len cstClean1 1
+    ret cst_fail 21
+  end
+  if ne core_tsv_field_safe cstClean2 0 len cstClean2 1
+    ret cst_fail 22
+  end
+  if ne core_tsv_field_safe cstClean1 0 0 1
+    ret cst_fail 23
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 1: 1-bit flip changes SHA-256 digest
+  note =======================================================================
+  put mutIn 0 97
+  put mutIn 1 98
+  put mutIn 2 98
+  if not core_sha256_buf mutIn 3 digMut
+    ret cst_fail 31
+  end
+  if core_sha256_eq dig2 digMut
+    ret cst_fail 32
+  end
+  put digMut 0 xor get dig2 0 1
+  for i ulong 31
+    put digMut add i 1 get dig2 add i 1
+  end
+  if core_sha256_eq dig2 digMut
+    ret cst_fail 33
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 2: core_tsv_field_safe rejects '\t'
+  note =======================================================================
+  if ne core_tsv_field_safe cstBadTab 0 len cstBadTab 0
+    ret cst_fail 34
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 3: core_tsv_field_safe rejects '\n'
+  note =======================================================================
+  if ne core_tsv_field_safe cstBadLf 0 len cstBadLf 0
+    ret cst_fail 35
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 4: core_tsv_field_safe rejects '\r'
+  note =======================================================================
+  if ne core_tsv_field_safe cstBadCr 0 len cstBadCr 0
+    ret cst_fail 36
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 5: core_tsv_field_safe rejects 0x00 (NUL)
+  note =======================================================================
+  put nulField 0 111
+  put nulField 1 107
+  put nulField 2 0
+  put nulField 3 120
+  put nulField 4 121
+  if ne core_tsv_field_safe nulField 0 5 0
+    ret cst_fail 37
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 6: core_tsv_nth_field rejects out-of-range col
+  note =======================================================================
+  if ne core_tsv_nth_field cstTsvLf len cstTsvLf 4 outOff outLen 0
+    ret cst_fail 38
+  end
+  if ne core_tsv_nth_field cstTsvCrlf len cstTsvCrlf 99 outOff outLen 0
+    ret cst_fail 39
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 7: core_tsv_nth_field rejects empty lines
+  note =======================================================================
+  if ne core_tsv_nth_field cstEmpty0 0 0 outOff outLen 0
+    ret cst_fail 40
+  end
+  if ne core_tsv_nth_field cstEmptyLf len cstEmptyLf 0 outOff outLen 0
+    ret cst_fail 41
+  end
+  if ne core_tsv_nth_field cstEmptyCr len cstEmptyCr 0 outOff outLen 0
+    ret cst_fail 42
+  end
+  if ne core_tsv_count_cols cstEmpty0 0 0
+    ret cst_fail 43
+  end
+  if ne core_tsv_count_cols cstEmptyCr len cstEmptyCr 0
+    ret cst_fail 44
+  end
+
+  ign_ok = write 1 cstPassMsg 0 len cstPassMsg
+  ret 0
+end

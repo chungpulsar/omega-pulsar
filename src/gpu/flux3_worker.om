@@ -20,6 +20,10 @@ text fwLoraPfx "models/lora/"
 text fwLoraSuf ".safetensors"
 text fwBnM   "bn.running_mean"
 text fwBnV   "bn.running_var"
+text fwEnvRef2x "OMEGAPULSAR_REFINE_2X="
+text fwRef2xDbg "[flux3] refine-2x: upscaled "
+text fwRef2xX   "x"
+text fwRef2xArr " -> "
 
 global fwDiffPath uchar 512
 global fwDiffLen  ulong 1
@@ -67,6 +71,10 @@ global fwLastNegH ulong 1
 global fwLastNegT ulong 1
 global fwDitOk   ulong 1
 global fwVaeOk   ulong 1
+global fwRefine2x ulong 1
+global fwRefEnv   uchar 64
+global fwRefSrc   uchar 7077888
+global fwRefStrip uchar 393216
 
 fn fw_cos x f64 to f64
 twopi = f64 6.283185307179586
@@ -783,6 +791,126 @@ end
 ret true
 end
 
+fn f3w_scan_refine_2x to void
+put fwRefine2x 0 0
+c = envcnt
+i = ulong 0
+kl = len fwEnvRef2x
+while lt long i c bound 100000
+k = envread i fwRefEnv 0 63
+if gt k 0
+uk = ulong k
+if wio_starts fwRefEnv 0 uk fwEnvRef2x
+if and eq sub uk kl 1 eq get fwRefEnv kl 49
+put fwRefine2x 0 1
+ret
+end
+end
+end
+i = add i 1
+end
+end
+
+fn fw_refine_2x_png_raw W ulong H ulong to bool
+w2 = mul W 2
+h2 = mul H 2
+if or gt w2 4096 or gt h2 4096 gt mul w2 h2 9437184
+ret false
+end
+if ne tr_validate_dims w2 h2 TR_OK
+ret false
+end
+srcBytes = mul mul W H 3
+dstBytes = mul mul w2 h2 3
+if gt srcBytes len fwRefSrc
+ret false
+end
+dst = new uchar 3145728 0
+srcStride = add 1 mul W 3
+for y ulong H bound 2048
+ro = mul y srcStride
+dstRow = mul mul y W 3
+for x ulong W bound 2048
+si = add add ro 1 mul x 3
+di = add dstRow mul x 3
+put fwRefSrc di get png_raw si
+put fwRefSrc add di 1 get png_raw add si 1
+put fwRefSrc add di 2 get png_raw add si 2
+end
+end
+dstStride = add 1 mul w2 3
+if le dstBytes 3145728
+rc = tr_upscale_2x_rgb fwRefSrc W H dst dstBytes
+if ne rc TR_OK
+ret false
+end
+if not png_ensure_raw mul h2 dstStride
+ret false
+end
+for y ulong h2 bound 4096
+ro = mul y dstStride
+put png_raw ro 0
+srcRow = mul mul y w2 3
+for x ulong w2 bound 4096
+si = add srcRow mul x 3
+di = add add ro 1 mul x 3
+put png_raw di get dst si
+put png_raw add di 1 get dst add si 1
+put png_raw add di 2 get dst add si 2
+end
+end
+ret true
+end
+if lt H 64
+ret false
+end
+if not png_ensure_raw mul h2 dstStride
+ret false
+end
+rowBytesSrc = mul W 3
+stripSrcBytes = mul rowBytesSrc 64
+stripDstBytes = mul mul w2 128 3
+if or gt stripSrcBytes len fwRefStrip gt stripDstBytes 3145728
+ret false
+end
+sy0 = ulong 0
+while le add sy0 64 H bound 64
+srcOff = mul sy0 rowBytesSrc
+for i ulong stripSrcBytes bound 393216
+put fwRefStrip i get fwRefSrc add srcOff i
+end
+rc = tr_upscale_2x_rgb fwRefStrip W 64 dst stripDstBytes
+if ne rc TR_OK
+ret false
+end
+lyStart = ulong 32
+if eq sy0 0
+lyStart = ulong 0
+end
+lyEnd = ulong 96
+if eq add sy0 64 H
+lyEnd = ulong 128
+end
+ly = lyStart
+while lt ly lyEnd bound 128
+gy = add mul sy0 2 ly
+ro = mul gy dstStride
+put png_raw ro 0
+srcRow = mul mul ly w2 3
+for x ulong w2 bound 4096
+si = add srcRow mul x 3
+di = add add ro 1 mul x 3
+put png_raw di get dst si
+put png_raw add di 1 get dst add si 1
+put png_raw add di 2 get dst add si 2
+end
+ly = add ly 1
+end
+sy0 = add sy0 32
+end
+ret true
+end
+
 fn fw_generate W ulong H ulong steps ulong seed ulong to int
 if eq get fwGpuOk 0 0
 if ne dfGpuInit true 0
@@ -1373,7 +1501,27 @@ end
 if eq get meActive 0 1
 put meActive 0 0
 end
-if ne me_composite_write fwOutPath get fwOutLen 0 W H 0
+outW = W
+outH = H
+if and eq get fwRefine2x 0 1 eq get meActive 0 0
+if fw_refine_2x_png_raw W H
+outW = mul W 2
+outH = mul H 2
+if ne get wioDebug 0 0
+wio_dbg_ts
+ign_d0 = write 2 fwRef2xDbg 0 len fwRef2xDbg
+wio_putu_fd 2 W
+ign_d1 = write 2 fwRef2xX 0 len fwRef2xX
+wio_putu_fd 2 H
+ign_d2 = write 2 fwRef2xArr 0 len fwRef2xArr
+wio_putu_fd 2 outW
+ign_d3 = write 2 fwRef2xX 0 len fwRef2xX
+wio_putu_fd 2 outH
+ign_d4 = write 2 wioNl 0 1
+end
+end
+end
+if ne me_composite_write fwOutPath get fwOutLen 0 outW outH 0
 ret 31
 end
 ret 0
@@ -1381,6 +1529,8 @@ end
 
 fn main to int
 put dfLogFd 0 2
+wio_scan_debug
+f3w_scan_refine_2x
 if not fw_parse_args
 ret 1
 end
