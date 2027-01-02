@@ -23,7 +23,7 @@ Welcome to the OmegaPulsar docs. Everything is organized into four quick groups 
 ## Plans, Governance & ADRs
 
 - **[PROJECT-PLAN.md](PROJECT-PLAN.md)** — current `1.2.0` / `1.3.0+` plan, executive summary, Drake's Six Pillars, execution log, and issue register.
-- **[ENGINEERING-HANDBOOK.md](ENGINEERING-HANDBOOK.md)** — build/release workflow, qualification discipline, and immutable `evidence/` rules.
+- **[ENGINEERING-HANDBOOK.md](ENGINEERING-HANDBOOK.md)** — **Drake's Engineering Approach & visual Design → Development → Verification → Shipment pipeline** (Mermaid lifecycle & multi-agent control-loop diagrams, 6 Pillars × mechanical enforcement map), qualification discipline, and immutable `evidence/` rules.
 - **[OM-CODING-GUIDE.md](OM-CODING-GUIDE.md)** — Omega `2.1.7` language patterns and coding conventions.
 - **[LAWS-STATUS.tsv](LAWS-STATUS.tsv)** & **[LESSONS.tsv](LESSONS.tsv)** — structured governance standing and append-only root-cause ledger.
 - **Architecture Decision Records (`adr/`):**

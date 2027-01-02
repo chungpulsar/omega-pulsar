@@ -6,6 +6,140 @@ This handbook adapts **100% of the engineering and verification disciplines** fr
 
 ---
 
+## 0. Visual Engineering Lifecycle (Drake's Approach)
+
+OmegaPulsar treats software engineering as a **closed-loop, non-self-certifying systems pipeline**. Intelligence proposes changes; only independent, deterministic, negative-controlled gates and immutable clean-commit receipts confer authority to ship.
+
+### 0.1 End-to-End Pipeline: Local Pure-Omega Execution vs Git / GitHub Chain
+
+```mermaid
+flowchart TD
+    subgraph LOCAL["LOCAL PURE-OMEGA EXECUTION (Exact .om Modules and Static ELFs)"]
+        subgraph P1["1. Design and Contract Freeze"]
+            D1["Audit exact HEAD and docs/PROJECT-PLAN.md"]
+            D2["Freeze ADR in docs/adr/NNNN-*.md and bounded scope"]
+            D3["Assign disjoint file allowlists (SMART != TRUSTED, INTELLIGENCE != AUTHORITY)"]
+            D1 --> D2 --> D3
+        end
+
+        subgraph P2["2. Parallel Pure-Omega Build and Development"]
+            DEV1["Lead Orchestrator + 2-3 Disjoint Specialist Engineers"]
+            DEV2["build.om (./build + build_targets.tsv + build_tests.tsv) — 0 .sh, 0 Makefile, 0 Python"]
+            DEV3["Positive test + >= 1 killed negative-control mutant"]
+            DEV1 --> DEV2 --> DEV3
+        end
+
+        subgraph P3["3. Mechanical Host Gate (HOST_VERIFIED)"]
+            HG1["tests/release_gate.om + tests/release_gate_test.om (./build release-gate: 18/18 checks incl. 2-build byte-identity + 17/17 mutants)"]
+            HG2["tests/*.om (./build test: SM89_CODEGEN_DIGEST_TEST, UB_AUDIT_TEST 127/127, AGX/KFD/XE/SM86/SM120, AUTO_TUNE_TEST, MP4_READ_TEST, UI_OFFSCREEN_TEST, CLI_CONTRACT_TEST)"]
+            HG_DEC{"Host Gate PASS?"}
+            HG1 --> HG2 --> HG_DEC
+        end
+
+        subgraph P4["4. Silicon Qualification and Local Packaging"]
+            SG1["tests/gpu_receipt.om (./build test-gpu: live silicon O_CREAT|O_EXCL evidence/ receipt + direct VISUALLY_VERIFIED check)"]
+            SG2["tools/report.om (./build report) + tools/release_lock.om (./build release + unshare --net air-gap smoke)"]
+            SG_DEC{"Silicon PASS?"}
+            SG1 --> SG_DEC
+            SG_DEC -->|"PASS or BLOCKED_HARDWARE (host-only track)"| SG2
+        end
+    end
+
+    subgraph GITCI["GIT / GITHUB CHAIN (CI/CD, Cold Audit and Remotes)"]
+        G1["tools/install_hooks.om -> static ELF .git/hooks/pre-commit (whitespace, append-only evidence/, release-gate, test)"]
+        G2["TZ=UTC atomic commit -> push to origin (omega-pulsar-dev) first"]
+        G3["GitHub Actions (40-char SHA-pinned, advisory): .github/workflows/ci.yml, evidence-immutable.yml, sbom.yml, release.yml"]
+        G4["Cold Hostile Review (read-only research reviewer at dirty=0, non_self_cert=1)"]
+        G_DEC{"BLOCKER 0 and MAJOR 0?"}
+        G_ESC["Record escape in REVIEW-LESSONS.md + docs/LESSONS.tsv as permanent gate + mutant"]
+        G5["Explicit operator confirmation (BLOCKED_OPERATOR)"]
+        G6["Human-gated push to public (chungpulsar/omega-pulsar) and tag GitHub Release"]
+        G1 --> G2 --> G3 --> G4 --> G_DEC
+        G_DEC -->|"No (Escape Found)"| G_ESC
+        G_DEC -->|"Yes (0 BLOCKER, 0 MAJOR)"| G5 --> G6
+    end
+
+    FAIL_LEDGER["Append REJECT to evidence/FAILURE_LEDGER.tsv and fix in new commit"]
+
+    D3 --> DEV1
+    DEV3 --> HG1
+    HG_DEC -->|"FAIL"| DEV2
+    HG_DEC -->|"PASS"| SG1
+    SG_DEC -->|"FAIL"| FAIL_LEDGER
+    FAIL_LEDGER --> DEV2
+    SG2 --> G1
+    G_ESC --> DEV2
+```
+
+### 0.2 Multi-Agent Constant-Goal Control Loop
+
+Strict separation of authority prevents shared-manifest thrash, self-certification, and unauthorized public releases:
+
+```mermaid
+sequenceDiagram
+    actor User as Operator (Human Authority)
+    participant Lead as Lead Orchestrator
+    participant Eng as Disjoint Engineers (2-3)
+    participant Rev as Cold Reviewer (Read-Only)
+    participant Origin as origin (omega-pulsar-dev + SHA-Pinned CI)
+    participant Public as public (chungpulsar/omega-pulsar)
+
+    User->>Lead: Approve milestone goal in docs/PROJECT-PLAN.md
+    loop Constant-Goal Wave
+        Lead->>Eng: Assign disjoint write-file allowlist + hard exit contract
+        activate Eng
+        Eng-->>Eng: Implement Pure-Omega slice + positive test + >=1 killed mutant
+        Eng->>Lead: Return changed files, PASS verdict, killed mutant, git diff --check clean
+        deactivate Eng
+        Lead->>Lead: Wire shared manifests (UNITS.tsv, build_targets.tsv, build_tests.tsv, build.om)
+        Lead->>Lead: Run ./build release-gate (18/18, 17/17 mutants) and ./build test
+        Lead->>Origin: Local static ELF pre-commit -> TZ=UTC commit -> push to origin
+        Origin-->>Lead: SHA-pinned CI (ci.yml, evidence-immutable.yml, sbom.yml, release.yml) green
+    end
+
+    Note over Lead,Rev: Pre-Release Qualification and Cold Audit (dirty=0)
+    Lead->>Lead: Run tests/gpu_receipt.om (./build test-gpu) -> O_CREAT|O_EXCL evidence/ receipt + VISUALLY_VERIFIED
+    Lead->>Rev: Request independent hostile review at pinned clean HEAD
+    activate Rev
+    Rev-->>Rev: Adversarial audit + clean-room recompute + doc claim audit
+    Rev->>Lead: Verdict (BLOCKER 0, MAJOR 0) or Findings -> REVIEW-LESSONS.md
+    deactivate Rev
+
+    Lead->>User: Present tools/report.om + RECEIPT.md + tools/release_lock.om + unshare --net smoke (BLOCKED_OPERATOR)
+    User->>Lead: Explicit operator confirmation to publish
+    Lead->>Public: Push verified tag + deterministic tarball to public (chungpulsar/omega-pulsar)
+```
+
+### 0.3 Step-by-Step Gate Chain (30-Second Trace)
+
+| Step | Where (Local `.om` vs Git/CI) | Exact Module / File | Pass Criteria | Fail-Closed Action |
+|---:|---|---|---|---|
+| **1** | Local `.om` | `build.om` + `build_targets.tsv` + `build_tests.tsv` (`./build`) | All Pure-Omega static ELFs compile cleanly with pinned `omc 2.1.7` (`0` `.sh` / `0` `Makefile` / `0` Python) | Non-zero exit; atomic `.new -> mv` preserves previous binary; zero partial installs |
+| **2** | Local `.om` | `tests/release_gate.om` + `tests/release_gate_test.om` (`./build release-gate`) | `checks=18` (incl. 2-build ELF byte-identity, `UNITS.tsv` 1:1, `LESSONS.tsv`, `LICENSE`/`omc_sha256`, zero leaks) + `mutants=17/17` killed | Immediate `RELEASE_GATE FAIL` / `RELEASE_GATE_SELFTEST FAIL`; blocks commit & release |
+| **3** | Local `.om` | `tests/*.om` (`./build test`) | `PASS` across `SM89_CODEGEN_DIGEST_TEST`, `UB_AUDIT_TEST` (`127/127`), `AGX`/`KFD`/`XE`/`SM86`/`SM120`, `AUTO_TUNE_TEST`, `MP4_READ_TEST`, `UI_OFFSCREEN_TEST`, `CLI_CONTRACT_TEST`, `WORKER_IPC_TEST`, `PIXEL_VERIFY_TEST` | Non-zero exit (or trap `101..114`); blocks commit; zero corrupt output bytes |
+| **4** | Local `.om` | `tests/gpu_receipt.om` (`./build test-gpu`) + `tests/pixel_verify.om` | `dirty=0`, `0 FAIL` on target silicon, `O_CREAT \| O_EXCL` receipt written to `evidence/gpu-gate-<HEAD>.<RUNID>.tsv`, direct `VISUALLY_VERIFIED` pixel/frame check | Appends `REJECT` to `evidence/FAILURE_LEDGER.tsv`; refuses to overwrite existing receipt; reports `BLOCKED_HARDWARE` if silicon absent |
+| **5** | Local `.om` | `tools/report.om` (`./build report`) + `tools/release_lock.om` (`./build release` + `unshare --net`) | Clean-commit receipt verified, deterministic tarball packed, `ldd` `0` shared libs, zero local path leaks, `unshare --net` smoke `PASS` | `RELEASE_LOCK` refuses dirty tree or missing clean-commit receipt; aborts tarball packaging |
+| **6** | Git / Local Hook | `tools/install_hooks.om` → static ELF `.git/hooks/pre-commit` | `git diff --cached --check` clean, append-only `evidence/`, `./build release-gate` `PASS`, `./build test` `PASS` | Aborts `git commit` with non-zero exit before bad state enters history |
+| **7** | Git / `origin` | `TZ=UTC` atomic commit → `git push origin main` (`omega-pulsar-dev`) | Single-concern commit body naming verified gates & unchanged trust anchors (`LICENSE`, `omc` pin); pushed to `origin` first | Never pushes directly to `public`; rejects non-atomic or dirty-tree state |
+| **8** | GitHub CI (Advisory) | `.github/workflows/{ci,evidence-immutable,sbom,release}.yml` (40-char SHA-pinned) | 4-distro matrix green (`ci.yml`), zero edits/deletes in `evidence/` (`evidence-immutable.yml`), SPDX SBOM emitted (`sbom.yml`), reproducible tarball & path scan (`release.yml`) | Red CI check blocks promotion; `evidence-immutable.yml` rejects history tampering |
+| **9** | Cold Audit | Read-only `research` Cold Reviewer (`dirty=0`, `non_self_cert=1`) | `BLOCKER 0, MAJOR 0` + independent clean-room recompute + claim-by-claim doc audit | Any `BLOCKER`/`MAJOR` blocks release; escape recorded in `REVIEW-LESSONS.md` + `docs/LESSONS.tsv` as permanent gate + mutant |
+| **10** | Git / `public` | Operator sign-off → `git push public` (`chungpulsar/omega-pulsar`) & tag release | Explicit human operator confirmation received (`BLOCKED_OPERATOR` cleared) | Hard stop until explicit user approval; never auto-pushes to `public` |
+
+### 0.4 Drake's 6 Pillars × Mechanical Enforcement Map
+
+Every architectural pillar is bound to an executable Pure-Omega gate, CI/hook guard, and at least one negative-control mutant that fails closed:
+
+| # | Pillar | Core Principle | Pure-Omega Mechanical Gate | GitHub Workflow / Hook | Negative-Control Mutant(s) (Killed) |
+|---:|---|---|---|---|---|
+| **1** | **One inspectable chain** | Pinned `omc 2.1.7` SHA-256; 100% static ELFs (`0` shared libs); zero hidden daemons/HTTP/TCP; byte-identical rebuilds. | `./build release-gate` (Checks 1–3, 18: `omc_sha256`, `LICENSE`, 2-build ELF byte-identity), `ldd` static check, `unshare --net` smoke. | `.git/hooks/pre-commit`, `ci.yml`, `sbom.yml` (SPDX SBOM), `release.yml` (deterministic tarball + path scan). | `missing_current_tsv` (#1), `tampered_license` (#2), `drifted_omc_sha256` (#3), `repro_tamper_1byte` (#17: `2-build byte-identity mismatch`). |
+| **2** | **Pure `.om` forward** | `0` `.sh` scripts, `0` `Makefile`, `0` Python, `0` C/C++/CUDA; 100% clean-room MIT Pure Omega (`build.om`, `tools/*.om`, `tests/*.om`). | `./build release-gate` (SRCL + purity scan), `./build all`, `./build test`, `tools/install_hooks.om` static ELF hook. | `ci.yml` (4-distro matrix: Ubuntu, Debian, Rocky, Alpine), `sbom.yml`. | `injected_srcl` (#5: `SRCL license string detected`), `plaintext_dotenv` (#15), `missing_units_tsv` (#10). |
+| **3** | **No undefined behavior** | Every invalid input is a compile-time refusal or deterministic fail-closed trap (`101..114`); zero silent fallback or corrupt bytes. | `UB_AUDIT_TEST` (`127/127` checks across CLI, UI/DRM, IPC, GGUF/Safetensors, codecs, QMDv3), `CLI_CONTRACT_TEST`, `WORKER_IPC_TEST`, `SM89_CODEGEN_DIGEST_TEST`. | `ci.yml`, `.git/hooks/pre-commit` (`./build test`). | Out-of-range `--size`/`--steps`/`--vram`, empty prompt, 0-stroke mask, truncated IPC/GGUF, 1-bit MP4 tamper (`spv2mp4 --verify`), `drifted_cli_version` (#16). |
+| **4** | **Trust is earned by checks** | `SMART != TRUSTED`, `INTELLIGENCE != AUTHORITY`, `non_self_cert=1`; strict split `HOST_VERIFIED != GPU_QUALIFIED != VISUALLY_VERIFIED`. | `./build release-gate` (`18/18` checks + `17/17` mutants), `tests/pixel_verify.om`, `bin/spv2mp4 --verify`, `./build test-gpu`, Cold Hostile Review (`BLOCKER 0, MAJOR 0`). | `ci.yml` (SHA-pinned actions), `release.yml`, `tools/release_lock.om` (`RELEASE_LOCK`). | All 17 shadow-copy mutants in `tests/release_gate_test.om`, flat/inverted/outside-mask pixel mutants in `PIXEL_VERIFY_TEST`, `malformed_lessons_tsv` (#8). |
+| **5** | **Immutable evidence** | Append-only `evidence/` receipts pinned to exact `git HEAD`, `dirty=0`, `omc_sha256`, and artifact SHA-256s; failed runs logged in `FAILURE_LEDGER.tsv`. | `tests/gpu_receipt.om` (`O_CREAT \| O_EXCL` exclusive create at `dirty=0`), `tools/release_lock.om`, `./build report` (never hand-typed). | `.github/workflows/evidence-immutable.yml` (blocks modify/rename/delete under `evidence/`), `.git/hooks/pre-commit`. | Dirty-tree refusal (`dirty != 0`), missing clean-commit receipt refusal in `RELEASE_LOCK`, `evidence-immutable.yml` tamper check. |
+| **6** | **Honest scope labels** | Zero aspirational docs; `src/UNITS.tsv` 1:1 with `src/**/*.om`; strict 6-word verdict vocabulary (`PASS`, `FAIL`, `NOT_RUN`, `BLOCKED_HARDWARE`, `BLOCKED_OPERATOR`, `MISSING_IMPLEMENTATION`). | `./build release-gate` (`UNITS.tsv` 1:1 audit, `README.md` version sync, `docs/LESSONS.tsv` gate-existence audit, zero local home-directory path leaks), `./build report`. | `ci.yml`, `.git/hooks/pre-commit`, `release.yml` (`strings` path-leak check). | `missing_preset` (#4), `leaked_home_path` (#6), `missing_lessons_tsv` (#7), `missing_compatibility` (#9), `drifted_readme_version` (#11), `leaked_home_adr` (#12), `missing_handbook` (#13), `leaked_home_handbook` (#14). |
+
+---
+
 ## 1. Core Trust Doctrine & Non-Negotiable Invariants
 
 1. **SMART != TRUSTED; INTELLIGENCE != AUTHORITY:**
@@ -161,7 +295,7 @@ Never disable safety checks. Keep all traps intact and decode them accurately wh
   3. Inject **exactly one defect** per mutant (and re-sign any outer checksum file if needed so the *specific* downstream check is isolated rather than masked by an earlier checksum failure).
   4. Assert **both** `rc != 0` AND exact match against the expected `FAIL <reason>` message.
 
-#### Current 16 Isolated Mutants in `tests/release_gate_test.om`
+#### Current 17 Isolated Mutants in `tests/release_gate_test.om`
 
 | # | Mutant Name | Injected Defect | Required Failure String |
 |---:|---|---|---|
@@ -181,6 +315,7 @@ Never disable safety checks. Keep all traps intact and decode them accurately wh
 | 14 | `leaked_home_handbook` | Append local home path to Handbook | `path leak detected` |
 | 15 | `plaintext_dotenv` | Create plaintext `.env` at repo root | `plaintext .env secret file detected` |
 | 16 | `drifted_cli_version` | Replace `cli_version_line` in `src/01_rt.om` | `src/01_rt.om cli_version_line drift` |
+| 17 | `repro_tamper_1byte` | Flip 1 byte in 2-build reproducibility check (`--mutant-repro-tamper`) | `2-build byte-identity mismatch` |
 
 ### 4.3 Lesson-Driven Invariant Coverage (`REVIEW-LESSONS.md` + `docs/LESSONS.tsv`)
 - Every defect caught in review or visual inspection is recorded in:
@@ -298,7 +433,8 @@ Compiles with `omc` + `src/img/08_sha256.om` into a standalone static binary and
 8. `src/UNITS.tsv` completeness: every `src/**/*.om` file on disk is registered (zero orphaned modules).
 9. **Zero-disk-secrets:** refuses any plaintext `.env` file at repo root.
 10. Zero `LicenseRef-SRCL` strings and zero local home-directory path leaks across tracked docs/build files.
-11. All **16 isolated shadow-copy mutants** in `tests/release_gate_test.om` must fail with their exact expected error strings (`mutants=16/16`).
+11. Two-build deterministic ELF byte-identity check (`checks=18`).
+12. All **17 isolated shadow-copy mutants** in `tests/release_gate_test.om` must fail with their exact expected error strings (`mutants=17/17`).
 
 ### 7.3 Doc Hygiene & Single-Authoritative-Row Rule (For Release Tarballs & Digests)
 When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `docs/releases/v<ver>.md`):
@@ -323,7 +459,7 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
   <type>(<scope>): <imperative summary>
 
   <1-2 sentences explaining why the change was made and what invariant it enforces.>
-  Verified: ./build release-gate (checks=17, mutants=16/16), ./build test (all suites PASS),
+  Verified: ./build release-gate (checks=18, mutants=17/17), ./build test (all suites PASS),
   git diff --cached --check clean.
   Unchanged trust anchors: LICENSE and omc-x86_64 SHA-256 pin untouched byte-for-byte.
   ```
@@ -333,15 +469,16 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
   - Always push to `origin` (`omega-pulsar-dev`) first. **Never** push to `public` (`omegapulsar`) or delete files/directories without explicit user confirmation.
 
 ### 8.2 Automated Enforcement
-- **Local hook (`tools/install_hooks.om` -> `bin/install-hooks`):** `.git/hooks/pre-commit` (Pure-Omega static ELF) enforces (1) `git diff --cached --check`, (2) append-only `evidence/`, (3) `./build release-gate` (`17` checks + `16/16` mutants + `UNITS.tsv` + `LESSONS.tsv` + `.env`), and (4) `./build test`.
-- **GitHub Actions CI:**
+- **Local hook (`tools/install_hooks.om` -> `bin/install-hooks`):** `.git/hooks/pre-commit` (Pure-Omega static ELF) enforces (1) `git diff --cached --check`, (2) append-only `evidence/`, (3) `./build release-gate` (`18` checks incl. 2-build byte-identity + `17/17` mutants + `UNITS.tsv` + `LESSONS.tsv` + `.env`), and (4) `./build test`.
+- **GitHub Actions CI (SHA-pinned actions):**
   - `.github/workflows/ci.yml`: 4-distro container matrix (`ubuntu:24.04`, `debian:12-slim`, `rockylinux:9`, `alpine:3.20`) running `git diff --check`, `./build all`, `./build cpu-worker`, `./build gpu-workers`, `./build release-gate`, and `./build test`.
   - `.github/workflows/evidence-immutable.yml`: fails any PR/push that modifies, renames, or deletes an existing file under `evidence/`.
-  - `.github/workflows/release.yml`: reproducible tarball + SHA-256 + local-path binary scan.
+  - `.github/workflows/sbom.yml`: emits an SPDX SBOM artifact for the Pure-Omega release tree.
+  - `.github/workflows/release.yml`: reproducible tarball + SHA-256 + `unshare --net` smoke + local-path binary scan.
 
 ### 8.3 Operator Handoff Checklist (Public Release)
 1. Verify `sha256sum -c` on `omc-x86_64` against `release/CURRENT.tsv`.
-2. Confirm clean tree (`dirty=0`), `./build release-gate` (`checks=17`, `mutants=16/16`), `./build test` (all suites `PASS`), and `./build test-gpu` (`0 FAIL`, `12/12 VISUALLY_VERIFIED`).
+2. Confirm clean tree (`dirty=0`), `./build release-gate` (`checks=18`, `mutants=17/17`), `./build test` (all suites `PASS`), and `./build test-gpu` (`0 FAIL`, `12/12 VISUALLY_VERIFIED`).
 3. Run `./build report` to verify live status directly from `evidence/`.
 4. Stop immediately on any `FAIL` or `BLOCKED_HARDWARE` — never force or bypass a gate.
 5. Push to `origin` (`omega-pulsar-dev`) first; wait for explicit user confirmation before pushing to `public` (`omega-pulsar`) or updating `chungpulsar.com`.
@@ -387,7 +524,7 @@ Before reporting completion to the Lead, every Specialist Engineer **must** sati
 | Command | Purpose |
 |---|---|
 | `./build test` | Run all Pure-Omega host & composed-binary test suites defined in `build_tests.tsv` |
-| `./build release-gate` | Run Pure-Omega `release_gate.om` (`checks=17`) + `UNITS.tsv` + `LESSONS.tsv` + 16 shadow-copy mutants |
+| `./build release-gate` | Run Pure-Omega `release_gate.om` (`checks=18` incl. 2-build byte-identity) + `UNITS.tsv` + `LESSONS.tsv` + 17 shadow-copy mutants |
 | `./build test-gpu` | Run 12-case GPU matrix + `pixel_verify` + `.wav` check + write `evidence/` receipt (on `dirty=0`) |
 | `./build report` | Machine-generate live Markdown status from `CURRENT.tsv` + `evidence/*.tsv` |
 | `./build release` | Gate-locked deterministic tarball build (requires clean-commit GPU receipt) |
@@ -437,7 +574,7 @@ Every engineering and verification discipline practiced in `omega-mv` that is **
 | **4** | **Static Purity Scanner (`omega-inspector scan --strict --json`) & Symbol Allowlists (`nm -u`)** | Scans every `.om` file requiring `verdict: "CLEAN"`, `rc: 0`, `0` unbounded loops, `0` spill/register overruns, `0` call cycles, and enforces symbol allowlists over denylists. | **OUT OF SCOPE (FUTURE TOOLING)** — OmegaPulsar enforces static `omc` compilation + `bound N` ceilings + zero `LicenseRef-SRCL`/C/C++ audit; `omega-inspector` can be wired in once distributed standalone. |
 | **5** | **Silicon Scoreboard Hazard Checker (`test-bw-hazard`) & Exclusive GB10 Chip Qualification** | Static SASS scoreboard wait verification (`omega-mv#554`), exclusive DGX Spark GB10 hardware windows (`XID_DELTA=0`, `gpu_util_mean`, `gpu_W_mean`), and `rx_quiet_reps` undisturbed median schedstat repetitions + `cost_ns` thread CPU cost on noisy hosts. | **OUT OF SCOPE (HARDWARE-SPECIFIC)** — Specific to NVIDIA GB10/SM121 bare-metal SASS; OmegaPulsar targets portable Vulkan 1.1 / SPIR-V 1.3 Linux GPUs with `vk_rt.om` dispatch guards. |
 | **6** | **Signed Multi-Repo Judge Bundles & `BLOCKED_OPERATOR` Trust Paths (`.aien/verify.pub`, `aien-receipts`)** | Dedicated Spark judge signs bundles across 10+ repos into `aien-receipts`; heads touching `.aien/`, `tests/gates/`, or `.github/workflows/` are `BLOCKED_OPERATOR` and require `aien-local-ci --operator`. | **OUT OF SCOPE (MULTI-REPO INFRA)** — OmegaPulsar is a single repo using in-repo append-only `evidence/`, GitHub Actions `evidence-immutable.yml`, and explicit user approval before any `public` push. |
-| **7** | **Pinned CI Action Commit SHAs & SPDX SBOM (`sbom.yml`)** | Pins every GitHub Action (`actions/checkout`, etc.) to a 40-hex commit SHA instead of `@v4` tags and emits an SPDX SBOM artifact on build. | **OUT OF SCOPE FOR 1.0.0 (POST-1.0.0 HARDENING)** — Tracked as optional supply-chain hardening after `1.0.0` ships. |
+| **7** | **Pinned CI Action Commit SHAs & SPDX SBOM (`sbom.yml`)** | Pins every GitHub Action (`actions/checkout`, etc.) to a 40-hex commit SHA instead of `@v4` tags and emits an SPDX SBOM artifact on build. | **IMPLEMENTED** — Active in `.github/workflows/{ci,evidence-immutable,release,sbom}.yml` with 40-hex SHA-pinned actions and SPDX SBOM generation. |
 | **8** | **Embedded Media `oMGa` Provenance Chunks & OS-Isolated Blind Breaker (`monons`/`WNOHANG`/`SIGKILL`)** | Embeds cryptographic `oMGa` ancillary chunks inside PNG/MP4 files and evaluates untrusted candidates in OS-isolated subprocesses under a hard `SIGKILL` watchdog (`rc=78`, zero orphans, `REJECT_AGGREGATE_CHEAT` `rc=75`, `REJECT_SEALED_CASE_FAIL`). | **OUT OF SCOPE FOR 1.0.0 (POST-1.0.0)** — OmegaPulsar currently enforces SHA-256 receipts in `evidence/`, `pixel_verify.om`, and `bin/spv2mp4 --verify` 1-bit tamper rejection. |
 | **9** | **Turing Calibration Blinding & Preregistration (`calibration/`)** | Formal preregistration and blinding protocols for statistical model/hardware calibration experiments. | **OUT OF SCOPE (RESEARCH-ONLY)** — Belongs to `omega-mv` research experiments, not local image/video studio execution. |
 | **10** | **Multi-Layer `FOLDERS.md`, `CONTRIBUTORS.md` & Standalone `OMEGA-SYSTEM-PROMPT.md`** | Maintains per-folder rule ledgers across 1,575 units, per-commit contributor credit files, and a dedicated compiler prompt pack checked by CI. | **OUT OF SCOPE (SCALE-SPECIFIC)** — Covered cleanly at OmegaPulsar's current module scale by `AGENTS.md`, `src/UNITS.tsv`, and this Handbook. |
