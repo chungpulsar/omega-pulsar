@@ -2,10 +2,10 @@ note SPDX-License-Identifier: MIT
 note OmegaPulsar Pure-Omega Live SM_89 GPU Kernel Microbenchmark Tool (tools/gpu_bench.om).
 note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
 note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, fp8_nvfp4.om, spv_fp8.om,
-note   spv_nvfp4.om, spv_flash_attn.om, dit_ops.om.
+note   spv_nvfp4.om, spv_flash_attn.om, spv_dit_ops.om, dit_ops.om.
 note
 note Usage:
-note   gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal]
+note   gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal|ditop_rmsnorm|ditop_rope|ditop_swiglu|ditop_adaln_zero]
 note             [--iters N] [--warmup N]
 note   gpu-bench --list
 note   gpu-bench --help
@@ -19,6 +19,10 @@ const GB_KERN_FP8 ulong 1
 const GB_KERN_NVFP4 ulong 2
 const GB_KERN_FA_NC ulong 3
 const GB_KERN_FA_CA ulong 4
+const GB_KERN_DIT_RMS ulong 5
+const GB_KERN_DIT_ROPE ulong 6
+const GB_KERN_DIT_SWI ulong 7
+const GB_KERN_DIT_ADA ulong 8
 
 const GB_MAX_ITERS ulong 10000
 const GB_MAX_WARMUP ulong 1000
@@ -27,6 +31,13 @@ const GB_FA_SEQ ulong 64
 const GB_FA_HD ulong 32
 const GB_FA_ELEMS ulong 2048
 
+const GB_DOP_ROWS ulong 16
+const GB_DOP_DIM ulong 128
+const GB_DOP_ELEMS ulong 2048
+const GB_DOP_SEQ ulong 32
+const GB_DOP_HD ulong 64
+const GB_DOP_PAIRS ulong 1024
+
 global gb_arg uchar 256
 global gb_num uchar 64
 global gb_fp8A f32 8192
@@ -34,8 +45,8 @@ global gb_fp8B uchar 8192
 global gb_fp8S f32 64
 global gb_fp8C f32 4096
 
-text gb_t_help "Usage: gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal] [--iters N] [--warmup N] | --list | --help\nRuns live SM_89 GPU kernel microbenchmarks with CPU oracle parity verification and emits TSV.\n"
-text gb_t_list "fp8_gemm\nnvfp4_gemm\nflash_attn_noncausal\nflash_attn_causal\n"
+text gb_t_help "Usage: gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal|ditop_rmsnorm|ditop_rope|ditop_swiglu|ditop_adaln_zero] [--iters N] [--warmup N] | --list | --help\nRuns live SM_89 GPU kernel microbenchmarks with CPU oracle parity verification and emits TSV.\n"
+text gb_t_list "fp8_gemm\nnvfp4_gemm\nflash_attn_noncausal\nflash_attn_causal\nditop_rmsnorm\nditop_rope\nditop_swiglu\nditop_adaln_zero\n"
 text gb_t_hdr "kernel\tm\tn\tk\titers\tus_per_iter\tverdict\n"
 
 text gb_t_f_help "--help"
@@ -51,6 +62,10 @@ text gb_t_k_fp8 "fp8_gemm"
 text gb_t_k_nvfp4 "nvfp4_gemm"
 text gb_t_k_fa_nc "flash_attn_noncausal"
 text gb_t_k_fa_ca "flash_attn_causal"
+text gb_t_k_rms "ditop_rmsnorm"
+text gb_t_k_rope "ditop_rope"
+text gb_t_k_swi "ditop_swiglu"
+text gb_t_k_ada "ditop_adaln_zero"
 
 text gb_t_nvctl "/dev/nvidiactl"
 text gb_t_tab "\t"
@@ -620,6 +635,474 @@ fn gb_bench_flash_attn causal uint warmup ulong iters ulong to int
   ret 1
 end
 
+fn gb_work_upload_f32 src view f32 * n ulong dst_elem ulong stg ulong to bool
+  for i ulong n bound 4096
+    vk_w32 add 16384 mul i 4 bitcast uint get src i
+  end
+  ret vk_upload VK_BUF_WORK mul dst_elem 4 stg mul n 4
+end
+
+fn gb_work_download_f32 dst edit f32 * n ulong src_elem ulong stg ulong to bool
+  if not vk_download stg VK_BUF_WORK mul src_elem 4 mul n 4
+    ret false
+  end
+  for i ulong n bound 4096
+    put dst i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  ret true
+end
+
+fn gb_verify_f32 got view f32 * ref view f32 * n ulong to bool
+  ok = true
+  for i ulong n bound 4096
+    v = get got i
+    if gb_is_nan_or_inf v
+      ok = false
+    else
+      err = fp8_abs_f32 sub v get ref i
+      if ge err 0.0001f32
+        ok = false
+      end
+    end
+  end
+  ret ok
+end
+
+fn gb_bench_ditop_rmsnorm warmup ulong iters ulong to int
+  spv_sz = emit_ditop_rmsnorm_buf 15
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  rmsX = new f32 2048 0.0f32
+  rmsW = new f32 128 0.0f32
+  rmsGpu = new f32 2048 0.0f32
+  rmsRef = new f32 2048 0.0f32
+  rowIn = new f32 128 0.0f32
+  rowOut = new f32 128 0.0f32
+
+  for i ulong GB_DOP_ELEMS bound 2048
+    xi = sub long rem add mul i 19 7 29 14
+    put rmsX i mul f32 xi 0.13f32
+  end
+  for i ulong GB_DOP_DIM bound 128
+    wi = add long rem add mul i 11 3 17 5
+    put rmsW i mul f32 wi 0.09f32
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+  if not gb_work_upload_f32 rmsX GB_DOP_ELEMS 0 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  if not gb_work_upload_f32 rmsW GB_DOP_DIM 2048 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  rms_eps = 0.00001f32
+  vk_w32 3072 0
+  vk_w32 3076 2048
+  vk_w32 3080 4096
+  vk_w32 3084 uint GB_DOP_ROWS
+  vk_w32 3088 uint GB_DOP_DIM
+  vk_w32 3092 bitcast uint rms_eps
+
+  for w ulong warmup bound 1000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 24 GB_DOP_ROWS 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+
+  t0 = monons
+  for it ulong iters bound 10000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 24 GB_DOP_ROWS 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+  t1 = monons
+  el = ulong 0
+  if gt t1 t0
+    el = ulong sub t1 t0
+  end
+
+  if not gb_work_download_f32 rmsGpu GB_DOP_ELEMS 4096 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  for r ulong GB_DOP_ROWS bound 16
+    roff = mul r GB_DOP_DIM
+    for c ulong GB_DOP_DIM bound 128
+      put rowIn c get rmsX add roff c
+    end
+    if ne ditop_rmsnorm_f32 rowOut rowIn rmsW long GB_DOP_DIM rms_eps DITOP_OK
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    for c ulong GB_DOP_DIM bound 128
+      put rmsRef add roff c get rowOut c
+    end
+  end
+
+  ok = gb_verify_f32 rmsGpu rmsRef GB_DOP_ELEMS
+  gb_emit_row gb_t_k_rms GB_DOP_ROWS GB_DOP_DIM 1 iters el ok
+  if ok
+    ret 0
+  end
+  ret 1
+end
+
+fn gb_bench_ditop_rope warmup ulong iters ulong to int
+  spv_sz = emit_ditop_rope_buf 15
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  ropeIn = new f32 2048 0.0f32
+  ropeRef = new f32 2048 0.0f32
+  ropeGpu = new f32 2048 0.0f32
+  ropeCos = new f32 1024 0.0f32
+  ropeSin = new f32 1024 0.0f32
+
+  for i ulong GB_DOP_ELEMS bound 2048
+    xi = sub long rem add mul i 23 5 31 15
+    v = mul f32 xi 0.11f32
+    put ropeIn i v
+    put ropeRef i v
+  end
+
+  theta = 10000.0f32
+  half = div GB_DOP_HD 2
+  ln_th = ditop_ln_f64 f64 theta
+  inv_f = new f64 64 0.0
+  for i ulong half bound 64
+    ex = neg mul ln_th div mul f64 2.0 f64 i f64 GB_DOP_HD
+    put inv_f i ditop_exp_f64 ex
+  end
+  for pos ulong GB_DOP_SEQ bound 32
+    for i ulong half bound 64
+      ang = mul f64 pos get inv_f i
+      idx = add mul pos half i
+      put ropeCos idx f32 ditop_cos_f64 ang
+      put ropeSin idx f32 ditop_sin_f64 ang
+    end
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+  if not gb_work_upload_f32 ropeIn GB_DOP_ELEMS 0 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  if not gb_work_upload_f32 ropeCos GB_DOP_PAIRS 2048 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  if not gb_work_upload_f32 ropeSin GB_DOP_PAIRS 3072 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  vk_w32 3072 0
+  vk_w32 3076 2048
+  vk_w32 3080 3072
+  vk_w32 3084 4096
+  vk_w32 3088 uint GB_DOP_PAIRS
+  gx = div add GB_DOP_PAIRS 63 64
+
+  for w ulong warmup bound 1000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 20 gx 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+
+  t0 = monons
+  for it ulong iters bound 10000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 20 gx 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+  t1 = monons
+  el = ulong 0
+  if gt t1 t0
+    el = ulong sub t1 t0
+  end
+
+  if not gb_work_download_f32 ropeGpu GB_DOP_ELEMS 4096 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  if ne ditop_rope_apply_f32 ropeRef long GB_DOP_SEQ long GB_DOP_HD theta DITOP_OK
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  ok = gb_verify_f32 ropeGpu ropeRef GB_DOP_ELEMS
+  gb_emit_row gb_t_k_rope GB_DOP_SEQ GB_DOP_HD 1 iters el ok
+  if ok
+    ret 0
+  end
+  ret 1
+end
+
+fn gb_bench_ditop_swiglu warmup ulong iters ulong to int
+  spv_sz = emit_ditop_swiglu_buf 15
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  swiGate = new f32 2048 0.0f32
+  swiUp = new f32 2048 0.0f32
+  swiGpu = new f32 2048 0.0f32
+  swiRef = new f32 2048 0.0f32
+
+  for i ulong GB_DOP_ELEMS bound 2048
+    gi = sub long rem add mul i 17 9 37 18
+    ui = sub long rem add mul i 13 3 23 11
+    put swiGate i mul f32 gi 0.15f32
+    put swiUp i mul f32 ui 0.12f32
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+  if not gb_work_upload_f32 swiGate GB_DOP_ELEMS 0 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  if not gb_work_upload_f32 swiUp GB_DOP_ELEMS 2048 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  vk_w32 3072 0
+  vk_w32 3076 2048
+  vk_w32 3080 4096
+  vk_w32 3084 uint GB_DOP_ELEMS
+  gx = div add GB_DOP_ELEMS 63 64
+
+  for w ulong warmup bound 1000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 16 gx 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+
+  t0 = monons
+  for it ulong iters bound 10000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 16 gx 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+  t1 = monons
+  el = ulong 0
+  if gt t1 t0
+    el = ulong sub t1 t0
+  end
+
+  if not gb_work_download_f32 swiGpu GB_DOP_ELEMS 4096 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  if ne ditop_swiglu_f32 swiRef swiGate swiUp long GB_DOP_ELEMS DITOP_OK
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  ok = gb_verify_f32 swiGpu swiRef GB_DOP_ELEMS
+  gb_emit_row gb_t_k_swi GB_DOP_ELEMS 1 1 iters el ok
+  if ok
+    ret 0
+  end
+  ret 1
+end
+
+fn gb_bench_ditop_adaln_zero warmup ulong iters ulong to int
+  spv_sz = emit_ditop_adaln_zero_buf 15
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  adaX = new f32 2048 0.0f32
+  adaShift = new f32 128 0.0f32
+  adaScale = new f32 128 0.0f32
+  adaGate = new f32 128 0.0f32
+  adaMod = new f32 384 0.0f32
+  adaGpu = new f32 2048 0.0f32
+  adaRef = new f32 2048 0.0f32
+  rowIn = new f32 128 0.0f32
+  rowOut = new f32 128 0.0f32
+
+  for i ulong GB_DOP_ELEMS bound 2048
+    xi = sub long rem add mul i 29 11 41 20
+    put adaX i mul f32 xi 0.14f32
+  end
+  for i ulong GB_DOP_DIM bound 128
+    shi = sub long rem add mul i 7 1 19 9
+    sci = sub long rem add mul i 11 5 23 11
+    gti = sub long rem add mul i 13 2 17 8
+    put adaShift i mul f32 shi 0.05f32
+    put adaScale i mul f32 sci 0.06f32
+    put adaGate i mul f32 gti 0.08f32
+  end
+  if ne ditop_pack_adaln_mod adaMod adaShift adaScale adaGate DITOP_OK
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+  if not gb_work_upload_f32 adaX GB_DOP_ELEMS 0 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  if not gb_work_upload_f32 adaMod 384 2048 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  ada_eps = 0.000001f32
+  vk_w32 3072 0
+  vk_w32 3076 2048
+  vk_w32 3080 4096
+  vk_w32 3084 uint GB_DOP_ROWS
+  vk_w32 3088 uint GB_DOP_DIM
+  vk_w32 3092 bitcast uint ada_eps
+
+  for w ulong warmup bound 1000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 24 GB_DOP_ROWS 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+
+  t0 = monons
+  for it ulong iters bound 10000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 24 GB_DOP_ROWS 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+  t1 = monons
+  el = ulong 0
+  if gt t1 t0
+    el = ulong sub t1 t0
+  end
+
+  if not gb_work_download_f32 adaGpu GB_DOP_ELEMS 4096 stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  for r ulong GB_DOP_ROWS bound 16
+    roff = mul r GB_DOP_DIM
+    for c ulong GB_DOP_DIM bound 128
+      put rowIn c get adaX add roff c
+    end
+    if ne ditop_adaln_zero_f32 rowOut rowIn adaMod long GB_DOP_DIM DITOP_OK
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    for c ulong GB_DOP_DIM bound 128
+      put adaRef add roff c get rowOut c
+    end
+  end
+
+  ok = gb_verify_f32 adaGpu adaRef GB_DOP_ELEMS
+  gb_emit_row gb_t_k_ada GB_DOP_ROWS GB_DOP_DIM 1 iters el ok
+  if ok
+    ret 0
+  end
+  ret 1
+end
+
+fn gb_parse_kernel buf view uchar * blen ulong to long
+  if gb_streq buf blen gb_t_k_all
+    ret long GB_KERN_ALL
+  end
+  if gb_streq buf blen gb_t_k_fp8
+    ret long GB_KERN_FP8
+  end
+  if gb_streq buf blen gb_t_k_nvfp4
+    ret long GB_KERN_NVFP4
+  end
+  if gb_streq buf blen gb_t_k_fa_nc
+    ret long GB_KERN_FA_NC
+  end
+  if gb_streq buf blen gb_t_k_fa_ca
+    ret long GB_KERN_FA_CA
+  end
+  if gb_streq buf blen gb_t_k_rms
+    ret long GB_KERN_DIT_RMS
+  end
+  if gb_streq buf blen gb_t_k_rope
+    ret long GB_KERN_DIT_ROPE
+  end
+  if gb_streq buf blen gb_t_k_swi
+    ret long GB_KERN_DIT_SWI
+  end
+  if gb_streq buf blen gb_t_k_ada
+    ret long GB_KERN_DIT_ADA
+  end
+  ret -1
+end
+
 fn main to int
   mode = GB_MODE_RUN
   kern = GB_KERN_ALL
@@ -693,29 +1176,12 @@ fn main to int
                   gb_puts 2 gb_t_err_kern
                   ret 1
                 end
-                vl = ulong vn
-                if gb_streq gb_arg vl gb_t_k_all
-                  kern = GB_KERN_ALL
-                else
-                  if gb_streq gb_arg vl gb_t_k_fp8
-                    kern = GB_KERN_FP8
-                  else
-                    if gb_streq gb_arg vl gb_t_k_nvfp4
-                      kern = GB_KERN_NVFP4
-                    else
-                      if gb_streq gb_arg vl gb_t_k_fa_nc
-                        kern = GB_KERN_FA_NC
-                      else
-                        if gb_streq gb_arg vl gb_t_k_fa_ca
-                          kern = GB_KERN_FA_CA
-                        else
-                          gb_puts 2 gb_t_err_kern
-                          ret 1
-                        end
-                      end
-                    end
-                  end
+                kv = gb_parse_kernel gb_arg ulong vn
+                if lt kv 0
+                  gb_puts 2 gb_t_err_kern
+                  ret 1
                 end
+                kern = ulong kv
                 ai = add ai 2
               else
                 gb_puts 2 gb_t_err_arg
@@ -767,6 +1233,26 @@ fn main to int
   end
   if or eq kern GB_KERN_ALL eq kern GB_KERN_FA_CA
     if ne gb_bench_flash_attn 1 warmup iters 0
+      rc = int 1
+    end
+  end
+  if or eq kern GB_KERN_ALL eq kern GB_KERN_DIT_RMS
+    if ne gb_bench_ditop_rmsnorm warmup iters 0
+      rc = int 1
+    end
+  end
+  if or eq kern GB_KERN_ALL eq kern GB_KERN_DIT_ROPE
+    if ne gb_bench_ditop_rope warmup iters 0
+      rc = int 1
+    end
+  end
+  if or eq kern GB_KERN_ALL eq kern GB_KERN_DIT_SWI
+    if ne gb_bench_ditop_swiglu warmup iters 0
+      rc = int 1
+    end
+  end
+  if or eq kern GB_KERN_ALL eq kern GB_KERN_DIT_ADA
+    if ne gb_bench_ditop_adaln_zero warmup iters 0
       rc = int 1
     end
   end

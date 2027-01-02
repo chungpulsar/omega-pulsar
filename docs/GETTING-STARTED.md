@@ -126,6 +126,18 @@ Two optional flags let you control memory and GPU backend explicitly:
 ./bin/propose-edit --verify-proposal --id fix01 --orig out/0001.png --prop out/0002.png --region 128,128,256,256
 ./bin/propose-edit --list
 ./bin/propose-edit --accept --id fix01   # or --reject --id fix01
+
+# Inspect any PNG/JPG/SPV1/WAV/MP4/M4A asset (headers, dimensions, sample rate, duration)
+./bin/om-media inspect out/0002.mp4
+
+# Mix background + foreground stereo WAV tracks with custom gain and offset
+./bin/om-media mix out/bg.wav out/voice.wav --out out/mix.wav --bg-gain 0.4 --fg-gain 1.0 --offset-ms 500
+
+# Offline studio doctor (verifies binaries, ELF static linkage, SHA-256 anchors & GPU nodes)
+./bin/pulsar-doctor
+
+# Live RTX 4090 SM_89 GPU kernel microbenchmarks (FP8, NVFP4, FlashAttention-2)
+./bin/gpu-bench --run
 ```
 
 ---
