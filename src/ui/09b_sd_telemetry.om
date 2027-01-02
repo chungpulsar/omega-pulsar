@@ -1,0 +1,520 @@
+fn sd_fd_le a view uchar 8 off ulong to int
+b0 = int get a off
+b1 = shl int get a add off 1 8
+b2 = shl int get a add off 2 16
+b3 = shl int get a add off 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn sd_pkt_reset to void
+put g_sd_pkt_n 0 2
+put g_sd_pkt_c 0 0
+end
+
+fn sd_pkt_add a view uchar * off ulong n ulong to void
+p = get g_sd_pkt_n 0
+if gt add add p 2 n 8190
+ret
+end
+put g_sd_pkt p uchar and n 255
+put g_sd_pkt add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 2048
+put g_sd_pkt add add p 2 i get a add off i
+i = add i 1
+end
+put g_sd_pkt_n 0 add add p 2 n
+put g_sd_pkt_c 0 add get g_sd_pkt_c 0 1
+end
+
+fn sd_pkt_add_kv k view uchar * v_off ulong v_len ulong to void
+kl = len k
+tot = add kl v_len
+p = get g_sd_pkt_n 0
+if gt add add p 2 tot 8190
+ret
+end
+put g_sd_pkt p uchar and tot 255
+put g_sd_pkt add p 1 uchar and shr tot 8 255
+i = ulong 0
+while lt i kl bound 64
+put g_sd_pkt add add p 2 i get k i
+i = add i 1
+end
+j = ulong 0
+while lt j v_len bound 1024
+put g_sd_pkt add add add p 2 kl j get g_sd_sl_buf add v_off j
+j = add j 1
+end
+put g_sd_pkt_n 0 add add p 2 tot
+put g_sd_pkt_c 0 add get g_sd_pkt_c 0 1
+end
+
+fn sd_pkt_finish to ulong
+c = get g_sd_pkt_c 0
+put g_sd_pkt 0 uchar and c 255
+put g_sd_pkt 1 uchar and shr c 8 255
+ret get g_sd_pkt_n 0
+end
+
+fn sd_env_put n ulong to void
+p = get g_sd_env_n 0
+c = get g_sd_env_c 0
+if or ge c 64 gt add add p 2 n 4090
+ret
+end
+put g_sd_env p uchar and n 255
+put g_sd_env add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_sd_env add add p 2 i get g_sd_eone i
+i = add i 1
+end
+put g_sd_env_n 0 add add p 2 n
+put g_sd_env_c 0 add c 1
+end
+
+fn sd_eone_pfx n ulong t view uchar * to uint
+tl = len t
+if lt n tl
+ret 0
+end
+i = ulong 0
+while lt i tl bound 64
+if ne get g_sd_eone i get t i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn sd_eone_set t view uchar * to ulong
+tl = len t
+i = ulong 0
+while and lt i tl lt i 1020 bound 128
+put g_sd_eone i get t i
+i = add i 1
+end
+ret i
+end
+
+fn sd_env_build to ulong
+put g_sd_env_n 0 2
+put g_sd_env_c 0 0
+cap = get g_sd_vram_cap 0
+if eq cap SD_VRAM_16G
+vn = sd_eone_set t_sd_envv16
+sd_env_put vn
+end
+if eq cap SD_VRAM_12G
+vn = sd_eone_set t_sd_envv12
+sd_env_put vn
+end
+if eq cap SD_VRAM_8G
+vn = sd_eone_set t_sd_envv8
+sd_env_put vn
+end
+ec = envcnt
+i = ulong 0
+while lt long i ec bound 256
+k = envread i g_sd_eone 0 1020
+if gt k 0
+skip = uint 0
+if ne cap SD_VRAM_AUTO
+skip = sd_eone_pfx ulong k t_sd_envvram
+end
+if eq skip 0
+sd_env_put ulong k
+end
+end
+i = add i 1
+end
+c = get g_sd_env_c 0
+put g_sd_env 0 uchar and c 255
+put g_sd_env 1 uchar and shr c 8 255
+ret get g_sd_env_n 0
+end
+
+fn sd_mem_parse_kb buf view uchar * n ulong key0 uchar key1 uchar key2 uchar key3 uchar to ulong
+i = ulong 0
+while lt add i 14 n bound 1024
+if and eq get buf i key0 and eq get buf add i 1 key1 and eq get buf add i 2 key2 eq get buf add i 3 key3
+p = add i 4
+while and lt p n ne get buf p 58 bound 32
+p = add p 1
+end
+p = add p 1
+while and lt p n eq get buf p 32 bound 32
+p = add p 1
+end
+v = ulong 0
+while lt p n bound 24
+c = get buf p
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+else
+break
+end
+p = add p 1
+end
+ret v
+end
+while and lt i n ne get buf i 10 bound 128
+i = add i 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn sd_poll_cpu to void
+fd = fopen t_sd_procstat 0 len t_sd_procstat 0 0
+if lt fd 0
+ret
+end
+rn = read int fd g_sd_membuf 0 250
+ign_c = fclose int fd
+if le rn 8
+ret
+end
+un = ulong rn
+p = ulong 0
+while and lt p un ne get g_sd_membuf p 32 bound 16
+p = add p 1
+end
+tot = ulong 0
+idl = ulong 0
+fld = uint 0
+while and lt p un lt fld 8 bound 16
+while and lt p un eq get g_sd_membuf p 32 bound 16
+p = add p 1
+end
+if or ge p un eq get g_sd_membuf p 10
+break
+end
+v = ulong 0
+while lt p un bound 24
+c = get g_sd_membuf p
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+else
+break
+end
+p = add p 1
+end
+tot = add tot v
+if or eq fld 3 eq fld 4
+idl = add idl v
+end
+fld = add fld 1
+end
+if lt fld 4
+ret
+end
+pt = get g_sd_cpu_prev_tot 0
+pi = get g_sd_cpu_prev_idl 0
+put g_sd_cpu_prev_tot 0 tot
+put g_sd_cpu_prev_idl 0 idl
+if and gt pt 0 gt tot pt
+dt = sub tot pt
+di = ulong 0
+if gt idl pi
+di = sub idl pi
+end
+if gt di dt
+di = dt
+end
+pct = uint div mul sub dt di 100 dt
+if gt pct 100
+pct = uint 100
+end
+put g_sd_cpu_pct 0 pct
+put g_sd_cpu_ok 0 1
+end
+end
+
+fn sd_gpu_pkt_add s view uchar * off ulong to ulong
+n = len s
+put g_gpu_mon_pkt off uchar and n 255
+put g_gpu_mon_pkt add off 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 128
+put g_gpu_mon_pkt add add off 2 i get s i
+i = add i 1
+end
+ret add add off 2 n
+end
+
+fn sd_stop_gpu_mon to void
+pid = get g_gpu_mon_pid 0
+if gt pid 0
+ign_k = killpid int pid SD_SIGKILL
+ign_w = waitpid int pid g_sd_wst 0 4 0
+put g_gpu_mon_pid 0 0
+end
+fd = get g_gpu_mon_fd 0
+if ge fd 0
+ign_c = fclose fd
+put g_gpu_mon_fd 0 -1
+end
+end
+
+fn sd_start_gpu_mon to void
+if or ge get g_gpu_mon_fd 0 0 ne get g_gpu_mon_fail 0 0
+ret
+end
+if lt pipefds g_gpu_mon_pipe 0 8 0 0
+put g_gpu_mon_fail 0 1
+ret
+end
+out_r = sd_fd_le g_gpu_mon_pipe 0
+out_w = sd_fd_le g_gpu_mon_pipe 4
+put g_gpu_mon_pkt 0 5
+put g_gpu_mon_pkt 1 0
+p = ulong 2
+p = sd_gpu_pkt_add t_sd_nvsmi p
+p = sd_gpu_pkt_add t_sd_nvq p
+p = sd_gpu_pkt_add t_sd_nvf p
+p = sd_gpu_pkt_add t_sd_nvl p
+p = sd_gpu_pkt_add t_sd_nv2 p
+plen = p
+pid = fork
+if lt pid 0
+ign1 = fclose out_r
+ign2 = fclose out_w
+put g_gpu_mon_fail 0 1
+ret
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+ignc1 = fclose out_r
+if ne out_w 1
+ignc2 = fclose out_w
+end
+ex = execprog g_gpu_mon_pkt 0 plen
+exit 127
+end
+ignp = fclose out_w
+put g_gpu_mon_fd 0 out_r
+put g_gpu_mon_pid 0 int pid
+end
+
+fn sd_parse_gpu_line n ulong to void
+i = ulong 0
+v0 = ulong 0
+v1 = ulong 0
+v2 = ulong 0
+f = uint 0
+has = uint 0
+while and lt i n lt f 3 bound 256
+c = get g_gpu_mon_buf i
+if and ge c 48 le c 57
+has = uint 1
+if eq f 0
+v0 = add mul v0 10 ulong sub c 48
+end
+if eq f 1
+v1 = add mul v1 10 ulong sub c 48
+end
+if eq f 2
+v2 = add mul v2 10 ulong sub c 48
+end
+else
+if eq c 44
+f = add f 1
+else
+if eq c 10
+break
+end
+end
+end
+i = add i 1
+end
+if and ne has 0 gt v1 0
+put g_sd_vram_used 0 uint v0
+put g_sd_vram_tot 0 uint v1
+if gt v2 100
+v2 = ulong 100
+end
+put g_sd_gpu_pct 0 uint v2
+put g_sd_gpu_ok 0 1
+end
+end
+
+fn sd_poll_gpu_mon to void
+if eq get g_gpu_mon_fail 0 0
+if lt get g_gpu_mon_fd 0 0
+sd_start_gpu_mon
+end
+end
+fd = get g_gpu_mon_fd 0
+if lt fd 0
+ret
+end
+iter = uint 0
+while lt iter 4 bound 4
+r = waitio fd 1 0
+if le r 0
+break
+end
+rd = read fd g_gpu_mon_buf 0 250
+if le rd 0
+if eq rd -4
+continue
+end
+sd_stop_gpu_mon
+put g_gpu_mon_fail 0 1
+ret
+end
+sd_parse_gpu_line ulong rd
+iter = add iter 1
+end
+end
+
+fn sd_disk_pkt_add s view uchar * off ulong to ulong
+n = len s
+put g_disk_pkt off uchar and n 255
+put g_disk_pkt add off 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 32
+put g_disk_pkt add add off 2 i get s i
+i = add i 1
+end
+ret add add off 2 n
+end
+
+fn sd_poll_disk to void
+now = monons
+ts0 = get g_sd_disk_ts 0
+if and gt ts0 0 lt sub now ts0 30000000000
+ret
+end
+put g_sd_disk_ts 0 now
+if lt pipefds g_disk_pipe 0 8 0 0
+ret
+end
+out_r = sd_fd_le g_disk_pipe 0
+out_w = sd_fd_le g_disk_pipe 4
+put g_disk_pkt 0 4
+put g_disk_pkt 1 0
+p = ulong 2
+p = sd_disk_pkt_add t_sd_df p
+p = sd_disk_pkt_add t_sd_df_b p
+p = sd_disk_pkt_add t_sd_df_p p
+p = sd_disk_pkt_add t_sd_df_d p
+plen = p
+pid = fork
+if lt pid 0
+ign1 = fclose out_r
+ign2 = fclose out_w
+ret
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+ignc1 = fclose out_r
+if ne out_w 1
+ignc2 = fclose out_w
+end
+ex = execprog g_disk_pkt 0 plen
+exit 127
+end
+ignp = fclose out_w
+rn = read out_r g_disk_buf 0 500
+ignc3 = fclose out_r
+ignw = waitpid int pid g_sd_wst 0 4 0
+if le rn 16
+ret
+end
+un = ulong rn
+i = ulong 0
+while and lt i un ne get g_disk_buf i 10 bound 256
+i = add i 1
+end
+i = add i 1
+if ge i un
+ret
+end
+note Skip filesystem column (non-space)
+while and lt i un ne get g_disk_buf i 32 bound 256
+i = add i 1
+end
+tot_b = ulong 0
+used_b = ulong 0
+avail_b = ulong 0
+col = uint 0
+while and lt i un lt col 3 bound 8
+while and lt i un eq get g_disk_buf i 32 bound 64
+i = add i 1
+end
+v = ulong 0
+while lt i un bound 32
+c = get g_disk_buf i
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+else
+break
+end
+i = add i 1
+end
+if eq col 0
+tot_b = v
+end
+if eq col 1
+used_b = v
+end
+if eq col 2
+avail_b = v
+end
+col = add col 1
+end
+if gt tot_b 0
+gb = ulong 1073741824
+put g_sd_disk_tot_gb 0 uint div add tot_b shr gb 1 gb
+put g_sd_disk_free_gb 0 uint div add avail_b shr gb 1 gb
+dp = uint div mul used_b 100 tot_b
+if gt dp 100
+dp = uint 100
+end
+put g_sd_disk_pct 0 dp
+put g_sd_disk_ok 0 1
+end
+end
+
+fn sd_poll_mem to void
+sd_poll_gpu_mon
+sd_poll_disk
+now = monons
+lt0 = get g_sd_ram_ts 0
+if and gt lt0 0 lt sub now lt0 2000000000
+ret
+end
+put g_sd_ram_ts 0 now
+sd_poll_cpu
+fd = fopen t_sd_meminfo 0 len t_sd_meminfo 0 0
+if lt fd 0
+ret
+end
+rn = read int fd g_sd_membuf 0 1020
+ign_c = fclose int fd
+if le rn 0
+ret
+end
+un = ulong rn
+tkb = sd_mem_parse_kb g_sd_membuf un 77 101 109 84
+akb = sd_mem_parse_kb g_sd_membuf un 77 101 109 65
+if gt tkb 0
+put g_sd_ram_tot 0 uint div tkb 1024
+if le akb tkb
+put g_sd_ram_used 0 uint div sub tkb akb 1024
+end
+end
+end

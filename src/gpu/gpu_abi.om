@@ -1,0 +1,260 @@
+note SPDX-License-Identifier: MIT
+note Canonical Pure-Omega GPU Backend ABI shared across all OmegaPulsar GPU runtimes:
+note   - Ada Lovelace (sm_89) / Ampere (sm_86) direct NVRM/UVM/GPFIFO/QMDv3 (nvrm_ctx.om + qmd_v3.om)
+note   - Universal Vulkan 1.1 / SPIR-V 1.3 bridge (spv_vk_lower.om + vk_rt_std.om)
+note   - Future Blackwell (sm_120), AMD RDNA 3/4 (gfx11/gfx12), and Intel Arc Xe2 backends
+note Composes immediately after src/gpu/vk_slot.om.
+note
+note Backend contract functions implemented by each backend runtime:
+note   fn vk_buf_copy dst_va ulong src_va ulong n ulong to bool
+note   fn vk_stage_map to long
+note   fn vk_stage_batch_reset to void
+note   fn vk_stage_batch_kick_cur to bool
+note   fn vk_stage_wait_half half ulong to bool
+note   fn vk_stage_batch_flush to bool
+note   fn vk_stage_write dst_off ulong buf view uchar * src_off ulong n ulong to void
+note   fn vk_stage_copy_to_buf buf_id ulong dst_off ulong stage_off ulong n ulong to bool
+note   fn vk_stage_copy_from_buf stage_off ulong buf_id ulong src_off ulong n ulong to bool
+note   fn vk_upload buf_id ulong dst_off ulong src_va ulong n ulong to bool
+note   fn vk_download dst_va ulong buf_id ulong src_off ulong n ulong to bool
+
+const VK_CMD_COPY_BUF ulong 41
+const VK_MEMCPY ulong 64
+
+const VK_BUF_WORK ulong 0
+const VK_BUF_WT ulong 1
+const VK_BUF_LORA ulong 2
+const VK_BUF_STAGE ulong 3
+
+note Public runtime state slot map (vkState[0..31]):
+note   [0]=inst      Vulkan instance handle (0 on direct backends)
+note   [1]=pdev      Vulkan physical device handle (0 on direct backends)
+note   [2]=dev       Vulkan logical device handle (0 on direct backends)
+note   [3]=queue     Vulkan compute queue handle (0 on direct backends)
+note   [4]=qfam      Vulkan compute queue family index
+note   [5]=dsl       Vulkan descriptor set layout handle
+note   [6]=playout   Vulkan pipeline layout handle
+note   [7]=dpool     Vulkan descriptor pool handle
+note   [8]=dset      Vulkan descriptor set handle
+note   [9]=cpool     Vulkan command pool handle
+note   [10]=cbuf     Vulkan primary command buffer handle
+note   [11]=stagePtr Staging buffer VA (mapped SYSMEM or vkMapMemory pointer)
+note   [12]=stageSz  Staging buffer size in bytes
+note   [13]=mtCnt    Vulkan physical memory type count
+note   [14]=ioBase   Host VA of vkIo (or ADA_IO_TAG on direct backends)
+note   [15]=vramTotal  Total GPU VRAM in bytes
+note   [16]=vramAlloc  Total allocated arena bytes
+note   [17]=vramFree   Live free GPU VRAM in bytes
+note   [18]=gpuArch/vendorId   Direct: arch id (0x170=sm_86, 0x190=sm_89, 0x1b0=sm_120); Vulkan: PCI vendorID
+note   [19]=gpuImpl/deviceId   Direct: arch impl; Vulkan: PCI deviceID
+note   [20]=vramBudget Effective VRAM budget in bytes (OMEGAPULSAR_VRAM_MB override or live margin)
+note   [21]=computeCls Hardware compute engine class (e.g. 0xc9c0 ADA_COMPUTE_A, 0xc7c0 AMPERE_COMPUTE_B)
+global vkState ulong 32
+global vkBufH ulong 8
+global vkMemH ulong 8
+global vkBufSz ulong 8
+global vkFrame ulong 9
+
+text vkEnvVram "OMEGAPULSAR_VRAM_MB="
+global vkEnvBuf uchar 64
+global vkFileBuf uchar 1048576
+global vkBatBuf ulong 1
+global vkBatDst ulong 1
+global vkBatLen ulong 1
+global vkBatHalf ulong 1
+
+note =========================================================================
+note Basic vkIo accessors
+note =========================================================================
+
+fn vk_w32 o ulong v uint to void
+  put vkIo o uchar and v 255
+  put vkIo add o 1 uchar and shr v 8 255
+  put vkIo add o 2 uchar and shr v 16 255
+  put vkIo add o 3 uchar and shr v 24 255
+end
+
+fn vk_w64 o ulong v ulong to void
+  i = ulong 0
+  while lt i 8 bound 8
+    put vkIo add o i uchar and shr v mul i 8 255
+    i = add i 1
+  end
+end
+
+fn vk_r32 o ulong to uint
+  b0 = uint get vkIo o
+  b1 = shl uint get vkIo add o 1 8
+  b2 = shl uint get vkIo add o 2 16
+  b3 = shl uint get vkIo add o 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn vk_r64 o ulong to ulong
+  r = ulong 0
+  i = ulong 0
+  while lt i 8 bound 8
+    r = or r shl ulong get vkIo add o i mul i 8
+    i = add i 1
+  end
+  ret r
+end
+
+fn vk_zfill o ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 65536
+    put vkIo add o i 0
+    i = add i 1
+  end
+end
+
+note =========================================================================
+note VRAM budget & environment override helpers
+note =========================================================================
+
+fn vk_read_vram_env to ulong
+  c = envcnt
+  kl = len vkEnvVram
+  i = ulong 0
+  while lt long i c bound 100000
+    k = envread i vkEnvBuf 0 63
+    if gt k long kl
+      uk = ulong k
+      ok = true
+      for j ulong kl bound 32
+        if ne get vkEnvBuf j get vkEnvVram j
+          ok = false
+          break
+        end
+      end
+      if ok
+        v = ulong 0
+        p = kl
+        while lt p uk bound 32
+          ch = get vkEnvBuf p
+          if and ge ch 48 le ch 57
+            v = add mul v 10 ulong sub ch 48
+          else
+            break
+          end
+          p = add p 1
+        end
+        if gt v 0
+          ret mul v 1048576
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn vk_vram_budget to ulong
+  b = get vkState 20
+  if gt b 0
+    ret b
+  end
+  t = get vkState 15
+  if gt t 0
+    ret t
+  end
+  ret 25769803776
+end
+
+note =========================================================================
+note Shared double-buffered staging batch & direct file-upload helpers
+note =========================================================================
+
+fn vk_stage_batch_prep buf_id ulong dst_off ulong nb ulong to bool
+  cur = get vkBatLen 0
+  hsz = shr get vkState 12 1
+  if gt cur 0
+    cur_end = add get vkBatDst 0 cur
+    if and eq buf_id get vkBatBuf 0 ge dst_off cur_end
+      gap = sub dst_off cur_end
+      if and le gap 4096 le add add cur gap nb hsz
+        put vkBatLen 0 add cur gap
+        ret true
+      end
+    end
+    if not vk_stage_batch_kick_cur
+      ret false
+    end
+  end
+  if not vk_stage_wait_half get vkBatHalf 0
+    ret false
+  end
+  put vkBatBuf 0 buf_id
+  put vkBatDst 0 dst_off
+  put vkBatLen 0 0
+  ret true
+end
+
+fn vk_stage_batch_append_file fd int file_off ulong buf_id ulong dst_off ulong nb ulong to bool
+  if eq nb 0
+    ret true
+  end
+  hsz = shr get vkState 12 1
+  sm = vk_stage_map
+  done = ulong 0
+  while lt done nb bound 4096
+    ch = sub nb done
+    if gt ch hsz
+      ch = hsz
+    end
+    if not vk_stage_batch_prep buf_id add dst_off done ch
+      ret false
+    end
+    h = get vkBatHalf 0
+    sbase = add mul h hsz get vkBatLen 0
+    sdone = ulong 0
+    while lt sdone ch bound 1024
+      rlen = sub ch sdone
+      if gt rlen 262144
+        rlen = ulong 262144
+      end
+      rr = pread fd vkFileBuf 0 rlen long add add file_off done sdone
+      if le rr 0
+        vk_stage_batch_reset
+        ret false
+      end
+      rn = ulong rr
+      ign = mapwrite sm add sbase sdone vkFileBuf 0 rn
+      sdone = add sdone rn
+    end
+    put vkBatLen 0 add get vkBatLen 0 ch
+    done = add done ch
+  end
+  ret true
+end
+
+fn vk_stage_batch_append_buf buf view uchar * src_off ulong buf_id ulong dst_off ulong nb ulong to bool
+  if eq nb 0
+    ret true
+  end
+  hsz = shr get vkState 12 1
+  sm = vk_stage_map
+  done = ulong 0
+  while lt done nb bound 4096
+    ch = sub nb done
+    if gt ch hsz
+      ch = hsz
+    end
+    if not vk_stage_batch_prep buf_id add dst_off done ch
+      ret false
+    end
+    h = get vkBatHalf 0
+    sbase = add mul h hsz get vkBatLen 0
+    ign = mapwrite sm sbase buf add src_off done ch
+    put vkBatLen 0 add get vkBatLen 0 ch
+    done = add done ch
+  end
+  ret true
+end
+
+fn vk_upload_file_direct fd int file_off ulong buf_id ulong dst_off ulong nb ulong to bool
+  if not vk_stage_batch_append_file fd file_off buf_id dst_off nb
+    ret false
+  end
+  ret vk_stage_batch_flush
+end

@@ -54,53 +54,8 @@ end
 
 text adaErrArch "ERR unsupported NVIDIA GPU architecture: direct backend supports Ampere (sm_86) and Ada (sm_89)\n"
 
-fn ada_read_vram_env to ulong
-  c = envcnt
-  kl = len adaEnvVram
-  i = ulong 0
-  while lt long i c bound 100000
-    k = envread i adaEnvBuf 0 63
-    if gt k long kl
-      uk = ulong k
-      ok = true
-      for j ulong kl bound 32
-        if ne get adaEnvBuf j get adaEnvVram j
-          ok = false
-          break
-        end
-      end
-      if ok
-        v = ulong 0
-        p = kl
-        while lt p uk bound 32
-          ch = get adaEnvBuf p
-          if and ge ch 48 le ch 57
-            v = add mul v 10 ulong sub ch 48
-          else
-            break
-          end
-          p = add p 1
-        end
-        if gt v 0
-          ret mul v 1048576
-        end
-      end
-    end
-    i = add i 1
-  end
-  ret 0
-end
-
-fn vk_vram_budget to ulong
-  b = get vkState 20
-  if gt b 0
-    ret b
-  end
-  t = get vkState 15
-  if gt t 0
-    ret t
-  end
-  ret 25769803776
+fn vk_buf_copy dst_va ulong src_va ulong n ulong to bool
+  ret ada_dma_copy dst_va src_va n
 end
 
 fn vk_init_ctx to bool
@@ -112,8 +67,8 @@ fn vk_init_ctx to bool
   put adaCmdUsed 0 0
   put adaDispCnt 0 0
   put adaDispErr 0 0
-  put adaBatLen 0 0
-  put adaBatHalf 0 0
+  put vkBatLen 0 0
+  put vkBatHalf 0 0
   put adaDmaPend 0 0
   put adaDmaPend 1 0
   put adaPut 0 0
@@ -229,7 +184,7 @@ fn vk_init_ctx to bool
   end
   put vkState 17 vfree
   note Effective VRAM budget: explicit OMEGAPULSAR_VRAM_MB override, else live vfree - 512 MiB margin (when vfree < vtot)
-  eb = ada_read_vram_env
+  eb = vk_read_vram_env
   if gt eb 0
     if lt eb vtot
       put vkState 20 eb
@@ -734,12 +689,16 @@ end
 fn vk_stage_batch_reset to void
   ign0 = ada_dma_wait_slot 0
   ign1 = ada_dma_wait_slot 1
-  put adaBatLen 0 0
-  put adaBatHalf 0 0
+  put vkBatLen 0 0
+  put vkBatHalf 0 0
+end
+
+fn vk_stage_wait_half half ulong to bool
+  ret ada_dma_wait_slot half
 end
 
 fn vk_stage_batch_kick_cur to bool
-  blen = get adaBatLen 0
+  blen = get vkBatLen 0
   if eq blen 0
     ret true
   end
@@ -748,16 +707,16 @@ fn vk_stage_batch_kick_cur to bool
       ret false
     end
   end
-  h = get adaBatHalf 0
+  h = get vkBatHalf 0
   hsz = shr get vkState 12 1
   soff = mul h hsz
-  dst_va = add get vkBufH get adaBatBuf 0 get adaBatDst 0
+  dst_va = add get vkBufH get vkBatBuf 0 get vkBatDst 0
   src_va = add get vkState 11 soff
   if not ada_dma_kick_slot h dst_va src_va blen
     ret false
   end
-  put adaBatLen 0 0
-  put adaBatHalf 0 xor h 1
+  put vkBatLen 0 0
+  put vkBatHalf 0 xor h 1
   ret true
 end
 
@@ -771,105 +730,11 @@ fn vk_stage_batch_flush to bool
   ret ada_dma_wait_slot 1
 end
 
-fn vk_stage_batch_prep buf_id ulong dst_off ulong nb ulong to bool
-  cur = get adaBatLen 0
-  hsz = shr get vkState 12 1
-  if gt cur 0
-    cur_end = add get adaBatDst 0 cur
-    if and eq buf_id get adaBatBuf 0 ge dst_off cur_end
-      gap = sub dst_off cur_end
-      if and le gap 4096 le add add cur gap nb hsz
-        put adaBatLen 0 add cur gap
-        ret true
-      end
-    end
-    if not vk_stage_batch_kick_cur
-      ret false
-    end
-  end
-  if not ada_dma_wait_slot get adaBatHalf 0
-    ret false
-  end
-  put adaBatBuf 0 buf_id
-  put adaBatDst 0 dst_off
-  put adaBatLen 0 0
-  ret true
-end
-
-fn vk_stage_batch_append_file fd int file_off ulong buf_id ulong dst_off ulong nb ulong to bool
-  if eq nb 0
-    ret true
-  end
-  hsz = shr get vkState 12 1
-  sm = get adaMMap get adaSlot 6
-  done = ulong 0
-  while lt done nb bound 4096
-    ch = sub nb done
-    if gt ch hsz
-      ch = hsz
-    end
-    if not vk_stage_batch_prep buf_id add dst_off done ch
-      ret false
-    end
-    h = get adaBatHalf 0
-    sbase = add mul h hsz get adaBatLen 0
-    sdone = ulong 0
-    while lt sdone ch bound 1024
-      rlen = sub ch sdone
-      if gt rlen 262144
-        rlen = ulong 262144
-      end
-      rr = pread fd adaFileBuf 0 rlen long add add file_off done sdone
-      if le rr 0
-        vk_stage_batch_reset
-        ret false
-      end
-      rn = ulong rr
-      ign = mapwrite sm add sbase sdone adaFileBuf 0 rn
-      sdone = add sdone rn
-    end
-    put adaBatLen 0 add get adaBatLen 0 ch
-    done = add done ch
-  end
-  ret true
-end
-
-fn vk_stage_batch_append_buf buf view uchar * src_off ulong buf_id ulong dst_off ulong nb ulong to bool
-  if eq nb 0
-    ret true
-  end
-  hsz = shr get vkState 12 1
-  sm = get adaMMap get adaSlot 6
-  done = ulong 0
-  while lt done nb bound 4096
-    ch = sub nb done
-    if gt ch hsz
-      ch = hsz
-    end
-    if not vk_stage_batch_prep buf_id add dst_off done ch
-      ret false
-    end
-    h = get adaBatHalf 0
-    sbase = add mul h hsz get adaBatLen 0
-    ign = mapwrite sm sbase buf add src_off done ch
-    put adaBatLen 0 add get adaBatLen 0 ch
-    done = add done ch
-  end
-  ret true
-end
-
-fn vk_upload_file_direct fd int file_off ulong buf_id ulong dst_off ulong nb ulong to bool
-  if not vk_stage_batch_append_file fd file_off buf_id dst_off nb
-    ret false
-  end
-  ret vk_stage_batch_flush
-end
-
 fn vk_upload buf_id ulong dst_off ulong src_va ulong n ulong to bool
   if eq n 0
     ret true
   end
-  if gt get adaBatLen 0 0
+  if gt get vkBatLen 0 0
     if not vk_stage_batch_flush
       ret false
     end
@@ -897,7 +762,7 @@ fn vk_download dst_va ulong buf_id ulong src_off ulong n ulong to bool
   if eq n 0
     ret true
   end
-  if gt get adaBatLen 0 0
+  if gt get vkBatLen 0 0
     if not vk_stage_batch_flush
       ret false
     end

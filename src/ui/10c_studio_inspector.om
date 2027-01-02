@@ -1,0 +1,1436 @@
+global g_hb_sdx_x uint 1
+global g_hb_sdx_y uint 1
+
+global g_sp_scrub_foc uint 1
+global g_sp_scrub_x0 int 1
+global g_sp_scrub_moved uint 1
+global g_sp_scrub_v0 int 1
+
+fn sp_scrub_arm foc uint mx uint to void
+put g_sp_scrub_foc 0 foc
+put g_sp_scrub_x0 0 int mx
+put g_sp_scrub_moved 0 0
+v = int 0
+if eq foc FOC_W
+v = int get g_sd_w 0
+end
+if eq foc FOC_H
+v = int get g_sd_h 0
+end
+if eq foc FOC_STEPS
+v = int get g_sd_steps 0
+end
+if eq foc FOC_CFG
+v = int get g_sd_cfg10 0
+end
+if eq foc FOC_BATCH
+v = int get g_sd_batch 0
+end
+if eq foc FOC_BRUSH
+v = int get g_msk_rad 0
+end
+if eq foc FOC_STR
+v = int get g_sd_str100 0
+end
+if eq foc FOC_FRAMES
+v = int get g_sd_frames 0
+end
+if eq foc FOC_FPS
+v = int get g_sd_fps 0
+end
+put g_sp_scrub_v0 0 v
+end
+
+note ImGui-style drag: 4 px per step (W/H 64, Steps 1, CFG 0.1, Batch 1)
+fn sp_scrub_move mx uint to void
+dxv = sub int mx get g_sp_scrub_x0 0
+ad = dxv
+if lt ad 0
+ad = sub 0 ad
+end
+if and eq get g_sp_scrub_moved 0 0 le ad 3
+ret
+end
+put g_sp_scrub_moved 0 1
+st = div dxv 4
+foc = get g_sp_scrub_foc 0
+v = add get g_sp_scrub_v0 0 st
+if or eq foc FOC_W eq foc FOC_H
+v = add get g_sp_scrub_v0 0 mul st 64
+if lt v 64
+v = int 64
+end
+mxlim = int get g_sd_max_w 0
+if eq foc FOC_H
+mxlim = int get g_sd_max_h 0
+end
+if le mxlim 0
+mxlim = int 4096
+end
+if gt v mxlim
+v = mxlim
+end
+if eq foc FOC_W
+put g_sd_w 0 uint v
+else
+put g_sd_h 0 uint v
+end
+ret
+end
+if eq foc FOC_FRAMES
+if lt v 1
+v = int 1
+end
+mflim = int get g_sd_max_fr 0
+if le mflim 0
+mflim = int 121
+end
+if gt v mflim
+v = mflim
+end
+put g_sd_frames 0 uint v
+ret
+end
+if eq foc FOC_FPS
+if lt v 1
+v = int 1
+end
+if gt v 60
+v = int 60
+end
+put g_sd_fps 0 uint v
+ret
+end
+if eq foc FOC_STEPS
+if lt v 1
+v = int 1
+end
+if gt v 100
+v = int 100
+end
+put g_sd_steps 0 uint v
+ret
+end
+if eq foc FOC_CFG
+if lt v 0
+v = int 0
+end
+if gt v 300
+v = int 300
+end
+put g_sd_cfg10 0 uint v
+ret
+end
+if eq foc FOC_BATCH
+if lt v 1
+v = int 1
+end
+if gt v 16
+v = int 16
+end
+put g_sd_batch 0 uint v
+ret
+end
+if eq foc FOC_BRUSH
+v = add get g_sp_scrub_v0 0 div dxv 2
+if lt v 4
+v = int 4
+end
+if gt v 200
+v = int 200
+end
+put g_msk_rad 0 uint v
+ret
+end
+if eq foc FOC_STR
+v = add get g_sp_scrub_v0 0 div dxv 2
+if lt v 0
+v = int 0
+end
+if gt v 100
+v = int 100
+end
+put g_sd_str100 0 uint v
+end
+end
+
+fn sp_scrub_release to uint
+foc = get g_sp_scrub_foc 0
+if eq foc 0
+ret 0
+end
+moved = get g_sp_scrub_moved 0
+put g_sp_scrub_foc 0 0
+put g_sp_scrub_moved 0 0
+if eq moved 0
+sp_num_begin foc
+end
+ret 1
+end
+
+fn sp_num_focused to uint
+f = get g_sp_focus 0
+if or and ge f FOC_W le f FOC_STR or eq f FOC_FRAMES eq f FOC_FPS
+ret 1
+end
+ret 0
+end
+
+fn sp_num_seed foc uint to void
+tb_reset
+if eq foc FOC_W
+tb_app_u32 get g_sd_w 0
+end
+if eq foc FOC_H
+tb_app_u32 get g_sd_h 0
+end
+if eq foc FOC_STEPS
+tb_app_u32 get g_sd_steps 0
+end
+if eq foc FOC_CFG
+tb_app_f10 get g_sd_cfg10 0
+end
+if eq foc FOC_BATCH
+tb_app_u32 get g_sd_batch 0
+end
+if eq foc FOC_BRUSH
+tb_app_u32 get g_msk_rad 0
+end
+if eq foc FOC_STR
+tb_app_f100 get g_sd_str100 0
+end
+if eq foc FOC_FRAMES
+tb_app_u32 get g_sd_frames 0
+end
+if eq foc FOC_FPS
+tb_app_u32 get g_sd_fps 0
+end
+n = tb_len
+i = ulong 0
+while lt i n bound 16
+put g_sp_num_buf i get g_tbuf i
+i = add i 1
+end
+put g_sp_num_len 0 n
+put g_sp_num_fresh 0 1
+end
+
+fn sp_num_commit to void
+foc = get g_sp_focus 0
+if eq sp_num_focused 0
+ret
+end
+n = get g_sp_num_len 0
+v = ulong 0
+frac = ulong 0
+dot = uint 0
+fdig = uint 0
+i = ulong 0
+while lt i n bound 16
+c = get g_sp_num_buf i
+if eq c 46
+dot = uint 1
+end
+if and ge c 48 le c 57
+if eq dot 0
+if lt v 1000000
+v = add mul v 10 ulong sub c 48
+end
+else
+if lt fdig 2
+frac = add mul frac 10 ulong sub c 48
+fdig = add fdig 1
+end
+end
+end
+i = add i 1
+end
+if gt n 0
+if eq foc FOC_W
+if lt v 64
+v = ulong 64
+end
+if gt v 4096
+v = ulong 4096
+end
+put g_sd_w 0 uint v
+end
+if eq foc FOC_H
+if lt v 64
+v = ulong 64
+end
+if gt v 4096
+v = ulong 4096
+end
+put g_sd_h 0 uint v
+end
+if eq foc FOC_STEPS
+if lt v 1
+v = ulong 1
+end
+if gt v 100
+v = ulong 100
+end
+put g_sd_steps 0 uint v
+end
+if eq foc FOC_BATCH
+if lt v 1
+v = ulong 1
+end
+if gt v 16
+v = ulong 16
+end
+put g_sd_batch 0 uint v
+end
+if eq foc FOC_FRAMES
+if lt v 1
+v = ulong 1
+end
+if gt v 256
+v = ulong 256
+end
+put g_sd_frames 0 uint v
+end
+if eq foc FOC_FPS
+if lt v 1
+v = ulong 1
+end
+if gt v 60
+v = ulong 60
+end
+put g_sd_fps 0 uint v
+end
+if eq foc FOC_CFG
+if eq fdig 2
+frac = div frac 10
+end
+v = add mul v 10 frac
+if gt v 300
+v = ulong 300
+end
+put g_sd_cfg10 0 uint v
+end
+if eq foc FOC_BRUSH
+if lt v 4
+v = ulong 4
+end
+if gt v 200
+v = ulong 200
+end
+put g_msk_rad 0 uint v
+end
+if eq foc FOC_STR
+if eq dot 0
+if eq v 1
+v = ulong 100
+end
+else
+if eq fdig 1
+frac = mul frac 10
+end
+v = add mul v 100 frac
+end
+if gt v 100
+v = ulong 100
+end
+put g_sd_str100 0 uint v
+end
+end
+put g_sp_focus 0 FOC_PROMPT
+put g_sp_num_fresh 0 0
+sd_clamp_caps 1
+end
+
+fn sp_num_cancel to void
+put g_sp_focus 0 FOC_PROMPT
+put g_sp_num_fresh 0 0
+sd_clamp_caps 1
+end
+
+fn sp_num_begin foc uint to void
+if and ne sp_num_focused 0 ne get g_sp_focus 0 foc
+sp_num_commit
+end
+sp_num_seed foc
+put g_sp_focus 0 foc
+end
+
+fn sp_num_key code uint mods uint to uint
+sh = and mods 1
+d = int 0
+if or or eq code 103 eq code 13 eq code 78
+d = int 1
+end
+if or or eq code 108 eq code 12 eq code 74
+d = int -1
+end
+foc = get g_sp_focus 0
+if and ne d 0 or ne sp_opt_is_num foc 0 or eq foc FOC_BRUSH eq foc FOC_STR
+c0 = sp_chip_sig
+sp_num_commit
+sp_dial_step foc d
+sp_num_seed foc
+put g_sp_focus 0 foc
+if or eq foc FOC_BRUSH eq foc FOC_STR
+ret 1
+end
+ret sp_insp_dirty c0
+end
+if eq code 1
+sp_num_cancel
+ret 1
+end
+if or eq code 28 eq code 15
+sp_num_commit
+ret 1
+end
+if eq code 14
+n = get g_sp_num_len 0
+put g_sp_num_fresh 0 0
+if gt n 0
+put g_sp_num_len 0 sub n 1
+end
+ret 1
+end
+ch = evdev_char code sh
+ok = uint 0
+if and ge ch 48 le ch 57
+ok = uint 1
+end
+if and eq ch 46 or eq get g_sp_focus 0 FOC_CFG eq get g_sp_focus 0 FOC_STR
+ok = uint 1
+end
+if eq ok 0
+ret 1
+end
+if ne get g_sp_num_fresh 0 0
+put g_sp_num_len 0 0
+put g_sp_num_fresh 0 0
+end
+n = get g_sp_num_len 0
+if eq ch 46
+has = uint 0
+i = ulong 0
+while lt i n bound 16
+if eq get g_sp_num_buf i 46
+has = uint 1
+end
+i = add i 1
+end
+if ne has 0
+ret 1
+end
+end
+if lt n 8
+put g_sp_num_buf n ch
+put g_sp_num_len 0 add n 1
+end
+ret 1
+end
+
+fn sp_emit_insp_pm xy ulong w uint lbl view uchar * val_n ulong foc_id uint to void
+x = uint and xy 4294967295
+y = uint shr xy 32
+mx = get g_sp_mx 0
+my = get g_sp_my 0
+vx = add x 86
+vw = sub w 86
+foc = uint 0
+if eq get g_sp_focus 0 foc_id
+foc = uint 1
+end
+lcol = th_col TH_MUTED
+if ne foc 0
+lcol = th_col TH_SUBTEXT
+end
+dl_text_s x add y 7 13 lcol lbl
+rhov = ui_inrc mx my vx y vw 28
+mhov = ui_inrc mx my vx y 29 28
+phov = ui_inrc mx my sub add vx vw 29 y 29 28
+bcol = uint 0x22ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+bcol = th_col TH_BORDER
+end
+if ne rhov 0
+bcol = uint 0x36ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+bcol = th_col TH_BORDER_HI
+end
+end
+if ne foc 0
+bcol = th_col TH_BORDER_HI
+end
+dl_rrect vx y vw 28 9 th_col TH_INSPIN
+dl_rstr vx y vw 28 9 1 bcol
+if ne foc 0
+dl_line add vx 9 add y 1 sub add vx vw 9 add y 1 th_col TH_CATCHLIGHT
+end
+pm_hbg = uint 0x18ffffff
+pm_div = uint 0x1affffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+pm_hbg = th_col TH_CHIPHI
+pm_div = th_col TH_DIV
+end
+mfg = th_col TH_MUTED
+if ne mhov 0
+dl_rrect add vx 2 add y 2 26 24 7 pm_hbg
+mfg = th_col TH_WHITEHI
+end
+dl_text_s add vx 11 add y 6 14 mfg t_mb_minus
+dl_line add vx 29 add y 6 add vx 29 add y 22 pm_div
+pfg = th_col TH_MUTED
+if ne phov 0
+dl_rrect sub add vx vw 28 add y 2 26 24 7 pm_hbg
+pfg = th_col TH_WHITEHI
+end
+dl_text_s sub add vx vw 18 add y 6 14 pfg t_mb_plus
+dl_line sub add vx vw 29 add y 6 sub add vx vw 29 add y 22 pm_div
+midw = sub vw 58
+vn = val_n
+if ne foc 0
+vn = get g_sp_num_len 0
+end
+tw = fb_measure_utf8 g_tbuf 0 val_n 13
+if ne foc 0
+tw = fb_measure_utf8 g_sp_num_buf 0 vn 13
+end
+tx = add add vx 29 div sub midw tw 2
+if ne foc 0
+if and ne get g_sp_num_fresh 0 0 gt get g_sp_num_len 0 0
+dl_rect sub tx 2 add y 5 add tw 4 18 th_col TH_SEL
+end
+end
+vfg = th_col TH_TEXT
+if or ne foc 0 ne rhov 0
+vfg = th_col TH_WHITEHI
+end
+if ne foc 0
+dl_text tx add y 7 13 vfg g_sp_num_buf 0 vn
+dl_rect add tx add tw 2 add y 6 1 16 th_col TH_ACCENT_HI
+else
+dl_text tx add y 7 13 vfg g_tbuf 0 val_n
+end
+end
+
+fn sp_emit_insp_txt xy ulong w uint foc_id uint lbl view uchar * to void
+x = uint and xy 4294967295
+y = uint shr xy 32
+mx = get g_sp_mx 0
+my = get g_sp_my 0
+vx = add x 86
+vw = sub w 86
+foc = uint 0
+if eq get g_sp_focus 0 foc_id
+foc = uint 1
+end
+lcol = th_col TH_MUTED
+if ne foc 0
+lcol = th_col TH_SUBTEXT
+end
+dl_text_s x add y 7 13 lcol lbl
+bcol = uint 0x22ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+bcol = th_col TH_BORDER
+end
+if ne ui_inrc mx my vx y vw 28 0
+bcol = uint 0x36ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+bcol = th_col TH_BORDER_HI
+end
+end
+if ne foc 0
+bcol = th_col TH_BORDER_HI
+end
+dl_rrect vx y vw 28 9 th_col TH_INSPIN
+dl_rstr vx y vw 28 9 1 bcol
+if ne foc 0
+dl_line add vx 9 add y 1 sub add vx vw 9 add y 1 th_col TH_CATCHLIGHT
+end
+dl_clip add vx 8 y sub vw 10 28
+if eq foc_id FOC_SEED
+put g_hb_sdx_x 0 0
+if gt get g_sd_seed_len 0 0
+if and eq get g_sp_focus 0 FOC_SEED ne get g_sp_fld_fresh 0 0
+tb_reset
+tb_app_slice g_sd_seed_buf 0 get g_sd_seed_len 0
+hl_w = fb_measure_utf8 g_tbuf 0 tb_len 13
+dl_rect add vx 6 add y 5 add hl_w 4 18 th_col TH_SEL
+end
+dl_text add vx 8 add y 7 13 th_col TH_TEXT g_sd_seed_buf 0 get g_sd_seed_len 0
+cx = sub add vx vw 24
+put g_hb_sdx_x 0 cx
+put g_hb_sdx_y 0 y
+xc = th_col TH_MUTED
+if ne ui_inrc mx my cx y 22 28 0
+xc = th_col TH_WHITEHI
+xc_bg = uint 0x18ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+xc_bg = th_col TH_CHIPHI
+end
+dl_rrect add cx 2 add y 4 18 20 6 xc_bg
+end
+dl_text_s add cx 6 add y 7 13 xc t_sp_x
+else
+dl_text_s add vx 8 add y 7 13 th_col TH_DIM t_in_sd_ph
+end
+end
+if eq foc_id FOC_LORA
+if gt get g_sd_lora_len 0 0
+if and eq get g_sp_focus 0 FOC_LORA ne get g_sp_fld_fresh 0 0
+tb_reset
+tb_app_slice g_sd_lora_buf 0 get g_sd_lora_len 0
+hl_w = fb_measure_utf8 g_tbuf 0 tb_len 13
+dl_rect add vx 6 add y 5 add hl_w 4 18 th_col TH_SEL
+end
+dl_text add vx 8 add y 7 13 th_col TH_TEXT g_sd_lora_buf 0 get g_sd_lora_len 0
+else
+dl_text_s add vx 8 add y 7 13 th_col TH_DIM t_in_lora_ph
+end
+end
+dl_clip_reset
+end
+
+global g_pr_ls ulong 4097
+global g_pr_ln uint 1
+global g_neg_ls ulong 257
+global g_neg_ln uint 1
+global g_neg_scrl int 1
+global g_neg_maxs int 1
+global g_neg_prev_n ulong 1
+global g_hb_in_neg_y uint 1
+
+fn sp_neg_wrap maxw uint lpx uint to void
+nn = get g_sd_neg_len 0
+px = sc_px lpx
+if lt px 8
+px = uint 8
+end
+k = uint 0
+put g_neg_ls 0 0
+s = ulong 0
+i = ulong 0
+x = uint 0
+sp = ulong 0
+while and lt i nn lt k 254 bound 1024
+if eq get g_sd_neg_buf i 10
+k = add k 1
+put g_neg_ls ulong k add i 1
+i = add i 1
+s = i
+x = uint 0
+sp = ulong 0
+continue
+end
+dc = utf8_decode g_sd_neg_buf i nn
+bl = and dc 255
+if eq bl 0
+break
+end
+a = unsc_px fb_measure_cp_phys uint shr dc 8 px
+if and gt i s gt add x a maxw
+b = i
+if and gt sp s le sp i
+b = sp
+end
+k = add k 1
+put g_neg_ls ulong k b
+s = b
+x = uint 0
+sp = ulong 0
+i = b
+continue
+end
+x = add x a
+i = add i bl
+if eq get g_sd_neg_buf sub i 1 32
+sp = i
+end
+end
+put g_neg_ln 0 add k 1
+end
+
+fn sp_pr_wrap maxw uint lpx uint to void
+pn = get g_cur_prompt_n 0
+px = sc_px lpx
+if lt px 8
+px = uint 8
+end
+k = uint 0
+put g_pr_ls 0 0
+s = ulong 0
+i = ulong 0
+x = uint 0
+sp = ulong 0
+while lt i pn bound 20000
+if eq get g_cur_prompt i 10
+k = add k 1
+put g_pr_ls ulong k add i 1
+i = add i 1
+s = i
+x = uint 0
+sp = ulong 0
+continue
+end
+dc = utf8_decode g_cur_prompt i pn
+bl = and dc 255
+if eq bl 0
+break
+end
+a = unsc_px fb_measure_cp_phys uint shr dc 8 px
+if and gt i s gt add x a maxw
+b = i
+if and gt sp s le sp i
+b = sp
+end
+k = add k 1
+put g_pr_ls ulong k b
+s = b
+x = uint 0
+sp = ulong 0
+i = b
+continue
+end
+x = add x a
+i = add i bl
+if eq get g_cur_prompt sub i 1 32
+sp = i
+end
+end
+put g_pr_ln 0 add k 1
+end
+
+fn sp_emit_insp_seg xy ulong wh ulong flags uint a view uchar * off ulong n ulong to void
+x = uint and xy 4294967295
+y = uint shr xy 32
+w = uint and wh 4294967295
+h = uint shr wh 32
+act = and flags 1
+hov = and shr flags 1 1
+fg = th_col TH_MUTED
+if ne act 0
+dl_rrect x y w h 8 th_col TH_THUMB
+if and gt w 4 gt h 6
+dl_rrect add x 1 add y 1 sub w 2 shr h 1 7 0x0bffffff
+end
+dl_rstr x y w h 8 1 th_col TH_BORDER_HI
+if gt w 16
+dl_line add x 8 add y 1 sub add x w 8 add y 1 th_col TH_CATCHLIGHT
+end
+fg = th_col TH_WHITEHI
+else
+if ne hov 0
+sh_bg = uint 0x16ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+sh_bg = th_col TH_CHIPHI
+end
+dl_rrect x y w h 8 sh_bg
+fg = th_col TH_TEXT
+end
+end
+tw = fb_measure_utf8 a off n 12
+tx = add x 4
+if gt w tw
+tx = add x div sub w tw 2
+end
+ty = add y div sub h 12 2
+if gt ty 1
+ty = sub ty 1
+end
+dl_text tx ty 12 fg a off n
+end
+
+fn sp_emit_inspector lw uint lh uint to void
+iw = sp_insp_w lw
+if eq iw 0
+put g_hb_vram_w 0 0
+sd_stop_gpu_mon
+ret
+end
+mx = get g_sp_mx 0
+my = get g_sp_my 0
+note Right Options drawer (smoked obsidian glass, docked cleanly below 52px topbar)
+ix = sp_insp_x lw
+y0_d = sp_top_h
+if ge y0_d lh
+ret
+end
+dl_rect ix y0_d iw sub lh y0_d th_col TH_INSP
+dl_line ix y0_d ix lh th_col TH_DIV
+if gt iw 2
+in_shn = uint 0x0effffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+in_shn = uint 0x80ffffff
+end
+dl_line add ix 1 y0_d add ix 1 lh in_shn
+end
+
+pad = uint 16
+x = add ix pad
+w = sub iw mul pad 2
+y = add y0_d 16
+
+note Header: PRO OPTIONS (max WxH) | Ghost Reset & Close
+sp_draw_gem x add y 7 8 th_col TH_ACCENT_B
+dl_text_s add x 14 add y 5 12 th_col TH_WHITEHI t_in_pro_h
+hdr_end = add add x 14 fb_measure_s t_in_pro_h 12
+mw_l = get g_sd_max_w 0
+mh_l = get g_sd_max_h 0
+if and gt mw_l 0 gt mh_l 0
+tb_reset
+tb_app t_in_max_p
+tb_app_u32 mw_l
+tb_app t_in_max_x
+tb_app_u32 mh_l
+if and ne get g_sd_mode 0 0 gt get g_sd_max_fr 0 0
+tb_app t_sp_dot
+tb_app_u32 get g_sd_max_fr 0
+tb_app t_in_max_f
+end
+max_x = add hdr_end 8
+max_w = fb_measure_utf8 g_tbuf 0 tb_len 11
+if le add max_x max_w sub add x w 88
+dl_text max_x add y 6 11 th_col TH_META g_tbuf 0 tb_len
+end
+end
+rw = fb_measure_s t_in_reset 12
+rst_x = sub add x w add rw 38
+rst_w = add rw 14
+rhov_h = ui_inrc mx my rst_x add y0_d 14 rst_w 24
+rfg_h = th_col TH_MUTED
+if ne rhov_h 0
+rh_bg = uint 0x16ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+rh_bg = th_col TH_CHIPHI
+end
+dl_rrect rst_x add y0_d 14 rst_w 24 12 rh_bg
+rfg_h = th_col TH_WHITEHI
+end
+dl_text_s add rst_x 7 add y0_d 20 12 rfg_h t_in_reset
+cls_x = sub add x w 22
+chov_h = ui_inrc mx my cls_x add y0_d 14 24 24
+cfg_h = th_col TH_MUTED
+if ne chov_h 0
+ch_bg = uint 0x16ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+ch_bg = th_col TH_CHIPHI
+end
+dl_rrect cls_x add y0_d 14 24 24 12 ch_bg
+cfg_h = th_col TH_WHITEHI
+end
+dl_text_s add cls_x 8 add y0_d 19 14 cfg_h t_sp_x
+dl_line x add y0_d 45 add x w add y0_d 45 th_col TH_DIV
+y = add y 36
+
+note 5 Aspect Ratio pills inside a recessed segmented track
+dl_rrect sub x 2 sub y 2 add w 4 30 10 th_col TH_TRACK_BG
+tr_bdr = uint 0x20ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+tr_bdr = th_col TH_BORDER
+end
+dl_rstr sub x 2 sub y 2 add w 4 30 10 1 tr_bdr
+rbw = div sub w 20 5
+w_v = get g_sd_w 0
+h_v = get g_sd_h 0
+k = uint 0
+while lt k 5 bound 5
+rx = add x mul k add rbw 5
+rd = sp_ratio_dims k mul ulong w_v ulong h_v
+act = uint 0
+if and eq w_v uint and rd 4294967295 eq h_v uint shr rd 32
+act = uint 1
+end
+rhv = ui_inrc mx my rx y rbw 26
+s_fl = or act shl rhv 1
+s_xy = or ulong rx shl ulong y 32
+s_wh = or ulong rbw shl ulong 26 32
+if eq k 0
+sp_emit_insp_seg s_xy s_wh s_fl t_in_r0 0 len t_in_r0
+end
+if eq k 1
+sp_emit_insp_seg s_xy s_wh s_fl t_in_r1 0 len t_in_r1
+end
+if eq k 2
+sp_emit_insp_seg s_xy s_wh s_fl t_in_r2 0 len t_in_r2
+end
+if eq k 3
+sp_emit_insp_seg s_xy s_wh s_fl t_in_r3 0 len t_in_r3
+end
+if eq k 4
+sp_emit_insp_seg s_xy s_wh s_fl t_in_r4 0 len t_in_r4
+end
+k = add k 1
+end
+y = add y 38
+
+note Width / Height / Steps / Seed
+tb_reset
+tb_app_u32 get g_sd_w 0
+sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_w tb_len FOC_W
+y = add y 36
+
+tb_reset
+tb_app_u32 get g_sd_h 0
+sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_h tb_len FOC_H
+y = add y 36
+
+tb_reset
+tb_app_u32 get g_sd_steps 0
+sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_st tb_len FOC_STEPS
+y = add y 34
+
+note Per-model Step Quick-Pills (Low / Mid / High) inside recessed segmented track
+put g_hb_in_qst_y 0 y
+dl_rrect sub x 2 sub y 2 add w 4 28 10 th_col TH_TRACK_BG
+dl_rstr sub x 2 sub y 2 add w 4 28 10 1 tr_bdr
+qbw = div sub w 12 3
+st_v = get g_sd_steps 0
+qk = uint 0
+while lt qk 3 bound 3
+qx = add x mul qk add qbw 6
+qact = uint 0
+if eq st_v sd_model_step_tier qk
+qact = uint 1
+end
+qhv = ui_inrc mx my qx y qbw 24
+q_fl = or qact shl qhv 1
+q_xy = or ulong qx shl ulong y 32
+q_wh = or ulong qbw shl ulong 24 32
+if eq qk 0
+sp_emit_insp_seg q_xy q_wh q_fl t_in_q0 0 len t_in_q0
+end
+if eq qk 1
+sp_emit_insp_seg q_xy q_wh q_fl t_in_q1 0 len t_in_q1
+end
+if eq qk 2
+sp_emit_insp_seg q_xy q_wh q_fl t_in_q2 0 len t_in_q2
+end
+qk = add qk 1
+end
+y = add y 32
+
+put g_hb_in_sd_y 0 y
+sp_emit_insp_txt or ulong x shl ulong y 32 w FOC_SEED t_in_sd
+y = add y 42
+
+put g_hb_in_fr_y 0 0
+put g_hb_in_fps_y 0 0
+put g_hb_in_aud_y 0 0
+if ne get g_sd_mode 0 0
+put g_hb_in_fr_y 0 y
+tb_reset
+tb_app_u32 get g_sd_frames 0
+sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_fr tb_len FOC_FRAMES
+y = add y 36
+
+put g_hb_in_fps_y 0 y
+tb_reset
+tb_app_u32 get g_sd_fps 0
+sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_fps tb_len FOC_FPS
+y = add y 36
+
+put g_hb_in_aud_y 0 y
+dl_text_s x add y 7 13 th_col TH_MUTED t_in_aud
+vx_a = add x 86
+if eq sd_model_supports_audio 0
+dl_rrect vx_a y 104 28 9 th_col TH_INSPIN
+au_bdr = uint 0x1affffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+au_bdr = th_col TH_BORDER
+end
+dl_rstr vx_a y 104 28 9 1 au_bdr
+dl_text_s add vx_a 12 add y 7 12 th_col TH_DIM t_in_aud_ltx
+else
+ahov_i = ui_inrc mx my vx_a y 56 28
+abg_i = th_col TH_CHIP
+abdr_i = th_col TH_BORDER
+afg_i = th_col TH_MUTED
+adot_i = th_col TH_DIM
+if ne get g_sd_audio 0 0
+abg_i = th_col TH_THUMB
+abdr_i = th_col TH_BORDER_HI
+afg_i = th_col TH_WHITEHI
+adot_i = th_col TH_ACCENT_B
+else
+if ne ahov_i 0
+abg_i = th_col TH_CHIPHI
+abdr_i = 0x48ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+abdr_i = th_col TH_BORDER_HI
+end
+afg_i = th_col TH_TEXT
+end
+end
+sp_draw_machined vx_a y 56 28 14 abg_i abdr_i
+sp_draw_gem add vx_a 10 add y 10 8 adot_i
+if ne get g_sd_audio 0 0
+dl_text_s add vx_a 24 add y 7 12 afg_i t_in_on
+else
+dl_text_s add vx_a 24 add y 7 12 afg_i t_in_off
+end
+end
+y = add y 36
+end
+
+note Divider + Advanced collapsible
+dl_line x y add x w y th_col TH_DIV
+y = add y 12
+put g_hb_in_adv_y 0 y
+adv_hov = ui_inrc mx my sub x 6 sub y 3 add w 12 24
+adv_fg = th_col TH_SUBTEXT
+if or ne adv_hov 0 ne get g_sp_adv 0 0
+adv_fg = th_col TH_WHITEHI
+end
+if ne adv_hov 0
+adv_hbg = uint 0x14ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+adv_hbg = th_col TH_CHIPHI
+end
+dl_rrect sub x 6 sub y 3 add w 12 24 8 adv_hbg
+end
+if ne get g_sp_adv 0 0
+sp_tri_down add x 1 add y 6 th_col TH_ACCENT_HI
+dl_text_s add x 16 add y 1 13 adv_fg t_in_adv
+y = add y 28
+tb_reset
+tb_app_f10 get g_sd_cfg10 0
+sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_cfg tb_len FOC_CFG
+y = add y 36
+tb_reset
+tb_app_u32 get g_sd_batch 0
+sp_emit_insp_pm or ulong x shl ulong y 32 w t_in_bat tb_len FOC_BATCH
+y = add y 36
+sp_emit_insp_txt or ulong x shl ulong y 32 w FOC_LORA t_in_lora
+y = add y 38
+nl_col = th_col TH_MUTED
+if eq get g_sp_focus 0 FOC_NEG
+nl_col = th_col TH_SUBTEXT
+end
+dl_text_s x y 13 nl_col t_in_neg
+y = add y 22
+put g_hb_in_neg_y 0 y
+nbcol = uint 0x22ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+nbcol = th_col TH_BORDER
+end
+if ne ui_inrc mx my x y w 56 0
+nbcol = uint 0x36ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+nbcol = th_col TH_BORDER_HI
+end
+end
+if eq get g_sp_focus 0 FOC_NEG
+nbcol = th_col TH_BORDER_HI
+end
+dl_rrect x y w 56 9 th_col TH_INSPIN
+dl_rstr x y w 56 9 1 nbcol
+if eq get g_sp_focus 0 FOC_NEG
+dl_line add x 9 add y 1 sub add x w 9 add y 1 th_col TH_CATCHLIGHT
+end
+dl_clip add x 6 add y 4 sub w 10 48
+nn_l = get g_sd_neg_len 0
+if gt nn_l 0
+ntw = sub w 22
+sp_neg_wrap ntw 13
+nl_cnt = get g_neg_ln 0
+ntot = mul int nl_cnt 17
+nvh = int 44
+nmx = sub ntot nvh
+if lt nmx 0
+nmx = int 0
+end
+put g_neg_maxs 0 nmx
+if ne nn_l get g_neg_prev_n 0
+put g_neg_prev_n 0 nn_l
+put g_neg_scrl 0 nmx
+end
+if gt get g_neg_scrl 0 nmx
+put g_neg_scrl 0 nmx
+end
+if lt get g_neg_scrl 0 0
+put g_neg_scrl 0 0
+end
+ns0 = get g_neg_scrl 0
+nk = uint 0
+while lt nk nl_cnt bound 256
+nly = sub add int add y 6 mul int nk 17 ns0
+if and ge nly sub int y 17 lt nly add int y 56
+ls_n = get g_neg_ls ulong nk
+le_n = nn_l
+if lt add nk 1 nl_cnt
+le_n = get g_neg_ls ulong add nk 1
+end
+while and gt le_n ls_n eq get g_sd_neg_buf sub le_n 1 32 bound 1024
+le_n = sub le_n 1
+end
+if gt le_n ls_n
+if and eq get g_sp_focus 0 FOC_NEG ne get g_sp_fld_fresh 0 0
+slw_n = fb_measure_utf8 g_sd_neg_buf ls_n sub le_n ls_n 13
+if gt slw_n 0
+dl_rect add x 8 uint nly slw_n 17 th_col TH_SEL
+end
+end
+dl_text add x 8 uint nly 13 th_col TH_TEXT g_sd_neg_buf ls_n sub le_n ls_n
+end
+if and eq get g_sp_focus 0 FOC_NEG eq add nk 1 nl_cnt
+cw_n = fb_measure_utf8 g_sd_neg_buf ls_n sub le_n ls_n 13
+dl_rect add add x 8 add cw_n 1 uint add nly 1 1 15 th_col TH_ACCENT_HI
+end
+end
+nk = add nk 1
+end
+if gt nmx 0
+nth = div mul nvh nvh ntot
+if lt nth 14
+nth = int 14
+end
+nty = add int add y 6 div mul ns0 sub nvh nth nmx
+nsb_c = uint 0x48ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+nsb_c = uint 0x4864748b
+end
+dl_rrect sub add x w 6 uint nty 2 uint nth 1 nsb_c
+end
+else
+put g_neg_maxs 0 0
+put g_neg_scrl 0 0
+put g_neg_prev_n 0 0
+if eq get g_sp_focus 0 FOC_NEG
+dl_rect add x 8 add y 7 1 15 th_col TH_ACCENT_HI
+end
+dl_text_s add x 10 add y 8 13 th_col TH_DIM t_in_neg_ph
+end
+dl_clip_reset
+y = add y 68
+else
+put g_hb_in_neg_y 0 0
+sp_tri_right add x 3 add y 4 th_col TH_MUTED
+dl_text_s add x 16 add y 1 13 adv_fg t_in_adv
+y = add y 30
+end
+
+note Selected Recipe Prompt section
+put g_hb_in_pr_y 0 0
+if ne get g_cur_has 0 0
+dl_line x y add x w y th_col TH_DIV
+y = add y 14
+put g_hb_in_pr_y 0 y
+tb_reset
+tb_app t_sp_hash
+tb_app_slice g_cur_id 0 get g_cur_id_n 0
+tb_app t_in_pr_s
+dl_text x add y 4 13 th_col TH_SUBTEXT g_tbuf 0 tb_len
+cpyx = sub add x w 26
+put g_hb_in_cpy_x 0 cpyx
+usew = add fb_measure_s t_pc_usep 12 16
+usex = sub sub cpyx usew 6
+put g_hb_in_use_x 0 usex
+put g_hb_in_use_w 0 usew
+uhov = ui_inrc mx my usex y usew 22
+ubg = uint 0x14ffffff
+ubdr = uint 0x22ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+ubg = th_col TH_CHIP
+ubdr = th_col TH_BORDER
+end
+ufg = th_col TH_SUBTEXT
+if ne uhov 0
+ubg = uint 0x24ffffff
+ubdr = uint 0x42ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+ubg = th_col TH_CHIPHI
+ubdr = th_col TH_BORDER_HI
+end
+ufg = th_col TH_WHITEHI
+end
+dl_rrect usex y usew 22 11 ubg
+dl_rstr usex y usew 22 11 1 ubdr
+dl_text_s add usex 8 add y 4 12 ufg t_pc_usep
+note Copy icon (ghost button + double square)
+chov_c = ui_inrc mx my cpyx y 24 22
+ccol_c = th_col TH_MUTED
+if ne chov_c 0
+cp_hbg = uint 0x18ffffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+cp_hbg = th_col TH_CHIPHI
+end
+dl_rrect cpyx y 24 22 7 cp_hbg
+ccol_c = th_col TH_WHITEHI
+end
+dl_rstr add cpyx 9 add y 4 9 11 2 1 ccol_c
+dl_rrect add cpyx 6 add y 7 9 11 2 th_col TH_INSP
+dl_rstr add cpyx 6 add y 7 9 11 2 1 ccol_c
+y = add y 30
+note Pixel-accurate word-wrapped, scrollable recipe prompt (clipped cleanly above telemetry card)
+pn = get g_cur_prompt_n 0
+y0 = y
+vh = int 0
+if gt lh add y 138
+vh = int sub lh add y 138
+end
+tw = sub w 10
+if gt get g_sp_pr_maxs 0 0
+tw = sub tw 6
+end
+sp_pr_wrap tw 13
+if and eq get g_sp_pr_maxs 0 0 gt mul int get g_pr_ln 0 19 vh
+tw = sub tw 6
+sp_pr_wrap tw 13
+end
+tot = mul int get g_pr_ln 0 19
+mx_s = sub tot vh
+if lt mx_s 0
+mx_s = int 0
+end
+put g_sp_pr_maxs 0 mx_s
+if gt get g_sp_pr_scrl 0 mx_s
+put g_sp_pr_scrl 0 mx_s
+end
+if lt get g_sp_pr_scrl 0 0
+put g_sp_pr_scrl 0 0
+end
+if gt vh 0
+dl_clip x y0 w uint vh
+k = uint 0
+while lt k get g_pr_ln 0 bound 4096
+ly = sub add int y0 mul int k 19 get g_sp_pr_scrl 0
+if and ge ly sub int y0 19 lt ly add int y0 vh
+lstart2 = get g_pr_ls ulong k
+lend2 = pn
+if lt add k 1 get g_pr_ln 0
+lend2 = get g_pr_ls ulong add k 1
+end
+while and gt lend2 lstart2 eq get g_cur_prompt sub lend2 1 32 bound 4096
+lend2 = sub lend2 1
+end
+if and gt lend2 lstart2 eq get g_cur_prompt sub lend2 1 10
+lend2 = sub lend2 1
+end
+if gt lend2 lstart2
+if ne get g_pr_sel 0 0
+slw = fb_measure_utf8 g_cur_prompt lstart2 sub lend2 lstart2 13
+if gt slw 0
+dl_rect x uint ly slw 19 th_col TH_SEL
+end
+end
+dl_text x uint ly 13 th_col TH_INSP_TXT g_cur_prompt lstart2 sub lend2 lstart2
+end
+end
+k = add k 1
+end
+if gt mx_s 0
+th = div mul vh vh tot
+if lt th 16
+th = int 16
+end
+ty = add int y0 div mul get g_sp_pr_scrl 0 sub vh th mx_s
+dl_rrect sub add x w 3 uint ty 3 uint th 1 th_col TH_MUTED
+end
+dl_clip_reset
+end
+end
+
+note Docked Option-A Recessed Hardware Telemetry Card (VRAM Cap + Resident/Streamed + CPU / GPU / RAM / VRAM / DISK)
+sd_poll_mem
+put g_hb_vram_w 0 0
+if gt lh 144
+cy_t = sub lh 128
+ch_t = uint 116
+dl_rrect x cy_t w ch_t 10 th_col TH_INSPIN
+tel_bdr = uint 0x1effffff
+if eq get g_ui_theme 0 THEME_DAYLIGHT
+tel_bdr = th_col TH_BORDER
+end
+dl_rstr x cy_t w ch_t 10 1 tel_bdr
+px_t = add x 10
+pw_t = sub w 20
+cw_t = shr sub pw_t 12 1
+rx_t = add px_t add cw_t 12
+
+note Row 0: VRAM Tier Selector Pill (left) | Resident / Streamed Status (right)
+vc_v = get g_sd_vram_cap 0
+vl_w = fb_measure_s t_in_vc0 11
+if eq vc_v SD_VRAM_16G
+vl_w = fb_measure_s t_in_vc1 11
+end
+if eq vc_v SD_VRAM_12G
+vl_w = fb_measure_s t_in_vc2 11
+end
+if eq vc_v SD_VRAM_8G
+vl_w = fb_measure_s t_in_vc3 11
+end
+vp_w = add vl_w 18
+vp_h = uint 22
+vp_y = add cy_t 7
+vp_hov = ui_inrc mx my px_t vp_y vp_w vp_h
+vp_bg = th_col TH_CHIP
+vp_bdr = th_col TH_BORDER
+vp_fg = th_col TH_SUBTEXT
+if ne vc_v SD_VRAM_AUTO
+vp_bg = th_col TH_THUMB
+vp_bdr = th_col TH_BORDER_HI
+vp_fg = th_col TH_WHITEHI
+else
+if ne vp_hov 0
+vp_bg = th_col TH_CHIPHI
+vp_bdr = th_col TH_BORDER_HI
+vp_fg = th_col TH_WHITEHI
+end
+end
+if and ne vc_v SD_VRAM_AUTO ne vp_hov 0
+vp_bg = th_col TH_CHIPHI
+end
+sp_draw_machined px_t vp_y vp_w vp_h 11 vp_bg vp_bdr
+if eq vc_v SD_VRAM_AUTO
+dl_text_s add px_t 9 add vp_y 5 11 vp_fg t_in_vc0
+end
+if eq vc_v SD_VRAM_16G
+dl_text_s add px_t 9 add vp_y 5 11 vp_fg t_in_vc1
+end
+if eq vc_v SD_VRAM_12G
+dl_text_s add px_t 9 add vp_y 5 11 vp_fg t_in_vc2
+end
+if eq vc_v SD_VRAM_8G
+dl_text_s add px_t 9 add vp_y 5 11 vp_fg t_in_vc3
+end
+put g_hb_vram_x 0 px_t
+put g_hb_vram_y 0 vp_y
+put g_hb_vram_w 0 vp_w
+put g_hb_vram_h 0 vp_h
+
+is_strm = sd_vram_is_streamed
+rs_w = fb_measure_s t_in_res 11
+rs_col = th_col TH_ACCENT_B
+rs_fg = th_col TH_SUBTEXT
+if ne is_strm 0
+rs_w = fb_measure_s t_in_strm 11
+rs_col = th_col TH_ACCENT_A
+rs_fg = th_col TH_ACCENT_A
+end
+rs_tx = sub add px_t pw_t rs_w
+sp_draw_gem sub rs_tx 11 add vp_y 8 6 rs_col
+if ne is_strm 0
+dl_text_s rs_tx add vp_y 5 11 rs_fg t_in_strm
+else
+dl_text_s rs_tx add vp_y 5 11 rs_fg t_in_res
+end
+dl_line px_t add cy_t 34 add px_t pw_t add cy_t 34 th_col TH_DIV
+
+note Row 1: CPU (left) | GPU (right)
+ry1 = add cy_t 40
+dl_text_s px_t ry1 11 th_col TH_META t_in_cpu_s
+cpct = uint 0
+if ne get g_sd_cpu_ok 0 0
+cpct = get g_sd_cpu_pct 0
+tb_reset
+tb_app_u32 cpct
+tb_app t_in_pct
+vw1 = fb_measure_utf8 g_tbuf 0 tb_len 11
+dl_text sub add px_t cw_t vw1 ry1 11 th_col TH_SUBTEXT g_tbuf 0 tb_len
+end
+dl_rrect px_t add ry1 15 cw_t 3 2 th_col TH_TRACK_BG
+cf1 = div mul cw_t cpct 100
+if gt cf1 0
+cc1 = th_col TH_ACCENT_A
+if ge cpct 90
+cc1 = th_col TH_RED
+end
+dl_rrect px_t add ry1 15 cf1 3 2 cc1
+end
+
+dl_text_s rx_t ry1 11 th_col TH_META t_in_gpu_s
+gpct = uint 0
+if ne get g_sd_gpu_ok 0 0
+gpct = get g_sd_gpu_pct 0
+tb_reset
+tb_app_u32 gpct
+tb_app t_in_pct
+vw2 = fb_measure_utf8 g_tbuf 0 tb_len 11
+dl_text sub add rx_t cw_t vw2 ry1 11 th_col TH_SUBTEXT g_tbuf 0 tb_len
+end
+dl_rrect rx_t add ry1 15 cw_t 3 2 th_col TH_TRACK_BG
+gf1 = div mul cw_t gpct 100
+if gt gf1 0
+gc1 = th_col TH_ACCENT_B
+if ge gpct 90
+gc1 = th_col TH_RED
+end
+dl_rrect rx_t add ry1 15 gf1 3 2 gc1
+end
+
+note Row 2: RAM (left) | VRAM (right)
+ry2 = add cy_t 65
+dl_text_s px_t ry2 11 th_col TH_META t_in_ram_s
+rpct = uint 0
+if gt get g_sd_ram_tot 0 0
+ru_g = div add get g_sd_ram_used 0 512 1024
+rt_g = div add get g_sd_ram_tot 0 512 1024
+rpct = div mul get g_sd_ram_used 0 100 get g_sd_ram_tot 0
+if gt rpct 100
+rpct = uint 100
+end
+tb_reset
+tb_app_u32 ru_g
+tb_app t_in_sl
+tb_app_u32 rt_g
+tb_app t_in_g_u
+vw3 = fb_measure_utf8 g_tbuf 0 tb_len 11
+dl_text sub add px_t cw_t vw3 ry2 11 th_col TH_SUBTEXT g_tbuf 0 tb_len
+end
+dl_rrect px_t add ry2 15 cw_t 3 2 th_col TH_TRACK_BG
+rf1 = div mul cw_t rpct 100
+if gt rf1 0
+rc1 = th_col TH_SUBTEXT
+if ge rpct 90
+rc1 = th_col TH_RED
+end
+dl_rrect px_t add ry2 15 rf1 3 2 rc1
+end
+
+dl_text_s rx_t ry2 11 th_col TH_META t_in_vrm_s
+vpct = uint 0
+if gt get g_sd_vram_tot 0 0
+vpct = div mul get g_sd_vram_used 0 100 get g_sd_vram_tot 0
+if gt vpct 100
+vpct = uint 100
+end
+tb_reset
+tb_app_f10 div add mul get g_sd_vram_used 0 10 512 1024
+tb_app t_in_sl
+tb_app_u32 div add get g_sd_vram_tot 0 512 1024
+tb_app t_in_g_u
+vw4 = fb_measure_utf8 g_tbuf 0 tb_len 11
+dl_text sub add rx_t cw_t vw4 ry2 11 th_col TH_SUBTEXT g_tbuf 0 tb_len
+end
+dl_rrect rx_t add ry2 15 cw_t 3 2 th_col TH_TRACK_BG
+vf1 = div mul cw_t vpct 100
+if gt vf1 0
+vc1 = th_col TH_ACCENT_B
+if ge vpct 90
+vc1 = th_col TH_RED
+end
+dl_rrect rx_t add ry2 15 vf1 3 2 vc1
+end
+
+note Row 3: DISK (full width)
+ry3 = add cy_t 90
+dl_text_s px_t ry3 11 th_col TH_META t_in_dsk_s
+dpct = uint 0
+if ne get g_sd_disk_ok 0 0
+dpct = get g_sd_disk_pct 0
+tb_reset
+tb_app_u32 get g_sd_disk_free_gb 0
+tb_app t_in_free_s
+vw5 = fb_measure_utf8 g_tbuf 0 tb_len 11
+dl_text sub add px_t pw_t vw5 ry3 11 th_col TH_SUBTEXT g_tbuf 0 tb_len
+end
+dl_rrect px_t add ry3 15 pw_t 3 2 th_col TH_TRACK_BG
+df1 = div mul pw_t dpct 100
+if gt df1 0
+dc1 = th_col TH_ACCENT_D
+if ge dpct 90
+dc1 = th_col TH_RED
+end
+dl_rrect px_t add ry3 15 df1 3 2 dc1
+end
+end
+end

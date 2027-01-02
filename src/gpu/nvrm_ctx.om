@@ -3,14 +3,7 @@ note Pure-Omega Ada Lovelace (SM_89, RTX 4090) Direct-to-Silicon GPU Runtime & S
 note Zero shared libraries (static ELF): talks directly to /dev/nvidiactl, /dev/nvidia0, /dev/nvidia-uvm
 note via Linux NVRM/UVM ioctls (devctl/devcall/uvmctl), AMPERE_CHANNEL_GPFIFO_A (0xc56f),
 note ADA_COMPUTE_A (0xc9c0, QMD v3.00), and AMPERE_DMA_COPY_B (0xc7b5).
-
-const VK_CMD_COPY_BUF ulong 41
-const VK_MEMCPY ulong 64
-
-const VK_BUF_WORK ulong 0
-const VK_BUF_WT ulong 1
-const VK_BUF_LORA ulong 2
-const VK_BUF_STAGE ulong 3
+note Composes after src/gpu/vk_slot.om and src/gpu/gpu_abi.om.
 
 const ADA_IO_TAG ulong 0x10800000
 const ADA_SHMEM_WIN ulong 0x729400000000
@@ -21,21 +14,10 @@ const ADA_MAX_DISPS ulong 4096
 const ADA_CMD_CAP ulong 524288
 const ADA_CODE_CAP ulong 4194304
 
-note Public runtime state compatible with all OmegaPulsar GPU modules:
-note  vkState[11]=stagePtr, [12]=stageSz, [14]=ioBase(ADA_IO_TAG), [15]=vramTotal, [16]=vramAlloc
-note  vkState[17]=vramFree, [18]=gpuArch (0x190=Ada sm_89, 0x1b0=Blackwell sm_120), [19]=gpuImpl, [20]=vramBudget
-global vkState ulong 32
-global vkBufH ulong 8
-global vkMemH ulong 8
-global vkBufSz ulong 8
-global vkFrame ulong 9
-
 text adaNvCtl "/dev/nvidiactl"
 text adaNvDev "/dev/nvidia0"
 text adaNvUvm "/dev/nvidia-uvm"
-text adaEnvVram "OMEGAPULSAR_VRAM_MB="
 text adaErrBw "ERR detected NVIDIA Blackwell (sm_120) GPU: direct sm_120 SASS backend pending hardware verification\n"
-global adaEnvBuf uchar 64
 
 note ---- NVRM / UVM / Channel state ----
 global adaFd int 4
@@ -73,11 +55,6 @@ global adaQmd uint 64
 global adaQmdBuf uchar 256
 global adaCb uint 128
 global adaCbBuf uchar 512
-global adaFileBuf uchar 1048576
-global adaBatBuf ulong 1
-global adaBatDst ulong 1
-global adaBatLen ulong 1
-global adaBatHalf ulong 1
 global adaDmaPend uint 2
 
 note ---- Compiled SM_89 Pipeline Table ----
@@ -220,51 +197,6 @@ global scHmmaOwn uchar 256
 global scHasHmma uchar 1
 global scLdsmRot uint 1
 global scTcRdy uint 1
-
-note =========================================================================
-note Basic vkIo accessors (matching existing OmegaPulsar contract)
-note =========================================================================
-
-fn vk_w32 o ulong v uint to void
-  put vkIo o uchar and v 255
-  put vkIo add o 1 uchar and shr v 8 255
-  put vkIo add o 2 uchar and shr v 16 255
-  put vkIo add o 3 uchar and shr v 24 255
-end
-
-fn vk_w64 o ulong v ulong to void
-  i = ulong 0
-  while lt i 8 bound 8
-    put vkIo add o i uchar and shr v mul i 8 255
-    i = add i 1
-  end
-end
-
-fn vk_r32 o ulong to uint
-  b0 = uint get vkIo o
-  b1 = shl uint get vkIo add o 1 8
-  b2 = shl uint get vkIo add o 2 16
-  b3 = shl uint get vkIo add o 3 24
-  ret or or b0 b1 or b2 b3
-end
-
-fn vk_r64 o ulong to ulong
-  r = ulong 0
-  i = ulong 0
-  while lt i 8 bound 8
-    r = or r shl ulong get vkIo add o i mul i 8
-    i = add i 1
-  end
-  ret r
-end
-
-fn vk_zfill o ulong n ulong to void
-  i = ulong 0
-  while lt i n bound 65536
-    put vkIo add o i 0
-    i = add i 1
-  end
-end
 
 note =========================================================================
 note Low-level NVRM / UVM ioctl & memory helpers (Ada Lovelace 0xc9c0 / 0xc56f / 0xc7b5)

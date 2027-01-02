@@ -1,0 +1,2000 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SPIR-V 1.3 -> standard Vulkan 1.1 lowering & sanitizer module.
+note Extracted from src/gpu/vk_rt_std.om; composes after src/gpu/vk_slot.om and src/gpu/gpu_abi.om.
+note Lowers SM_89 custom OpExtInst (200..213) kernels into portable Vulkan 1.1 SPIR-V 1.3
+note and auto-injects OpCapability GroupNonUniformShuffle (65) when needed.
+
+const VKS_SPV_MAX ulong 16384
+
+global vksSpvIn uint 16384
+global vksSpvOut uint 16384
+global vksSpvPos ulong 1
+global vksSpvPtr ulong 1
+
+note =========================================================================
+note Self-contained Standard Vulkan 1.1 SPIR-V 1.3 Emitter & Sanitizer
+note Lowers SM_89 custom OpExtInst (200..213) kernels cleanly for any ICD!
+note =========================================================================
+
+fn vs_reset to void
+  put vksSpvPos 0 0
+end
+
+fn vs_w w uint to void
+  p = get vksSpvPos 0
+  if lt p VKS_SPV_MAX
+    put vksSpvOut p w
+    put vksSpvPos 0 add p 1
+  end
+end
+
+fn vs_op wc uint op uint to void
+  vs_w or shl wc 16 op
+end
+
+fn vs_i1 op uint a uint to void
+  vs_op 2 op
+  vs_w a
+end
+
+fn vs_i2 op uint a uint b uint to void
+  vs_op 3 op
+  vs_w a
+  vs_w b
+end
+
+fn vs_i3 op uint a uint b uint c uint to void
+  vs_op 4 op
+  vs_w a
+  vs_w b
+  vs_w c
+end
+
+fn vs_i4 op uint a uint b uint c uint d uint to void
+  vs_op 5 op
+  vs_w a
+  vs_w b
+  vs_w c
+  vs_w d
+end
+
+fn vs_i5 op uint a uint b uint c uint d uint e uint to void
+  vs_op 6 op
+  vs_w a
+  vs_w b
+  vs_w c
+  vs_w d
+  vs_w e
+end
+
+fn vs_i6 op uint a uint b uint c uint d uint e uint f uint to void
+  vs_op 7 op
+  vs_w a
+  vs_w b
+  vs_w c
+  vs_w d
+  vs_w e
+  vs_w f
+end
+
+note Standard preamble (%1..%39 identical to spv_asm.om, pure Vulkan 1.1!)
+fn vs_pre bound_id uint lx uint ly uint lz uint to void
+  vs_reset
+  vs_w 0x07230203
+  vs_w 0x00010300
+  vs_w 0
+  vs_w bound_id
+  vs_w 0
+  vs_i1 17 1
+  vs_op 6 11
+  vs_w 1
+  vs_w 0x4c534c47
+  vs_w 0x6474732e
+  vs_w 0x3035342e
+  vs_w 0
+  vs_i2 14 0 1
+  vs_op 8 15
+  vs_w 5
+  vs_w 4
+  vs_w 0x6e69616d
+  vs_w 0
+  vs_w 25
+  vs_w 33
+  vs_w 34
+  vs_i5 16 4 17 lx ly lz
+  vs_i3 71 11 6 4
+  vs_i4 72 12 0 35 0
+  vs_i2 71 12 2
+  vs_i3 71 15 34 0
+  vs_i3 71 15 33 0
+  vs_i3 71 16 34 0
+  vs_i3 71 16 33 1
+  vs_i3 71 17 34 0
+  vs_i3 71 17 33 2
+  vs_i3 71 18 6 4
+  vs_i4 72 19 0 35 0
+  vs_i2 71 19 2
+  vs_i3 71 25 11 28
+  vs_i3 71 33 11 27
+  vs_i3 71 34 11 26
+  vs_i1 19 2
+  vs_i2 33 3 2
+  vs_i3 21 6 32 0
+  vs_i3 21 7 32 1
+  vs_i2 22 8 32
+  vs_i1 20 9
+  vs_i3 23 10 6 3
+  vs_i3 43 7 26 0
+  vs_i3 43 6 27 0
+  vs_i3 43 6 28 1
+  vs_i3 43 6 29 16
+  vs_i3 43 6 30 2
+  vs_i3 43 8 31 0
+  vs_i3 43 8 32 0x3f800000
+  vs_i3 43 6 35 256
+  vs_i3 43 6 36 264
+  vs_i3 43 6 39 0xffff0000
+  vs_i2 29 11 6
+  vs_i2 30 12 11
+  vs_i3 32 13 12 12
+  vs_i3 32 14 12 6
+  vs_i3 59 13 15 12
+  vs_i3 59 13 16 12
+  vs_i3 59 13 17 12
+  vs_i3 28 18 6 29
+  vs_i2 30 19 18
+  vs_i3 32 20 9 19
+  vs_i3 32 21 9 6
+  vs_i3 59 20 22 9
+  vs_i3 32 23 1 10
+  vs_i3 32 24 1 6
+  vs_i3 59 23 25 1
+  vs_i3 59 23 33 1
+  vs_i3 59 23 34 1
+  vs_i3 32 37 7 8
+  vs_i3 32 38 7 6
+end
+
+fn vs_id to uint
+  v = get vksSpvPtr 0
+  put vksSpvPtr 0 add v 1
+  ret uint v
+end
+
+fn vs_finish to ulong
+  put vksSpvOut 3 uint get vksSpvPtr 0
+  ret get vksSpvPos 0
+end
+
+fn vs_id_reset start uint to void
+  put vksSpvPtr 0 ulong start
+end
+
+fn vs_ld_pc idx_c uint to uint
+  p = vs_id
+  r = vs_id
+  vs_i5 65 21 p 22 26 idx_c
+  vs_i3 61 6 r p
+  ret r
+end
+
+fn vs_ld_u32 bv uint idx uint to uint
+  p = vs_id
+  r = vs_id
+  vs_i5 65 14 p bv 26 idx
+  vs_i3 61 6 r p
+  ret r
+end
+
+fn vs_ld_f32 bv uint idx uint to uint
+  u = vs_ld_u32 bv idx
+  f = vs_id
+  vs_i3 124 8 f u
+  ret f
+end
+
+fn vs_st_u32 bv uint idx uint v uint to void
+  p = vs_id
+  vs_i5 65 14 p bv 26 idx
+  vs_i2 62 p v
+end
+
+fn vs_st_f32 bv uint idx uint f uint to void
+  u = vs_id
+  vs_i3 124 6 u f
+  vs_st_u32 bv idx u
+end
+
+fn vs_bin op uint ty uint a uint b uint to uint
+  r = vs_id
+  vs_i4 op ty r a b
+  ret r
+end
+
+fn vs_sel ty uint c uint t uint f uint to uint
+  r = vs_id
+  vs_i5 169 ty r c t f
+  ret r
+end
+
+fn vs_ld_v ty uint ptr uint to uint
+  r = vs_id
+  vs_i3 61 ty r ptr
+  ret r
+end
+
+fn vs_bar to void
+  vs_i3 224 30 30 36
+end
+
+fn vs_in_c ptr_var uint comp_c uint to uint
+  p = vs_id
+  r = vs_id
+  vs_i4 65 24 p ptr_var comp_c
+  vs_i3 61 6 r p
+  ret r
+end
+
+fn vs_wg_ld ty uint arr uint ptr_ty uint idx uint to uint
+  p = vs_id
+  vs_i4 65 ptr_ty p arr idx
+  ret vs_ld_v ty p
+end
+
+fn vs_wg_st arr uint ptr_ty uint idx uint val uint to void
+  p = vs_id
+  vs_i4 65 ptr_ty p arr idx
+  vs_i2 62 p val
+end
+
+note Emit 4x4 register-tiled 64x64 BF16 GEMM (k0_bf16_gemm) using standard Vulkan 1.1 SPIR-V 1.3
+note shA[64*16] + shB[64*16] packed BF16 u32 pairs (8 KiB SMEM, LocalSize(16,16,1))
+fn vs_emit_k0_bf16 to ulong
+  vs_pre 2000 16 16 1
+  vs_id_reset 40
+  note Constants
+  c3 = vs_id
+  vs_i3 43 6 c3 3
+  c4 = vs_id
+  vs_i3 43 6 c4 4
+  c5 = vs_id
+  vs_i3 43 6 c5 5
+  c6 = vs_id
+  vs_i3 43 6 c6 6
+  c7 = vs_id
+  vs_i3 43 6 c7 7
+  c8 = vs_id
+  vs_i3 43 6 c8 8
+  c15 = vs_id
+  vs_i3 43 6 c15 15
+  c64 = vs_id
+  vs_i3 43 6 c64 64
+  c256 = vs_id
+  vs_i3 43 6 c256 256
+  c512 = vs_id
+  vs_i3 43 6 c512 512
+  c1024 = vs_id
+  vs_i3 43 6 c1024 1024
+  cShSz = vs_id
+  vs_i3 43 6 cShSz 1024
+  tShArr = vs_id
+  vs_i3 28 tShArr 6 cShSz
+  tPtrShArr = vs_id
+  vs_i3 32 tPtrShArr 4 tShArr
+  tPtrShU = vs_id
+  vs_i3 32 tPtrShU 4 6
+  shA = vs_id
+  vs_i3 59 tPtrShArr shA 4
+  shB = vs_id
+  vs_i3 59 tPtrShArr shB 4
+
+  vs_i4 54 2 4 0 3
+  vs_i1 248 5
+  note 16 Function float accumulators vAcc[0..15] + vKp0 + vK + vTmp
+  vAcc = new uint 16 0
+  for i ulong 16 bound 16
+    va = vs_id
+    vs_i3 59 37 va 7
+    put vAcc i va
+  end
+  vKp0 = vs_id
+  vs_i3 59 38 vKp0 7
+  vK = vs_id
+  vs_i3 59 38 vK 7
+  vVal = vs_id
+  vs_i3 59 38 vVal 7
+  vBias = vs_id
+  vs_i3 59 37 vBias 7
+
+  tx = vs_in_c 33 27
+  ty = vs_in_c 33 28
+  wgx = vs_in_c 34 27
+  wgy = vs_in_c 34 28
+  M = vs_ld_pc 27
+  N = vs_ld_pc 28
+  Kp = vs_ld_pc 30
+  fl = vs_ld_pc c3
+  offA = vs_ld_pc c4
+  offB = vs_ld_pc c5
+  offC = vs_ld_pc c6
+  offBias = vs_ld_pc c7
+  offRes = vs_ld_pc c8
+
+  isBWt0 = vs_bin 171 9 vs_bin 199 6 fl c256 27
+  isBWt1 = vs_bin 171 9 vs_bin 199 6 fl c1024 27
+  hasBias = vs_bin 171 9 vs_bin 199 6 fl 28 27
+  addRes = vs_bin 171 9 vs_bin 199 6 fl 30 27
+  biasWt0 = vs_bin 171 9 vs_bin 199 6 fl c512 27
+
+  tid = vs_bin 128 6 vs_bin 196 6 ty c4 tx
+  ty4 = vs_bin 196 6 ty 30
+  tx4 = vs_bin 196 6 tx 30
+  lr = vs_bin 194 6 tid 30
+  lc4 = vs_bin 196 6 vs_bin 199 6 tid c3 30
+  rowA_g = vs_bin 128 6 vs_bin 196 6 wgy c6 lr
+  rowB_g = vs_bin 128 6 vs_bin 196 6 wgx c6 lr
+  aRowOk = vs_bin 176 9 rowA_g M
+  bRowOk = vs_bin 176 9 rowB_g N
+  aBase = vs_bin 128 6 offA vs_bin 132 6 rowA_g Kp
+  bBase = vs_bin 128 6 offB vs_bin 132 6 rowB_g Kp
+  shRow = vs_bin 196 6 lr c4
+  shCol = vs_bin 128 6 shRow lc4
+
+  for i ulong 16 bound 16
+    vs_i2 62 get vAcc i 31
+  end
+  vs_i2 62 vKp0 27
+
+  lHdr = vs_id
+  lCond = vs_id
+  lBody = vs_id
+  lCont = vs_id
+  lMerge = vs_id
+  vs_i1 249 lHdr
+  vs_i1 248 lHdr
+  vs_i3 246 lMerge lCont 0
+  vs_i1 249 lCond
+  vs_i1 248 lCond
+  kp0 = vs_ld_v 6 vKp0
+  vs_i3 250 vs_bin 176 9 kp0 Kp lBody lMerge
+
+  vs_i1 248 lBody
+  note Load 4 pairs of A and 4 pairs of B into shA[64*16], shB[64*16]
+  for j ulong 4 bound 4
+    kc = uint 27
+    if eq j 1
+      kc = uint 28
+    end
+    if eq j 2
+      kc = uint 30
+    end
+    if eq j 3
+      kc = uint c3
+    end
+    kpIdx = vs_bin 128 6 vs_bin 128 6 kp0 lc4 kc
+    okA = vs_bin 167 9 aRowOk vs_bin 176 9 kpIdx Kp
+    vs_i2 62 vVal 27
+    ltA = vs_id
+    lmA = vs_id
+    vs_i2 247 lmA 0
+    vs_i3 250 okA ltA lmA
+    vs_i1 248 ltA
+    vs_i2 62 vVal vs_ld_u32 15 vs_bin 128 6 aBase kpIdx
+    vs_i1 249 lmA
+    vs_i1 248 lmA
+    vs_wg_st shA tPtrShU vs_bin 128 6 shCol kc vs_ld_v 6 vVal
+
+    okB = vs_bin 167 9 bRowOk vs_bin 176 9 kpIdx Kp
+    vs_i2 62 vVal 27
+    ltB = vs_id
+    lmB = vs_id
+    vs_i2 247 lmB 0
+    vs_i3 250 okB ltB lmB
+    vs_i1 248 ltB
+    bIdx = vs_bin 128 6 bBase kpIdx
+    lB0 = vs_id
+    lBe0 = vs_id
+    lB1 = vs_id
+    lB2 = vs_id
+    lBm = vs_id
+    vs_i2 247 lBm 0
+    vs_i3 250 isBWt0 lB0 lBe0
+    vs_i1 248 lB0
+    vs_i2 62 vVal vs_ld_u32 16 bIdx
+    vs_i1 249 lBm
+    vs_i1 248 lBe0
+    lBm2 = vs_id
+    vs_i2 247 lBm2 0
+    vs_i3 250 isBWt1 lB1 lB2
+    vs_i1 248 lB1
+    vs_i2 62 vVal vs_ld_u32 17 bIdx
+    vs_i1 249 lBm2
+    vs_i1 248 lB2
+    vs_i2 62 vVal vs_ld_u32 15 bIdx
+    vs_i1 249 lBm2
+    vs_i1 248 lBm2
+    vs_i1 249 lBm
+    vs_i1 248 lBm
+    vs_i1 249 lmB
+    vs_i1 248 lmB
+    vs_wg_st shB tPtrShU vs_bin 128 6 shCol kc vs_ld_v 6 vVal
+  end
+  vs_bar
+
+  note Inner loop k = 0..15 pairs (32 BF16 elements!)
+  vs_i2 62 vK 27
+  ikH = vs_id
+  ikC = vs_id
+  ikB = vs_id
+  ikN = vs_id
+  ikM = vs_id
+  vs_i1 249 ikH
+  vs_i1 248 ikH
+  vs_i3 246 ikM ikN 0
+  vs_i1 249 ikC
+  vs_i1 248 ikC
+  kv = vs_ld_v 6 vK
+  vs_i3 250 vs_bin 176 9 kv 29 ikB ikM
+  vs_i1 248 ikB
+  a0v = new uint 4 0
+  a1v = new uint 4 0
+  b0v = new uint 4 0
+  b1v = new uint 4 0
+  for r ulong 4 bound 4
+    rc = uint 27
+    if eq r 1
+      rc = uint 28
+    end
+    if eq r 2
+      rc = uint 30
+    end
+    if eq r 3
+      rc = uint c3
+    end
+    sa = vs_bin 128 6 vs_bin 196 6 vs_bin 128 6 ty4 rc c4 kv
+    pa = vs_wg_ld 6 shA tPtrShU sa
+    put a0v r vs_id
+    vs_i3 124 8 get a0v r vs_bin 196 6 pa 29
+    put a1v r vs_id
+    vs_i3 124 8 get a1v r vs_bin 199 6 pa 39
+    sb = vs_bin 128 6 vs_bin 196 6 vs_bin 128 6 tx4 rc c4 kv
+    pb = vs_wg_ld 6 shB tPtrShU sb
+    put b0v r vs_id
+    vs_i3 124 8 get b0v r vs_bin 196 6 pb 29
+    put b1v r vs_id
+    vs_i3 124 8 get b1v r vs_bin 199 6 pb 39
+  end
+  for r ulong 4 bound 4
+    for c ulong 4 bound 4
+      ai = add mul r 4 c
+      va = get vAcc ai
+      cur = vs_ld_v 8 va
+      p0 = vs_bin 133 8 get a0v r get b0v c
+      p1 = vs_bin 133 8 get a1v r get b1v c
+      vs_i2 62 va vs_bin 129 8 cur vs_bin 129 8 p0 p1
+    end
+  end
+  vs_i1 249 ikN
+  vs_i1 248 ikN
+  vs_i2 62 vK vs_bin 128 6 kv 28
+  vs_i1 249 ikH
+  vs_i1 248 ikM
+  vs_bar
+  vs_i1 249 lCont
+  vs_i1 248 lCont
+  vs_i2 62 vKp0 vs_bin 128 6 kp0 29
+  vs_i1 249 lHdr
+
+  note Epilogue: bias (optional, WT0 or WORK) + res (optional, WORK) -> C
+  vs_i1 248 lMerge
+  for r ulong 4 bound 4
+    rc = uint 27
+    if eq r 1
+      rc = uint 28
+    end
+    if eq r 2
+      rc = uint 30
+    end
+    if eq r 3
+      rc = uint c3
+    end
+    gr = vs_bin 128 6 vs_bin 128 6 vs_bin 196 6 wgy c6 ty4 rc
+    rOk = vs_bin 176 9 gr M
+    ltR = vs_id
+    lmR = vs_id
+    vs_i2 247 lmR 0
+    vs_i3 250 rOk ltR lmR
+    vs_i1 248 ltR
+    cRow = vs_bin 132 6 gr N
+    for c ulong 4 bound 4
+      cc = uint 27
+      if eq c 1
+        cc = uint 28
+      end
+      if eq c 2
+        cc = uint 30
+      end
+      if eq c 3
+        cc = uint c3
+      end
+      gc = vs_bin 128 6 vs_bin 128 6 vs_bin 196 6 wgx c6 tx4 cc
+      cOk = vs_bin 176 9 gc N
+      ltC = vs_id
+      lmC = vs_id
+      vs_i2 247 lmC 0
+      vs_i3 250 cOk ltC lmC
+      vs_i1 248 ltC
+      acc = vs_ld_v 8 get vAcc add mul r 4 c
+      vs_i2 62 vBias acc
+      lBt = vs_id
+      lBm = vs_id
+      vs_i2 247 lBm 0
+      vs_i3 250 hasBias lBt lBm
+      vs_i1 248 lBt
+      bi = vs_bin 128 6 offBias gc
+      lBw0 = vs_id
+      lBw1 = vs_id
+      lBwm = vs_id
+      vs_i2 247 lBwm 0
+      vs_i3 250 biasWt0 lBw0 lBw1
+      vs_i1 248 lBw0
+      vs_i2 62 vBias vs_bin 129 8 vs_ld_v 8 vBias vs_ld_f32 16 bi
+      vs_i1 249 lBwm
+      vs_i1 248 lBw1
+      vs_i2 62 vBias vs_bin 129 8 vs_ld_v 8 vBias vs_ld_f32 15 bi
+      vs_i1 249 lBwm
+      vs_i1 248 lBwm
+      vs_i1 249 lBm
+      vs_i1 248 lBm
+      lRt = vs_id
+      lRm = vs_id
+      vs_i2 247 lRm 0
+      vs_i3 250 addRes lRt lRm
+      vs_i1 248 lRt
+      ri = vs_bin 128 6 offRes vs_bin 128 6 cRow gc
+      vs_i2 62 vBias vs_bin 129 8 vs_ld_v 8 vBias vs_ld_f32 15 ri
+      vs_i1 249 lRm
+      vs_i1 248 lRm
+      vs_st_f32 15 vs_bin 128 6 offC vs_bin 128 6 cRow gc vs_ld_v 8 vBias
+      vs_i1 249 lmC
+      vs_i1 248 lmC
+    end
+    vs_i1 249 lmR
+    vs_i1 248 lmR
+  end
+  vs_op 1 253
+  vs_op 1 56
+  ret vs_finish
+end
+
+note Emit 4x4 register-tiled 64x64 GGUF Q8_0 GEMM (standard Vulkan 1.1 SPIR-V 1.3)
+note split=0: raw 34B blocks (pc[4]=offB_bytes); split=1: split [quants pc[4], scales pc[6]]
+fn vs_emit_q8_gemm buf_var uint split ulong to ulong
+  vs_pre 2600 16 16 1
+  vs_id_reset 40
+  tV2f = vs_id
+  vs_i3 23 tV2f 8 2
+  c3 = vs_id
+  vs_i3 43 6 c3 3
+  c4 = vs_id
+  vs_i3 43 6 c4 4
+  c5 = vs_id
+  vs_i3 43 6 c5 5
+  c6 = vs_id
+  vs_i3 43 6 c6 6
+  c8 = vs_id
+  vs_i3 43 6 c8 8
+  c24 = vs_id
+  vs_i3 43 6 c24 24
+  c32 = vs_id
+  vs_i3 43 6 c32 32
+  c34 = vs_id
+  vs_i3 43 6 c34 34
+  c64 = vs_id
+  vs_i3 43 6 c64 64
+  c65535 = vs_id
+  vs_i3 43 6 c65535 65535
+  cK = new uint 8 0
+  for i ulong 8 bound 8
+    ck = vs_id
+    vs_i3 43 6 ck uint i
+    put cK i ck
+  end
+  cShSz = vs_id
+  vs_i3 43 6 cShSz 2048
+  tShArr = vs_id
+  vs_i3 28 tShArr 8 cShSz
+  tPtrShArr = vs_id
+  vs_i3 32 tPtrShArr 4 tShArr
+  tPtrShF = vs_id
+  vs_i3 32 tPtrShF 4 8
+  shA = vs_id
+  vs_i3 59 tPtrShArr shA 4
+  shB = vs_id
+  vs_i3 59 tPtrShArr shB 4
+
+  vs_i4 54 2 4 0 3
+  vs_i1 248 5
+  vAcc = new uint 16 0
+  for i ulong 16 bound 16
+    va = vs_id
+    vs_i3 59 37 va 7
+    put vAcc i va
+  end
+  vBlk = vs_id
+  vs_i3 59 38 vBlk 7
+  vK = vs_id
+  vs_i3 59 38 vK 7
+  vQ0 = vs_id
+  vs_i3 59 38 vQ0 7
+  vQ1 = vs_id
+  vs_i3 59 38 vQ1 7
+  vD = vs_id
+  vs_i3 59 37 vD 7
+
+  tx = vs_in_c 33 27
+  ty = vs_in_c 33 28
+  wgx = vs_in_c 34 27
+  wgy = vs_in_c 34 28
+  M = vs_ld_pc 27
+  N = vs_ld_pc 28
+  nBlk = vs_ld_pc 30
+  offA = vs_ld_pc c3
+  offB = vs_ld_pc c4
+  offC = vs_ld_pc c5
+  offS = uint 27
+  if ne split 0
+    offS = vs_ld_pc c6
+  end
+
+  tid = vs_bin 128 6 vs_bin 196 6 ty c4 tx
+  ty4 = vs_bin 196 6 ty 30
+  tx4 = vs_bin 196 6 tx 30
+  lr = vs_bin 194 6 tid 30
+  lc = vs_bin 199 6 tid c3
+  lc8 = vs_bin 196 6 lc c3
+  rowA_g = vs_bin 128 6 vs_bin 196 6 wgy c6 lr
+  rowB_g = vs_bin 128 6 vs_bin 196 6 wgx c6 lr
+  aRowOk = vs_bin 176 9 rowA_g M
+  bRowOk = vs_bin 176 9 rowB_g N
+  K = vs_bin 196 6 nBlk c5
+  aBase = vs_bin 128 6 offA vs_bin 132 6 rowA_g K
+  bRowBlk = vs_bin 132 6 rowB_g nBlk
+  shBase = vs_bin 128 6 vs_bin 196 6 lr c5 lc8
+
+  for i ulong 16 bound 16
+    vs_i2 62 get vAcc i 31
+  end
+  vs_i2 62 vBlk 27
+
+  lHdr = vs_id
+  lCond = vs_id
+  lBody = vs_id
+  lCont = vs_id
+  lMerge = vs_id
+  vs_i1 249 lHdr
+  vs_i1 248 lHdr
+  vs_i3 246 lMerge lCont 0
+  vs_i1 249 lCond
+  vs_i1 248 lCond
+  blk = vs_ld_v 6 vBlk
+  vs_i3 250 vs_bin 176 9 blk nBlk lBody lMerge
+
+  vs_i1 248 lBody
+  note Load A[lr, blk*32 + lc*8 + 0..7] -> shA[lr*32 + lc*8 + 0..7]
+  aOff = vs_bin 128 6 vs_bin 128 6 aBase vs_bin 196 6 blk c5 lc8
+  laT = vs_id
+  laE = vs_id
+  laM = vs_id
+  vs_i2 247 laM 0
+  vs_i3 250 aRowOk laT laE
+  vs_i1 248 laT
+  for j ulong 8 bound 8
+    vs_wg_st shA tPtrShF vs_bin 128 6 shBase get cK j vs_ld_f32 15 vs_bin 128 6 aOff get cK j
+  end
+  vs_i1 249 laM
+  vs_i1 248 laE
+  for j ulong 8 bound 8
+    vs_wg_st shA tPtrShF vs_bin 128 6 shBase get cK j 31
+  end
+  vs_i1 249 laM
+  vs_i1 248 laM
+
+  note Dequant 8 int8 weights of B[rowB_g, blk*32 + lc*8 + 0..7] -> shB
+  vs_i2 62 vQ0 27
+  vs_i2 62 vQ1 27
+  vs_i2 62 vD 31
+  lbT = vs_id
+  lbM = vs_id
+  vs_i2 247 lbM 0
+  vs_i3 250 bRowOk lbT lbM
+  vs_i1 248 lbT
+  if eq split 0
+    baddr = vs_bin 128 6 offB vs_bin 132 6 vs_bin 128 6 bRowBlk blk c34
+    dw = vs_ld_u32 buf_var vs_bin 194 6 baddr 30
+    isHi = vs_bin 171 9 vs_bin 199 6 baddr 30 27
+    dh = vs_sel 6 isHi vs_bin 194 6 dw 29 vs_bin 199 6 dw c65535
+    v2 = vs_id
+    vs_i5 12 tV2f v2 1 62 dh
+    df = vs_id
+    vs_i4 81 8 df v2 0
+    vs_i2 62 vD df
+    qa = vs_bin 128 6 vs_bin 128 6 baddr 30 lc8
+    qw = vs_bin 194 6 qa 30
+    w0 = vs_ld_u32 buf_var qw
+    w1 = vs_ld_u32 buf_var vs_bin 128 6 qw 28
+    w2 = vs_ld_u32 buf_var vs_bin 128 6 qw 30
+    q0u = vs_sel 6 isHi w0 vs_bin 197 6 vs_bin 194 6 w0 29 vs_bin 196 6 w1 29
+    q1u = vs_sel 6 isHi w1 vs_bin 197 6 vs_bin 194 6 w1 29 vs_bin 196 6 w2 29
+    vs_i2 62 vQ0 q0u
+    vs_i2 62 vQ1 q1u
+  else
+    bi = vs_bin 128 6 bRowBlk blk
+    sw = vs_ld_u32 buf_var vs_bin 128 6 offS vs_bin 194 6 bi 28
+    isHi = vs_bin 171 9 vs_bin 199 6 bi 28 27
+    dh = vs_sel 6 isHi vs_bin 194 6 sw 29 vs_bin 199 6 sw c65535
+    v2 = vs_id
+    vs_i5 12 tV2f v2 1 62 dh
+    df = vs_id
+    vs_i4 81 8 df v2 0
+    vs_i2 62 vD df
+    qb = vs_bin 128 6 offB vs_bin 128 6 vs_bin 196 6 bi c3 vs_bin 196 6 lc 28
+    vs_i2 62 vQ0 vs_ld_u32 buf_var qb
+    vs_i2 62 vQ1 vs_ld_u32 buf_var vs_bin 128 6 qb 28
+  end
+  vs_i1 249 lbM
+  vs_i1 248 lbM
+  q0v = vs_ld_v 6 vQ0
+  q1v = vs_ld_v 6 vQ1
+  dv = vs_ld_v 8 vD
+  for j ulong 8 bound 8
+    src = q0v
+    bi8 = j
+    if ge j 4
+      src = q1v
+      bi8 = sub j 4
+    end
+    shl_amt = sub 24 mul bi8 8
+    jc = get cK j
+    sv = src
+    if gt shl_amt 0
+      sv = vs_bin 196 6 src get cK 0
+      if eq shl_amt 8
+        sv = vs_bin 196 6 src c8
+      end
+      if eq shl_amt 16
+        sv = vs_bin 196 6 src 29
+      end
+      if eq shl_amt 24
+        sv = vs_bin 196 6 src c24
+      end
+    end
+    se = vs_bin 195 7 sv c24
+    sf = vs_id
+    vs_i3 111 8 sf se
+    vs_wg_st shB tPtrShF vs_bin 128 6 shBase jc vs_bin 133 8 sf dv
+  end
+  vs_bar
+
+  note Inner loop k = 0..31: 4x4 outer product
+  vs_i2 62 vK 27
+  ikH = vs_id
+  ikC = vs_id
+  ikB = vs_id
+  ikN = vs_id
+  ikM = vs_id
+  vs_i1 249 ikH
+  vs_i1 248 ikH
+  vs_i3 246 ikM ikN 0
+  vs_i1 249 ikC
+  vs_i1 248 ikC
+  kv = vs_ld_v 6 vK
+  vs_i3 250 vs_bin 176 9 kv c32 ikB ikM
+  vs_i1 248 ikB
+  av = new uint 4 0
+  bv = new uint 4 0
+  for r ulong 4 bound 4
+    rc = uint 27
+    if eq r 1
+      rc = uint 28
+    end
+    if eq r 2
+      rc = uint 30
+    end
+    if eq r 3
+      rc = uint c3
+    end
+    put av r vs_wg_ld 8 shA tPtrShF vs_bin 128 6 vs_bin 196 6 vs_bin 128 6 ty4 rc c5 kv
+    put bv r vs_wg_ld 8 shB tPtrShF vs_bin 128 6 vs_bin 196 6 vs_bin 128 6 tx4 rc c5 kv
+  end
+  for r ulong 4 bound 4
+    for c ulong 4 bound 4
+      ai = add mul r 4 c
+      va = get vAcc ai
+      cur = vs_ld_v 8 va
+      vs_i2 62 va vs_bin 129 8 cur vs_bin 133 8 get av r get bv c
+    end
+  end
+  vs_i1 249 ikN
+  vs_i1 248 ikN
+  vs_i2 62 vK vs_bin 128 6 kv 28
+  vs_i1 249 ikH
+  vs_i1 248 ikM
+  vs_bar
+  vs_i1 249 lCont
+  vs_i1 248 lCont
+  vs_i2 62 vBlk vs_bin 128 6 blk 28
+  vs_i1 249 lHdr
+
+  note Store C[M, N]
+  vs_i1 248 lMerge
+  for r ulong 4 bound 4
+    rc = uint 27
+    if eq r 1
+      rc = uint 28
+    end
+    if eq r 2
+      rc = uint 30
+    end
+    if eq r 3
+      rc = uint c3
+    end
+    gr = vs_bin 128 6 vs_bin 128 6 vs_bin 196 6 wgy c6 ty4 rc
+    ltR = vs_id
+    lmR = vs_id
+    cGrM = vs_bin 176 9 gr M
+    vs_i2 247 lmR 0
+    vs_i3 250 cGrM ltR lmR
+    vs_i1 248 ltR
+    cRow = vs_bin 132 6 gr N
+    for c ulong 4 bound 4
+      cc = uint 27
+      if eq c 1
+        cc = uint 28
+      end
+      if eq c 2
+        cc = uint 30
+      end
+      if eq c 3
+        cc = uint c3
+      end
+      gc = vs_bin 128 6 vs_bin 128 6 vs_bin 196 6 wgx c6 tx4 cc
+      ltC = vs_id
+      lmC = vs_id
+      cGcN = vs_bin 176 9 gc N
+      vs_i2 247 lmC 0
+      vs_i3 250 cGcN ltC lmC
+      vs_i1 248 ltC
+      vs_st_f32 15 vs_bin 128 6 offC vs_bin 128 6 cRow gc vs_ld_v 8 get vAcc add mul r 4 c
+      vs_i1 249 lmC
+      vs_i1 248 lmC
+    end
+    vs_i1 249 lmR
+    vs_i1 248 lmR
+  end
+  vs_op 1 253
+  vs_op 1 56
+  ret vs_finish
+end
+
+note Emit pure shift/OR Q8_0 repack replacing PRMT 0x5432 (pc[0..3], buf_var = 16|17)
+fn vs_emit_q8_repack buf_var uint to ulong
+  vs_pre 400 256 1 1
+  vs_id_reset 40
+  c3 = vs_id
+  vs_i3 43 6 c3 3
+  c4 = vs_id
+  vs_i3 43 6 c4 4
+  c17 = vs_id
+  vs_i3 43 6 c17 17
+  cMaskLo = vs_id
+  vs_i3 43 6 cMaskLo 0xffff
+  cK = new uint 17 0
+  for i ulong 17 bound 17
+    ck = vs_id
+    vs_i3 43 6 ck uint i
+    put cK i ck
+  end
+
+  vs_i4 54 2 4 0 3
+  vs_i1 248 5
+  idx = vs_in_c 25 27
+  srcW = vs_ld_pc 27
+  nPairs = vs_ld_pc 28
+  offS = vs_ld_pc 30
+  dstW = vs_ld_pc c3
+
+  ltB = vs_id
+  lmB = vs_id
+  cIdxN = vs_bin 176 9 idx nPairs
+  vs_i2 247 lmB 0
+  vs_i3 250 cIdxN ltB lmB
+  vs_i1 248 ltB
+  wb = vs_bin 128 6 srcW vs_bin 132 6 idx c17
+  dq = vs_bin 128 6 dstW vs_bin 196 6 idx c4
+  wPrev = vs_ld_u32 buf_var wb
+  wLast = uint 0
+  for k ulong 8 bound 8
+    wCur = vs_ld_u32 buf_var vs_bin 128 6 wb get cK add k 1
+    packed = vs_bin 197 6 vs_bin 194 6 wPrev 29 vs_bin 196 6 wCur 29
+    vs_st_u32 15 vs_bin 128 6 dq get cK k packed
+    wPrev = wCur
+    if eq k 7
+      wLast = wCur
+    end
+  end
+  w0 = vs_ld_u32 buf_var wb
+  sPack = vs_bin 197 6 vs_bin 199 6 w0 cMaskLo vs_bin 199 6 wLast 39
+  vs_st_u32 15 vs_bin 128 6 vs_bin 128 6 dstW offS idx sPack
+  for k ulong 8 bound 8
+    vs_st_u32 15 vs_bin 128 6 dq get cK add k 8 vs_ld_u32 buf_var vs_bin 128 6 wb get cK add k 9
+  end
+  vs_i1 249 lmB
+  vs_i1 248 lmB
+  vs_op 1 253
+  vs_op 1 56
+  ret vs_finish
+end
+
+note Emit 4x4 register-tiled 64x64 GGUF Q6_K GEMM (standard Vulkan 1.1 SPIR-V 1.3)
+fn vs_emit_q6_k_gemm with_bias ulong to ulong
+  vs_pre 2600 16 16 1
+  vs_id_reset 40
+  tV2f = vs_id
+  vs_i3 23 tV2f 8 2
+  c3 = vs_id
+  vs_i3 43 6 c3 3
+  c4 = vs_id
+  vs_i3 43 6 c4 4
+  c5 = vs_id
+  vs_i3 43 6 c5 5
+  c6 = vs_id
+  vs_i3 43 6 c6 6
+  c7 = vs_id
+  vs_i3 43 6 c7 7
+  c8 = vs_id
+  vs_i3 43 6 c8 8
+  c15 = vs_id
+  vs_i3 43 6 c15 15
+  c24 = vs_id
+  vs_i3 43 6 c24 24
+  c31 = vs_id
+  vs_i3 43 6 c31 31
+  c32 = vs_id
+  vs_i3 43 6 c32 32
+  c64 = vs_id
+  vs_i3 43 6 c64 64
+  c127 = vs_id
+  vs_i3 43 6 c127 127
+  c128 = vs_id
+  vs_i3 43 6 c128 128
+  c192 = vs_id
+  vs_i3 43 6 c192 192
+  c208 = vs_id
+  vs_i3 43 6 c208 208
+  c210 = vs_id
+  vs_i3 43 6 c210 210
+  c255 = vs_id
+  vs_i3 43 6 c255 255
+  c65535 = vs_id
+  vs_i3 43 6 c65535 65535
+  cK = new uint 8 0
+  for i ulong 8 bound 8
+    ck = vs_id
+    vs_i3 43 6 ck uint i
+    put cK i ck
+  end
+  cShSz = vs_id
+  vs_i3 43 6 cShSz 2048
+  tShArr = vs_id
+  vs_i3 28 tShArr 8 cShSz
+  tPtrShArr = vs_id
+  vs_i3 32 tPtrShArr 4 tShArr
+  tPtrShF = vs_id
+  vs_i3 32 tPtrShF 4 8
+  shA = vs_id
+  vs_i3 59 tPtrShArr shA 4
+  shB = vs_id
+  vs_i3 59 tPtrShArr shB 4
+
+  vs_i4 54 2 4 0 3
+  vs_i1 248 5
+  vAcc = new uint 16 0
+  for i ulong 16 bound 16
+    va = vs_id
+    vs_i3 59 37 va 7
+    put vAcc i va
+  end
+  vTile = vs_id
+  vs_i3 59 38 vTile 7
+  vK = vs_id
+  vs_i3 59 38 vK 7
+  vJ = vs_id
+  vs_i3 59 38 vJ 7
+
+  tx = vs_in_c 33 27
+  ty = vs_in_c 33 28
+  wgx = vs_in_c 34 27
+  wgy = vs_in_c 34 28
+  M = vs_ld_pc 27
+  N = vs_ld_pc 28
+  nSb = vs_ld_pc 30
+  offA = vs_ld_pc c3
+  offB = vs_ld_pc c4
+  offC = vs_ld_pc c5
+  offBias = uint 27
+  if ne with_bias 0
+    offBias = vs_ld_pc c6
+  end
+
+  tid = vs_bin 128 6 vs_bin 196 6 ty c4 tx
+  ty4 = vs_bin 196 6 ty 30
+  tx4 = vs_bin 196 6 tx 30
+  lr = vs_bin 194 6 tid 30
+  lc = vs_bin 199 6 tid c3
+  lc8 = vs_bin 196 6 lc c3
+  rowA_g = vs_bin 128 6 vs_bin 196 6 wgy c6 lr
+  rowB_g = vs_bin 128 6 vs_bin 196 6 wgx c6 lr
+  aRowOk = vs_bin 176 9 rowA_g M
+  bRowOk = vs_bin 176 9 rowB_g N
+  nTile = vs_bin 196 6 nSb c3
+  K = vs_bin 196 6 nSb c8
+  aBase = vs_bin 128 6 offA vs_bin 132 6 rowA_g K
+  bRowSb = vs_bin 132 6 rowB_g nSb
+  shBase = vs_bin 128 6 vs_bin 196 6 lr c5 lc8
+
+  for i ulong 16 bound 16
+    vs_i2 62 get vAcc i 31
+  end
+  vs_i2 62 vTile 27
+
+  lHdr = vs_id
+  lCond = vs_id
+  lBody = vs_id
+  lCont = vs_id
+  lMerge = vs_id
+  vs_i1 249 lHdr
+  vs_i1 248 lHdr
+  vs_i3 246 lMerge lCont 0
+  vs_i1 249 lCond
+  vs_i1 248 lCond
+  tile = vs_ld_v 6 vTile
+  vs_i3 250 vs_bin 176 9 tile nTile lBody lMerge
+
+  vs_i1 248 lBody
+  aOff = vs_bin 128 6 vs_bin 128 6 aBase vs_bin 196 6 tile c5 lc8
+  laT = vs_id
+  laE = vs_id
+  laM = vs_id
+  vs_i2 247 laM 0
+  vs_i3 250 aRowOk laT laE
+  vs_i1 248 laT
+  for j ulong 8 bound 8
+    vs_wg_st shA tPtrShF vs_bin 128 6 shBase get cK j vs_ld_f32 15 vs_bin 128 6 aOff get cK j
+  end
+  vs_i1 249 laM
+  vs_i1 248 laE
+  for j ulong 8 bound 8
+    vs_wg_st shA tPtrShF vs_bin 128 6 shBase get cK j 31
+  end
+  vs_i1 249 laM
+  vs_i1 248 laM
+
+  note Dequant 8 Q6_K weights per thread in tile (sb = tile>>3, sub = tile&7)
+  lbT = vs_id
+  lbE = vs_id
+  lbM = vs_id
+  vs_i2 247 lbM 0
+  vs_i3 250 bRowOk lbT lbE
+  vs_i1 248 lbT
+  sb = vs_bin 194 6 tile c3
+  subq = vs_bin 199 6 tile c7
+  sbByte = vs_bin 128 6 offB vs_bin 132 6 vs_bin 128 6 bRowSb sb c210
+  dByte = vs_bin 128 6 sbByte c208
+  dw = vs_ld_u32 16 vs_bin 194 6 dByte 30
+  dh = vs_sel 6 vs_bin 171 9 vs_bin 199 6 dByte 30 27 vs_bin 194 6 dw 29 vs_bin 199 6 dw c65535
+  v2 = vs_id
+  vs_i5 12 tV2f v2 1 62 dh
+  df = vs_id
+  vs_i4 81 8 df v2 0
+
+  half = vs_bin 194 6 subq 30
+  quad = vs_bin 199 6 subq c3
+  half64 = vs_bin 196 6 half c6
+  half32 = vs_bin 196 6 half c5
+  half8 = vs_bin 196 6 half c3
+  qBase = vs_bin 128 6 vs_bin 128 6 vs_bin 196 6 subq c5 lc8 27
+  qlOff0 = vs_bin 128 6 vs_bin 128 6 sbByte half64 vs_bin 196 6 vs_bin 199 6 quad 28 c5
+  qhOff0 = vs_bin 128 6 vs_bin 128 6 sbByte c128 half32
+  scOff0 = vs_bin 128 6 vs_bin 128 6 sbByte c192 vs_bin 128 6 half8 vs_bin 196 6 quad 28
+  qHiSh = vs_bin 196 6 quad 28
+  qHiNib = vs_bin 174 9 quad 30
+
+  vs_i2 62 vJ 27
+  ljH = vs_id
+  ljC = vs_id
+  ljB = vs_id
+  ljN = vs_id
+  ljM = vs_id
+  vs_i1 249 ljH
+  vs_i1 248 ljH
+  vs_i3 246 ljM ljN 0
+  vs_i1 249 ljC
+  vs_i1 248 ljC
+  jv = vs_ld_v 6 vJ
+  vs_i3 250 vs_bin 176 9 jv c8 ljB ljM
+  vs_i1 248 ljB
+  ll = vs_bin 128 6 lc8 jv
+  qlBa = vs_bin 128 6 qlOff0 ll
+  qlW = vs_ld_u32 16 vs_bin 194 6 qlBa 30
+  qlByte = vs_bin 199 6 vs_bin 194 6 qlW vs_bin 196 6 vs_bin 199 6 qlBa c3 c3 c255
+  qLo = vs_sel 6 qHiNib vs_bin 194 6 qlByte c4 vs_bin 199 6 qlByte c15
+  qhBa = vs_bin 128 6 qhOff0 ll
+  qhW = vs_ld_u32 16 vs_bin 194 6 qhBa 30
+  qhByte = vs_bin 199 6 vs_bin 194 6 qhW vs_bin 196 6 vs_bin 199 6 qhBa c3 c3 c255
+  qHi = vs_bin 199 6 vs_bin 194 6 qhByte qHiSh c3
+  qValU = vs_bin 197 6 qLo vs_bin 196 6 qHi c4
+  qValS = vs_bin 130 7 qValU c32
+  qValF = vs_id
+  vs_i3 111 8 qValF qValS
+  scBa = vs_bin 128 6 scOff0 vs_bin 194 6 ll c4
+  scW = vs_ld_u32 16 vs_bin 194 6 scBa 30
+  scRaw = vs_bin 194 6 scW vs_bin 196 6 vs_bin 199 6 scBa c3 c3
+  scS = vs_bin 195 7 vs_bin 196 6 scRaw c24 c24
+  scF = vs_id
+  vs_i3 111 8 scF scS
+  wf = vs_bin 133 8 df vs_bin 133 8 scF qValF
+  vs_wg_st shB tPtrShF vs_bin 128 6 shBase jv wf
+  vs_i1 249 ljN
+  vs_i1 248 ljN
+  vs_i2 62 vJ vs_bin 128 6 jv 28
+  vs_i1 249 ljH
+  vs_i1 248 ljM
+  vs_i1 249 lbM
+  vs_i1 248 lbE
+  for j ulong 8 bound 8
+    vs_wg_st shB tPtrShF vs_bin 128 6 shBase get cK j 31
+  end
+  vs_i1 249 lbM
+  vs_i1 248 lbM
+  vs_bar
+
+  note Inner loop k = 0..31
+  vs_i2 62 vK 27
+  ikH = vs_id
+  ikC = vs_id
+  ikB = vs_id
+  ikN = vs_id
+  ikM = vs_id
+  vs_i1 249 ikH
+  vs_i1 248 ikH
+  vs_i3 246 ikM ikN 0
+  vs_i1 249 ikC
+  vs_i1 248 ikC
+  kv = vs_ld_v 6 vK
+  vs_i3 250 vs_bin 176 9 kv c32 ikB ikM
+  vs_i1 248 ikB
+  av = new uint 4 0
+  bv = new uint 4 0
+  for r ulong 4 bound 4
+    rc = uint 27
+    if eq r 1
+      rc = uint 28
+    end
+    if eq r 2
+      rc = uint 30
+    end
+    if eq r 3
+      rc = uint c3
+    end
+    put av r vs_wg_ld 8 shA tPtrShF vs_bin 128 6 vs_bin 196 6 vs_bin 128 6 ty4 rc c5 kv
+    put bv r vs_wg_ld 8 shB tPtrShF vs_bin 128 6 vs_bin 196 6 vs_bin 128 6 tx4 rc c5 kv
+  end
+  for r ulong 4 bound 4
+    for c ulong 4 bound 4
+      ai = add mul r 4 c
+      va = get vAcc ai
+      vs_i2 62 va vs_bin 129 8 vs_ld_v 8 va vs_bin 133 8 get av r get bv c
+    end
+  end
+  vs_i1 249 ikN
+  vs_i1 248 ikN
+  vs_i2 62 vK vs_bin 128 6 kv 28
+  vs_i1 249 ikH
+  vs_i1 248 ikM
+  vs_bar
+  vs_i1 249 lCont
+  vs_i1 248 lCont
+  vs_i2 62 vTile vs_bin 128 6 tile 28
+  vs_i1 249 lHdr
+
+  vs_i1 248 lMerge
+  for r ulong 4 bound 4
+    rc = uint 27
+    if eq r 1
+      rc = uint 28
+    end
+    if eq r 2
+      rc = uint 30
+    end
+    if eq r 3
+      rc = uint c3
+    end
+    gr = vs_bin 128 6 vs_bin 128 6 vs_bin 196 6 wgy c6 ty4 rc
+    ltR = vs_id
+    lmR = vs_id
+    cGrM = vs_bin 176 9 gr M
+    vs_i2 247 lmR 0
+    vs_i3 250 cGrM ltR lmR
+    vs_i1 248 ltR
+    cRow = vs_bin 132 6 gr N
+    for c ulong 4 bound 4
+      cc = uint 27
+      if eq c 1
+        cc = uint 28
+      end
+      if eq c 2
+        cc = uint 30
+      end
+      if eq c 3
+        cc = uint c3
+      end
+      gc = vs_bin 128 6 vs_bin 128 6 vs_bin 196 6 wgx c6 tx4 cc
+      ltC = vs_id
+      lmC = vs_id
+      cGcN = vs_bin 176 9 gc N
+      vs_i2 247 lmC 0
+      vs_i3 250 cGcN ltC lmC
+      vs_i1 248 ltC
+      ov = vs_ld_v 8 get vAcc add mul r 4 c
+      if ne with_bias 0
+        ov = vs_bin 129 8 ov vs_ld_f32 17 vs_bin 128 6 offBias gc
+      end
+      vs_st_f32 15 vs_bin 128 6 offC vs_bin 128 6 cRow gc ov
+      vs_i1 249 lmC
+      vs_i1 248 lmC
+    end
+    vs_i1 249 lmR
+    vs_i1 248 lmR
+  end
+  vs_op 1 253
+  vs_op 1 56
+  ret vs_finish
+end
+
+note Emit clean standard Vulkan 1.1 GroupNorm (32 groups, NHWC) + optional SiLU (k3_groupnorm)
+fn vs_emit_k3_groupnorm to ulong
+  vs_pre 500 256 1 1
+  vs_id_reset 40
+  c3 = vs_id
+  vs_i3 43 6 c3 3
+  c4 = vs_id
+  vs_i3 43 6 c4 4
+  c5 = vs_id
+  vs_i3 43 6 c5 5
+  c6 = vs_id
+  vs_i3 43 6 c6 6
+  c7 = vs_id
+  vs_i3 43 6 c7 7
+  c128 = vs_id
+  vs_i3 43 6 c128 128
+  tShArr = vs_id
+  vs_i3 28 tShArr 8 35
+  tPtrShArr = vs_id
+  vs_i3 32 tPtrShArr 4 tShArr
+  tPtrShF = vs_id
+  vs_i3 32 tPtrShF 4 8
+  sh = vs_id
+  vs_i3 59 tPtrShArr sh 4
+
+  vs_i4 54 2 4 0 3
+  vs_i1 248 5
+  vAcc = vs_id
+  vs_i3 59 37 vAcc 7
+  vIdx = vs_id
+  vs_i3 59 38 vIdx 7
+  vSt = vs_id
+  vs_i3 59 38 vSt 7
+  vW = vs_id
+  vs_i3 59 37 vW 7
+  vB = vs_id
+  vs_i3 59 37 vB 7
+  vY = vs_id
+  vs_i3 59 37 vY 7
+
+  tid = vs_in_c 33 27
+  g = vs_in_c 34 27
+  offX = vs_ld_pc 27
+  offW = vs_ld_pc 28
+  offB = vs_ld_pc 30
+  offY = vs_ld_pc c3
+  HW = vs_ld_pc c4
+  C = vs_ld_pc c5
+  epsU = vs_ld_pc c6
+  fl = vs_ld_pc c7
+
+  gsize = vs_bin 194 6 C c5
+  c0 = vs_bin 132 6 g gsize
+  tot = vs_bin 132 6 HW gsize
+  totF = vs_id
+  vs_i3 112 8 totF tot
+  eps = vs_id
+  vs_i3 124 8 eps epsU
+  wbWt0 = vs_bin 171 9 vs_bin 199 6 fl 35 27
+  doSilu = vs_bin 171 9 vs_bin 199 6 fl 28 27
+
+  note Pass 1: sum
+  vs_i2 62 vAcc 31
+  vs_i2 62 vIdx tid
+  p1H = vs_id
+  p1C = vs_id
+  p1B = vs_id
+  p1N = vs_id
+  p1M = vs_id
+  vs_i1 249 p1H
+  vs_i1 248 p1H
+  vs_i3 246 p1M p1N 0
+  vs_i1 249 p1C
+  vs_i1 248 p1C
+  ix = vs_ld_v 6 vIdx
+  vs_i3 250 vs_bin 176 9 ix tot p1B p1M
+  vs_i1 248 p1B
+  pp = vs_bin 134 6 ix gsize
+  jj = vs_bin 137 6 ix gsize
+  xi = vs_bin 128 6 offX vs_bin 128 6 vs_bin 132 6 pp C vs_bin 128 6 c0 jj
+  vs_i2 62 vAcc vs_bin 129 8 vs_ld_v 8 vAcc vs_ld_f32 15 xi
+  vs_i1 249 p1N
+  vs_i1 248 p1N
+  vs_i2 62 vIdx vs_bin 128 6 ix 35
+  vs_i1 249 p1H
+  vs_i1 248 p1M
+
+  note Tree reduce sum -> mean
+  vs_wg_st sh tPtrShF tid vs_ld_v 8 vAcc
+  vs_bar
+  vs_i2 62 vSt c128
+  r1H = vs_id
+  r1C = vs_id
+  r1B = vs_id
+  r1N = vs_id
+  r1M = vs_id
+  vs_i1 249 r1H
+  vs_i1 248 r1H
+  vs_i3 246 r1M r1N 0
+  vs_i1 249 r1C
+  vs_i1 248 r1C
+  st1 = vs_ld_v 6 vSt
+  vs_i3 250 vs_bin 171 9 st1 27 r1B r1M
+  vs_i1 248 r1B
+  s1T = vs_id
+  s1M = vs_id
+  c1Lt = vs_bin 176 9 tid st1
+  vs_i2 247 s1M 0
+  vs_i3 250 c1Lt s1T s1M
+  vs_i1 248 s1T
+  vs_wg_st sh tPtrShF tid vs_bin 129 8 vs_wg_ld 8 sh tPtrShF tid vs_wg_ld 8 sh tPtrShF vs_bin 128 6 tid st1
+  vs_i1 249 s1M
+  vs_i1 248 s1M
+  vs_bar
+  vs_i1 249 r1N
+  vs_i1 248 r1N
+  vs_i2 62 vSt vs_bin 194 6 st1 28
+  vs_i1 249 r1H
+  vs_i1 248 r1M
+  mean = vs_bin 136 8 vs_wg_ld 8 sh tPtrShF 27 totF
+  vs_bar
+
+  note Pass 2: variance
+  vs_i2 62 vAcc 31
+  vs_i2 62 vIdx tid
+  p2H = vs_id
+  p2C = vs_id
+  p2B = vs_id
+  p2N = vs_id
+  p2M = vs_id
+  vs_i1 249 p2H
+  vs_i1 248 p2H
+  vs_i3 246 p2M p2N 0
+  vs_i1 249 p2C
+  vs_i1 248 p2C
+  ix2 = vs_ld_v 6 vIdx
+  vs_i3 250 vs_bin 176 9 ix2 tot p2B p2M
+  vs_i1 248 p2B
+  pp2 = vs_bin 134 6 ix2 gsize
+  jj2 = vs_bin 137 6 ix2 gsize
+  xi2 = vs_bin 128 6 offX vs_bin 128 6 vs_bin 132 6 pp2 C vs_bin 128 6 c0 jj2
+  df2 = vs_bin 131 8 vs_ld_f32 15 xi2 mean
+  vs_i2 62 vAcc vs_bin 129 8 vs_ld_v 8 vAcc vs_bin 133 8 df2 df2
+  vs_i1 249 p2N
+  vs_i1 248 p2N
+  vs_i2 62 vIdx vs_bin 128 6 ix2 35
+  vs_i1 249 p2H
+  vs_i1 248 p2M
+
+  vs_wg_st sh tPtrShF tid vs_ld_v 8 vAcc
+  vs_bar
+  vs_i2 62 vSt c128
+  r2H = vs_id
+  r2C = vs_id
+  r2B = vs_id
+  r2N = vs_id
+  r2M = vs_id
+  vs_i1 249 r2H
+  vs_i1 248 r2H
+  vs_i3 246 r2M r2N 0
+  vs_i1 249 r2C
+  vs_i1 248 r2C
+  st2 = vs_ld_v 6 vSt
+  vs_i3 250 vs_bin 171 9 st2 27 r2B r2M
+  vs_i1 248 r2B
+  s2T = vs_id
+  s2M = vs_id
+  c2Lt = vs_bin 176 9 tid st2
+  vs_i2 247 s2M 0
+  vs_i3 250 c2Lt s2T s2M
+  vs_i1 248 s2T
+  vs_wg_st sh tPtrShF tid vs_bin 129 8 vs_wg_ld 8 sh tPtrShF tid vs_wg_ld 8 sh tPtrShF vs_bin 128 6 tid st2
+  vs_i1 249 s2M
+  vs_i1 248 s2M
+  vs_bar
+  vs_i1 249 r2N
+  vs_i1 248 r2N
+  vs_i2 62 vSt vs_bin 194 6 st2 28
+  vs_i1 249 r2H
+  vs_i1 248 r2M
+  vr = vs_bin 129 8 vs_bin 136 8 vs_wg_ld 8 sh tPtrShF 27 totF eps
+  sq = vs_id
+  vs_i5 12 8 sq 1 31 vr
+  inv = vs_bin 136 8 32 sq
+
+  note Pass 3: normalize + affine + optional SiLU
+  vs_i2 62 vIdx tid
+  p3H = vs_id
+  p3C = vs_id
+  p3B = vs_id
+  p3N = vs_id
+  p3M = vs_id
+  vs_i1 249 p3H
+  vs_i1 248 p3H
+  vs_i3 246 p3M p3N 0
+  vs_i1 249 p3C
+  vs_i1 248 p3C
+  ix3 = vs_ld_v 6 vIdx
+  vs_i3 250 vs_bin 176 9 ix3 tot p3B p3M
+  vs_i1 248 p3B
+  pp3 = vs_bin 134 6 ix3 gsize
+  jj3 = vs_bin 137 6 ix3 gsize
+  ch3 = vs_bin 128 6 c0 jj3
+  pi3 = vs_bin 128 6 vs_bin 132 6 pp3 C ch3
+  xv = vs_ld_f32 15 vs_bin 128 6 offX pi3
+  wT = vs_id
+  wE = vs_id
+  wM = vs_id
+  vs_i2 247 wM 0
+  vs_i3 250 wbWt0 wT wE
+  vs_i1 248 wT
+  vs_i2 62 vW vs_ld_f32 16 vs_bin 128 6 offW ch3
+  vs_i2 62 vB vs_ld_f32 16 vs_bin 128 6 offB ch3
+  vs_i1 249 wM
+  vs_i1 248 wE
+  vs_i2 62 vW vs_ld_f32 15 vs_bin 128 6 offW ch3
+  vs_i2 62 vB vs_ld_f32 15 vs_bin 128 6 offB ch3
+  vs_i1 249 wM
+  vs_i1 248 wM
+  yv = vs_bin 129 8 vs_bin 133 8 vs_bin 133 8 vs_bin 131 8 xv mean inv vs_ld_v 8 vW vs_ld_v 8 vB
+  vs_i2 62 vY yv
+  slT = vs_id
+  slM = vs_id
+  vs_i2 247 slM 0
+  vs_i3 250 doSilu slT slM
+  vs_i1 248 slT
+  yn = vs_id
+  vs_i3 127 8 yn yv
+  ye = vs_id
+  vs_i5 12 8 ye 1 27 yn
+  vs_i2 62 vY vs_bin 136 8 yv vs_bin 129 8 32 ye
+  vs_i1 249 slM
+  vs_i1 248 slM
+  vs_st_f32 15 vs_bin 128 6 offY pi3 vs_ld_v 8 vY
+  vs_i1 249 p3N
+  vs_i1 248 p3N
+  vs_i2 62 vIdx vs_bin 128 6 ix3 35
+  vs_i1 249 p3H
+  vs_i1 248 p3M
+  vs_op 1 253
+  vs_op 1 56
+  ret vs_finish
+end
+
+note Emit clean standard Vulkan 1.1 FlashAttention head_dim=128 (GQA + causal/full)
+note Matches dit_attn_hd128 ABI: pc[0..8], gx=(T+63)/64, gy=Hq, LocalSize(128,1,1)
+fn vs_emit_attn_hd128 to ulong
+  vs_pre 600 128 1 1
+  vs_id_reset 40
+  c3 = vs_id
+  vs_i3 43 6 c3 3
+  c4 = vs_id
+  vs_i3 43 6 c4 4
+  c5 = vs_id
+  vs_i3 43 6 c5 5
+  c6 = vs_id
+  vs_i3 43 6 c6 6
+  c7 = vs_id
+  vs_i3 43 6 c7 7
+  c8 = vs_id
+  vs_i3 43 6 c8 8
+  c64 = vs_id
+  vs_i3 43 6 c64 64
+  c128 = vs_id
+  vs_i3 43 6 c128 128
+  cNegBig = vs_id
+  vs_i3 43 8 cNegBig 0xf149f2ca
+  tShArr = vs_id
+  vs_i3 28 tShArr 8 c128
+  tPtrShArr = vs_id
+  vs_i3 32 tPtrShArr 4 tShArr
+  tPtrShF = vs_id
+  vs_i3 32 tPtrShF 4 8
+  sh = vs_id
+  vs_i3 59 tPtrShArr sh 4
+
+  vs_i4 54 2 4 0 3
+  vs_i1 248 5
+  vQt = vs_id
+  vs_i3 59 38 vQt 7
+  vKj = vs_id
+  vs_i3 59 38 vKj 7
+  vSt = vs_id
+  vs_i3 59 38 vSt 7
+  vAcc = vs_id
+  vs_i3 59 37 vAcc 7
+  vMx = vs_id
+  vs_i3 59 37 vMx 7
+  vSm = vs_id
+  vs_i3 59 37 vSm 7
+
+  d = vs_in_c 33 27
+  wgx = vs_in_c 34 27
+  hq = vs_in_c 34 28
+  offQ = vs_ld_pc 27
+  offK = vs_ld_pc 28
+  offV = vs_ld_pc 30
+  offO = vs_ld_pc c3
+  T = vs_ld_pc c4
+  Nkv = vs_ld_pc c5
+  Hq = vs_ld_pc c6
+  Hkv = vs_ld_pc c7
+  scU = vs_ld_pc c8
+  sc = vs_id
+  vs_i3 124 8 sc scU
+  gqa = vs_bin 134 6 Hq Hkv
+  hkv = vs_bin 134 6 hq gqa
+  Dq = vs_bin 196 6 Hq c7
+  Dkv = vs_bin 196 6 Hkv c7
+  hqd = vs_bin 128 6 vs_bin 196 6 hq c7 d
+  hkvd = vs_bin 128 6 vs_bin 196 6 hkv c7 d
+  t0 = vs_bin 196 6 wgx c6
+  isCausal = vs_bin 170 9 Nkv 27
+
+  vs_i2 62 vQt 27
+  qH = vs_id
+  qC = vs_id
+  qB = vs_id
+  qN = vs_id
+  qM = vs_id
+  vs_i1 249 qH
+  vs_i1 248 qH
+  vs_i3 246 qM qN 0
+  vs_i1 249 qC
+  vs_i1 248 qC
+  qt = vs_ld_v 6 vQt
+  t = vs_bin 128 6 t0 qt
+  okQ = vs_bin 167 9 vs_bin 176 9 qt c64 vs_bin 176 9 t T
+  vs_i3 250 okQ qB qM
+
+  vs_i1 248 qB
+  lim = vs_sel 6 isCausal vs_bin 128 6 t 28 Nkv
+  tDq = vs_bin 132 6 t Dq
+  qd = vs_ld_f32 15 vs_bin 128 6 offQ vs_bin 128 6 tDq hqd
+  vs_i2 62 vAcc 31
+  vs_i2 62 vMx cNegBig
+  vs_i2 62 vSm 31
+  vs_i2 62 vKj 27
+
+  kH = vs_id
+  kC = vs_id
+  kB = vs_id
+  kN = vs_id
+  kM = vs_id
+  vs_i1 249 kH
+  vs_i1 248 kH
+  vs_i3 246 kM kN 0
+  vs_i1 249 kC
+  vs_i1 248 kC
+  kj = vs_ld_v 6 vKj
+  vs_i3 250 vs_bin 176 9 kj lim kB kM
+
+  vs_i1 248 kB
+  kBase = vs_bin 128 6 vs_bin 132 6 kj Dkv hkvd
+  kd = vs_ld_f32 15 vs_bin 128 6 offK kBase
+  vs_wg_st sh tPtrShF d vs_bin 133 8 qd kd
+  vs_bar
+  vs_i2 62 vSt c64
+  rH = vs_id
+  rC = vs_id
+  rB = vs_id
+  rN = vs_id
+  rM = vs_id
+  vs_i1 249 rH
+  vs_i1 248 rH
+  vs_i3 246 rM rN 0
+  vs_i1 249 rC
+  vs_i1 248 rC
+  st = vs_ld_v 6 vSt
+  vs_i3 250 vs_bin 171 9 st 27 rB rM
+  vs_i1 248 rB
+  sT = vs_id
+  sM = vs_id
+  cDLt = vs_bin 176 9 d st
+  vs_i2 247 sM 0
+  vs_i3 250 cDLt sT sM
+  vs_i1 248 sT
+  vs_wg_st sh tPtrShF d vs_bin 129 8 vs_wg_ld 8 sh tPtrShF d vs_wg_ld 8 sh tPtrShF vs_bin 128 6 d st
+  vs_i1 249 sM
+  vs_i1 248 sM
+  vs_bar
+  vs_i1 249 rN
+  vs_i1 248 rN
+  vs_i2 62 vSt vs_bin 194 6 st 28
+  vs_i1 249 rH
+  vs_i1 248 rM
+  score = vs_bin 133 8 vs_wg_ld 8 sh tPtrShF 27 sc
+  mxOld = vs_ld_v 8 vMx
+  nm = vs_id
+  vs_i6 12 8 nm 1 40 mxOld score
+  e0 = vs_id
+  vs_i5 12 8 e0 1 27 vs_bin 131 8 mxOld nm
+  e1 = vs_id
+  vs_i5 12 8 e1 1 27 vs_bin 131 8 score nm
+  vs_i2 62 vMx nm
+  vs_i2 62 vSm vs_bin 129 8 vs_bin 133 8 vs_ld_v 8 vSm e0 e1
+  vd = vs_ld_f32 15 vs_bin 128 6 offV kBase
+  vs_i2 62 vAcc vs_bin 129 8 vs_bin 133 8 vs_ld_v 8 vAcc e0 vs_bin 133 8 e1 vd
+  vs_bar
+  vs_i1 249 kN
+  vs_i1 248 kN
+  vs_i2 62 vKj vs_bin 128 6 kj 28
+  vs_i1 249 kH
+  vs_i1 248 kM
+  vs_st_f32 15 vs_bin 128 6 offO vs_bin 128 6 tDq hqd vs_bin 136 8 vs_ld_v 8 vAcc vs_ld_v 8 vSm
+  vs_i1 249 qN
+  vs_i1 248 qN
+  vs_i2 62 vQt vs_bin 128 6 qt 28
+  vs_i1 249 qH
+  vs_i1 248 qM
+  vs_op 1 253
+  vs_op 1 56
+  ret vs_finish
+end
+
+note Emit clean standard Vulkan 1.1 FlashAttention head_dim=512 (1 head, non-causal)
+note Matches k7_attn_hd512 ABI: pc[0..5], gx=(T+15)/16, gy=1, LocalSize(128,1,1)
+fn vs_emit_attn_hd512 to ulong
+  vs_pre 700 128 1 1
+  vs_id_reset 40
+  c3 = vs_id
+  vs_i3 43 6 c3 3
+  c4 = vs_id
+  vs_i3 43 6 c4 4
+  c5 = vs_id
+  vs_i3 43 6 c5 5
+  c9 = vs_id
+  vs_i3 43 6 c9 9
+  c64 = vs_id
+  vs_i3 43 6 c64 64
+  c128 = vs_id
+  vs_i3 43 6 c128 128
+  c256 = vs_id
+  vs_i3 43 6 c256 256
+  c384 = vs_id
+  vs_i3 43 6 c384 384
+  cNegBig = vs_id
+  vs_i3 43 8 cNegBig 0xf149f2ca
+  tShArr = vs_id
+  vs_i3 28 tShArr 8 c128
+  tPtrShArr = vs_id
+  vs_i3 32 tPtrShArr 4 tShArr
+  tPtrShF = vs_id
+  vs_i3 32 tPtrShF 4 8
+  sh = vs_id
+  vs_i3 59 tPtrShArr sh 4
+
+  vs_i4 54 2 4 0 3
+  vs_i1 248 5
+  vQt = vs_id
+  vs_i3 59 38 vQt 7
+  vKj = vs_id
+  vs_i3 59 38 vKj 7
+  vSt = vs_id
+  vs_i3 59 38 vSt 7
+  vMx = vs_id
+  vs_i3 59 37 vMx 7
+  vSm = vs_id
+  vs_i3 59 37 vSm 7
+  vAcc = new uint 4 0
+  for i ulong 4 bound 4
+    va = vs_id
+    vs_i3 59 37 va 7
+    put vAcc i va
+  end
+
+  d = vs_in_c 33 27
+  wgx = vs_in_c 34 27
+  offQ = vs_ld_pc 27
+  offK = vs_ld_pc 28
+  offV = vs_ld_pc 30
+  offO = vs_ld_pc c3
+  T = vs_ld_pc c4
+  scU = vs_ld_pc c5
+  sc = vs_id
+  vs_i3 124 8 sc scU
+  t0 = vs_bin 196 6 wgx c4
+  chOff = new uint 4 0
+  put chOff 0 d
+  put chOff 1 vs_bin 128 6 d c128
+  put chOff 2 vs_bin 128 6 d c256
+  put chOff 3 vs_bin 128 6 d c384
+
+  vs_i2 62 vQt 27
+  qH = vs_id
+  qC = vs_id
+  qB = vs_id
+  qN = vs_id
+  qM = vs_id
+  vs_i1 249 qH
+  vs_i1 248 qH
+  vs_i3 246 qM qN 0
+  vs_i1 249 qC
+  vs_i1 248 qC
+  qt = vs_ld_v 6 vQt
+  t = vs_bin 128 6 t0 qt
+  okQ = vs_bin 167 9 vs_bin 176 9 qt 29 vs_bin 176 9 t T
+  vs_i3 250 okQ qB qM
+
+  vs_i1 248 qB
+  t512 = vs_bin 196 6 t c9
+  qv = new uint 4 0
+  for i ulong 4 bound 4
+    put qv i vs_ld_f32 15 vs_bin 128 6 offQ vs_bin 128 6 t512 get chOff i
+    vs_i2 62 get vAcc i 31
+  end
+  vs_i2 62 vMx cNegBig
+  vs_i2 62 vSm 31
+  vs_i2 62 vKj 27
+
+  kH = vs_id
+  kC = vs_id
+  kB = vs_id
+  kN = vs_id
+  kM = vs_id
+  vs_i1 249 kH
+  vs_i1 248 kH
+  vs_i3 246 kM kN 0
+  vs_i1 249 kC
+  vs_i1 248 kC
+  kj = vs_ld_v 6 vKj
+  vs_i3 250 vs_bin 176 9 kj T kB kM
+
+  vs_i1 248 kB
+  k512 = vs_bin 196 6 kj c9
+  p0 = vs_bin 133 8 get qv 0 vs_ld_f32 15 vs_bin 128 6 offK vs_bin 128 6 k512 get chOff 0
+  p1 = vs_bin 133 8 get qv 1 vs_ld_f32 15 vs_bin 128 6 offK vs_bin 128 6 k512 get chOff 1
+  p2 = vs_bin 133 8 get qv 2 vs_ld_f32 15 vs_bin 128 6 offK vs_bin 128 6 k512 get chOff 2
+  p3 = vs_bin 133 8 get qv 3 vs_ld_f32 15 vs_bin 128 6 offK vs_bin 128 6 k512 get chOff 3
+  vs_wg_st sh tPtrShF d vs_bin 129 8 vs_bin 129 8 p0 p1 vs_bin 129 8 p2 p3
+  vs_bar
+  vs_i2 62 vSt c64
+  rH = vs_id
+  rC = vs_id
+  rB = vs_id
+  rN = vs_id
+  rM = vs_id
+  vs_i1 249 rH
+  vs_i1 248 rH
+  vs_i3 246 rM rN 0
+  vs_i1 249 rC
+  vs_i1 248 rC
+  st = vs_ld_v 6 vSt
+  vs_i3 250 vs_bin 171 9 st 27 rB rM
+  vs_i1 248 rB
+  sT = vs_id
+  sM = vs_id
+  cDLt = vs_bin 176 9 d st
+  vs_i2 247 sM 0
+  vs_i3 250 cDLt sT sM
+  vs_i1 248 sT
+  vs_wg_st sh tPtrShF d vs_bin 129 8 vs_wg_ld 8 sh tPtrShF d vs_wg_ld 8 sh tPtrShF vs_bin 128 6 d st
+  vs_i1 249 sM
+  vs_i1 248 sM
+  vs_bar
+  vs_i1 249 rN
+  vs_i1 248 rN
+  vs_i2 62 vSt vs_bin 194 6 st 28
+  vs_i1 249 rH
+  vs_i1 248 rM
+  score = vs_bin 133 8 vs_wg_ld 8 sh tPtrShF 27 sc
+  mxOld = vs_ld_v 8 vMx
+  nm = vs_id
+  vs_i6 12 8 nm 1 40 mxOld score
+  e0 = vs_id
+  vs_i5 12 8 e0 1 27 vs_bin 131 8 mxOld nm
+  e1 = vs_id
+  vs_i5 12 8 e1 1 27 vs_bin 131 8 score nm
+  vs_i2 62 vMx nm
+  vs_i2 62 vSm vs_bin 129 8 vs_bin 133 8 vs_ld_v 8 vSm e0 e1
+  for i ulong 4 bound 4
+    vd = vs_ld_f32 15 vs_bin 128 6 offV vs_bin 128 6 k512 get chOff i
+    va = get vAcc i
+    vs_i2 62 va vs_bin 129 8 vs_bin 133 8 vs_ld_v 8 va e0 vs_bin 133 8 e1 vd
+  end
+  vs_bar
+  vs_i1 249 kN
+  vs_i1 248 kN
+  vs_i2 62 vKj vs_bin 128 6 kj 28
+  vs_i1 249 kH
+  vs_i1 248 kM
+  invSm = vs_bin 136 8 32 vs_ld_v 8 vSm
+  for i ulong 4 bound 4
+    vs_st_f32 15 vs_bin 128 6 offO vs_bin 128 6 t512 get chOff i vs_bin 133 8 vs_ld_v 8 get vAcc i invSm
+  end
+  vs_i1 249 qN
+  vs_i1 248 qN
+  vs_i2 62 vQt vs_bin 128 6 qt 28
+  vs_i1 249 qH
+  vs_i1 248 qM
+  vs_op 1 253
+  vs_op 1 56
+  ret vs_finish
+end
+
+note Inspect SPIR-V 1.3 words in vksSpvIn[0..nw) and either emit a clean Vulkan 1.1 replacement
+note or pass through with OpCapability GroupNonUniformShuffle (65) auto-injected when needed.
+fn vks_prepare_spv spv_off ulong spv_sz ulong to ulong
+  nw = div spv_sz 4
+  if or lt nw 8 gt nw VKS_SPV_MAX
+    ret 0
+  end
+  for i ulong nw bound 16384
+    put vksSpvIn i vk_r32 add spv_off mul i 4
+  end
+  if ne get vksSpvIn 0 0x07230203
+    ret 0
+  end
+  boundId = get vksSpvIn 3
+  lx = uint 1
+  hasShfl = false
+  hasCapShfl = false
+  hasExt201 = false
+  hasExt206 = false
+  hasExt213 = false
+  hasAnyCustom = false
+  hasBuf17 = false
+  hasPc6 = false
+  hasConst34 = false
+  c6Id = uint 0
+
+  pos = ulong 5
+  while lt pos nw bound 16384
+    hdr = get vksSpvIn pos
+    wc = ulong shr hdr 16
+    op = and hdr 65535
+    if or eq wc 0 gt add pos wc nw
+      ret 0
+    end
+    if and eq op 17 ge wc 2
+      if eq get vksSpvIn add pos 1 65
+        hasCapShfl = true
+      end
+    end
+    if and eq op 16 and ge wc 6 eq get vksSpvIn add pos 2 17
+      lx = get vksSpvIn add pos 3
+    end
+    if and eq op 43 ge wc 4
+      cid = get vksSpvIn add pos 2
+      cval = get vksSpvIn add pos 3
+      if eq cval 6
+        c6Id = cid
+      end
+      if eq cval 34
+        hasConst34 = true
+      end
+    end
+    if and eq op 65 ge wc 5
+      bvar = get vksSpvIn add pos 3
+      if eq bvar 17
+        hasBuf17 = true
+      end
+      if and eq bvar 22 and ne c6Id 0 eq get vksSpvIn add pos 5 c6Id
+        hasPc6 = true
+      end
+    end
+    if and eq op 12 ge wc 5
+      if eq get vksSpvIn add pos 3 1
+        ext = get vksSpvIn add pos 4
+        if and ge ext 200 le ext 213
+          hasAnyCustom = true
+          if eq ext 201
+            hasExt201 = true
+          end
+          if eq ext 206
+            hasExt206 = true
+          end
+          if eq ext 213
+            hasExt213 = true
+          end
+        end
+      end
+    end
+    if eq op 346
+      hasShfl = true
+    end
+    pos = add pos wc
+  end
+
+  if hasAnyCustom
+    note Replace SM_89 custom-opcode kernels with standard Vulkan 1.1 SPIR-V 1.3 equivalents
+    if and eq boundId 1340 and eq lx 256 and hasExt206 hasExt213
+      ret vs_emit_k0_bf16
+    end
+    if and eq boundId 320 and eq lx 1024 and hasExt213 not hasExt206
+      ret vs_emit_k3_groupnorm
+    end
+    if and eq boundId 1540 and eq lx 128 hasExt206
+      ret vs_emit_attn_hd128
+    end
+    if and eq boundId 2047 and eq lx 128 hasExt206
+      ret vs_emit_attn_hd512
+    end
+    if and eq boundId 720 and eq lx 256 hasExt206
+      bv = uint 16
+      if hasBuf17
+        bv = uint 17
+      end
+      if and hasPc6 not hasConst34
+        ret vs_emit_q8_gemm bv 1
+      end
+      ret vs_emit_q8_gemm bv 0
+    end
+    if and eq boundId 260 and eq lx 256 and hasExt201 not hasExt206
+      bv = uint 16
+      if hasBuf17
+        bv = uint 17
+      end
+      ret vs_emit_q8_repack bv
+    end
+    if and eq boundId 980 and eq lx 256 hasExt206
+      wb = ulong 0
+      if hasBuf17
+        wb = ulong 1
+      end
+      ret vs_emit_q6_k_gemm wb
+    end
+    note Fail closed on unrecognized custom OpExtInst 200..213 shader
+    ret 0
+  end
+
+  note Standard SPIR-V 1.3 pass-through; inject OpCapability GroupNonUniformShuffle (65) if needed
+  vs_reset
+  for i ulong 5 bound 5
+    vs_w get vksSpvIn i
+  end
+  if and hasShfl not hasCapShfl
+    vs_i1 17 65
+  end
+  i = ulong 5
+  while lt i nw bound 16384
+    vs_w get vksSpvIn i
+    i = add i 1
+  end
+  ret get vksSpvPos 0
+end
