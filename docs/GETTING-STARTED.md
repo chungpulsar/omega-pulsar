@@ -69,11 +69,11 @@ On NVIDIA Ada Lovelace (`sm_89`), OmegaPulsar reads your GPU's real VRAM directl
 Two optional flags let you control memory and GPU backend explicitly:
 
 - **`--vram <MiB>` (`2048..131072`):** Caps the VRAM budget manually (for example, to leave headroom for a desktop or another job) and forwards `OMEGAPULSAR_VRAM_MB=<N>` directly to the worker. You can also set `OMEGAPULSAR_VRAM_MB=<N>` in your shell, or click `VRAM: Auto / 16 GB / 12 GB / 8 GB` in the Studio UI.
-- **`--backend <ada|vk>`:** Defaults to `ada` (direct zero-`.so` `sm_89` workers). Pass `--backend vk` (or set `OMEGAPULSAR_BACKEND=vk`) to opt into the Vulkan 1.1 bridge (`bin/omega-{flux3,ltx25}-vk-worker`) once built — fails closed if the Vulkan worker binary is missing.
+- **`--backend <auto|ada|vk>`:** Defaults to `auto` (uses direct zero-`.so` Ada workers on NVIDIA and automatically falls back to `./bin/omega-*-vk-worker` on AMD/Intel or when direct Ada is absent). Build the opt-in Vulkan 1.1 bridge with `./build vk-workers` (both `flux3-klein` 8 GB bit-exact and `ltx25-22b` 25f + stereo audio are live `VISUALLY_VERIFIED` on RTX 4090 Vulkan ICD; non-4090 hardware `BLOCKED_HARDWARE`); pass `--backend vk` (or set `OMEGAPULSAR_BACKEND=ada|vk`) to select explicitly — fails closed if an explicit `vk` worker is missing.
 
 ```bash
 ./omegapulsar --vram 8192 --agent --model flux3-klein "golden hour Kyoto garden"
-./omegapulsar --backend vk --model flux3-klein "golden hour Kyoto garden"   # opt-in Vulkan 1.1 (when built)
+./build vk-workers && ./omegapulsar --backend vk --model flux3-klein "golden hour Kyoto garden"
 ```
 
 ---

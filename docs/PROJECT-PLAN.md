@@ -7,7 +7,7 @@
 > **Executive Summary (At a Glance)**
 > - **What Works Today (`PASS` / `VISUALLY_VERIFIED`):** Pure-Omega static ELFs (`8/8`, `0` Python, `0` CUDA, `0` FFmpeg) running `flux3-klein` (`Q8_0` image, `--ref`, masked edits, `0.66 s` warm) and `ltx25-22b` (`Q6_K` video + stereo audio, I2V, seamless `>5 s`, `2.21 s` warm) across **8/12/16/24 GB VRAM tiers** on RTX 4090 (`sm_89`), plus CLI `--check` / `--vram` / `--backend`, Studio UI VRAM cap & universal `om-media encode` MP4 export.
 > - **What's Ready for Hardware Testing (`PASS` host / `BLOCKED_HARDWARE` silicon):** Direct zero-`.so` foundations for **Ampere `sm_86`** (RTX 3060–3090: `sm86_arch.om`, `SM86_TEST PASS`) and **Blackwell `sm_120`** (RTX 5070–5090: `bw_arch.om`, `sm120_enc.om`, `qmd_v5.om`, `spv_sm120_cc.om`), waiting for target silicon qualification (`./build test-gpu`).
-> - **What's Next (`OPEN`):** Land PR #3 (MiniMax H3, ANIMA, MOSS-Image, refiners after `uvmctl 34` fix & `0 Python` cleanup), finish AMD RDNA 3/4 (`/dev/kfd`), Intel Arc Xe2 (`DRM_IOCTL_XE_*`), and opt-in Vulkan 1.1 (`--backend vk`) backends, then extract standalone `omega-ui` with macOS/Windows adapters.
+> - **What's Next (`OPEN`):** Land PR #3 (MiniMax H3, ANIMA, MOSS-Image, refiners after `uvmctl 34` fix & `0 Python` cleanup), qualify AMD RDNA 3/4 (`/dev/kfd`), Intel Arc Xe2 (`DRM_IOCTL_XE_*`), and non-4090 Vulkan 1.1 (`./build vk-workers`, `--backend auto|vk` — both `flux3-klein` 8 GB bit-exact & `ltx25-22b` 25f+audio live `VISUALLY_VERIFIED` on RTX 4090 Vulkan ICD; non-4090 hardware `BLOCKED_HARDWARE`), then extract standalone `omega-ui` with macOS/Windows adapters.
 
 ---
 
