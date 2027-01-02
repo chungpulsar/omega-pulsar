@@ -116,6 +116,29 @@ Layout: `models/{diffusion,llm,vae,ltx2.5,lora}` for local weights, plus `.tsv` 
 | `models/flux3-klein.tsv` | `flux3-image-klein-Q8_0.gguf`, `Qwen3VL-4B-Instruct-Q8_0.gguf`, `flux2-vae.safetensors` | `512x512`, `16 steps`, `cfg 1.0`, `euler` | `2048x2048` | **`VISUALLY_VERIFIED`** |
 | `models/ltx25-22b.tsv` | `models/ltx2.5/` (`ltx-2.5-22b-distilled-Q6_K.gguf`, `gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf`, video + audio VAEs) | `512x512`, `8 steps`, `cfg 1.0`, `24 fps` | `1024x640` HD, `256 frames` | **`VISUALLY_VERIFIED`** |
 
+### 8–24 GB VRAM Tiers (Verified on Stock RTX 4090)
+
+| VRAM Tier | `flux3-klein` (Peak VRAM / Fidelity) | `ltx25-22b` (Peak VRAM / Mode) |
+|---|---|---|
+| **8 GB** | `6688 MiB` streamed · bit-exact SHA-256 (`1024²` & `--ref` **`VISUALLY_VERIFIED`**) | `5760 MiB` streamed DiT + Gemma-4 + stereo audio & I2V (**`VISUALLY_VERIFIED`**) |
+| **12 GB** | `10016 MiB` resident · bit-exact SHA-256 | `9344 MiB` partial resident + rolling block streaming + stereo audio |
+| **16 GB** | `11296 MiB` full-resident · bit-exact SHA-256 | `13440 MiB` partial resident + rolling block streaming + stereo audio |
+| **24 GB** | `11296 MiB` full-resident · bit-exact SHA-256 (`0.66 s` warm `512²`) | `20585 MiB` full-resident + stereo audio (`2.21 s` warm video) |
+
+- **CLI controls:** `--vram <MiB>` (`2048..131072`, overrides live NVRM detection and forwards `OMEGAPULSAR_VRAM_MB=<N>`), `--backend <ada|vk>` (`ada` default direct `sm_89` workers; opt-in `vk` selects `bin/omega-{flux3,ltx25}-vk-worker` when built, or set `OMEGAPULSAR_BACKEND=vk`).
+- **Studio UI controls:** clickable `VRAM: Auto / 16 GB / 12 GB / 8 GB` cap cycler with `Resident / Streamed` badge, and universal `Export MP4` routed through `bin/om-media encode` (CAVLC H.264 + AAC-LC).
+
+### What's Coming (`1.2.0` / `1.3.0+`)
+
+- **Supported Today (`VISUALLY_VERIFIED`):**
+  - `flux3-klein` (`Q8_0` image generation, `--ref`, `--init`, masked `--region`, LoRA, 8–24 GB VRAM).
+  - `ltx25-22b` (`Q6_K` video + synchronized stereo audio, T2V & I2V, seamless `>5 s` MultiDiffusion & HD cross-fade, 8–24 GB VRAM).
+  - `bin/om-media` (`svg2png`, `fit`, `overlay`, `drawtext`, `png2spv`, `spv-edit`, `encode`).
+- **Coming Next (In Progress / Community PRs):**
+  - New models via PR #3 (`HyperExtendedReality`, pending `uvmctl 34` fix & `0 Python` cleanup) + `worker=` plugin presets: **MiniMax H3**, **ANIMA**, **MOSS-Image**, and **face/body refiners** (`kind=refine` already supported in Studio UI).
+  - Direct-to-silicon hardware qualification (`./build test-gpu`) for **RTX 3060–3090 (`sm_86`)**, **RTX 5070–5090 (`sm_120`)**, **AMD RDNA 3/4**, and **Intel Arc Xe2**, plus opt-in **Vulkan 1.1 (`--backend vk`)** universal bridge.
+  - Standalone `omega-ui` extraction + macOS & Windows backends.
+
 ## Samples
 
 Generated locally with `flux3-klein` (exact prompts and parameters below):
@@ -230,6 +253,7 @@ omega-pulsar/
 - **`0.7.0` – `0.8.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — Two-model distilled roster (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K`), zero userspace shared libraries (`not a dynamic executable`), direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00 runtime + in-memory SPIR-V 1.3 → 128-bit `SM_89` Tensor-Core SASS compiler (`143.24 TFLOPs`).
 - **`1.0.0`** *(per [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md))* — Lunar Bokeh & Darkroom Studio UI + 5-metric local GPU monitor drawer, `2×16 MiB` async `STAGE` DMA (`flux3-klein` `512²` `0.94s` warm / `3.02s` cold, `1024²` `2.99s` warm), full-VRAM `ltx25-22b` DiT+VAE residency (`3.41s` warm / `10.75s` cold with stereo audio), 100% offline binaries (`--pull` & all URLs removed), zero-socket Linux DRM/KMS + raw ALSA backend (`omegapulsar-drm`), Pure-Omega ITU-T H.264 + ISO AAC-LC scripted recorder (`omegapulsar-rec`), Pure-Omega media CLI (`bin/om-media`), 100% Pure-Omega report/gate toolchain, 127-check fail-closed `UB_AUDIT_TEST`, and frozen `1.0.0` CLI/IPC/TSV schemas across all `8/8` static ELFs.
 - **`1.1.0`** — Omega `2.1.7` toolchain upgrade, `flux3-klein` `0.66s` warm (`512²`) / `2.45s` (`1024²`) + persistent `--daemon` mode, `ltx25-22b` `2.21s` warm video / `4.57s` + BigVGAN stereo audio (including audio connector BF16 fix, >6 s scratch fix, and RFC 9639 24 kHz FLAC rate fix), `THEME_PULSAR` relativistic cosmic UI theme, V1b SVG brand kit (`docs/BRAND-AND-LOGO.md`), and Pure-Omega `bin/om-media` vector & video suite (`fit`, `overlay`, `svg2png`, `png2spv`, `spv-edit`, `encode`) + `omegapulsar-rec --spv`.
+- **`1.2.0 (In Progress)`** — 8–24 GB VRAM tiers (`flux3-klein` bit-exact SHA-256 & `ltx25-22b` + stereo audio on RTX 4090), `--vram <MiB>`, `--check` (devices + binaries + preset weights), `--backend <ada|vk>`, `worker=` custom preset plugins, Studio UI VRAM cap cycler + `Resident / Streamed` badge + universal `om-media` Export MP4, seamless `>5 s` video (MultiDiffusion & HD cross-fade), and direct-to-silicon Ampere (`sm_86`) / Blackwell (`sm_120`) foundations (host tests `PASS`; live silicon `BLOCKED_HARDWARE`).
 
 ## Guides & Contributing
 

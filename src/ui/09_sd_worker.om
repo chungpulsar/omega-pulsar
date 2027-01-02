@@ -232,6 +232,7 @@ text t_sd_envvram "OMEGAPULSAR_VRAM_MB="
 text t_sd_envv16 "OMEGAPULSAR_VRAM_MB=16384"
 text t_sd_envv12 "OMEGAPULSAR_VRAM_MB=12288"
 text t_sd_envv8 "OMEGAPULSAR_VRAM_MB=8192"
+text t_sd_envback "OMEGAPULSAR_BACKEND=vk"
 text t_sd_vram_rst "VRAM cap updated (reloads on next run)"
 text t_sd_dbg_arg "debug=1"
 text t_sd_dbg_exit "worker exit "
@@ -252,8 +253,10 @@ text t_sd_kcfg "cfg"
 text t_sd_ksamp "sampler"
 text t_sd_binvk "/bin/omega-vk-worker"
 text t_sd_binf3 "/bin/omega-flux3-worker"
+text t_sd_binf3vk "/bin/omega-flux3-vk-worker"
 text t_sd_binw2 "/bin/omega-wan22-worker"
 text t_sd_binlx "/bin/omega-ltx25-worker"
+text t_sd_binlxvk "/bin/omega-ltx25-vk-worker"
 text t_sd_binom "/bin/omega-sd-worker"
 text t_sd_a0 "model_path="
 text t_sd_a1 "diffusion_model_path="
@@ -1788,6 +1791,35 @@ put g_sd_eone 0 10
 ign1 = write 2 g_sd_eone 0 1
 end
 
+fn sd_want_vk_backend to uint
+c = envcnt
+i = ulong 0
+tl = len t_sd_envback
+while lt long i c bound 256
+k = envread i g_sd_eone 0 1020
+if and gt k 0 and eq ulong k tl eq sd_eone_pfx ulong k t_sd_envback 1
+ret 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn sd_try_worker base_p ulong rel view uchar * to ulong
+p0 = base_p
+j = ulong 0
+rl = len rel
+while and lt j rl lt p0 1010 bound 64
+put g_tmp_path p0 get rel j
+p0 = add p0 1
+j = add j 1
+end
+if eq faccess g_tmp_path 0 p0 1 0
+ret p0
+end
+ret 0
+end
+
 fn sd_spawn_worker to int
 sd_scan_debug
 put g_sd_fmtbad 0 0
@@ -1837,28 +1869,39 @@ end
 end
 is_img = eq uint get g_sd_pr_kind ulong get g_sd_pr_sel 0 SD_KIND_IMG
 is_vid = eq uint get g_sd_pr_kind ulong get g_sd_pr_sel 0 SD_KIND_VID
+want_vk = sd_want_vk_backend
 if and eq use_vk 0 and is_img and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 5 0
-p0 = p
-j = ulong 0
-while and lt j len t_sd_binf3 lt p0 1010 bound 32
-put g_tmp_path p0 get t_sd_binf3 j
-p0 = add p0 1
-j = add j 1
+p0 = ulong 0
+if ne want_vk 0
+p0 = sd_try_worker p t_sd_binf3vk
+if eq p0 0
+p0 = sd_try_worker p t_sd_binf3
 end
-if eq faccess g_tmp_path 0 p0 1 0
+else
+p0 = sd_try_worker p t_sd_binf3
+if eq p0 0
+p0 = sd_try_worker p t_sd_binf3vk
+end
+end
+if gt p0 0
 p = p0
 use_vk = ulong 1
 end
 end
 if and eq use_vk 0 and is_vid and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 5 0
-p0 = p
-j = ulong 0
-while and lt j len t_sd_binlx lt p0 1010 bound 32
-put g_tmp_path p0 get t_sd_binlx j
-p0 = add p0 1
-j = add j 1
+p0 = ulong 0
+if ne want_vk 0
+p0 = sd_try_worker p t_sd_binlxvk
+if eq p0 0
+p0 = sd_try_worker p t_sd_binlx
 end
-if eq faccess g_tmp_path 0 p0 1 0
+else
+p0 = sd_try_worker p t_sd_binlx
+if eq p0 0
+p0 = sd_try_worker p t_sd_binlxvk
+end
+end
+if gt p0 0
 p = p0
 use_vk = ulong 1
 end

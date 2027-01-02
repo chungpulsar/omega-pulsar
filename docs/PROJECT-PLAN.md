@@ -69,27 +69,30 @@ To avoid minting throwaway receipts while code is still moving, all real perform
 ### Post-`1.1.0` Roadmap (`1.2.0` & `1.3.0+` — Users, Contributors & Multi-GPU Growth)
 
 #### `1.2.0` — 8–16 GB Consumer GPUs, Zero-Friction UX, PR #3 & Agent-Native Studio
-1. **8–16 GB Ada Lovelace (`sm_89`) Low-VRAM Streaming & Blackwell (`sm_120`) Prep (`IMPLEMENTED`, RTX 4090 `PASS`):**
+1. **8–16 GB Ada Lovelace (`sm_89`) Low-VRAM Streaming (`IMPLEMENTED`, RTX 4090 `PASS` / `VISUALLY_VERIFIED`):**
    - Live NVRM `MC_GET_ARCH_INFO` (`0x20801701`) + `FB_GET_INFO_V2` (`0x20801303`) hardware VRAM/arch detection + `OMEGAPULSAR_VRAM_MB` / `--vram <MiB>` override + auto-fallback on high desktop VRAM usage.
    - `flux3-klein` 8/12/16/24 GB tiers (`6688` / `10016` / `11296 MiB`, **100% bit-exact SHA-256** across all 4 tiers, `VISUALLY_VERIFIED` including 8 GB `1024²` and `--ref`).
    - `ltx25-22b` 8/12/16/24 GB tiers (`5760` / `9344` / `13440` / `20585 MiB`, rolling 2-slot `VK_BUF_LORA` DiT block streaming + 2-layer Gemma-4 streaming, `VERIFY PASS` + stereo audio + 8 GB I2V, `VISUALLY_VERIFIED`).
-   - Blackwell `sm_120` (`0x1b0` GB202..GB207) detection + fail-closed guard + `src/gpu/bw_arch.om` (NVRM classes `0xcdc0`/`0xc9b5`/`0xc96f`, QMD v5.00 descriptor helpers, `BW_ARCH_TEST PASS` 3/3 mutants; live silicon `BLOCKED_HARDWARE`).
 2. **Universal `Export MP4` in Studio UI (`ISS-10`, `IMPLEMENTED`):**
    - Routed `omegapulsar-ui` / `omegapulsar-drm`'s `Export MP4` and video finalize through `/bin/om-media encode <in.spv> --out <out.mp4> --audio auto` (universal CAVLC H.264 + AAC-LC, `L23`).
-3. **First-60-Seconds UX, CLI `--check` / `--vram`, & Studio UI Controls (`ISS-11`, `ISS-12`, `IMPLEMENTED`):**
-   - Added `./omegapulsar --check` (checks `/dev/nvidia*`, `bin/*`, and every `models/*.tsv` preset's weight files), `--vram <MiB>` (`2048..131072` with priority worker env forwarding + negative-control tests), and `worker=` preset field in both CLI and Studio UI (`06_presets.om`, `09_sd_worker.om`).
+3. **First-60-Seconds UX, CLI `--check` / `--vram` / `--backend`, & Studio UI Controls (`ISS-11`, `ISS-12`, `IMPLEMENTED`):**
+   - Added `./omegapulsar --check` (checks `/dev/nvidia*`, `bin/*`, and every `models/*.tsv` preset's weight files), `--vram <MiB>` (`2048..131072` with priority worker env forwarding + negative-control tests), `--debug` priority env forwarding fix (no longer dropped past 64 env entries), `--backend <ada|vk>` (plus `OMEGAPULSAR_BACKEND=vk` fallback, fail-closed on invalid/unbuilt worker), and `worker=` preset field in both CLI and Studio UI (`06_presets.om`, `09_sd_worker.om`).
    - Added Studio UI clickable `VRAM: Auto / 16 GB / 12 GB / 8 GB` cap cycler + `Resident / Streamed` status badge + `kind=refine` preset support (`09_sd_worker.om`, `10_studio_ui.om`).
    - Added `docs/GETTING-STARTED.md`, `CONTRIBUTING.md`, `docs/AGENT-STUDIO.md`, and synced `.github/workflows/release.yml` to package all `8/8` ELFs.
 4. **Seamless `>5 s` Video (`ISS-14`, `IMPLEMENTED`, RTX 4090 `VISUALLY_VERIFIED`):**
    - Verified per-step MultiDiffusion overlapping temporal windows (`169f` `512×320` + audio `VERIFY PASS` / `VISUALLY_VERIFIED`) and added cosine-ramp overlapping video + matching stereo audio cross-fade for the chained HD multi-segment fallback (`57f` `896×512` `VERIFY PASS` / `VISUALLY_VERIFIED`), plus live `vramFree` auto-fallback when desktop VRAM usage is high.
-5. **Land PR #3 (`HyperExtendedReality`) Cleanly (`ISS-09`, `OPEN`):**
+5. **Ampere (`sm_86`) & Blackwell (`sm_120`) Foundations (`ISS-13`, `ISS-15`, Host `PASS`, Live Silicon `BLOCKED_HARDWARE`):**
+   - Ampere `sm_86` (RTX 3060–3090, 8–24 GB): direct zero-`.so` `AMPERE_COMPUTE_B (0xc7c0)` + `SASS_VERSION=0x86` + `src/gpu/sm86_arch.om` (`SM86_TEST PASS`, zero Ada-only opcodes; live silicon `BLOCKED_HARDWARE`).
+   - Blackwell `sm_120` (RTX 5070–5090): `src/gpu/bw_arch.om`, `src/gpu/sm120_enc.om`, `src/gpu/qmd_v5.om`, and `src/gpu/spv_sm120_cc.om` (host tests `PASS`; live silicon `BLOCKED_HARDWARE`).
+6. **Land PR #3 (`HyperExtendedReality`) Cleanly (`ISS-09`, `OPEN`):**
    - Merge MiniMax H3, ANIMA, MOSS-Image, face/body refiners, INT8 Tensor-Core kernels, and Spark/Sol sparse attention once `src/gpu/vk_host.om:127` (`uvmctl 34` → `EXIT=103` in `omc 2.1.7`, `L24`) is fixed and `tools/detector_to_omega.py` is removed (`0 Python`).
 
-#### `1.3.0+` — Blackwell `sm_120` Silicon, `omega-mv` Upstream & Cross-OS
-1. **Blackwell (`sm_120` / RTX 5090 / 5080 / 5070) Direct Backend (`ISS-13`):** Add `src/gpu/sm120_enc.om` (Blackwell 128-bit SASS encoder aligned with `omega-mv`'s `bw_enc_sm121.om`) + QMD v5.00 submission path + live RTX 5090 silicon qualification receipt (`BLOCKED_HARDWARE` until Blackwell hardware test).
-2. **Optional Vulkan 1.1 SPIR-V 1.3 Fallback Worker:** Opt-in `libvulkan.so.1` runner reusing `src/gpu/spv_*.om` to unlock AMD RX 7000/9000, Intel Arc, RTX 3000 (Ampere), and RTX 5000 (Blackwell) immediately.
-3. **Upstream `omega-mv` PR:** Contribute `src/gpu/spv_sm89_cc.om` + `2×16 MiB` async `STAGE` DMA to `drakestapleton/omega-mv/gpu/nvidia/ada/`.
-4. **Standalone `omega-ui` & Cross-OS:** `omega-ui` extraction + macOS (`cocoa.om` + `audio_ca.om`) & Windows (`win32.om` + `audio_wasapi.om`) adapters ([DIRECT-KERNEL-IO.md §6](DIRECT-KERNEL-IO.md#6-cross-platform-extraction-blueprint-omega-ui--omega-mvui)).
+#### `1.3.0+` — Multi-GPU Direct Backends, Vulkan 1.1 Bridge, `omega-mv` Upstream & Cross-OS
+1. **NVIDIA Ampere (`sm_86`) & Blackwell (`sm_120`) Silicon Qualification (`ISS-13`, `ISS-15`):** Complete live RTX 3000 (`sm_86`) and RTX 5070–5090 (`sm_120`) QMD v5.00 submission & hardware qualification receipts (`BLOCKED_HARDWARE` until target hardware runs `./build test-gpu`).
+2. **AMD RDNA 3/4 & Intel Arc Xe2 Direct Backends (`ISS-16`):** Complete direct zero-`.so` `/dev/kfd` (RDNA 3/4, RX 7000/9000) and `DRM_IOCTL_XE_*` (Xe2, Alchemist/Battlemage) backends; live silicon `BLOCKED_HARDWARE`.
+3. **Opt-In Vulkan 1.1 SPIR-V 1.3 Fallback Bridge (`ISS-17`):** Finish opt-in `libvulkan.so.1` runner (`--backend vk`, `src/gpu/vk_link_std.om`, `src/gpu/vk_rt_std.om`) reusing `src/gpu/spv_*.om` for immediate AMD RX 7000/9000, Intel Arc, RTX 3000, and RTX 5000 coverage.
+4. **Upstream `omega-mv` PR:** Contribute `src/gpu/spv_sm89_cc.om` + `2×16 MiB` async `STAGE` DMA to `drakestapleton/omega-mv/gpu/nvidia/ada/`.
+5. **Standalone `omega-ui` & Cross-OS:** `omega-ui` extraction + macOS (`cocoa.om` + `audio_ca.om`) & Windows (`win32.om` + `audio_wasapi.om`) adapters ([DIRECT-KERNEL-IO.md §6](DIRECT-KERNEL-IO.md#6-cross-platform-extraction-blueprint-omega-ui--omega-mvui)); Linux x86-64 CLI/media on Windows 11 WSL2 (`NOT_RUN` on WSL2 GPU).
 
 ---
 
@@ -194,7 +197,10 @@ Log every open defect or architectural debt here (and mirror permanent root caus
 | `ISS-08b` | `INFO` | Post-1.0 | Standalone `omega-ui` extraction & macOS/Windows `plat/<os>/` + upstream PR to `omega-mv/ui/` | `1.3.0+` | `DEFERRED` |
 | `ISS-09` | `MAJOR` | PR #3 / GPU | PR #3 (`24df09d`) Linux RTX 4090 failure: `AMAF_FILE_TEST*` & `AMAF_TORCH_TEST` trap `EXIT=103` at `src/gpu/vk_host.om:127` (`uvmctl 34` not allowlisted in `omc 2.1.7`, `L24`), plus `tools/detector_to_omega.py` violates `0 Python` | `1.2.0` | `OPEN` |
 | `ISS-10` | `MAJOR` | UI / Media | Route Studio UI `Export MP4` through `bin/om-media encode` CAVLC H.264 + AAC-LC (`09_sd_worker.om`, `L23`) | `1.2.0` | `IMPLEMENTED` |
-| `ISS-11` | `MINOR` | CLI / UI / UX | Added `./omegapulsar --check` (devices + binaries + preset weights), `--vram <MiB>`, `worker=` preset key (CLI+UI), Studio UI VRAM cap cycler + `Resident/Streamed` + `kind=refine`, and `docs/GETTING-STARTED.md` / `docs/AGENT-STUDIO.md` | `1.2.0` | `IMPLEMENTED` |
-| `ISS-12` | `MINOR` | CI / Docs | Synced `.github/workflows/release.yml` to package all `8/8` ELFs (`omegapulsar-drm`, `omegapulsar-rec`, `bin/om-media`) and added `CONTRIBUTING.md` | `1.2.0` | `IMPLEMENTED` |
-| `ISS-13` | `MAJOR` | GPU (`sm_120`) | Blackwell `sm_120` (RTX 5070/5080/5090) direct SASS encoder (`sm120_enc.om`) + QMD v5.00 submission + live silicon receipt (`bw_arch.om` + `BW_ARCH_TEST PASS`; silicon `BLOCKED_HARDWARE`) | `1.3.0` | `OPEN` |
+| `ISS-11` | `MINOR` | CLI / UI / UX | Added `./omegapulsar --check` (devices + binaries + preset weights), `--vram <MiB>`, `--debug` priority env fix, `--backend <ada\|vk>` (`OMEGAPULSAR_BACKEND=vk`), `worker=` preset key (CLI+UI), Studio UI VRAM cap cycler + `Resident/Streamed` + `kind=refine`, and `docs/GETTING-STARTED.md` / `docs/AGENT-STUDIO.md` | `1.2.0` | `IMPLEMENTED` |
+| `ISS-12` | `MINOR` | CI / Docs | Synced `.github/workflows/release.yml` to package all `8/8` ELFs (`omegapulsar-drm`, `omegapulsar-rec`, `bin/om-media`), updated `README.md` / `COMPATIBILITY.md`, and added `CONTRIBUTING.md` | `1.2.0` | `IMPLEMENTED` |
+| `ISS-13` | `MAJOR` | GPU (`sm_120`) | Blackwell `sm_120` (RTX 5070–5090) direct zero-`.so` foundation (`bw_arch.om`, `sm120_enc.om`, `qmd_v5.om`, `spv_sm120_cc.om` — host tests `PASS`; live silicon qualification `BLOCKED_HARDWARE`) | `1.3.0` | `BLOCKED_HARDWARE` |
 | `ISS-14` | `MINOR` | Video (`ltx25`) | Seamless `>5 s` (`10 s+`) overlapping temporal windows + cosine video/audio cross-fade on chained HD fallback + live `vramFree` auto-fallback (`ltx25_worker.om`, `qmd_v3.om`, `VISUALLY_VERIFIED`) | `1.2.0` | `IMPLEMENTED` |
+| `ISS-15` | `MAJOR` | GPU (`sm_86`) | Ampere `sm_86` (RTX 3060–3090, 8–24 GB) direct zero-`.so` `AMPERE_COMPUTE_B (0xc7c0)` + `SASS_VERSION=0x86` + `src/gpu/sm86_arch.om` (`SM86_TEST PASS`, zero Ada-only opcodes; live silicon `BLOCKED_HARDWARE`) | `1.3.0` | `BLOCKED_HARDWARE` |
+| `ISS-16` | `MAJOR` | GPU (AMD / Intel) | Direct zero-`.so` `/dev/kfd` (RDNA 3/4, RX 7000/9000) & `DRM_IOCTL_XE_*` (Xe2, Alchemist/Battlemage) foundations in progress; live silicon `BLOCKED_HARDWARE` | `1.3.0` | `BLOCKED_HARDWARE` |
+| `ISS-17` | `MINOR` | GPU (Vulkan 1.1) | Opt-in Vulkan 1.1 SPIR-V 1.3 bridge (`--backend vk`, `vk_link_std.om`, `vk_rt_std.om`, `bin/omega-{flux3,ltx25}-vk-worker`) in progress for RTX 3000 / RTX 5000 / AMD / Intel coverage | `1.3.0` | `OPEN` |
