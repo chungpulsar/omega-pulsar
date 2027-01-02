@@ -1,0 +1,173 @@
+name: SBOM (SPDX 2.3 Pure-Omega)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spdx-sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Download & verify Omega 2.1.7 compiler
+        run: |
+          URL="https://github.com/drakestapleton/omega-compiler/releases/download/v2.1.7/omega-compiler-2.1.7-linux-x86_64.tar.gz"
+          TAR="omega-compiler-2.1.7-linux-x86_64.tar.gz"
+          curl -fsSL "$URL" -o "$TAR"
+          echo "4c9efe8fd1f67fbf87345cd2e1650ac4cd76f5217a5111a5a1255e451e024963  $TAR" | sha256sum -c
+          tar -xzf "$TAR" omega-compiler-2.1.7-linux-x86_64/omc
+          mv omega-compiler-2.1.7-linux-x86_64/omc omc-x86_64
+          rmdir omega-compiler-2.1.7-linux-x86_64
+          rm -f "$TAR"
+          echo "e0589639a33a7f3abefa8d7de56f1b1ae548695a33b21530be8d82e488907ec9  omc-x86_64" | sha256sum -c
+          chmod +x omc-x86_64
+
+      - name: Build Pure-Omega static ELFs & verify release-gate
+        run: |
+          ./omc-x86_64 --out build < build.om
+          OMC=./omc-x86_64 ./build all
+          OMC=./omc-x86_64 ./build ui-drm
+          OMC=./omc-x86_64 ./build ui-rec
+          OMC=./omc-x86_64 ./build gpu-workers
+          ./omc-x86_64 --out bin/agent-worker < tools/agent_worker.om
+          cat src/img/01_io.om src/img/02_deflate.om src/img/03_png.om tools/auto_tune.om | ./omc-x86_64 --out bin/auto-tune
+          chmod 0755 bin/agent-worker bin/auto-tune
+          OMC=./omc-x86_64 ./build release-gate
+
+      - name: Generate & validate SPDX 2.3 JSON SBOM
+        env:
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          OMC_SHA="$(sha256sum omc-x86_64 | awk '{print $1}')"
+          DOC_NS="https://github.com/${REPO}/spdx/omegapulsar-${COMMIT_SHA}"
+
+          BINARIES=(
+            "omegapulsar"
+            "omegapulsar-ui"
+            "omegapulsar-drm"
+            "omegapulsar-rec"
+            "bin/spv2mp4"
+            "bin/om-media"
+            "bin/agent-worker"
+            "bin/auto-tune"
+            "bin/omega-flux3-worker"
+            "bin/omega-ltx25-worker"
+          )
+
+          PKG_JSON="[]"
+          REL_JSON="[]"
+          for BIN in "${BINARIES[@]}"; do
+            test -f "$BIN"
+            SHA="$(sha256sum "$BIN" | awk '{print $1}')"
+            SAFE_ID="$(printf '%s' "$BIN" | tr '/_.' '---')"
+            SPDX_ID="SPDXRef-Package-${SAFE_ID}"
+            PKG_JSON="$(jq -c \
+              --arg spdxId "$SPDX_ID" \
+              --arg name "$BIN" \
+              --arg ver "${REF_NAME:-main}" \
+              --arg sha "$SHA" \
+              '. + [{
+                SPDXID: $spdxId,
+                name: $name,
+                versionInfo: $ver,
+                downloadLocation: "NOASSERTION",
+                filesAnalyzed: false,
+                primaryPackagePurpose: "APPLICATION",
+                licenseConcluded: "MIT",
+                licenseDeclared: "MIT",
+                copyrightText: "NOASSERTION",
+                checksums: [{algorithm: "SHA256", checksumValue: $sha}],
+                comment: "Pure-Omega static x86_64 ELF binary (zero external runtime dependencies)"
+              }]' <<<"$PKG_JSON")"
+            REL_JSON="$(jq -c \
+              --arg spdxId "$SPDX_ID" \
+              '. + [{
+                spdxElementId: "SPDXRef-Package-OmegaPulsar",
+                relationshipType: "CONTAINS",
+                relatedSpdxElement: $spdxId
+              }]' <<<"$REL_JSON")"
+          done
+
+          jq -n \
+            --arg created "$CREATED" \
+            --arg docNs "$DOC_NS" \
+            --arg ver "${REF_NAME:-main}" \
+            --arg commitSha "$COMMIT_SHA" \
+            --arg omcSha "$OMC_SHA" \
+            --argjson binPkgs "$PKG_JSON" \
+            --argjson binRels "$REL_JSON" \
+            '{
+              spdxVersion: "SPDX-2.3",
+              dataLicense: "CC0-1.0",
+              SPDXID: "SPDXRef-DOCUMENT",
+              name: "OmegaPulsar",
+              documentNamespace: $docNs,
+              creationInfo: {
+                created: $created,
+                creators: ["Tool: omegapulsar-sbom-workflow"],
+                licenseListVersion: "3.25"
+              },
+              documentDescribes: ["SPDXRef-Package-OmegaPulsar"],
+              packages: ([
+                {
+                  SPDXID: "SPDXRef-Package-OmegaPulsar",
+                  name: "omegapulsar",
+                  versionInfo: $ver,
+                  downloadLocation: "NOASSERTION",
+                  filesAnalyzed: false,
+                  primaryPackagePurpose: "APPLICATION",
+                  licenseConcluded: "MIT",
+                  licenseDeclared: "MIT",
+                  copyrightText: "NOASSERTION",
+                  comment: ("100% clean-room MIT Pure-Omega static ELFs (zero external runtime dependencies); commit " + $commitSha)
+                },
+                {
+                  SPDXID: "SPDXRef-Package-omc-2.1.7",
+                  name: "omc-x86_64",
+                  versionInfo: "2.1.7",
+                  downloadLocation: "https://github.com/drakestapleton/omega-compiler/releases/download/v2.1.7/omega-compiler-2.1.7-linux-x86_64.tar.gz",
+                  filesAnalyzed: false,
+                  primaryPackagePurpose: "APPLICATION",
+                  licenseConcluded: "MIT",
+                  licenseDeclared: "MIT",
+                  copyrightText: "NOASSERTION",
+                  checksums: [{algorithm: "SHA256", checksumValue: $omcSha}],
+                  comment: "Pinned Omega 2.1.7 compiler binary"
+                }
+              ] + $binPkgs),
+              relationships: ([
+                {
+                  spdxElementId: "SPDXRef-DOCUMENT",
+                  relationshipType: "DESCRIBES",
+                  relatedSpdxElement: "SPDXRef-Package-OmegaPulsar"
+                },
+                {
+                  spdxElementId: "SPDXRef-Package-omc-2.1.7",
+                  relationshipType: "BUILD_TOOL_OF",
+                  relatedSpdxElement: "SPDXRef-Package-OmegaPulsar"
+                }
+              ] + $binRels)
+            }' > omegapulsar-spdx.json
+
+          jq empty omegapulsar-spdx.json
+          jq -e '.spdxVersion == "SPDX-2.3" and (.packages | length) == 12 and ([.packages[] | select(.checksums != null) | .checksums[0].checksumValue | length == 64] | all)' omegapulsar-spdx.json >/dev/null
+          jq -r '.packages[] | select(.checksums != null) | "\(.checksums[0].checksumValue)  \(.name)"' omegapulsar-spdx.json
+
+      - name: Upload SPDX 2.3 SBOM artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: omegapulsar-spdx-sbom
+          path: omegapulsar-spdx.json
+          retention-days: 90

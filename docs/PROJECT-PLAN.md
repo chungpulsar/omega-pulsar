@@ -133,7 +133,7 @@ To avoid minting throwaway receipts while code is still moving, all real perform
   `PASS` | `FAIL` | `NOT_RUN` | `BLOCKED_HARDWARE` | `BLOCKED_OPERATOR` | `MISSING_IMPLEMENTATION` (plus `VISUALLY_VERIFIED` only after direct pixel/frame inspection).
 - **Status Generation Commands:**
   - Host gate: `./build && ./build test`
-  - Governance & mutation gate: `./build release-gate` (`17` checks + `16/16` mutants)
+  - Governance & mutation gate: `./build release-gate` (`18` checks incl. 2-build ELF byte-identity + `17/17` mutants)
   - Machine-generated status report: `./build report`
   - Hardware qualification receipt: `./build test-gpu` (`tests/gpu_receipt.om`, only on `dirty=0`)
 
@@ -172,7 +172,7 @@ Append-only milestone log tracking landed commits, measured deltas, and engineer
 
 | Case ID | Gate / Suite | What It Proves | Negative Control | Current Status |
 |---|---|---|---|---|
-| `H-01` | `RELEASE_GATE` | 17 governance checks (`omc` SHA, `LICENSE` SHA, `UNITS.tsv` 1:1, immutability, zero `/home/`) | 16/16 shadow-copy mutants must `FAIL` | `PASS` |
+| `H-01` | `RELEASE_GATE` | 18 governance checks (`omc` SHA, `LICENSE` SHA, `UNITS.tsv` 1:1, immutability, zero `/home/`, 2-build ELF byte-identity) | 17/17 shadow-copy & 1-byte tamper mutants must `FAIL` | `PASS` |
 | `H-02` | `SPV_CODEC_TEST` + `MP4_READ_TEST` | Lossless SPV1 encode/decode + MP4 mux/verify round-trip | Corrupt/unreadable SPV1 exits non-zero (`VERIFY FAIL`) | `PASS` |
 | `H-03` | `UI_OFFSCREEN_TEST` | 14 UI states (idle, Lunar/Darkroom themes, popups, Pro drawer, video, mask, step pills, I2V) | 0-stroke Masked Edit must refuse (`sd_build_req` fail) | `PASS` |
 | `H-04` | `CLI_CONTRACT_TEST` | Arg validation (`--size`, `--steps`, `--pull`), zero `/home/` paths in all compiled binaries | Invalid `--size`/`--steps`/`--pull` exit non-zero | `PASS` |
@@ -181,6 +181,7 @@ Append-only milestone log tracking landed commits, measured deltas, and engineer
 | `H-07` | `OS_CROSS_COMPILE_TEST` | Pure-Omega cross-compile & binary-magic check (`x86linux`, `a64linux`, `a64macos`) | Non-zero on invalid target (`3/3`) | `PASS` |
 | `H-08` | `PURE_OMEGA_TEST` | Direct `sm_89` GPU GEMM (`0 ULP` error) + `Q8_0`/`Q4_K` GGUF matmul on RTX 4090 | Exact `max_err_u32_ulp=0` check | `PASS` |
 | `H-09` | `UB_AUDIT_TEST` | 127 fail-closed boundary checks across CLI, UI/DRM/Rec, IPC, GGUF/Safetensors, media, QMDv3 | Every invalid input exits non-zero + writes 0 corrupt bytes | `PASS` |
+| `H-10` | `SM89_CODEGEN_DIGEST_TEST` | 2-pass deterministic `spv_sm89_cc.om` SASS emission + 3 pinned golden SHA-256 digests (`vecadd`, `fma_loop`, `int_barrier`) | 5/5 mutants (opcode flip, 1-bit SASS tamper, bad magic, truncated/corrupt SPIR-V) must `FAIL` | `PASS` |
 
 ### 5.2 Live GPU Qualification Cases (RTX 4090 — Phase 2 Step 5 Verified for `1.0.0`)
 

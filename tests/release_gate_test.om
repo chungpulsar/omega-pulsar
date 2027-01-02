@@ -4,7 +4,7 @@ om2
 note SPDX-License-Identifier: MIT
 note tests/release_gate_test.om: 100% Pure-Omega self-testing Release Governance Gate harness.
 note Runs live release_gate, src/UNITS.tsv 1:1 audit, docs/LESSONS.tsv gate-name audit,
-note and all 16 isolated shadow-copy negative-control mutants (zero /bin/sh, zero awk/sed).
+note and all 17 negative-control mutants (zero /bin/sh, zero awk/sed).
 
 const O_RDONLY int 0
 const O_WRONLY int 1
@@ -92,6 +92,7 @@ text t_m8_inj "L99\tbroken_row\tSOME_GATE\n"
 text t_m11_bad "0.0.0-bad"
 text t_m15_inj "API_KEY=secret\n"
 text t_m16_bad "omegapulsar 0.0.0-bad"
+text t_f_tamper "--mutant-repro-tamper"
 
 text t_w_m1  "missing or invalid release/CURRENT.tsv"
 text t_w_m2  "LICENSE sha256 mismatch"
@@ -104,6 +105,7 @@ text t_w_m8  "malformed docs/LESSONS.tsv"
 text t_w_m11 "README.md release_version drift"
 text t_w_m15 "plaintext .env secret file detected"
 text t_w_m16 "src/01_rt.om cli_version_line drift"
+text t_w_m17 "2-build byte-identity mismatch"
 
 text t_n_m1  "missing_current_tsv"
 text t_n_m2  "tampered_license"
@@ -121,6 +123,7 @@ text t_n_m13 "missing_handbook"
 text t_n_m14 "leaked_home_handbook"
 text t_n_m15 "plaintext_dotenv"
 text t_n_m16 "drifted_cli_version"
+text t_n_m17 "repro_tamper_1byte"
 
 text t_e_unreg "RELEASE_GATE FAIL unregistered module in src/UNITS.tsv: "
 text t_e_umiss "RELEASE_GATE FAIL missing file registered in src/UNITS.tsv: "
@@ -128,7 +131,7 @@ text t_e_unkg  "RELEASE_GATE FAIL docs/LESSONS.tsv references unknown gate: "
 text t_e_mpass "RELEASE_GATE_SELFTEST FAIL mutant unexpectedly PASSED: "
 text t_e_merr  "RELEASE_GATE_SELFTEST FAIL mutant wrong error: "
 text t_nl      "\n"
-text t_ok      "RELEASE_GATE_SELFTEST PASS positive=1 mutants=16/16\n"
+text t_ok      "RELEASE_GATE_SELFTEST PASS positive=1 mutants=17/17\n"
 
 fn gt_puts fd int s view uchar * to void
 ign = write fd s 0 len s
@@ -951,6 +954,79 @@ ign_c3 = fclose f2
 ret 0
 end
 
+fn gt_run_capture_flag flag view uchar * to int
+put gt_out_n 0 0
+if lt pipefds gt_pipe 0 8 0 0
+ret -1
+end
+rfd = gt_fd_le 0
+wfd = gt_fd_le 4
+gt_av_reset
+gt_av_push gt_bin get gt_bin_n 0
+gt_av_push flag len flag
+gt_av_push gt_root get gt_root_n 0
+pid = fork
+if lt pid 0
+ign0 = fclose rfd
+ign1 = fclose wfd
+ret -1
+end
+if eq pid 0
+if ne wfd 1
+if ne dupfd wfd 1 0 1
+exit 127
+end
+end
+if ne wfd 2
+if ne dupfd wfd 2 0 2
+exit 127
+end
+end
+ign_cr = fclose rfd
+if and ne wfd 1 ne wfd 2
+ign_cw = fclose wfd
+end
+ex = execprog gt_av 0 get gt_av_n 0
+exit 127
+end
+ign_pw = fclose wfd
+tot = ulong 0
+while lt tot 16380 bound 128
+r = read rfd gt_out tot sub 16380 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+ign_pr = fclose rfd
+put gt_out_n 0 tot
+w = waitpid int pid gt_st 0 4 0
+if or ne w pid ne get gt_st 0 0
+ret -1
+end
+ret int get gt_st 1
+end
+
+fn gt_expect_fail_flag flag view uchar * name view uchar * want view uchar * to int
+rc = gt_run_capture_flag flag
+if eq rc 0
+gt_clean_shadow
+gt_puts 2 t_e_mpass
+gt_puts 2 name
+gt_puts 2 t_nl
+ret -1
+end
+if eq gt_contains gt_out get gt_out_n 0 want 0 len want 0
+gt_clean_shadow
+gt_puts 2 t_e_merr
+gt_puts 2 name
+gt_puts 2 t_nl
+gt_putb 2 gt_out 0 get gt_out_n 0
+ret -1
+end
+ret 0
+end
+
 fn gt_expect_fail name view uchar * want view uchar * to int
 rc = gt_run_capture t_shd
 if eq rc 0
@@ -1191,6 +1267,11 @@ if lt gt_replace_shd t_f_rt gt_val get gt_val_n 0 t_m16_bad 0
 ret 1
 end
 if lt gt_expect_fail t_n_m16 t_w_m16 0
+ret 1
+end
+
+note Mutant 17: 1-byte tampered ELF in 2-build reproducibility check
+if lt gt_expect_fail_flag t_f_tamper t_n_m17 t_w_m17 0
 ret 1
 end
 

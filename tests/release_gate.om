@@ -1,19 +1,32 @@
 note SPDX-License-Identifier: MIT
 note Pure-Omega Release Governance Gate (composes after src/img/08_sha256.om).
-note Usage: release_gate <repo_root>
+note Usage: release_gate [--mutant-repro-tamper] <repo_root>
 note Verifies release/CURRENT.tsv, MIT LICENSE sha256, presets, governance docs,
-note AGENTS.md omc_sha256 alignment, and zero SRCL/local-home leaks.
+note AGENTS.md omc_sha256 alignment, zero SRCL/local-home leaks, and 2-build byte identity.
 
 global rgRoot    uchar 512
 global rgRootLen ulong 1
+global rgArg     uchar 512
+global rgTamper  ulong 1
 global rgPath    uchar 1024
 global rgPathLen ulong 1
 global rgBuf     uchar 131072
+global rgBuf2    uchar 131072
 global rgLen     ulong 1
 global rgTsv     uchar 8192
 global rgTsvLen  ulong 1
 global rgVal     uchar 256
 global rgValLen  ulong 1
+global rgOmcPath uchar 1024
+global rgOmcLen  ulong 1
+global rgSrcPath uchar 1024
+global rgSrcLen  ulong 1
+global rgTmpA    uchar 128
+global rgTmpB    uchar 128
+global rgAv      uchar 4096
+global rgAvN     ulong 1
+global rgAvC     ulong 1
+global rgSt      uchar 4
 
 text rgDot     "."
 text rgSlash   "/"
@@ -46,7 +59,17 @@ text rgKOmc    "omc_sha256"
 text rgKLic    "license_sha256"
 text rgSrcl    "LicenseRef-SRCL"
 text rgHome    "/home/"
-text rgOkMsg   "RELEASE_GATE PASS checks=17\n"
+text rgOmcRel  "omc-x86_64"
+text rgReproSrc "tests/mock_pipe_worker.om"
+text rgDevNull "/dev/null"
+text rgFTgt    "--target"
+text rgTX86    "x86linux"
+text rgFOut    "--out"
+text rgFTamper "--mutant-repro-tamper"
+text rgTmpPfxA "/tmp/rg_repro_a_"
+text rgTmpPfxB "/tmp/rg_repro_b_"
+text rgHexDig  "0123456789abcdef"
+text rgOkMsg   "RELEASE_GATE PASS checks=18\n"
 text rgErrTsv  "RELEASE_GATE FAIL missing or invalid release/CURRENT.tsv\n"
 text rgErrLic  "RELEASE_GATE FAIL LICENSE sha256 mismatch\n"
 text rgErrOmc  "RELEASE_GATE FAIL AGENTS.md omc_sha256 drift\n"
@@ -58,6 +81,7 @@ text rgErrLes  "RELEASE_GATE FAIL malformed docs/LESSONS.tsv\n"
 text rgErrSrcl "RELEASE_GATE FAIL SRCL license string detected\n"
 text rgErrHome "RELEASE_GATE FAIL /home/ path leak detected\n"
 text rgErrEnv  "RELEASE_GATE FAIL plaintext .env secret file detected\n"
+text rgErrRepro "RELEASE_GATE FAIL 2-build byte-identity mismatch\n"
 
 fn rg_puts s view uchar * to void
 ign = write 1 s 0 len s
@@ -164,18 +188,218 @@ end
 ret false
 end
 
-fn main to int
-if gt ulong argcnt 1
-rn = argread 1 rgRoot 0 510
-if gt rn 0
-put rgRootLen 0 ulong rn
-else
-put rgRoot 0 46
-put rgRootLen 0 1
+fn rg_eq_text buf view uchar * blen ulong pat view uchar * to bool
+if ne blen len pat
+ret false
 end
+for i ulong blen bound 256
+if ne get buf i get pat i
+ret false
+end
+end
+ret true
+end
+
+fn rg_av_reset to void
+put rgAv 0 0
+put rgAv 1 0
+put rgAvN 0 2
+put rgAvC 0 0
+end
+
+fn rg_av_push buf view uchar * n ulong to void
+p = get rgAvN 0
+if gt add add p 2 n 4088
+ret
+end
+put rgAv p uchar and n 255
+put rgAv add p 1 uchar and shr n 8 255
+for i ulong n bound 1024
+put rgAv add add p 2 i get buf i
+end
+put rgAvN 0 add add p 2 n
+c = add get rgAvC 0 1
+put rgAvC 0 c
+put rgAv 0 uchar and c 255
+put rgAv 1 uchar and shr c 8 255
+end
+
+fn rg_fmt_tmp pfx view uchar * is_b ulong tag ulong to ulong
+pl = len pfx
+for i ulong pl bound 64
+if eq is_b 0
+put rgTmpA i get pfx i
 else
+put rgTmpB i get pfx i
+end
+end
+for k ulong 16
+sh = mul sub 15 k 4
+nib = and shr tag sh 15
+ch = get rgHexDig nib
+if eq is_b 0
+put rgTmpA add pl k ch
+else
+put rgTmpB add pl k ch
+end
+end
+ret add pl 16
+end
+
+fn rg_read_tmp path view uchar * plen ulong into_b ulong to ulong
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret 0
+end
+fd = int fdl
+tot = ulong 0
+while lt tot 131072 bound 256
+r = long 0
+if eq into_b 0
+r = read fd rgBuf tot sub 131072 tot
+else
+r = read fd rgBuf2 tot sub 131072 tot
+end
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+if eq tot 131072
+ov = read fd rgSt 0 1
+ign_ov = fclose fd
+if gt ov 0
+ret 0
+end
+ret tot
+end
+ign = fclose fd
+ret tot
+end
+
+fn rg_compile_repro outp view uchar * outn ulong to int
+ifd = fopen rgSrcPath 0 get rgSrcLen 0 0 0
+if lt ifd 0
+ret -1
+end
+dn = fopen rgDevNull 0 len rgDevNull 1 0
+rg_av_reset
+rg_av_push rgOmcPath get rgOmcLen 0
+rg_av_push rgFTgt len rgFTgt
+rg_av_push rgTX86 len rgTX86
+rg_av_push rgFOut len rgFOut
+rg_av_push outp outn
+pid = fork
+if lt pid 0
+ign0 = fclose int ifd
+if ge dn 0
+ign1 = fclose int dn
+end
+ret -1
+end
+if eq pid 0
+if ne dupfd int ifd 0 0 0
+exit 127
+end
+if ge dn 0
+ign_d1 = dupfd int dn 1 0
+ign_d2 = dupfd int dn 2 0
+end
+ex = execprog rgAv 0 get rgAvN 0
+exit 127
+end
+ign_c0 = fclose int ifd
+if ge dn 0
+ign_c1 = fclose int dn
+end
+w = waitpid int pid rgSt 0 4 0
+if or ne w pid or ne get rgSt 0 0 ne get rgSt 1 0
+ret -1
+end
+ret 0
+end
+
+fn rg_check_repro to int
+rg_join rgOmcRel
+ol = get rgPathLen 0
+for i ulong ol bound 1024
+put rgOmcPath i get rgPath i
+end
+put rgOmcLen 0 ol
+
+rg_join rgReproSrc
+sl = get rgPathLen 0
+for i ulong sl bound 1024
+put rgSrcPath i get rgPath i
+end
+put rgSrcLen 0 sl
+
+tag = ulong monons
+al = rg_fmt_tmp rgTmpPfxA 0 tag
+bl = rg_fmt_tmp rgTmpPfxB 1 tag
+
+if ne rg_compile_repro rgTmpA al 0
+ign_u0 = unlink rgTmpA 0 al
+ret -1
+end
+if ne rg_compile_repro rgTmpB bl 0
+ign_u1 = unlink rgTmpA 0 al
+ign_u2 = unlink rgTmpB 0 bl
+ret -1
+end
+
+la = rg_read_tmp rgTmpA al 0
+lb = rg_read_tmp rgTmpB bl 1
+ign_u3 = unlink rgTmpA 0 al
+ign_u4 = unlink rgTmpB 0 bl
+
+if or le la 4 or le lb 4 ne la lb
+ret -1
+end
+
+note Verify valid ELF magic (7f 45 4c 46) on both builds
+if or ne get rgBuf 0 127 or ne get rgBuf 1 69 or ne get rgBuf 2 76 ne get rgBuf 3 70
+ret -1
+end
+if or ne get rgBuf2 0 127 or ne get rgBuf2 1 69 or ne get rgBuf2 2 76 ne get rgBuf2 3 70
+ret -1
+end
+
+note Negative-control mutant hook: flip 1 byte in build B right before comparison
+if eq get rgTamper 0 1
+tpos = shr lb 1
+put rgBuf2 tpos uchar xor ulong get rgBuf2 tpos 1
+end
+
+note Exact byte-for-byte identity across entire binary
+for i ulong la bound 131072
+if ne get rgBuf i get rgBuf2 i
+ret -1
+end
+end
+
+ret 0
+end
+
+fn main to int
 put rgRoot 0 46
 put rgRootLen 0 1
+put rgTamper 0 0
+ac = ulong argcnt
+ai = ulong 1
+while lt ai ac bound 8
+rn = argread ai rgArg 0 510
+if gt rn 0
+if rg_eq_text rgArg ulong rn rgFTamper
+put rgTamper 0 1
+else
+for k ulong ulong rn bound 512
+put rgRoot k get rgArg k
+end
+put rgRootLen 0 ulong rn
+end
+end
+ai = add ai 1
 end
 
 note Check 1: release/CURRENT.tsv exists with required keys
@@ -415,6 +639,12 @@ if rg_contains rgBuf get rgLen 0 rgSrcl len rgSrcl
 rg_puts rgErrSrcl
 ret 1
 end
+end
+
+note Check 18: 2-build byte-identity reproducibility check via repo omc-x86_64
+if ne rg_check_repro 0
+rg_puts rgErrRepro
+ret 1
 end
 
 rg_puts rgOkMsg
