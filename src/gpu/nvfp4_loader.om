@@ -1,0 +1,939 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Blackwell NVFP4 (E2M1 + E4M3 micro-block scale) Safetensors Weight Loader
+note & Zero-Expansion Packed u32 GPU Upload Bridge for spv_nvfp4.om.
+note Parses Safetensors 8-byte header-len + JSON metadata directly from an in-memory buffer,
+note locates named "U8" packed NVFP4 weight tensors ([N, K/2], 2x E2M1 nibbles/byte, K%16==0),
+note companion "F8_E4M3" or "U8" micro-block scale tensors ([N, K/16]), and optional global
+note "F32" tensor scale ([], [1], or [N], default 1.0), enforces fail-closed validation,
+note and packs weights & scales into spv_nvfp4.om u32 layouts with zero host FP32 expansion.
+note Uses NV4L_ / nv4l_ prefixes for zero collision with fp8_loader.om, st_read.om,
+note fp8_nvfp4.om, and spv_nvfp4.om.
+
+const NV4L_MAX_TENSORS ulong 512
+const NV4L_NAMES_CAP   ulong 65536
+const NV4L_MAX_HDR     ulong 16777216
+const NV4L_MAX_DIM     ulong 1048576
+
+const NV4L_DT_UNKNOWN  uint 0
+const NV4L_DT_U8       uint 1
+const NV4L_DT_F8_E4M3  uint 2
+const NV4L_DT_F32      uint 3
+const NV4L_DT_F16      uint 4
+const NV4L_DT_BF16     uint 5
+const NV4L_DT_OTHER    uint 9
+
+global nv4l_count      ulong 1
+global nv4l_data_base  ulong 1
+global nv4l_buf_len    ulong 1
+global nv4l_names_pos  ulong 1
+global nv4l_names      uchar 65536
+global nv4l_name_off   ulong 512
+global nv4l_name_len   ulong 512
+global nv4l_dtype      uint 512
+global nv4l_ndim       uint 512
+global nv4l_d0         ulong 512
+global nv4l_d1         ulong 512
+global nv4l_d2         ulong 512
+global nv4l_d3         ulong 512
+global nv4l_off_start  ulong 512
+global nv4l_off_end    ulong 512
+global nv4l_pos        ulong 1
+global nv4l_hdr_end    ulong 1
+global nv4l_tmp_name   uchar 512
+
+text nv4l_key_meta     "__metadata__"
+text nv4l_key_dtype    "dtype"
+text nv4l_key_shape    "shape"
+text nv4l_key_offsets  "data_offsets"
+text nv4l_dt_u8        "U8"
+text nv4l_dt_e4m3      "F8_E4M3"
+text nv4l_dt_f32       "F32"
+text nv4l_dt_f16       "F16"
+text nv4l_dt_bf16      "BF16"
+text nv4l_suf_bscale   ".block_scale"
+text nv4l_suf_wscale   ".weight_scale"
+text nv4l_suf_scale    ".scale"
+text nv4l_suf_weight   ".weight"
+text nv4l_suf_tscale   ".tensor_scale"
+text nv4l_suf_wscale2  ".weight_scale_2"
+text nv4l_key_wscale   "weight_scale"
+text nv4l_key_wscale2  "weight_scale_2"
+text nv4l_key_tscale   "tensor_scale"
+
+fn nv4l_reset to void
+  put nv4l_count 0 0
+  put nv4l_data_base 0 0
+  put nv4l_buf_len 0 0
+  put nv4l_names_pos 0 0
+  put nv4l_pos 0 0
+  put nv4l_hdr_end 0 0
+end
+
+fn nv4l_skip_ws buf view uchar * to void
+  p = get nv4l_pos 0
+  n = get nv4l_hdr_end 0
+  while lt p n bound 16777216
+    c = get buf p
+    if or eq c 32 or eq c 10 or eq c 13 eq c 9
+      p = add p 1
+    else
+      break
+    end
+  end
+  put nv4l_pos 0 p
+end
+
+note Parse JSON string at nv4l_pos. Returns (start << 32) | len, or 0 on failure.
+fn nv4l_parse_str buf view uchar * to ulong
+  nv4l_skip_ws buf
+  p = get nv4l_pos 0
+  n = get nv4l_hdr_end 0
+  if or ge p n ne get buf p 34
+    ret 0
+  end
+  p = add p 1
+  s0 = p
+  while lt p n bound 4096
+    c = get buf p
+    if eq c 92
+      p = add p 2
+    else
+      if eq c 34
+        slen = sub p s0
+        put nv4l_pos 0 add p 1
+        ret or shl s0 32 slen
+      else
+        p = add p 1
+      end
+    end
+  end
+  ret 0
+end
+
+fn nv4l_parse_u64 buf view uchar * out_val edit ulong * to bool
+  nv4l_skip_ws buf
+  p = get nv4l_pos 0
+  n = get nv4l_hdr_end 0
+  if ge p n
+    ret false
+  end
+  c0 = get buf p
+  if or lt c0 48 gt c0 57
+    ret false
+  end
+  v = ulong 0
+  digits = ulong 0
+  while lt p n bound 32
+    c = get buf p
+    if and ge c 48 le c 57
+      if gt digits 19
+        ret false
+      end
+      d = ulong sub c 48
+      if gt v 1844674407370955161
+        ret false
+      end
+      v = add mul v 10 d
+      digits = add digits 1
+      p = add p 1
+    else
+      break
+    end
+  end
+  put nv4l_pos 0 p
+  put out_val 0 v
+  ret true
+end
+
+fn nv4l_skip_val buf view uchar * to bool
+  nv4l_skip_ws buf
+  p = get nv4l_pos 0
+  n = get nv4l_hdr_end 0
+  if ge p n
+    ret false
+  end
+  c = get buf p
+  if eq c 34
+    sp = nv4l_parse_str buf
+    ret ne sp 0
+  end
+  if or eq c 123 eq c 91
+    open_c = c
+    close_c = uchar 125
+    if eq open_c 91
+      close_c = uchar 93
+    end
+    dep = ulong 1
+    p = add p 1
+    in_s = false
+    while and lt p n gt dep 0 bound 16777216
+      ch = get buf p
+      if in_s
+        if eq ch 92
+          p = add p 1
+        else
+          if eq ch 34
+            in_s = false
+          end
+        end
+      else
+        if eq ch 34
+          in_s = true
+        else
+          if eq ch open_c
+            dep = add dep 1
+          else
+            if eq ch close_c
+              dep = sub dep 1
+            end
+          end
+        end
+      end
+      p = add p 1
+    end
+    if ne dep 0
+      ret false
+    end
+    put nv4l_pos 0 p
+    ret true
+  end
+  start_p = p
+  while lt p n bound 64
+    ch = get buf p
+    if or eq ch 44 or eq ch 125 or eq ch 93 or eq ch 32 or eq ch 10 or eq ch 13 eq ch 9
+      break
+    end
+    p = add p 1
+  end
+  if eq p start_p
+    ret false
+  end
+  put nv4l_pos 0 p
+  ret true
+end
+
+fn nv4l_buf_eq buf view uchar * off ulong slen ulong s view uchar * to bool
+  if ne slen len s
+    ret false
+  end
+  for i ulong slen bound 64
+    if ne get buf add off i get s i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn nv4l_parse_tensor_obj buf view uchar * ti ulong avail ulong to bool
+  requires lt ti NV4L_MAX_TENSORS
+  nv4l_skip_ws buf
+  p = get nv4l_pos 0
+  n = get nv4l_hdr_end 0
+  if or ge p n ne get buf p 123
+    ret false
+  end
+  put nv4l_pos 0 add p 1
+
+  has_dt = false
+  has_sh = false
+  has_off = false
+  closed = false
+  uv = new ulong 1 0
+
+  while lt get nv4l_pos 0 n bound 32
+    nv4l_skip_ws buf
+    p = get nv4l_pos 0
+    if ge p n
+      break
+    end
+    if eq get buf p 125
+      put nv4l_pos 0 add p 1
+      closed = true
+      break
+    end
+    if eq get buf p 44
+      put nv4l_pos 0 add p 1
+      nv4l_skip_ws buf
+      p2 = get nv4l_pos 0
+      if and lt p2 n eq get buf p2 125
+        put nv4l_pos 0 add p2 1
+        closed = true
+        break
+      end
+    end
+    fk = nv4l_parse_str buf
+    if eq fk 0
+      ret false
+    end
+    foff = shr fk 32
+    flen = and fk 0xffffffff
+    nv4l_skip_ws buf
+    p = get nv4l_pos 0
+    if or ge p n ne get buf p 58
+      ret false
+    end
+    put nv4l_pos 0 add p 1
+
+    if nv4l_buf_eq buf foff flen nv4l_key_dtype
+      dv = nv4l_parse_str buf
+      if eq dv 0
+        ret false
+      end
+      doff = shr dv 32
+      dlen = and dv 0xffffffff
+      dt = NV4L_DT_OTHER
+      if nv4l_buf_eq buf doff dlen nv4l_dt_u8
+        dt = NV4L_DT_U8
+      else
+        if nv4l_buf_eq buf doff dlen nv4l_dt_e4m3
+          dt = NV4L_DT_F8_E4M3
+        else
+          if nv4l_buf_eq buf doff dlen nv4l_dt_f32
+            dt = NV4L_DT_F32
+          else
+            if nv4l_buf_eq buf doff dlen nv4l_dt_f16
+              dt = NV4L_DT_F16
+            else
+              if nv4l_buf_eq buf doff dlen nv4l_dt_bf16
+                dt = NV4L_DT_BF16
+              end
+            end
+          end
+        end
+      end
+      put nv4l_dtype ti dt
+      has_dt = true
+    else
+      if nv4l_buf_eq buf foff flen nv4l_key_shape
+        nv4l_skip_ws buf
+        p = get nv4l_pos 0
+        if or ge p n ne get buf p 91
+          ret false
+        end
+        put nv4l_pos 0 add p 1
+        nd = uint 0
+        sh_closed = false
+        while lt get nv4l_pos 0 n bound 16
+          nv4l_skip_ws buf
+          p = get nv4l_pos 0
+          if ge p n
+            break
+          end
+          if eq get buf p 93
+            put nv4l_pos 0 add p 1
+            sh_closed = true
+            break
+          end
+          if eq get buf p 44
+            put nv4l_pos 0 add p 1
+            nv4l_skip_ws buf
+          end
+          if not nv4l_parse_u64 buf uv
+            ret false
+          end
+          dv64 = get uv 0
+          if eq nd 0
+            put nv4l_d0 ti dv64
+          end
+          if eq nd 1
+            put nv4l_d1 ti dv64
+          end
+          if eq nd 2
+            put nv4l_d2 ti dv64
+          end
+          if eq nd 3
+            put nv4l_d3 ti dv64
+          end
+          if ge nd 4
+            ret false
+          end
+          nd = add nd 1
+        end
+        if not sh_closed
+          ret false
+        end
+        put nv4l_ndim ti nd
+        has_sh = true
+      else
+        if nv4l_buf_eq buf foff flen nv4l_key_offsets
+          nv4l_skip_ws buf
+          p = get nv4l_pos 0
+          if or ge p n ne get buf p 91
+            ret false
+          end
+          put nv4l_pos 0 add p 1
+          if not nv4l_parse_u64 buf uv
+            ret false
+          end
+          s_off = get uv 0
+          nv4l_skip_ws buf
+          p = get nv4l_pos 0
+          if or ge p n ne get buf p 44
+            ret false
+          end
+          put nv4l_pos 0 add p 1
+          if not nv4l_parse_u64 buf uv
+            ret false
+          end
+          e_off = get uv 0
+          nv4l_skip_ws buf
+          p = get nv4l_pos 0
+          if or ge p n ne get buf p 93
+            ret false
+          end
+          put nv4l_pos 0 add p 1
+          if or gt s_off e_off gt e_off avail
+            ret false
+          end
+          put nv4l_off_start ti s_off
+          put nv4l_off_end ti e_off
+          has_off = true
+        else
+          if not nv4l_skip_val buf
+            ret false
+          end
+        end
+      end
+    end
+  end
+
+  if or not closed or not has_dt or not has_sh not has_off
+    ret false
+  end
+  ret true
+end
+
+note Parse Safetensors binary buffer [8-byte LE header len | JSON header | tensor data].
+note Fail-closed on truncated header, header > 16 MiB, header past EOF, invalid JSON,
+note start > end, or data_offsets past EOF.
+fn nv4l_parse_safetensors buf view uchar * blen ulong to bool
+  nv4l_reset
+  if or le blen 8 gt blen len buf
+    ret false
+  end
+  hlen = ulong 0
+  for i ulong 8 bound 8
+    hlen = or hlen shl ulong get buf i mul i 8
+  end
+  if or eq hlen 0 gt hlen NV4L_MAX_HDR
+    ret false
+  end
+  if gt hlen sub blen 8
+    ret false
+  end
+  dbase = add 8 hlen
+  avail = sub blen dbase
+  put nv4l_pos 0 8
+  put nv4l_hdr_end 0 dbase
+
+  nv4l_skip_ws buf
+  p0 = get nv4l_pos 0
+  if or ge p0 dbase ne get buf p0 123
+    nv4l_reset
+    ret false
+  end
+  put nv4l_pos 0 add p0 1
+
+  closed_root = false
+  while lt get nv4l_pos 0 dbase bound 2048
+    nv4l_skip_ws buf
+    p = get nv4l_pos 0
+    if ge p dbase
+      break
+    end
+    if eq get buf p 125
+      put nv4l_pos 0 add p 1
+      closed_root = true
+      break
+    end
+    if eq get buf p 44
+      put nv4l_pos 0 add p 1
+      nv4l_skip_ws buf
+      p2 = get nv4l_pos 0
+      if and lt p2 dbase eq get buf p2 125
+        put nv4l_pos 0 add p2 1
+        closed_root = true
+        break
+      end
+    end
+
+    kpack = nv4l_parse_str buf
+    if eq kpack 0
+      nv4l_reset
+      ret false
+    end
+    koff = shr kpack 32
+    klen = and kpack 0xffffffff
+    if or eq klen 0 gt klen 256
+      nv4l_reset
+      ret false
+    end
+    nv4l_skip_ws buf
+    p = get nv4l_pos 0
+    if or ge p dbase ne get buf p 58
+      nv4l_reset
+      ret false
+    end
+    put nv4l_pos 0 add p 1
+
+    if nv4l_buf_eq buf koff klen nv4l_key_meta
+      if not nv4l_skip_val buf
+        nv4l_reset
+        ret false
+      end
+    else
+      ti = get nv4l_count 0
+      if ge ti NV4L_MAX_TENSORS
+        nv4l_reset
+        ret false
+      end
+      npos = get nv4l_names_pos 0
+      if gt add npos klen NV4L_NAMES_CAP
+        nv4l_reset
+        ret false
+      end
+      put nv4l_name_off ti npos
+      put nv4l_name_len ti klen
+      for j ulong klen bound 256
+        put nv4l_names add npos j get buf add koff j
+      end
+      put nv4l_names_pos 0 add npos klen
+      put nv4l_dtype ti NV4L_DT_UNKNOWN
+      put nv4l_ndim ti 0
+      put nv4l_d0 ti 0
+      put nv4l_d1 ti 0
+      put nv4l_d2 ti 0
+      put nv4l_d3 ti 0
+      put nv4l_off_start ti 0
+      put nv4l_off_end ti 0
+
+      if not nv4l_parse_tensor_obj buf ti avail
+        nv4l_reset
+        ret false
+      end
+      put nv4l_count 0 add ti 1
+    end
+  end
+
+  if not closed_root
+    nv4l_reset
+    ret false
+  end
+  put nv4l_data_base 0 dbase
+  put nv4l_buf_len 0 blen
+  ret true
+end
+
+fn nv4l_tensor_count to ulong
+  ensures le result NV4L_MAX_TENSORS
+  ret get nv4l_count 0
+end
+
+fn nv4l_find_tensor name view uchar * nlen ulong to long
+  ensures and ge result -1 lt result long NV4L_MAX_TENSORS
+  nt = get nv4l_count 0
+  for i ulong nt bound 512
+    if eq get nv4l_name_len i nlen
+      off = get nv4l_name_off i
+      ok = true
+      for j ulong nlen bound 256
+        if ne get nv4l_names add off j get name j
+          ok = false
+          break
+        end
+      end
+      if ok
+        ret long i
+      end
+    end
+  end
+  ret -1
+end
+
+fn nv4l_is_valid_scale_f32 x f32 to bool
+  bits = bitcast uint x
+  if eq and bits 0x7f800000 0x7f800000
+    ret false
+  end
+  ret gt x 0.0f32
+end
+
+note OCP FP8 E4M3FN micro-block scale byte must be non-NaN and non-negative.
+fn nv4l_is_valid_e4m3_scale b uchar to bool
+  u = uint b
+  if eq and u 0x7f 0x7f
+    ret false
+  end
+  ret eq and u 0x80 0
+end
+
+fn nv4l_read_f32_le buf view uchar * off ulong to f32
+  requires le add off 4 len buf
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  b2 = uint get buf add off 2
+  b3 = uint get buf add off 3
+  u = or b0 or shl b1 8 or shl b2 16 shl b3 24
+  ret bitcast f32 u
+end
+
+fn nv4l_build_suffixed base view uchar * blen ulong suf view uchar * to ulong
+  ensures le result 512
+  slen = len suf
+  tot = add blen slen
+  if or eq blen 0 gt tot 512
+    ret 0
+  end
+  for i ulong blen bound 256
+    put nv4l_tmp_name i get base i
+  end
+  for j ulong slen bound 64
+    put nv4l_tmp_name add blen j get suf j
+  end
+  ret tot
+end
+
+fn nv4l_ends_with name view uchar * nlen ulong suf view uchar * to bool
+  slen = len suf
+  if le nlen slen
+    ret false
+  end
+  off = sub nlen slen
+  for i ulong slen bound 64
+    if ne get name add off i get suf i
+      ret false
+    end
+  end
+  ret true
+end
+
+note Locate and validate a named 2D "U8" packed NVFP4 weight tensor [N, K/2] with K % 16 == 0.
+note Writes out_desc[0..4] = [N, K, K/16, abs_data_off, n_bytes].
+fn nv4l_load_weight_desc buf view uchar * blen ulong name view uchar * nlen ulong out_desc edit ulong * to bool
+  requires ge len out_desc 5
+  dbase = get nv4l_data_base 0
+  if or le dbase 8 or gt dbase blen gt blen len buf
+    ret false
+  end
+  idx = nv4l_find_tensor name nlen
+  if lt idx 0
+    ret false
+  end
+  ti = ulong idx
+  if ne get nv4l_dtype ti NV4L_DT_U8
+    ret false
+  end
+  if ne get nv4l_ndim ti 2
+    ret false
+  end
+  n_rows = get nv4l_d0 ti
+  k_half = get nv4l_d1 ti
+  if or eq n_rows 0 or eq k_half 0 ne rem k_half 8 0
+    ret false
+  end
+  k_cols = shl k_half 1
+  if or gt n_rows NV4L_MAX_DIM gt k_cols NV4L_MAX_DIM
+    ret false
+  end
+  need_bytes = mul n_rows k_half
+  s_off = get nv4l_off_start ti
+  e_off = get nv4l_off_end ti
+  if or gt s_off e_off ne sub e_off s_off need_bytes
+    ret false
+  end
+  if gt e_off sub blen dbase
+    ret false
+  end
+  put out_desc 0 n_rows
+  put out_desc 1 k_cols
+  put out_desc 2 shr k_cols 4
+  put out_desc 3 add dbase s_off
+  put out_desc 4 need_bytes
+  ret true
+end
+
+note Validate companion micro-block scale tensor at index ti:
+note dtype "F8_E4M3" or "U8", shape [N, K/16].
+note Writes out_desc[0..4] = [N, K/16, u32_words, abs_data_off, n_bytes].
+fn nv4l_load_bscale_idx buf view uchar * ti ulong n_rows ulong k_cols ulong out_desc edit ulong * to bool
+  requires lt ti NV4L_MAX_TENSORS
+  requires ge len out_desc 5
+  dbase = get nv4l_data_base 0
+  blen = get nv4l_buf_len 0
+  if or le dbase 8 or gt dbase blen or gt blen len buf or eq n_rows 0 or eq k_cols 0 ne rem k_cols 16 0
+    ret false
+  end
+  dt = get nv4l_dtype ti
+  if and ne dt NV4L_DT_F8_E4M3 ne dt NV4L_DT_U8
+    ret false
+  end
+  if ne get nv4l_ndim ti 2
+    ret false
+  end
+  k16 = shr k_cols 4
+  if or ne get nv4l_d0 ti n_rows ne get nv4l_d1 ti k16
+    ret false
+  end
+  need_bytes = mul n_rows k16
+  s_off = get nv4l_off_start ti
+  e_off = get nv4l_off_end ti
+  if or gt s_off e_off ne sub e_off s_off need_bytes
+    ret false
+  end
+  if gt e_off sub blen dbase
+    ret false
+  end
+  u32_words = shr add need_bytes 3 2
+  put out_desc 0 n_rows
+  put out_desc 1 k16
+  put out_desc 2 u32_words
+  put out_desc 3 add dbase s_off
+  put out_desc 4 need_bytes
+  ret true
+end
+
+note Locate and validate companion micro-block scale tensor [N, K/16] ("F8_E4M3" or "U8").
+note Lookup order: <name>.block_scale, <name>.weight_scale, <name>.scale,
+note <prefix>.block_scale / <prefix>.weight_scale / <prefix>.scale (when <name> ends with ".weight"),
+note or "weight_scale". Fails closed if missing or mismatched.
+fn nv4l_load_bscale_desc buf view uchar * name view uchar * n_rows ulong k_cols ulong out_desc edit ulong * to bool
+  requires ge len out_desc 5
+  nlen = len name
+  if or eq nlen 0 or eq n_rows 0 or eq k_cols 0 ne rem k_cols 16 0
+    ret false
+  end
+  tlen = nv4l_build_suffixed name nlen nv4l_suf_bscale
+  if gt tlen 0
+    idx = nv4l_find_tensor nv4l_tmp_name tlen
+    if ge idx 0
+      ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+    end
+  end
+  tlen = nv4l_build_suffixed name nlen nv4l_suf_wscale
+  if gt tlen 0
+    idx = nv4l_find_tensor nv4l_tmp_name tlen
+    if ge idx 0
+      ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+    end
+  end
+  tlen = nv4l_build_suffixed name nlen nv4l_suf_scale
+  if gt tlen 0
+    idx = nv4l_find_tensor nv4l_tmp_name tlen
+    if ge idx 0
+      ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+    end
+  end
+  if nv4l_ends_with name nlen nv4l_suf_weight
+    plen = sub nlen len nv4l_suf_weight
+    tlen = nv4l_build_suffixed name plen nv4l_suf_bscale
+    if gt tlen 0
+      idx = nv4l_find_tensor nv4l_tmp_name tlen
+      if ge idx 0
+        ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+      end
+    end
+    tlen = nv4l_build_suffixed name plen nv4l_suf_wscale
+    if gt tlen 0
+      idx = nv4l_find_tensor nv4l_tmp_name tlen
+      if ge idx 0
+        ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+      end
+    end
+    tlen = nv4l_build_suffixed name plen nv4l_suf_scale
+    if gt tlen 0
+      idx = nv4l_find_tensor nv4l_tmp_name tlen
+      if ge idx 0
+        ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+      end
+    end
+  end
+  idx = nv4l_find_tensor nv4l_key_wscale len nv4l_key_wscale
+  if ge idx 0
+    ret nv4l_load_bscale_idx buf ulong idx n_rows k_cols out_desc
+  end
+  ret false
+end
+
+fn nv4l_load_tensor_scale_idx buf view uchar * ti ulong n_rows ulong out_scale edit f32 * out_cap ulong to bool
+  requires lt ti NV4L_MAX_TENSORS
+  dbase = get nv4l_data_base 0
+  blen = get nv4l_buf_len 0
+  if or le dbase 8 or gt dbase blen or gt blen len buf or eq n_rows 0 lt out_cap n_rows
+    ret false
+  end
+  if ne get nv4l_dtype ti NV4L_DT_F32
+    ret false
+  end
+  nd = get nv4l_ndim ti
+  elems = ulong 0
+  if eq nd 0
+    elems = ulong 1
+  else
+    if eq nd 1
+      d0 = get nv4l_d0 ti
+      if eq d0 1
+        elems = ulong 1
+      else
+        if eq d0 n_rows
+          elems = n_rows
+        else
+          ret false
+        end
+      end
+    else
+      ret false
+    end
+  end
+  need_bytes = mul elems 4
+  s_off = get nv4l_off_start ti
+  e_off = get nv4l_off_end ti
+  if or gt s_off e_off ne sub e_off s_off need_bytes
+    ret false
+  end
+  if gt e_off sub blen dbase
+    ret false
+  end
+  abs_off = add dbase s_off
+  if eq elems 1
+    sv = nv4l_read_f32_le buf abs_off
+    if not nv4l_is_valid_scale_f32 sv
+      ret false
+    end
+    for r ulong n_rows bound 1048576
+      put out_scale r sv
+    end
+    ret true
+  end
+  for r ulong n_rows bound 1048576
+    sv = nv4l_read_f32_le buf add abs_off mul r 4
+    if not nv4l_is_valid_scale_f32 sv
+      ret false
+    end
+    put out_scale r sv
+  end
+  ret true
+end
+
+note Load optional global "F32" tensor scale into out_scale[0..n_rows-1].
+note Lookup order: <name>.tensor_scale, <name>.weight_scale_2,
+note <prefix>.tensor_scale / <prefix>.weight_scale_2 (when <name> ends with ".weight"),
+note "weight_scale_2", or "tensor_scale". Broadcasts scalar []/[1] to [N].
+note Defaults to 1.0f32 when omitted; fails closed on invalid dtype/shape/NaN/<=0 scale.
+fn nv4l_load_tensor_scale buf view uchar * name view uchar * n_rows ulong out_scale edit f32 * out_cap ulong to bool
+  nlen = len name
+  if or eq n_rows 0 lt out_cap n_rows
+    ret false
+  end
+  tlen = nv4l_build_suffixed name nlen nv4l_suf_tscale
+  if gt tlen 0
+    idx = nv4l_find_tensor nv4l_tmp_name tlen
+    if ge idx 0
+      ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+    end
+  end
+  tlen = nv4l_build_suffixed name nlen nv4l_suf_wscale2
+  if gt tlen 0
+    idx = nv4l_find_tensor nv4l_tmp_name tlen
+    if ge idx 0
+      ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+    end
+  end
+  if nv4l_ends_with name nlen nv4l_suf_weight
+    plen = sub nlen len nv4l_suf_weight
+    tlen = nv4l_build_suffixed name plen nv4l_suf_tscale
+    if gt tlen 0
+      idx = nv4l_find_tensor nv4l_tmp_name tlen
+      if ge idx 0
+        ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+      end
+    end
+    tlen = nv4l_build_suffixed name plen nv4l_suf_wscale2
+    if gt tlen 0
+      idx = nv4l_find_tensor nv4l_tmp_name tlen
+      if ge idx 0
+        ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+      end
+    end
+  end
+  idx = nv4l_find_tensor nv4l_key_wscale2 len nv4l_key_wscale2
+  if ge idx 0
+    ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+  end
+  idx = nv4l_find_tensor nv4l_key_tscale len nv4l_key_tscale
+  if ge idx 0
+    ret nv4l_load_tensor_scale_idx buf ulong idx n_rows out_scale out_cap
+  end
+  for r ulong n_rows bound 1048576
+    put out_scale r 1.0f32
+  end
+  ret true
+end
+
+note Pack [N, K/2] NVFP4 U8 nibble bytes directly from Safetensors buffer into spv_nvfp4.om's
+note B_u32[N, K/8] layout (4 bytes = 8 E2M1 nibbles per u32, little-endian) with zero host FP32 expansion.
+note desc[0..4] = [N, K, K/16, data_off, n_bytes] (produced by nv4l_load_weight_desc).
+fn nv4l_pack_u32_weights buf view uchar * blen ulong desc view ulong * dst_u32 edit uint * dst_cap_u32 ulong to bool
+  requires ge len desc 5
+  n_rows = get desc 0
+  k_cols = get desc 1
+  data_off = get desc 3
+  if or eq n_rows 0 or eq k_cols 0 ne rem k_cols 16 0
+    ret false
+  end
+  if or gt n_rows NV4L_MAX_DIM gt k_cols NV4L_MAX_DIM
+    ret false
+  end
+  n_bytes = mul n_rows shr k_cols 1
+  n_u32 = shr n_bytes 2
+  if or gt blen len buf or lt dst_cap_u32 n_u32 or gt data_off blen gt n_bytes sub blen data_off
+    ret false
+  end
+  for w ulong n_u32 bound 16777216
+    p = add data_off shl w 2
+    b0 = uint get buf p
+    b1 = uint get buf add p 1
+    b2 = uint get buf add p 2
+    b3 = uint get buf add p 3
+    word = or b0 or shl b1 8 or shl b2 16 shl b3 24
+    put dst_u32 w word
+  end
+  ret true
+end
+
+note Pack [N, K/16] E4M3FN micro-block scale bytes directly from Safetensors buffer into
+note spv_nvfp4.om's BScale_u32[(N * (K/16) + 3) / 4] layout (4 bytes per u32, little-endian,
+note zero-padded trailing bytes) with zero host FP32 expansion. Fails closed on NaN/negative E4M3 bytes.
+note desc[0..4] = [N, K/16, u32_words, data_off, n_bytes] (produced by nv4l_load_bscale_desc).
+fn nv4l_pack_u32_bscales buf view uchar * blen ulong desc view ulong * dst_u32 edit uint * dst_cap_u32 ulong to bool
+  requires ge len desc 5
+  n_rows = get desc 0
+  k16 = get desc 1
+  n_u32 = get desc 2
+  data_off = get desc 3
+  n_bytes = get desc 4
+  if or eq n_rows 0 or eq k16 0 ne mul n_rows k16 n_bytes
+    ret false
+  end
+  if ne n_u32 shr add n_bytes 3 2
+    ret false
+  end
+  if or gt blen len buf or lt dst_cap_u32 n_u32 or gt data_off blen gt n_bytes sub blen data_off
+    ret false
+  end
+  for w ulong n_u32 bound 4194304
+    base_b = shl w 2
+    word = uint 0
+    for lane ulong 4 bound 4
+      bi = add base_b lane
+      if lt bi n_bytes
+        bv = get buf add data_off bi
+        if not nv4l_is_valid_e4m3_scale bv
+          ret false
+        end
+        word = or word shl uint bv mul lane 8
+      end
+    end
+    put dst_u32 w word
+  end
+  ret true
+end

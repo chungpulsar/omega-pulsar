@@ -453,7 +453,376 @@ end
 ret 0
 end
 
+global g_at_av uchar 1024
+global g_at_avn ulong 1
+global g_at_avc ulong 1
+global g_at_out uchar 8192
+global g_at_outn ulong 1
+global g_at_vs ulong 1
+global g_at_ve ulong 1
+global g_at_val ulong 1
+global g_at_count ulong 1
+global g_at_best_score ulong 1
+global g_at_best_ascore ulong 1
+global g_at_best_seed ulong 1
+global g_at_best_cfg uchar 32
+global g_at_best_cfgn ulong 1
+global g_at_best_verd uchar 16
+global g_at_best_verdn ulong 1
+global g_at_cur_verd uchar 16
+global g_at_cur_verdn ulong 1
+global g_at_cur_cfg uchar 32
+global g_at_cur_cfgn ulong 1
+
+text t_bin_critic "./bin/vlm-critic"
+text t_bin_autotune "./bin/auto-tune"
+text t_at_fpng "--png"
+text t_at_hdr_critic "critic\n"
+text t_at_hdr_at "autotune png\n"
+text t_at_k_oscore "overall_score "
+text t_at_k_status "status "
+text t_at_k_score "score "
+text t_at_k_tcfg "tune_cfg "
+text t_b_at_cand "autotune_candidates "
+text t_b_at_seed "autotune_best_seed "
+text t_b_at_cfg "autotune_best_cfg "
+text t_b_cr_score "critic_score "
+text t_b_cr_verd "critic_verdict "
+text t_e_at_img "omegapulsar: auto-tune target image not found or not readable\n"
+text t_e_at_crit "omegapulsar: vlm-critic failed on target image\n"
+text t_e_at_tune "omegapulsar: auto-tune failed on target image\n"
+
+fn at_av_reset to void
+put g_at_av 0 0
+put g_at_av 1 0
+put g_at_avn 0 2
+put g_at_avc 0 0
+end
+
+fn at_av_push_text s view uchar * to void
+p = get g_at_avn 0
+n = len s
+if gt add add p 2 n 1020
+ret
+end
+put g_at_av p uchar and n 255
+put g_at_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 512
+put g_at_av add add p 2 i get s i
+i = add i 1
+end
+put g_at_avn 0 add add p 2 n
+c = add get g_at_avc 0 1
+put g_at_avc 0 c
+put g_at_av 0 uchar and c 255
+put g_at_av 1 uchar and shr c 8 255
+end
+
+fn at_av_push_m off ulong n ulong to void
+p = get g_at_avn 0
+if gt add add p 2 n 1020
+ret
+end
+put g_at_av p uchar and n 255
+put g_at_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 512
+put g_at_av add add p 2 i get g_m add off i
+i = add i 1
+end
+put g_at_avn 0 add add p 2 n
+c = add get g_at_avc 0 1
+put g_at_avc 0 c
+put g_at_av 0 uchar and c 255
+put g_at_av 1 uchar and shr c 8 255
+end
+
+fn at_exec_capture bin view uchar * png_off ulong png_len ulong to int
+if ne os_faccess bin 0 len bin 1 0
+ret -1
+end
+at_av_reset
+at_av_push_text bin
+at_av_push_text t_at_fpng
+at_av_push_m png_off png_len
+p2 = os_pipe_out
+if lt p2 0
+ret -2
+end
+rfd = fd_le g_pout 0
+wfd = fd_le g_pout 4
+pid = os_fork
+if lt pid 0
+close_if rfd
+close_if wfd
+ret -3
+end
+if eq pid 0
+if ne wfd 1
+if lt os_dupfd wfd 1 0 0
+exit 127
+end
+end
+close_if rfd
+if ne wfd 1
+close_if wfd
+end
+dn_r = fopen t_devnull 0 len t_devnull O_RDONLY 0
+if ge dn_r 0
+ign_dr = os_dupfd int dn_r 0 0
+close_if int dn_r
+end
+dn_w = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if ge dn_w 0
+ign_dw = os_dupfd int dn_w 2 0
+close_if int dn_w
+end
+ex = os_execprog g_at_av 0 get g_at_avn 0
+exit 127
+end
+close_if wfd
+tot = ulong 0
+put g_at_outn 0 0
+while lt tot 8191 bound 256
+k = read rfd g_at_out tot sub 8191 tot
+if eq k -4
+continue
+end
+if le k 0
+break
+end
+tot = add tot ulong k
+end
+put g_at_outn 0 tot
+close_if rfd
+wr = os_waitpid_openst int pid 0
+while eq wr -4 bound 1000
+wr = os_waitpid_openst int pid 0
+end
+if ne wr pid
+ret -4
+end
+if ne get g_openst 0 0
+ret -5
+end
+ret int get g_openst 1
+end
+
+fn at_out_starts pfx view uchar * to int
+pl = len pfx
+if lt get g_at_outn 0 pl
+ret 0
+end
+i = ulong 0
+while lt i pl bound 64
+if ne get g_at_out i get pfx i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn at_find_kv key view uchar * to int
+tot = get g_at_outn 0
+kl = len key
+pos = ulong 0
+while lt pos tot bound 256
+ls = pos
+lend = pos
+while lt lend tot bound 8192
+if eq get g_at_out lend 10
+break
+end
+lend = add lend 1
+end
+pos = add lend 1
+if gt lend ls
+if eq get g_at_out sub lend 1 13
+lend = sub lend 1
+end
+end
+if gt sub lend ls kl
+ok = int 1
+i = ulong 0
+while lt i kl bound 64
+if ne get g_at_out add ls i get key i
+ok = 0
+break
+end
+i = add i 1
+end
+if eq ok 1
+put g_at_vs 0 add ls kl
+put g_at_ve 0 lend
+ret 1
+end
+end
+end
+ret 0
+end
+
+fn at_parse_u64 to int
+s = get g_at_vs 0
+e = get g_at_ve 0
+if le e s
+ret 0
+end
+if gt sub e s 10
+ret 0
+end
+v = ulong 0
+i = s
+while lt i e bound 32
+c = int get g_at_out i
+if or lt c 48 gt c 57
+ret 0
+end
+v = add mul v 10 ulong sub c 48
+i = add i 1
+end
+put g_at_val 0 v
+ret 1
+end
+
+fn at_fail msg view uchar * to void
+ewrite msg
+stop_wrk
+exit 1
+end
+
+fn autotune_eval_candidate bi ulong to void
+if eq bi 0
+put g_at_count 0 0
+put g_at_best_score 0 0
+put g_at_best_ascore 0 0
+put g_at_best_seed 0 0
+put g_at_best_cfgn 0 0
+put g_at_best_verdn 0 0
+end
+fdl = fopen g_m M_OPATH 12 O_RDONLY 0
+if lt fdl 0
+at_fail t_e_at_img
+end
+ignc = fclose int fdl
+
+rc1 = at_exec_capture t_bin_critic M_OPATH 12
+if lt rc1 0
+at_fail t_e_at_crit
+end
+if eq at_out_starts t_at_hdr_critic 0
+at_fail t_e_at_crit
+end
+if eq at_find_kv t_at_k_oscore 0
+at_fail t_e_at_crit
+end
+if eq at_parse_u64 0
+at_fail t_e_at_crit
+end
+c_score = get g_at_val 0
+if eq at_find_kv t_at_k_status 0
+at_fail t_e_at_crit
+end
+vn = sub get g_at_ve 0 get g_at_vs 0
+if gt vn 15
+vn = 15
+end
+i = ulong 0
+while lt i vn bound 16
+put g_at_cur_verd i get g_at_out add get g_at_vs 0 i
+i = add i 1
+end
+put g_at_cur_verdn 0 vn
+
+rc2 = at_exec_capture t_bin_autotune M_OPATH 12
+if lt rc2 0
+at_fail t_e_at_tune
+end
+if eq at_out_starts t_at_hdr_at 0
+at_fail t_e_at_tune
+end
+if eq at_find_kv t_at_k_score 0
+at_fail t_e_at_tune
+end
+if eq at_parse_u64 0
+at_fail t_e_at_tune
+end
+a_score = get g_at_val 0
+if eq at_find_kv t_at_k_tcfg 0
+at_fail t_e_at_tune
+end
+cn = sub get g_at_ve 0 get g_at_vs 0
+if gt cn 31
+cn = 31
+end
+j = ulong 0
+while lt j cn bound 32
+put g_at_cur_cfg j get g_at_out add get g_at_vs 0 j
+j = add j 1
+end
+put g_at_cur_cfgn 0 cn
+
+put g_at_count 0 add get g_at_count 0 1
+better = int 0
+if eq bi 0
+better = 1
+else
+if gt c_score get g_at_best_score 0
+better = 1
+else
+if and eq c_score get g_at_best_score 0 gt a_score get g_at_best_ascore 0
+better = 1
+end
+end
+end
+if eq better 1
+put g_at_best_score 0 c_score
+put g_at_best_ascore 0 a_score
+put g_at_best_seed 0 get g_cz 0
+k = ulong 0
+while lt k cn bound 32
+put g_at_best_cfg k get g_at_cur_cfg k
+k = add k 1
+end
+put g_at_best_cfgn 0 cn
+m = ulong 0
+while lt m vn bound 16
+put g_at_best_verd m get g_at_cur_verd m
+m = add m 1
+end
+put g_at_best_verdn 0 vn
+end
+end
+
+fn autotune_emit_summary to void
+put_t 1 t_b_at_cand
+buf_setlen 2 0
+buf_num 2 get g_at_count 0
+ign1 = write 1 g_m add M_OBUF 0 get g_obn 0
+put_t 1 t_nl
+put_t 1 t_b_at_seed
+buf_setlen 2 0
+buf_num 2 get g_at_best_seed 0
+ign2 = write 1 g_m add M_OBUF 0 get g_obn 0
+put_t 1 t_nl
+put_t 1 t_b_at_cfg
+ign3 = write 1 g_at_best_cfg 0 get g_at_best_cfgn 0
+put_t 1 t_nl
+put_t 1 t_b_cr_score
+buf_setlen 2 0
+buf_num 2 get g_at_best_score 0
+ign4 = write 1 g_m add M_OBUF 0 get g_obn 0
+put_t 1 t_nl
+put_t 1 t_b_cr_verd
+ign5 = write 1 g_at_best_verd 0 get g_at_best_verdn 0
+put_t 1 t_nl
+end
+
 fn print_agent_ok ms ulong bi ulong to void
+if gt get g_autotune 0 0
+autotune_eval_candidate bi
+end
 if gt bi 0
 put_t 1 t_nl
 end
@@ -473,6 +842,11 @@ buf_setlen 2 0
 buf_num 2 ms
 ign2 = write 1 g_m add M_OBUF 0 get g_obn 0
 put_t 1 t_nl
+if gt get g_autotune 0 0
+if eq add bi 1 get g_cn 0
+autotune_emit_summary
+end
+end
 end
 
 

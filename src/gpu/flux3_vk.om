@@ -14,6 +14,7 @@ const F3_SDEPTH  ulong 28
 const F3_EPS     uint 0x358637bd
 const F3_SCALE   uint 0x3db504f3
 const F3_TYPE_FP8_E4M3  uint 108
+const F3_TYPE_NVFP4     uint 109
 const F3_FA_SCRATCH_CAP ulong 1308622848
 
 note WORK arena offsets (in bytes, 256B aligned; supports up to 2048x2048 + 512 txt tokens inside 3.5 GiB WORK!)
@@ -46,11 +47,12 @@ const F3_M_FINAL ulong 0xdd040000
 const F3_M_EIMG0 ulong 0xdd050000
 const F3_M_SIMG0 ulong 0xdd060000
 
-global f3Pipes ulong 27
+global f3Pipes ulong 29
 global f3UseFlashAttn ulong 1
 global f3UseSharedDitOps ulong 1
 global f3TensorOff ulong 1024
 global f3TensorScaleOff ulong 1024
+global f3TensorBScaleOff ulong 1024
 global f3TensorArena ulong 1024
 global f3TensorType uint 1024
 global f3QkvPacked uchar 48
@@ -78,6 +80,7 @@ global f3BlkTi ulong 384
 global f3IoBuf uchar 1048576
 global f3PeOff ulong 2
 global f3Seg3 ulong 2
+global f3Nv4Offs ulong 3
 
 text f3PfxImg "content_mode_blocks.image."
 text f3PfxCond "content_mode_blocks.image_cond."
@@ -211,12 +214,13 @@ ensures le result 1
 ret get f3UseSharedDitOps 0
 end
 
-note Compile all 27 Vulkan pipelines for FLUX.3 Klein:
+note Compile all 29 Vulkan pipelines for FLUX.3 Klein:
 note   0=Q8_0(WT0), 1=Q8_0(WT1), 2=BF16_GEMM, 3=CastBF16, 4=RMSNorm,
 note   5=AdaLN, 6=GateAdd, 7=RoPE128, 8=AttnHd128, 9=SwiGLU, 10=SiLU, 11=ResAdd,
 note   12..18=FusedQKNorm/ResGate/QKV/SplitQ8/RepackQ8,
 note   19=FlashAttn2(D=128 FP32), 20=HeadXpose128, 21=FP8_E4M3(WT0), 22=FP8_E4M3(WT1),
-note   23=SharedRMSNorm, 24=SharedRoPE, 25=SharedSwiGLU, 26=SharedAdaLNZero (spv_dit_ops.om)
+note   23=SharedRMSNorm, 24=SharedRoPE, 25=SharedSwiGLU, 26=SharedAdaLNZero (spv_dit_ops.om),
+note   27=NVFP4_E2M1(WT0), 28=NVFP4_E2M1(WT1) (spv_nvfp4.om)
 fn f3_build_pipes to bool
 put f3Pipes 0 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
 put f3Pipes 1 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 17
@@ -245,7 +249,9 @@ put f3Pipes 23 vk_create_pipeline SPV_BASE emit_ditop_rmsnorm_buf 15
 put f3Pipes 24 vk_create_pipeline SPV_BASE emit_ditop_rope_buf 15
 put f3Pipes 25 vk_create_pipeline SPV_BASE emit_ditop_swiglu_buf 15
 put f3Pipes 26 vk_create_pipeline SPV_BASE emit_ditop_adaln_zero_buf 15
-for i ulong 27
+put f3Pipes 27 vk_create_pipeline SPV_BASE emit_nvfp4_gemm_buf 16
+put f3Pipes 28 vk_create_pipeline SPV_BASE emit_nvfp4_gemm_buf 17
+for i ulong 29
 if eq get f3Pipes i 0
 ret false
 end
@@ -463,6 +469,7 @@ for i ulong 1024
 put f3SkipLoad i 0
 put f3IsBlk i 0
 put f3TensorScaleOff i 0
+put f3TensorBScaleOff i 0
 put f3TensorType i get ggType i
 put f3TenFileOff i add db get ggOff i
 put f3TenD0 i get ggD0 i
@@ -1173,6 +1180,199 @@ put f3TenD1 ti n_rows
 ret true
 end
 
+note Direct Blackwell NVFP4 (E2M1 + E4M3 micro-block scale) GEMM dispatch via spv_nvfp4.om.
+note w_offs[0..2] = [offB, offBScale, offS] byte offsets inside arena ar (WT or LORA).
+note Fail-closed on invalid dims, K % 16 != 0, unaligned offsets, or unsupported arena.
+fn f3_nvfp4_linear_direct M ulong N ulong K ulong offA ulong offC ulong w_offs view ulong * ar ulong to bool
+if or lt len w_offs 3 or eq M 0 or eq N 0 or eq K 0 ne rem K 16 0
+ret false
+end
+offB = get w_offs 0
+offBS = get w_offs 1
+offS = get w_offs 2
+if or ne and offA 3 0 or ne and offC 3 0 or ne and offB 3 0 or ne and offBS 3 0 ne and offS 3 0
+ret false
+end
+pid = ulong 27
+if eq ar VK_BUF_LORA
+pid = ulong 28
+else
+if ne ar VK_BUF_WT
+ret false
+end
+end
+if eq get f3Pipes pid 0
+ret false
+end
+vk_w32 3072 uint M
+vk_w32 3076 uint N
+vk_w32 3080 uint shr K 4
+vk_w32 3084 uint shr offA 2
+vk_w32 3088 uint shr offB 2
+vk_w32 3092 uint shr offBS 2
+vk_w32 3096 uint shr offS 2
+vk_w32 3100 uint shr offC 2
+ret f3_disp pid 8 div add N 15 16 div add M 15 16 1
+end
+
+note Parse Safetensors packed NVFP4 U8 weight [N, K/2] + E4M3/U8 micro-block scale [N, K/16]
+note + optional F32 global tensor scale via nvfp4_loader.om, upload packed B_u32[N, K/8],
+note BScale_u32[(N*(K/16)+3)/4], and S[N] to GPU arena with zero host FP32 expansion,
+note and register slot ti for live f3_linear dispatch. Fail-closed on invalid metadata/scales.
+fn f3_register_nvfp4_tensor ti ulong st_buf view uchar * st_len ulong name view uchar * ar ulong to bool
+if or ge ti 1024 or le st_len 8 eq len name 0
+ret false
+end
+if and ne ar VK_BUF_WT ne ar VK_BUF_LORA
+ret false
+end
+if not nv4l_parse_safetensors st_buf st_len
+ret false
+end
+w_desc = new ulong 8 0
+if not nv4l_load_weight_desc st_buf st_len name len name w_desc
+ret false
+end
+n_rows = get w_desc 0
+k_cols = get w_desc 1
+w_data_off = get w_desc 3
+w_n_bytes = get w_desc 4
+if or eq n_rows 0 or gt n_rows 16384 or eq k_cols 0 ne rem k_cols 16 0
+ret false
+end
+bs_desc = new ulong 8 0
+if not nv4l_load_bscale_desc st_buf name n_rows k_cols bs_desc
+ret false
+end
+bs_u32_words = get bs_desc 2
+bs_data_off = get bs_desc 3
+bs_n_bytes = get bs_desc 4
+scales = new f32 16384 0.0f32
+packed = new uint 8192 0
+if not nv4l_load_tensor_scale st_buf name n_rows scales 16384
+ret false
+end
+curPos = get f3WtPos0 0
+cap = get vkBufSz VK_BUF_WT
+if eq ar VK_BUF_LORA
+curPos = get f3WtPos1 0
+cap = get vkBufSz VK_BUF_LORA
+end
+offB = and add curPos 255 not ulong 255
+offBS = and add add offB w_n_bytes 255 not ulong 255
+bs_u32_bytes = shl bs_u32_words 2
+offS = and add add offBS bs_u32_bytes 255 not ulong 255
+sBytes = mul n_rows 4
+endPos = add offS sBytes
+if gt endPos cap
+ret false
+end
+stg = add get vkState 14 16384
+w_n_u32 = shr w_n_bytes 2
+if le w_n_u32 8192
+if not nv4l_pack_u32_weights st_buf st_len w_desc packed 8192
+ret false
+end
+for wi ulong w_n_u32 bound 8192
+vk_w32 add 16384 mul wi 4 get packed wi
+end
+if not vk_upload ar offB stg w_n_bytes
+ret false
+end
+else
+wDone = ulong 0
+while lt wDone w_n_u32 bound 4096
+chW = sub w_n_u32 wDone
+if gt chW 8192
+chW = ulong 8192
+end
+for wi ulong chW bound 8192
+p = add w_data_off shl add wDone wi 2
+b0 = uint get st_buf p
+b1 = uint get st_buf add p 1
+b2 = uint get st_buf add p 2
+b3 = uint get st_buf add p 3
+vk_w32 add 16384 mul wi 4 or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+if not vk_upload ar add offB shl wDone 2 stg shl chW 2
+ret false
+end
+wDone = add wDone chW
+end
+if ne wDone w_n_u32
+ret false
+end
+end
+if le bs_u32_words 8192
+if not nv4l_pack_u32_bscales st_buf st_len bs_desc packed 8192
+ret false
+end
+for bi ulong bs_u32_words bound 8192
+vk_w32 add 16384 mul bi 4 get packed bi
+end
+if not vk_upload ar offBS stg bs_u32_bytes
+ret false
+end
+else
+bsDone = ulong 0
+while lt bsDone bs_u32_words bound 1024
+chB = sub bs_u32_words bsDone
+if gt chB 8192
+chB = ulong 8192
+end
+for bi ulong chB bound 8192
+base_b = shl add bsDone bi 2
+word = uint 0
+for lane ulong 4 bound 4
+bidx = add base_b lane
+if lt bidx bs_n_bytes
+bv = get st_buf add bs_data_off bidx
+if not nv4l_is_valid_e4m3_scale bv
+ret false
+end
+word = or word shl uint bv mul lane 8
+end
+end
+vk_w32 add 16384 mul bi 4 word
+end
+if not vk_upload ar add offBS shl bsDone 2 stg shl chB 2
+ret false
+end
+bsDone = add bsDone chB
+end
+if ne bsDone bs_u32_words
+ret false
+end
+end
+sDone = ulong 0
+while lt sDone n_rows bound 4
+chS = sub n_rows sDone
+if gt chS 8192
+chS = ulong 8192
+end
+for si ulong chS bound 8192
+vk_w32 add 16384 mul si 4 bitcast uint get scales add sDone si
+end
+if not vk_upload ar add offS shl sDone 2 stg shl chS 2
+ret false
+end
+sDone = add sDone chS
+end
+if eq ar VK_BUF_LORA
+put f3WtPos1 0 endPos
+else
+put f3WtPos0 0 endPos
+end
+put f3TensorType ti F3_TYPE_NVFP4
+put f3TensorArena ti ar
+put f3TensorOff ti offB
+put f3TensorBScaleOff ti offBS
+put f3TensorScaleOff ti offS
+put f3TenD0 ti k_cols
+put f3TenD1 ti n_rows
+ret true
+end
+
 note Attention D=128 dispatcher with live A/B toggle:
 note   f3UseFlashAttn == 0: HMMA emit_dit_attn_hd128 (f3Pipes[8])
 note   f3UseFlashAttn == 1: O(N) VRAM FP32 Tiled FlashAttention-2 (spv_flash_attn.om, f3Pipes[19])
@@ -1355,17 +1555,26 @@ vk_w32 3092 eps_bits
 ret f3_disp 26 6 rows 1 1
 end
 
-note Linear layer supporting Q8_0 (WT0/WT1), BF16 (WT0/WT1), FP8 E4M3 (WT0/WT1), and optional LoRA residual add
+note Linear layer supporting Q8_0 (WT0/WT1), BF16 (WT0/WT1), FP8 E4M3 (WT0/WT1), NVFP4 (WT0/WT1), and optional LoRA residual add
 fn f3_linear ti ulong M ulong offA ulong offC ulong to bool
+if ge ti 1024
+ret false
+end
 gty = get f3TensorType ti
 ar = get f3TensorArena ti
 K = get ggD0 ti
 N = get ggD1 ti
-if eq gty F3_TYPE_FP8_E4M3
+if or eq gty F3_TYPE_FP8_E4M3 eq gty F3_TYPE_NVFP4
 K = get f3TenD0 ti
 N = get f3TenD1 ti
 end
 ok = false
+if eq gty F3_TYPE_NVFP4
+put f3Nv4Offs 0 get f3TensorOff ti
+put f3Nv4Offs 1 get f3TensorBScaleOff ti
+put f3Nv4Offs 2 get f3TensorScaleOff ti
+ok = f3_nvfp4_linear_direct M N K offA offC f3Nv4Offs ar
+else
 if eq gty F3_TYPE_FP8_E4M3
 ok = f3_fp8_linear_direct M N K offA get f3TensorOff ti get f3TensorScaleOff ti offC ar
 else
@@ -1427,6 +1636,7 @@ vk_w32 3104 0
 gx = div add N 63 64
 gy = div add M 63 64
 ok = f3_disp 2 9 gx gy 1
+end
 end
 end
 end

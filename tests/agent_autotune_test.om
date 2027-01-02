@@ -1,0 +1,789 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note Pure-Omega integration & negative-control test for omegapulsar --agent --auto-tune <N>.
+note Verifies --auto-tune 1..8 parsing, live bin/vlm-critic & bin/auto-tune scoring,
+note best-candidate selection, backward compatibility without --auto-tune, and 5 fail-closed mutants.
+
+const O_RDONLY int 0
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_TRUNC int 512
+const MODE_0644 int 420
+const MODE_0755 int 493
+
+global g_pout uchar 8
+global g_av uchar 2048
+global g_av_n ulong 1
+global g_av_c ulong 1
+global g_st uchar 4
+global g_out uchar 16384
+global g_out_n ulong 1
+
+global g_self uchar 512
+global g_copy uchar 8192
+global g_mline uchar 1024
+global g_mb uchar 1
+global g_mpath uchar 512
+
+global g_buf uchar *
+global g_buf_n ulong 1
+global g_raw uchar *
+global g_crc_tab uint 256
+global g_crc_init ulong 1
+global g_gguf uchar 24
+
+text t_self_exe "/proc/self/exe"
+text t_devnull "/dev/null"
+text t_src_cli "./omegapulsar"
+text t_src_crit "./bin/vlm-critic"
+text t_src_at "./bin/auto-tune"
+
+text t_workdir "/tmp/sp_at_test_dir"
+text t_bindir "/tmp/sp_at_test_dir/bin"
+text t_dst_cli "/tmp/sp_at_test_dir/omegapulsar"
+text t_dst_crit "/tmp/sp_at_test_dir/bin/vlm-critic"
+text t_dst_at "/tmp/sp_at_test_dir/bin/auto-tune"
+text t_dst_mok "/tmp/sp_at_test_dir/at_mock_worker_ok"
+text t_dst_mmiss "/tmp/sp_at_test_dir/at_mock_worker_missing"
+text t_dst_gguf "/tmp/sp_at_test_dir/dummy.gguf"
+text t_dst_rec "/tmp/sp_at_test_dir/recipes.tsv"
+text t_dst_out1 "/tmp/sp_at_test_dir/out/0001.png"
+text t_dst_out2 "/tmp/sp_at_test_dir/out/0002.png"
+text t_dst_out3 "/tmp/sp_at_test_dir/out/0003.png"
+text t_dst_out4 "/tmp/sp_at_test_dir/out/0004.png"
+
+text t_sfx_mok "at_mock_worker_ok"
+text t_sfx_mmiss "at_mock_worker_missing"
+text t_m_ready "READY\n"
+text t_m_ok "OK\n"
+
+text t_rel_cli "./omegapulsar"
+text t_rel_mok "./at_mock_worker_ok"
+text t_rel_mmiss "./at_mock_worker_missing"
+text t_rel_gguf "./dummy.gguf"
+
+text t_f_agent "--agent"
+text t_f_at "--auto-tune"
+text t_f_models "--models"
+text t_f_seed "--seed"
+text t_f_cfg "--cfg"
+text t_f_size "--size"
+text t_f_steps "--steps"
+text t_f_model "--model"
+text t_f_worker "--worker"
+
+text t_v_0 "0"
+text t_v_1 "1"
+text t_v_2 "2"
+text t_v_4 "4"
+text t_v_8 "8"
+text t_v_9 "9"
+text t_v_abc "abc"
+text t_v_42 "42"
+text t_v_77 "77"
+text t_v_10 "10"
+text t_v_cfg4 "4.0"
+text t_v_sz64 "64x64"
+text t_v_prompt "sharp alpine peak"
+
+text t_e_err "error\nmessage "
+text t_e_res1 "result 0001\n"
+text t_e_res2 "result 0002\n"
+text t_e_seed77 "seed 77\n"
+text t_e_cand2 "autotune_candidates 2\n"
+text t_e_bseed43 "autotune_best_seed 43\n"
+text t_e_bcfg4 "autotune_best_cfg 4.0\n"
+text t_e_cscore "critic_score "
+text t_e_cpass "critic_verdict PASS\n"
+text t_e_cand_k "autotune_candidates "
+text t_e_cverd_k "critic_verdict "
+
+text t_ok "AGENT_AUTOTUNE_TEST PASS\n"
+text t_fw "AGENT_AUTOTUNE_TEST FAIL: fixture setup\n"
+text t_f1 "AGENT_AUTOTUNE_TEST FAIL: valid --auto-tune 1/8 boundary parsing\n"
+text t_f2 "AGENT_AUTOTUNE_TEST FAIL: live --agent --auto-tune 2 scoring & best-seed selection\n"
+text t_f3 "AGENT_AUTOTUNE_TEST FAIL: backward compatibility without --auto-tune\n"
+text t_f4 "AGENT_AUTOTUNE_TEST FAIL: NC1 --auto-tune 0 did not fail closed\n"
+text t_f5 "AGENT_AUTOTUNE_TEST FAIL: NC2 --auto-tune 9 did not fail closed\n"
+text t_f6 "AGENT_AUTOTUNE_TEST FAIL: NC3 --auto-tune abc did not fail closed\n"
+text t_f7 "AGENT_AUTOTUNE_TEST FAIL: NC4 missing --auto-tune value did not fail closed\n"
+text t_f8 "AGENT_AUTOTUNE_TEST FAIL: NC5 missing target image did not fail closed\n"
+
+fn put_s fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn fd_le buf view uchar * off ulong to int
+b0 = uint get buf off
+b1 = uint get buf add off 1
+b2 = uint get buf add off 2
+b3 = uint get buf add off 3
+ret int or or or b0 shl b1 8 shl b2 16 shl b3 24
+end
+
+fn ends_with buf view uchar * blen ulong sfx view uchar * to int
+sl = len sfx
+if lt blen sl
+ret 0
+end
+off = sub blen sl
+i = ulong 0
+while lt i sl bound 128
+if ne get buf add off i get sfx i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn contains_pat buf view uchar * blen ulong pat view uchar * to int
+pl = len pat
+if or eq pl 0 gt pl blen
+ret 0
+end
+lim = add sub blen pl 1
+i = ulong 0
+while lt i lim bound 16384
+ok = int 1
+j = ulong 0
+while lt j pl bound 256
+if ne get buf add i j get pat j
+ok = int 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn starts_with buf view uchar * blen ulong pfx view uchar * to int
+pl = len pfx
+if lt blen pl
+ret 0
+end
+i = ulong 0
+while lt i pl bound 128
+if ne get buf i get pfx i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn copy_file src view uchar * dst view uchar * mode int to int
+fd_in = fopen src 0 len src O_RDONLY 0
+if lt fd_in 0
+ret -1
+end
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fd_out = fopen dst 0 len dst fl mode
+if lt fd_out 0
+ign_ci = fclose int fd_in
+ret -1
+end
+while true bound 4096
+r = read int fd_in g_copy 0 8192
+if lt r 0
+if eq r -4
+continue
+end
+ign_c1 = fclose int fd_in
+ign_c2 = fclose int fd_out
+ret -1
+end
+if eq r 0
+break
+end
+ur = ulong r
+p = ulong 0
+while lt p ur bound 4096
+w = write int fd_out g_copy p sub ur p
+if le w 0
+if eq w -4
+continue
+end
+ign_c3 = fclose int fd_in
+ign_c4 = fclose int fd_out
+ret -1
+end
+p = add p ulong w
+end
+end
+ign_c5 = fclose int fd_in
+ign_c6 = fclose int fd_out
+ret 0
+end
+
+fn write_dummy_gguf dst view uchar * to int
+i = ulong 0
+while lt i 24 bound 32
+put g_gguf i 0
+i = add i 1
+end
+put g_gguf 0 71
+put g_gguf 1 71
+put g_gguf 2 85
+put g_gguf 3 70
+put g_gguf 4 3
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fd = fopen dst 0 len dst fl MODE_0644
+if lt fd 0
+ret -1
+end
+w = write int fd g_gguf 0 24
+ign = fclose int fd
+if ne w 24
+ret -1
+end
+ret 0
+end
+
+fn buf_reset to void
+put g_buf_n 0 0
+end
+
+fn buf_u8 v ulong to void
+p = get g_buf_n 0
+put g_buf p uchar and v 255
+put g_buf_n 0 add p 1
+end
+
+fn buf_u16_le v ulong to void
+buf_u8 and v 255
+buf_u8 and shr v 8 255
+end
+
+fn buf_u32_be v ulong to void
+buf_u8 and shr v 24 255
+buf_u8 and shr v 16 255
+buf_u8 and shr v 8 255
+buf_u8 and v 255
+end
+
+fn crc_init to void
+if ne get g_crc_init 0 0
+ret
+end
+i = ulong 0
+while lt i 256 bound 256
+c = uint i
+k = ulong 0
+while lt k 8 bound 8
+if ne and c 1 0
+c = xor shr c 1 3988292384
+else
+c = shr c 1
+end
+k = add k 1
+end
+put g_crc_tab i c
+i = add i 1
+end
+put g_crc_init 0 1
+end
+
+fn crc32_buf start ulong n ulong to ulong
+crc_init
+c = uint 4294967295
+i = ulong 0
+while lt i n bound 65536
+b = uint get g_buf add start i
+idx = ulong and xor c b 255
+c = xor get g_crc_tab idx shr c 8
+i = add i 1
+end
+ret ulong xor c 4294967295
+end
+
+note mode: 0 = balanced high-contrast PASS (64x64), 1 = dark bottom-right quadrant FIX (64x64)
+fn make_png_path path view uchar * plen ulong mode ulong to int
+w = ulong 64
+h = ulong 64
+row_bytes = add 1 mul w 3
+raw_len = mul h row_bytes
+er1 = enlarge g_raw raw_len
+if lt er1 0
+ret -1
+end
+er2 = enlarge g_buf add raw_len 1024
+if lt er2 0
+ret -1
+end
+s1 = ulong 1
+s2 = ulong 0
+ip = ulong 0
+y = ulong 0
+while lt y h bound 64
+put g_raw ip 0
+ip = add ip 1
+s2 = rem add s2 s1 65521
+x = ulong 0
+while lt x w bound 64
+v = uchar 216
+if eq and add x y 1 0
+v = uchar 44
+end
+if eq mode 1
+if and ge x 32 ge y 32
+v = uchar 4
+end
+end
+put g_raw ip v
+put g_raw add ip 1 v
+put g_raw add ip 2 v
+s1 = rem add s1 ulong v 65521
+s2 = rem add s2 s1 65521
+s1 = rem add s1 ulong v 65521
+s2 = rem add s2 s1 65521
+s1 = rem add s1 ulong v 65521
+s2 = rem add s2 s1 65521
+ip = add ip 3
+x = add x 1
+end
+y = add y 1
+end
+adler = or shl s2 16 s1
+idat_len = add 11 raw_len
+
+buf_reset
+buf_u8 137
+buf_u8 80
+buf_u8 78
+buf_u8 71
+buf_u8 13
+buf_u8 10
+buf_u8 26
+buf_u8 10
+
+buf_u32_be 13
+ihdr_s = get g_buf_n 0
+buf_u32_be 1229472850
+buf_u32_be w
+buf_u32_be h
+buf_u8 8
+buf_u8 2
+buf_u8 0
+buf_u8 0
+buf_u8 0
+buf_u32_be crc32_buf ihdr_s 17
+
+buf_u32_be idat_len
+idat_s = get g_buf_n 0
+buf_u32_be 1229209940
+buf_u8 120
+buf_u8 1
+buf_u8 1
+buf_u16_le raw_len
+buf_u16_le xor raw_len 65535
+op = get g_buf_n 0
+k = ulong 0
+while lt k raw_len bound 16384
+put g_buf add op k get g_raw k
+k = add k 1
+end
+put g_buf_n 0 add op raw_len
+buf_u32_be adler
+buf_u32_be crc32_buf idat_s add idat_len 4
+
+buf_u32_be 0
+iend_s = get g_buf_n 0
+buf_u32_be 1229278788
+buf_u32_be crc32_buf iend_s 4
+
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdl = fopen path 0 plen fl MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+tot = get g_buf_n 0
+p = ulong 0
+while lt p tot bound 32768
+wr = write fd g_buf p sub tot p
+if le wr 0
+if eq wr -4
+continue
+end
+ign_c = fclose fd
+ret -1
+end
+p = add p ulong wr
+end
+ign_c2 = fclose fd
+ret 0
+end
+
+fn mock_read_line to long
+n = ulong 0
+eof = int 0
+while lt n 1020 bound 2048
+r = read 0 g_mb 0 1
+if lt r 0
+if eq r -4
+continue
+end
+ret -1
+end
+if eq r 0
+eof = 1
+break
+end
+c = get g_mb 0
+if eq c 10
+break
+end
+if ne c 13
+put g_mline n c
+n = add n 1
+end
+end
+if and eq eof 1 eq n 0
+ret -1
+end
+ret long n
+end
+
+fn run_mock_worker write_png int to int
+put_s 1 t_m_ready
+idx = ulong 0
+while lt idx 16 bound 16
+ln = mock_read_line
+if lt ln 0
+break
+end
+if eq write_png 1
+pl = ulong 0
+uln = ulong ln
+while lt pl uln bound 512
+if eq get g_mline pl 9
+break
+end
+put g_mpath pl get g_mline pl
+pl = add pl 1
+end
+if gt pl 0
+mode = ulong 0
+if eq idx 0
+mode = ulong 1
+end
+ign_p = make_png_path g_mpath pl mode
+end
+end
+put_s 1 t_m_ok
+idx = add idx 1
+end
+ret 0
+end
+
+fn av_reset to void
+put g_av 0 0
+put g_av 1 0
+put g_av_n 0 2
+put g_av_c 0 0
+end
+
+fn av_push s view uchar * to void
+p = get g_av_n 0
+n = len s
+put g_av p uchar and n 255
+put g_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 256
+put g_av add add p 2 i get s i
+i = add i 1
+end
+put g_av_n 0 add add p 2 n
+c = add get g_av_c 0 1
+put g_av_c 0 c
+put g_av 0 uchar and c 255
+put g_av 1 uchar and shr c 8 255
+end
+
+fn run_in_workdir use_wd int to int
+put g_out_n 0 0
+if lt pipefds g_pout 0 8 0 0
+ret -10
+end
+out_r = fd_le g_pout 0
+out_w = fd_le g_pout 4
+pid = fork
+if lt pid 0
+ign0 = fclose out_r
+ign1 = fclose out_w
+ret -11
+end
+if eq pid 0
+if ne use_wd 0
+if lt chdir t_workdir 0 len t_workdir 0
+exit 126
+end
+end
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+ign2 = fclose out_w
+end
+ign3 = fclose out_r
+dn_e = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if ge dn_e 0
+ign4 = dupfd int dn_e 2 0
+ign5 = fclose int dn_e
+end
+ex = execprog g_av 0 get g_av_n 0
+exit 127
+end
+ign6 = fclose out_w
+tot = ulong 0
+while lt tot 16380 bound 512
+rd = read out_r g_out tot sub 16380 tot
+if lt rd 0
+if eq rd -4
+continue
+end
+break
+end
+if eq rd 0
+break
+end
+tot = add tot ulong rd
+end
+ign7 = fclose out_r
+put g_out_n 0 tot
+w = waitpid int pid g_st 0 4 0
+while eq w -4 bound 1000
+w = waitpid int pid g_st 0 4 0
+end
+if ne w pid
+ret -12
+end
+if ne get g_st 0 0
+ret -13
+end
+ret int get g_st 1
+end
+
+fn cleanup to void
+z0 = unlink t_dst_out1 0 len t_dst_out1
+z1 = unlink t_dst_out2 0 len t_dst_out2
+z2 = unlink t_dst_out3 0 len t_dst_out3
+z3 = unlink t_dst_out4 0 len t_dst_out4
+z4 = unlink t_dst_rec 0 len t_dst_rec
+z5 = unlink t_dst_gguf 0 len t_dst_gguf
+z6 = unlink t_dst_mok 0 len t_dst_mok
+z7 = unlink t_dst_mmiss 0 len t_dst_mmiss
+z8 = unlink t_dst_cli 0 len t_dst_cli
+z9 = unlink t_dst_crit 0 len t_dst_crit
+z10 = unlink t_dst_at 0 len t_dst_at
+end
+
+fn fail_test msg view uchar * code int to int
+cleanup
+put_s 2 msg
+ret code
+end
+
+fn main to int
+sn = argread 0 g_self 0 510
+if gt sn 0
+if eq ends_with g_self ulong sn t_sfx_mok 1
+ret run_mock_worker 1
+end
+if eq ends_with g_self ulong sn t_sfx_mmiss 1
+ret run_mock_worker 0
+end
+end
+
+cleanup
+m0 = makedir t_workdir 0 len t_workdir MODE_0755
+m1 = makedir t_bindir 0 len t_bindir MODE_0755
+if lt copy_file t_src_cli t_dst_cli MODE_0755 0
+ret fail_test t_fw 1
+end
+if lt copy_file t_src_crit t_dst_crit MODE_0755 0
+ret fail_test t_fw 2
+end
+if lt copy_file t_src_at t_dst_at MODE_0755 0
+ret fail_test t_fw 3
+end
+if lt copy_file t_self_exe t_dst_mok MODE_0755 0
+ret fail_test t_fw 4
+end
+if lt copy_file t_self_exe t_dst_mmiss MODE_0755 0
+ret fail_test t_fw 5
+end
+if lt write_dummy_gguf t_dst_gguf 0
+ret fail_test t_fw 6
+end
+
+note P1. Valid --auto-tune boundary parsing (1 and 8) with --models
+av_reset
+av_push t_src_cli
+av_push t_f_at
+av_push t_v_1
+av_push t_f_models
+rc_p1a = run_in_workdir 0
+av_reset
+av_push t_src_cli
+av_push t_f_at
+av_push t_v_8
+av_push t_f_models
+rc_p1b = run_in_workdir 0
+if or ne rc_p1a 0 ne rc_p1b 0
+ret fail_test t_f1 10
+end
+
+note P2. Live --agent --auto-tune 2 scoring & best-seed selection on generated PNGs
+av_reset
+av_push t_rel_cli
+av_push t_f_agent
+av_push t_f_at
+av_push t_v_2
+av_push t_f_seed
+av_push t_v_42
+av_push t_f_cfg
+av_push t_v_cfg4
+av_push t_f_size
+av_push t_v_sz64
+av_push t_f_steps
+av_push t_v_4
+av_push t_f_model
+av_push t_rel_gguf
+av_push t_f_worker
+av_push t_rel_mok
+av_push t_v_prompt
+rc_p2 = run_in_workdir 1
+n_p2 = get g_out_n 0
+if ne rc_p2 0
+ret fail_test t_f2 20
+end
+if or eq contains_pat g_out n_p2 t_e_res1 0 eq contains_pat g_out n_p2 t_e_res2 0
+ret fail_test t_f2 21
+end
+if or eq contains_pat g_out n_p2 t_e_cand2 0 eq contains_pat g_out n_p2 t_e_bseed43 0
+ret fail_test t_f2 22
+end
+if or eq contains_pat g_out n_p2 t_e_bcfg4 0 or eq contains_pat g_out n_p2 t_e_cscore 0 eq contains_pat g_out n_p2 t_e_cpass 0
+ret fail_test t_f2 23
+end
+
+note P3. Backward compatibility: --agent WITHOUT --auto-tune omits autotune/critic keys
+av_reset
+av_push t_rel_cli
+av_push t_f_agent
+av_push t_f_seed
+av_push t_v_77
+av_push t_f_cfg
+av_push t_v_cfg4
+av_push t_f_size
+av_push t_v_sz64
+av_push t_f_steps
+av_push t_v_4
+av_push t_f_model
+av_push t_rel_gguf
+av_push t_f_worker
+av_push t_rel_mok
+av_push t_v_prompt
+rc_p3 = run_in_workdir 1
+n_p3 = get g_out_n 0
+if ne rc_p3 0
+ret fail_test t_f3 30
+end
+if eq contains_pat g_out n_p3 t_e_seed77 0
+ret fail_test t_f3 31
+end
+if or ne contains_pat g_out n_p3 t_e_cand_k 0 or ne contains_pat g_out n_p3 t_e_cscore 0 ne contains_pat g_out n_p3 t_e_cverd_k 0
+ret fail_test t_f3 32
+end
+
+note NC1. --auto-tune 0 must fail closed with error block
+av_reset
+av_push t_src_cli
+av_push t_f_agent
+av_push t_f_at
+av_push t_v_0
+av_push t_f_models
+rc_n1 = run_in_workdir 0
+n_n1 = get g_out_n 0
+if or eq rc_n1 0 ne starts_with g_out n_n1 t_e_err 1
+ret fail_test t_f4 40
+end
+
+note NC2. --auto-tune 9 must fail closed with error block
+av_reset
+av_push t_src_cli
+av_push t_f_agent
+av_push t_f_at
+av_push t_v_9
+av_push t_f_models
+rc_n2 = run_in_workdir 0
+n_n2 = get g_out_n 0
+if or eq rc_n2 0 ne starts_with g_out n_n2 t_e_err 1
+ret fail_test t_f5 41
+end
+
+note NC3. --auto-tune abc must fail closed with error block
+av_reset
+av_push t_src_cli
+av_push t_f_agent
+av_push t_f_at
+av_push t_v_abc
+av_push t_f_models
+rc_n3 = run_in_workdir 0
+n_n3 = get g_out_n 0
+if or eq rc_n3 0 ne starts_with g_out n_n3 t_e_err 1
+ret fail_test t_f6 42
+end
+
+note NC4. --auto-tune with missing value must fail closed with error block
+av_reset
+av_push t_src_cli
+av_push t_f_agent
+av_push t_f_at
+rc_n4 = run_in_workdir 0
+n_n4 = get g_out_n 0
+if or eq rc_n4 0 ne starts_with g_out n_n4 t_e_err 1
+ret fail_test t_f7 43
+end
+
+note NC5. Missing target image during live --agent --auto-tune 1 must fail closed
+av_reset
+av_push t_rel_cli
+av_push t_f_agent
+av_push t_f_at
+av_push t_v_1
+av_push t_f_seed
+av_push t_v_10
+av_push t_f_cfg
+av_push t_v_cfg4
+av_push t_f_size
+av_push t_v_sz64
+av_push t_f_steps
+av_push t_v_4
+av_push t_f_model
+av_push t_rel_gguf
+av_push t_f_worker
+av_push t_rel_mmiss
+av_push t_v_prompt
+rc_n5 = run_in_workdir 1
+n_n5 = get g_out_n 0
+if or eq rc_n5 0 ne starts_with g_out n_n5 t_e_err 1
+ret fail_test t_f8 44
+end
+if or ne contains_pat g_out n_n5 t_e_cand_k 0 ne contains_pat g_out n_n5 t_e_cscore 0
+ret fail_test t_f8 45
+end
+
+cleanup
+put_s 1 t_ok
+ret 0
+end

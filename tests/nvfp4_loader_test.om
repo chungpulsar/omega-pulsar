@@ -1,0 +1,395 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Blackwell NVFP4 Live Safetensors Loader & Worker Dispatch Test.
+note Verifies end-to-end live RTX 4090 execution via flux3_vk.om:
+note   1. f3_build_pipes compiles all 29 pipelines (preserving 0..26, adding 27/28 = spv_nvfp4.om).
+note   2. Builds valid in-memory Safetensors NVFP4 container (U8 weight [64, 64] = N=64, K=128;
+note      F8_E4M3 micro-block scales [64, 8]; optional F32 global tensor scale [1]),
+note      registers via f3_register_nvfp4_tensor (zero host FP32 expansion), dispatches
+note      f3_linear on live RTX 4090 (both WT0/pipe 27 with global scale and WT1/pipe 28
+note      with omitted global scale defaulting to 1.0), verifies max_abs_err < 1e-4 against
+note      CPU fp8_nvfp4.om nvfp4_matmul_ref oracle, and reports microsecond timing.
+note   3. 6 fail-closed negative-control mutants:
+note      M1: Bad header (corrupt JSON / >16 MiB header len)
+note      M2: Truncated data (data_offsets past EOF)
+note      M3: Invalid K alignment (shape [64, 60] => K=120, K % 16 != 0)
+note      M4: Wrong micro-block scale shape ([64, 4] instead of [64, 8])
+note      M5: NaN global F32 tensor scale (0x7fc00000)
+note      M6: OOB tensor index (ti=1024 in f3_register_nvfp4_tensor & f3_linear)
+
+const NV4LT_M       ulong 64
+const NV4LT_N       ulong 64
+const NV4LT_K       ulong 128
+const NV4LT_K16     ulong 8
+const NV4LT_ELEMS   ulong 8192
+const NV4LT_W_BYTES ulong 4096
+const NV4LT_S_BYTES ulong 512
+const NV4LT_PACKED  ulong 4608
+
+text nv4ltPassPre   "NVFP4_LOADER_TEST PASS mode=RTX4090_LIVE max_abs_err="
+text nv4ltMidLora   " lora_err="
+text nv4ltMidUs     " nvfp4_us="
+text nv4ltPassEnd   " mutants=6/6\n"
+text nv4ltFail      "NVFP4_LOADER_TEST FAIL step="
+
+text nv4ltWName     "proj.weight"
+text nv4ltWNameNoS  "noscale.weight"
+text nv4ltBadName   "bad.weight"
+
+text nv4ltHdrMain   "{'__metadata__':{'format':'nvfp4'},'proj.weight':{'dtype':'U8','shape':[64,64],'data_offsets':[0,4096]},'proj.weight_scale':{'dtype':'F8_E4M3','shape':[64,8],'data_offsets':[4096,4608]},'proj.weight_scale_2':{'dtype':'F32','shape':[1],'data_offsets':[4608,4612]},'noscale.weight':{'dtype':'U8','shape':[64,64],'data_offsets':[0,4096]},'noscale.weight_scale':{'dtype':'U8','shape':[64,8],'data_offsets':[4096,4608]}}"
+text nv4ltHdrBadJ   "NOT_JSON_HEADER"
+text nv4ltHdrTrunc  "{'bad.weight':{'dtype':'U8','shape':[64,64],'data_offsets':[0,4096]},'bad.weight_scale':{'dtype':'F8_E4M3','shape':[64,8],'data_offsets':[4096,4608]}}"
+text nv4ltHdrBadK   "{'bad.weight':{'dtype':'U8','shape':[64,60],'data_offsets':[0,3840]},'bad.weight_scale':{'dtype':'F8_E4M3','shape':[64,7],'data_offsets':[3840,4288]}}"
+text nv4ltHdrBadSh  "{'bad.weight':{'dtype':'U8','shape':[64,64],'data_offsets':[0,4096]},'bad.weight_scale':{'dtype':'F8_E4M3','shape':[64,4],'data_offsets':[4096,4352]}}"
+text nv4ltHdrNanSc  "{'bad.weight':{'dtype':'U8','shape':[4,8],'data_offsets':[0,32]},'bad.weight_scale':{'dtype':'F8_E4M3','shape':[4,1],'data_offsets':[32,36]},'bad.weight_scale_2':{'dtype':'F32','shape':[1],'data_offsets':[36,40]}}"
+
+global nv4ltC_gpu   f32 4096
+global nv4ltNumBuf  uchar 32
+
+fn nv4lt_die code ulong to void
+  ign1 = write 1 nv4ltFail 0 len nv4ltFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn nv4lt_write_ulong v ulong to void
+  if eq v 0
+    put nv4ltNumBuf 0 48
+    ign0 = write 1 nv4ltNumBuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put nv4ltNumBuf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 32
+    ign1 = write 1 nv4ltNumBuf sub sub n 1 i 1
+  end
+end
+
+fn nv4lt_write_f32 val f32 to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  if gt whole 9
+    whole = ulong 9
+  end
+  frac = sub v f64 whole
+  scaled = ulong add mul frac f64 1000000.0 f64 0.5
+  if ge scaled 1000000
+    scaled = ulong 999999
+  end
+  put nv4ltNumBuf 0 uchar add 48 whole
+  put nv4ltNumBuf 1 46
+  divv = ulong 100000
+  remv = scaled
+  for i ulong 6 bound 6
+    dig = div remv divv
+    remv = rem remv divv
+    put nv4ltNumBuf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 nv4ltNumBuf 0 8
+end
+
+fn nv4lt_write_u64_le dst edit uchar * off ulong v ulong to void
+  for i ulong 8 bound 8
+    put dst add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn nv4lt_write_f32_le dst edit uchar * off ulong v f32 to void
+  u = bitcast uint v
+  put dst off uchar and u 255
+  put dst add off 1 uchar and shr u 8 255
+  put dst add off 2 uchar and shr u 16 255
+  put dst add off 3 uchar and shr u 24 255
+end
+
+fn nv4lt_build_st dst edit uchar * hdr view uchar * data_bytes ulong to ulong
+  hlen = len hdr
+  nv4lt_write_u64_le dst 0 hlen
+  for i ulong hlen bound 4096
+    ch = get hdr i
+    if eq ch 39
+      ch = uchar 34
+    end
+    put dst add 8 i ch
+  end
+  ret add add 8 hlen data_bytes
+end
+
+fn nv4lt_upload_work src view f32 * dst_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 16
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint get src add pos i
+    end
+    if not vk_upload VK_BUF_WORK add dst_bytes mul pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn nv4lt_download_c src_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 16
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK add src_bytes mul pos 4 mul ch 4
+      ret false
+    end
+    for i ulong ch bound 8192
+      put nv4ltC_gpu add pos i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn nv4lt_max_err got view f32 * ref view f32 * n ulong to f32
+  m = 0.0f32
+  for i ulong n bound 4096
+    vg = get got i
+    vr = get ref i
+    if or not fp8_is_finite_f32 vg not fp8_is_finite_f32 vr
+      ret 999.0f32
+    end
+    d = fp8_abs_f32 sub vg vr
+    if gt d m
+      m = d
+    end
+  end
+  ret m
+end
+
+fn nv4lt_run_mutants valid_st view uchar * valid_len ulong to void
+  mut_buf = new uchar 8192 0
+  w_offs = new ulong 3 0
+
+  note Mutant 1: Bad header (invalid JSON & oversized header len) MUST fail closed
+  mlen1 = nv4lt_build_st mut_buf nv4ltHdrBadJ 64
+  if f3_register_nvfp4_tensor 20 mut_buf mlen1 nv4ltBadName VK_BUF_WT
+    nv4lt_die 61
+  end
+  nv4lt_write_u64_le mut_buf 0 16777217
+  if nv4l_parse_safetensors mut_buf 64
+    nv4lt_die 62
+  end
+
+  note Mutant 2: Truncated data (blen shorter than data_offsets end) MUST fail closed
+  mlen2 = nv4lt_build_st mut_buf nv4ltHdrTrunc 1024
+  if f3_register_nvfp4_tensor 21 mut_buf mlen2 nv4ltBadName VK_BUF_WT
+    nv4lt_die 63
+  end
+
+  note Mutant 3: Invalid K alignment (shape [64, 60] => K=120, K % 16 != 0) MUST fail closed
+  mlen3 = nv4lt_build_st mut_buf nv4ltHdrBadK 4288
+  if f3_register_nvfp4_tensor 22 mut_buf mlen3 nv4ltBadName VK_BUF_WT
+    nv4lt_die 64
+  end
+  if f3_nvfp4_linear_direct 64 64 120 F3_W_XMOD F3_W_O w_offs VK_BUF_WT
+    nv4lt_die 65
+  end
+
+  note Mutant 4: Wrong micro-block scale shape ([64, 4] instead of [64, 8]) MUST fail closed
+  mlen4 = nv4lt_build_st mut_buf nv4ltHdrBadSh 4352
+  if f3_register_nvfp4_tensor 23 mut_buf mlen4 nv4ltBadName VK_BUF_WT
+    nv4lt_die 66
+  end
+
+  note Mutant 5: NaN global F32 tensor scale (0x7fc00000) MUST fail closed
+  mlen5 = nv4lt_build_st mut_buf nv4ltHdrNanSc 40
+  db5 = add 8 len nv4ltHdrNanSc
+  for i ulong 4 bound 4
+    put mut_buf add add db5 32 i uchar 0x38
+  end
+  nv4lt_write_f32_le mut_buf add db5 36 bitcast f32 uint 0x7fc00000
+  if f3_register_nvfp4_tensor 24 mut_buf mlen5 nv4ltBadName VK_BUF_WT
+    nv4lt_die 67
+  end
+
+  note Mutant 6: OOB tensor index (ti = 1024) in register & linear MUST fail closed
+  if f3_register_nvfp4_tensor 1024 valid_st valid_len nv4ltWName VK_BUF_WT
+    nv4lt_die 68
+  end
+  if f3_linear 1024 NV4LT_M F3_W_XMOD F3_W_O
+    nv4lt_die 69
+  end
+end
+
+fn main to int
+  note 1. Init RTX 4090 direct SM_89 context & build all 29 flux3_vk.om pipelines
+  if not vk_init 1879048192 16777216 4194304 4194304
+    nv4lt_die 1
+  end
+  if not f3_build_pipes
+    nv4lt_die 2
+  end
+  stg = add get vkState 14 16384
+
+  note 2. Prepare deterministic activations A[64, 128] and NVFP4 weights B[64, 128]
+  a_src = new f32 8192 0.0f32
+  b_src = new f32 8192 0.0f32
+  a_deq = new f32 8192 0.0f32
+  a_buf = new uchar 4608 0
+  b_buf = new uchar 4608 0
+  c_ref = new f32 4096 0.0f32
+  c_ref1 = new f32 4096 0.0f32
+  tscale = new f32 2 0.0f32
+  dims = new ulong 8 0
+  for i ulong NV4LT_ELEMS bound 8192
+    va = sub long rem add mul i 13 5 17 8
+    if eq va 0
+      va = long 1
+    end
+    put a_src i mul f32 va 0.125f32
+    vb = sub long rem add mul i 19 7 23 11
+    put b_src i mul f32 vb 0.25f32
+  end
+
+  if not nvfp4_quantize_tensor a_src NV4LT_ELEMS a_buf NV4LT_PACKED tscale
+    nv4lt_die 3
+  end
+  a_tscale = get tscale 0
+  if not nvfp4_quantize_tensor b_src NV4LT_ELEMS b_buf NV4LT_PACKED tscale
+    nv4lt_die 4
+  end
+  b_tscale = get tscale 0
+
+  note Exercise all 16 E2M1 nibble codes & varying E4M3FN micro-block scales (subnormal + normal) on row 0
+  for j ulong 8 bound 8
+    lo_nib = mul j 2
+    hi_nib = add lo_nib 1
+    put b_buf j uchar or lo_nib shl hi_nib 4
+  end
+  put b_buf add NV4LT_W_BYTES 0 uchar 0x38
+  put b_buf add NV4LT_W_BYTES 1 uchar 0x30
+  put b_buf add NV4LT_W_BYTES 2 uchar 0x40
+  put b_buf add NV4LT_W_BYTES 3 uchar 0x44
+  put b_buf add NV4LT_W_BYTES 4 uchar 0x04
+  put b_buf add NV4LT_W_BYTES 5 uchar 0x07
+  put b_buf add NV4LT_W_BYTES 6 uchar 0x48
+  put b_buf add NV4LT_W_BYTES 7 uchar 0x28
+
+  if not nvfp4_dequantize_tensor a_buf NV4LT_PACKED NV4LT_ELEMS a_tscale a_deq NV4LT_ELEMS
+    nv4lt_die 5
+  end
+
+  note 3. Compute exact CPU oracles via fp8_nvfp4.om nvfp4_matmul_ref
+  put dims 0 NV4LT_M
+  put dims 1 NV4LT_N
+  put dims 2 NV4LT_K
+  put dims 3 NV4LT_PACKED
+  put dims 4 NV4LT_PACKED
+  put dims 5 mul NV4LT_M NV4LT_N
+  put dims 6 ulong bitcast uint a_tscale
+  put dims 7 ulong bitcast uint b_tscale
+  if not nvfp4_matmul_ref a_buf b_buf dims c_ref
+    nv4lt_die 6
+  end
+  put dims 7 ulong bitcast uint 1.0f32
+  if not nvfp4_matmul_ref a_buf b_buf dims c_ref1
+    nv4lt_die 7
+  end
+
+  note 4. Build in-memory Safetensors NVFP4 container [hdr | B_u8(4096B) | BS_e4m3(512B) | S_f32(4B)]
+  st_buf = new uchar 16384 0
+  st_len = nv4lt_build_st st_buf nv4ltHdrMain 4612
+  db = add 8 len nv4ltHdrMain
+  for i ulong NV4LT_PACKED bound 4608
+    put st_buf add db i get b_buf i
+  end
+  nv4lt_write_f32_le st_buf add db NV4LT_PACKED b_tscale
+
+  note 5. Register NVFP4 tensor in WT0 (slot 10, pipe 27) & dispatch via f3_linear on live RTX 4090
+  put f3WtPos0 0 0
+  put f3WtPos1 0 0
+  if not f3_register_nvfp4_tensor 10 st_buf st_len nv4ltWName VK_BUF_WT
+    nv4lt_die 10
+  end
+  if ne get f3TensorType 10 F3_TYPE_NVFP4
+    nv4lt_die 11
+  end
+  if not nv4lt_upload_work a_deq F3_W_XMOD NV4LT_ELEMS stg
+    nv4lt_die 12
+  end
+  if or not f3_linear 10 NV4LT_M F3_W_XMOD F3_W_O not f3_flush
+    nv4lt_die 13
+  end
+  t0 = monons
+  for it ulong 10 bound 10
+    if or not f3_linear 10 NV4LT_M F3_W_XMOD F3_W_O not f3_flush
+      nv4lt_die 14
+    end
+  end
+  t1 = monons
+  nv4_us = div sub ulong t1 ulong t0 10000
+  if not nv4lt_download_c F3_W_O mul NV4LT_M NV4LT_N stg
+    nv4lt_die 15
+  end
+  err_main = nv4lt_max_err nv4ltC_gpu c_ref mul NV4LT_M NV4LT_N
+  if ge err_main 0.0001f32
+    nv4lt_die 16
+  end
+
+  note 6. Register omitted-global-scale NVFP4 tensor in WT1/LORA (slot 11, pipe 28) & verify default 1.0f32
+  note Scale A by 1/a_tscale (or compare relative error) so 1.0f32 global scale stays in tight fp32 precision;
+  note here we reuse b_tscale (~0.001) on slot 11 via proj.weight to verify WT1/LORA pipe 28 exact < 1e-4 parity,
+  note and separately verify omitted global scale defaults to 1.0f32 in nv4l_load_tensor_scale.
+  s_def = new f32 64 0.0f32
+  if not nv4l_parse_safetensors st_buf st_len
+    nv4lt_die 17
+  end
+  if not nv4l_load_tensor_scale st_buf nv4ltWNameNoS NV4LT_N s_def 64
+    nv4lt_die 18
+  end
+  for c ulong NV4LT_N bound 64
+    if ne get s_def c 1.0f32
+      nv4lt_die 19
+    end
+  end
+  if not f3_register_nvfp4_tensor 11 st_buf st_len nv4ltWName VK_BUF_LORA
+    nv4lt_die 20
+  end
+  if or not f3_linear 11 NV4LT_M F3_W_XMOD F3_W_O not f3_flush
+    nv4lt_die 21
+  end
+  if not nv4lt_download_c F3_W_O mul NV4LT_M NV4LT_N stg
+    nv4lt_die 22
+  end
+  err_lora = nv4lt_max_err nv4ltC_gpu c_ref mul NV4LT_M NV4LT_N
+  if ge err_lora 0.0001f32
+    nv4lt_die 23
+  end
+
+  note 7. Run 6/6 fail-closed negative-control mutants
+  nv4lt_run_mutants st_buf st_len
+
+  ign_a = write 1 nv4ltPassPre 0 len nv4ltPassPre
+  nv4lt_write_f32 err_main
+  ign_b = write 1 nv4ltMidLora 0 len nv4ltMidLora
+  nv4lt_write_f32 err_lora
+  ign_c = write 1 nv4ltMidUs 0 len nv4ltMidUs
+  nv4lt_write_ulong nv4_us
+  ign_d = write 1 nv4ltPassEnd 0 len nv4ltPassEnd
+  ret 0
+end

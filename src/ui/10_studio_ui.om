@@ -697,6 +697,110 @@ end
 text t_prop_acc_ok "Proposal accepted"
 text t_prop_rej_ok "Proposal rejected"
 text t_prop_err "Proposal action failed"
+text t_tts_out_rel "/out/tts_narration.wav"
+text t_tts_out_loc "out/tts_narration.wav"
+text t_mux_m4a_rel "/out/tts_narration.m4a"
+text t_mux_m4a_loc "out/tts_narration.m4a"
+text t_mux_wav_rel "/out/tts_mix.wav"
+text t_mux_wav_loc "out/tts_mix.wav"
+text t_mux_empty ""
+text t_tts_ok_toast "TTS WAV ready"
+text t_tts_err_toast "TTS synthesis failed"
+text t_mux_ok_toast "Audio muxed"
+text t_mux_err_toast "Audio mux failed"
+
+fn sp_build_out_path rel view uchar * loc view uchar * to ulong
+dl = get g_sd_dlen 0
+p = ulong 0
+if gt dl 0
+i = ulong 0
+while and lt i dl lt p 940 bound 1024
+put g_tmp_path p get g_sd_dir i
+p = add p 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_sd_out_dir lt p 960 bound 16
+put g_tmp_path p get t_sd_out_dir j
+p = add p 1
+j = add j 1
+end
+ign_md = makedir g_tmp_path 0 p SD_MODE_0755
+p = ulong 0
+i2 = ulong 0
+while and lt i2 dl lt p 940 bound 1024
+put g_tmp_path p get g_sd_dir i2
+p = add p 1
+i2 = add i2 1
+end
+k = ulong 0
+while and lt k len rel lt p 1010 bound 64
+put g_tmp_path p get rel k
+p = add p 1
+k = add k 1
+end
+ret p
+end
+k2 = ulong 0
+while and lt k2 len loc lt p 1010 bound 64
+put g_tmp_path p get loc k2
+p = add p 1
+k2 = add k2 1
+end
+ret p
+end
+
+fn sp_click_tts to void
+olen = sp_build_out_path t_tts_out_rel t_tts_out_loc
+rc = int -1
+if gt get g_ed_len 0 0
+rc = sd_run_tts_synth g_ed_buf get g_ed_len 0 g_tmp_path olen
+else
+if gt get g_cur_prompt_n 0 0
+rc = sd_run_tts_synth g_cur_prompt get g_cur_prompt_n 0 g_tmp_path olen
+end
+end
+if eq rc 0
+sp_set_toast t_tts_ok_toast 2200
+else
+sp_set_toast t_tts_err_toast 2200
+end
+end
+
+fn sp_click_media_mux to void
+has_tts = uint 0
+if and eq get g_tts_status 0 SD_TTS_OK gt get g_tts_wav_len 0 0
+has_tts = uint 1
+end
+has_vid = uint 0
+if and ne get g_vid_has_wav 0 0 gt get g_vid_wav_len 0 0
+has_vid = uint 1
+end
+rc = int -1
+if and ne has_vid 0 ne has_tts 0
+olen = sp_build_out_path t_mux_wav_rel t_mux_wav_loc
+if eq sd_mux_set_fg g_tts_wav_path get g_tts_wav_len 0 0
+rc = sd_run_media_mux g_vid_wav_path get g_vid_wav_len 0 g_tmp_path olen
+end
+else
+if ne has_tts 0
+olen = sp_build_out_path t_mux_m4a_rel t_mux_m4a_loc
+sd_mux_clear_fg
+rc = sd_run_media_mux g_tts_wav_path get g_tts_wav_len 0 g_tmp_path olen
+else
+if ne has_vid 0
+olen = sp_build_out_path t_mux_m4a_rel t_mux_m4a_loc
+sd_mux_clear_fg
+rc = sd_run_media_mux g_vid_wav_path get g_vid_wav_len 0 g_tmp_path olen
+end
+end
+end
+if eq rc 0
+sp_set_toast t_mux_ok_toast 2200
+else
+sp_set_toast t_mux_err_toast 2200
+end
+end
 
 fn sp_click_accept_proposal to void
 if ne pq_has_active 0
@@ -926,6 +1030,14 @@ put g_sd_audio 0 1
 else
 put g_sd_audio 0 0
 end
+ret 1
+end
+if and gt get g_hb_tts_w 0 0 eq ui_inrc mx my get g_hb_tts_x 0 get g_hb_tts_y 0 get g_hb_tts_w 0 get g_hb_tts_h 0 1
+sp_click_tts
+ret 1
+end
+if and gt get g_hb_mux_w 0 0 eq ui_inrc mx my get g_hb_mux_x 0 get g_hb_mux_y 0 get g_hb_mux_w 0 get g_hb_mux_h 0 1
+sp_click_media_mux
 ret 1
 end
 end

@@ -2716,3 +2716,410 @@ end
 fn sd_reject_proposal to int
 ret sd_run_proposal 0
 end
+
+note Direct-exec Kokoro-82M TTS (bin/tts-synth) and Media Audio/Mix Mux (bin/om-media) helpers (zero /bin/sh, fail-closed)
+const SD_TTS_IDLE uint 0
+const SD_TTS_OK uint 1
+const SD_TTS_ERR uint 2
+
+const SD_MUX_IDLE uint 0
+const SD_MUX_OK uint 1
+const SD_MUX_ERR uint 2
+
+global g_tts_status uint 1
+global g_tts_wav_path uchar 1024
+global g_tts_wav_len ulong 1
+global g_tts_pipe uchar 8
+global g_tts_wst uchar 4
+global g_tts_pkt uchar 3072
+global g_tts_pkt_n ulong 1
+global g_tts_pkt_c ulong 1
+global g_tts_bin uchar 1024
+global g_tts_rbuf uchar 256
+
+global g_mux_status uint 1
+global g_mux_out_path uchar 1024
+global g_mux_out_len ulong 1
+global g_mux_pipe uchar 8
+global g_mux_wst uchar 4
+global g_mux_pkt uchar 3072
+global g_mux_pkt_n ulong 1
+global g_mux_pkt_c ulong 1
+global g_mux_bin uchar 1024
+global g_mux_rbuf uchar 256
+global g_mux_in2 uchar 1024
+global g_mux_in2_len ulong 1
+
+text t_tts_bin_rel "/bin/tts-synth"
+text t_tts_bin_loc "./bin/tts-synth"
+text t_tts_f_out "--out"
+text t_mux_cmd_aud "audio"
+text t_mux_cmd_mix "mix"
+text t_mux_f_out "--out"
+
+fn sd_tts_path_safe path view uchar * n ulong to uint
+if or eq n 0 gt n 960
+ret 0
+end
+if gt n len path
+ret 0
+end
+seg_len = ulong 0
+seg_dots = ulong 0
+i = ulong 0
+while lt i n bound 1024
+c = get path i
+if or lt c 32 eq c 127
+ret 0
+end
+if eq c 47
+if and eq seg_len 2 eq seg_dots 2
+ret 0
+end
+seg_len = ulong 0
+seg_dots = ulong 0
+else
+seg_len = add seg_len 1
+if eq c 46
+seg_dots = add seg_dots 1
+end
+end
+i = add i 1
+end
+if and eq seg_len 2 eq seg_dots 2
+ret 0
+end
+ret 1
+end
+
+fn sd_tts_pkt_reset to void
+put g_tts_pkt_n 0 2
+put g_tts_pkt_c 0 0
+end
+
+fn sd_tts_pkt_add a view uchar * off ulong n ulong to void
+p = get g_tts_pkt_n 0
+if gt add add p 2 n 3070
+ret
+end
+put g_tts_pkt p uchar and n 255
+put g_tts_pkt add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_tts_pkt add add p 2 i get a add off i
+i = add i 1
+end
+put g_tts_pkt_n 0 add add p 2 n
+put g_tts_pkt_c 0 add get g_tts_pkt_c 0 1
+end
+
+fn sd_tts_pkt_finish to ulong
+c = get g_tts_pkt_c 0
+put g_tts_pkt 0 uchar and c 255
+put g_tts_pkt 1 uchar and shr c 8 255
+ret get g_tts_pkt_n 0
+end
+
+fn sd_mux_pkt_reset to void
+put g_mux_pkt_n 0 2
+put g_mux_pkt_c 0 0
+end
+
+fn sd_mux_pkt_add a view uchar * off ulong n ulong to void
+p = get g_mux_pkt_n 0
+if gt add add p 2 n 3070
+ret
+end
+put g_mux_pkt p uchar and n 255
+put g_mux_pkt add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_mux_pkt add add p 2 i get a add off i
+i = add i 1
+end
+put g_mux_pkt_n 0 add add p 2 n
+put g_mux_pkt_c 0 add get g_mux_pkt_c 0 1
+end
+
+fn sd_mux_pkt_finish to ulong
+c = get g_mux_pkt_c 0
+put g_mux_pkt 0 uchar and c 255
+put g_mux_pkt 1 uchar and shr c 8 255
+ret get g_mux_pkt_n 0
+end
+
+fn sd_run_tts_synth txt view uchar * tlen ulong out_path view uchar * olen ulong to int
+if or eq tlen 0 or gt tlen 1024 gt tlen len txt
+put g_tts_status 0 SD_TTS_ERR
+ret -1
+end
+has_vis = uint 0
+ti = ulong 0
+while lt ti tlen bound 1024
+tc = get txt ti
+if eq tc 0
+put g_tts_status 0 SD_TTS_ERR
+ret -1
+end
+if and gt tc 32 lt tc 127
+has_vis = uint 1
+end
+ti = add ti 1
+end
+if eq has_vis 0
+put g_tts_status 0 SD_TTS_ERR
+ret -1
+end
+if eq sd_tts_path_safe out_path olen 0
+put g_tts_status 0 SD_TTS_ERR
+ret -1
+end
+bn = ulong 0
+dl = get g_sd_dlen 0
+if gt dl 0
+i = ulong 0
+while and lt i dl lt bn 980 bound 1024
+put g_tts_bin bn get g_sd_dir i
+bn = add bn 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_tts_bin_rel lt bn 1010 bound 32
+put g_tts_bin bn get t_tts_bin_rel j
+bn = add bn 1
+j = add j 1
+end
+end
+if or eq bn 0 ne faccess g_tts_bin 0 bn 1 0
+bn = ulong 0
+j2 = ulong 0
+while and lt j2 len t_tts_bin_loc lt bn 1010 bound 32
+put g_tts_bin bn get t_tts_bin_loc j2
+bn = add bn 1
+j2 = add j2 1
+end
+if ne faccess g_tts_bin 0 bn 1 0
+put g_tts_status 0 SD_TTS_ERR
+ret -1
+end
+end
+sd_tts_pkt_reset
+sd_tts_pkt_add g_tts_bin 0 bn
+sd_tts_pkt_add t_tts_f_out 0 len t_tts_f_out
+sd_tts_pkt_add out_path 0 olen
+sd_tts_pkt_add txt 0 tlen
+pklen = sd_tts_pkt_finish
+if lt pipefds g_tts_pipe 0 8 0 0
+put g_tts_status 0 SD_TTS_ERR
+ret -1
+end
+out_r = sd_fd_le g_tts_pipe 0
+out_w = sd_fd_le g_tts_pipe 4
+pid = fork
+if lt pid 0
+ign1 = fclose out_r
+ign2 = fclose out_w
+put g_tts_status 0 SD_TTS_ERR
+ret -1
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+if ne out_w 2
+if lt dupfd out_w 2 0 0
+exit 127
+end
+end
+ignc1 = fclose out_r
+if and ne out_w 1 ne out_w 2
+ignc2 = fclose out_w
+end
+ex = execprog g_tts_pkt 0 pklen
+exit 127
+end
+ignp = fclose out_w
+di = uint 0
+while lt di 64 bound 64
+rd = read out_r g_tts_rbuf 0 256
+if le rd 0
+if eq rd -4
+di = add di 1
+continue
+end
+break
+end
+di = add di 1
+end
+ignc3 = fclose out_r
+wr = waitpid int pid g_tts_wst 0 4 0
+while eq wr -4 bound 16
+wr = waitpid int pid g_tts_wst 0 4 0
+end
+sig = and uint get g_tts_wst 0 127
+code = uint get g_tts_wst 1
+if or ne wr pid or ne sig 0 or ne code 0 ne faccess out_path 0 olen 4 0
+put g_tts_status 0 SD_TTS_ERR
+ret -1
+end
+wi = ulong 0
+while lt wi olen bound 1024
+put g_tts_wav_path wi get out_path wi
+wi = add wi 1
+end
+put g_tts_wav_len 0 olen
+put g_tts_status 0 SD_TTS_OK
+ret 0
+end
+
+fn sd_mux_clear_fg to void
+put g_mux_in2_len 0 0
+end
+
+fn sd_mux_set_fg fg view uchar * fg_len ulong to int
+put g_mux_in2_len 0 0
+if eq sd_tts_path_safe fg fg_len 0
+ret -1
+end
+i = ulong 0
+while lt i fg_len bound 1024
+put g_mux_in2 i get fg i
+i = add i 1
+end
+put g_mux_in2_len 0 fg_len
+ret 0
+end
+
+fn sd_run_media_mux in1 view uchar * in1_len ulong out_path view uchar * olen ulong to int
+in2_len = get g_mux_in2_len 0
+put g_mux_in2_len 0 0
+if eq sd_tts_path_safe in1 in1_len 0
+put g_mux_status 0 SD_MUX_ERR
+ret -1
+end
+if ne faccess in1 0 in1_len 4 0
+put g_mux_status 0 SD_MUX_ERR
+ret -1
+end
+if gt in2_len 0
+if eq sd_tts_path_safe g_mux_in2 in2_len 0
+put g_mux_status 0 SD_MUX_ERR
+ret -1
+end
+if ne faccess g_mux_in2 0 in2_len 4 0
+put g_mux_status 0 SD_MUX_ERR
+ret -1
+end
+end
+if eq sd_tts_path_safe out_path olen 0
+put g_mux_status 0 SD_MUX_ERR
+ret -1
+end
+bn = ulong 0
+dl = get g_sd_dlen 0
+if gt dl 0
+i = ulong 0
+while and lt i dl lt bn 980 bound 1024
+put g_mux_bin bn get g_sd_dir i
+bn = add bn 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_ma_bin_rel lt bn 1010 bound 32
+put g_mux_bin bn get t_ma_bin_rel j
+bn = add bn 1
+j = add j 1
+end
+end
+if or eq bn 0 ne faccess g_mux_bin 0 bn 1 0
+bn = ulong 0
+j2 = ulong 0
+while and lt j2 len t_ma_bin_loc lt bn 1010 bound 32
+put g_mux_bin bn get t_ma_bin_loc j2
+bn = add bn 1
+j2 = add j2 1
+end
+if ne faccess g_mux_bin 0 bn 1 0
+put g_mux_status 0 SD_MUX_ERR
+ret -1
+end
+end
+sd_mux_pkt_reset
+sd_mux_pkt_add g_mux_bin 0 bn
+if gt in2_len 0
+sd_mux_pkt_add t_mux_cmd_mix 0 len t_mux_cmd_mix
+sd_mux_pkt_add in1 0 in1_len
+sd_mux_pkt_add g_mux_in2 0 in2_len
+else
+sd_mux_pkt_add t_mux_cmd_aud 0 len t_mux_cmd_aud
+sd_mux_pkt_add in1 0 in1_len
+end
+sd_mux_pkt_add t_mux_f_out 0 len t_mux_f_out
+sd_mux_pkt_add out_path 0 olen
+pklen = sd_mux_pkt_finish
+if lt pipefds g_mux_pipe 0 8 0 0
+put g_mux_status 0 SD_MUX_ERR
+ret -1
+end
+out_r = sd_fd_le g_mux_pipe 0
+out_w = sd_fd_le g_mux_pipe 4
+pid = fork
+if lt pid 0
+ign1 = fclose out_r
+ign2 = fclose out_w
+put g_mux_status 0 SD_MUX_ERR
+ret -1
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+if ne out_w 2
+if lt dupfd out_w 2 0 0
+exit 127
+end
+end
+ignc1 = fclose out_r
+if and ne out_w 1 ne out_w 2
+ignc2 = fclose out_w
+end
+ex = execprog g_mux_pkt 0 pklen
+exit 127
+end
+ignp = fclose out_w
+di = uint 0
+while lt di 64 bound 64
+rd = read out_r g_mux_rbuf 0 256
+if le rd 0
+if eq rd -4
+di = add di 1
+continue
+end
+break
+end
+di = add di 1
+end
+ignc3 = fclose out_r
+wr = waitpid int pid g_mux_wst 0 4 0
+while eq wr -4 bound 16
+wr = waitpid int pid g_mux_wst 0 4 0
+end
+sig = and uint get g_mux_wst 0 127
+code = uint get g_mux_wst 1
+if or ne wr pid or ne sig 0 or ne code 0 ne faccess out_path 0 olen 4 0
+put g_mux_status 0 SD_MUX_ERR
+ret -1
+end
+oi = ulong 0
+while lt oi olen bound 1024
+put g_mux_out_path oi get out_path oi
+oi = add oi 1
+end
+put g_mux_out_len 0 olen
+put g_mux_status 0 SD_MUX_OK
+ret 0
+end

@@ -1,0 +1,267 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Studio UI TTS & Media Audio/Mix Mux integration test (positive + 5 negative-control mutants).
+
+global g_utm_dir uchar 4096
+global g_utm_hdr uchar 32
+
+text t_utm_wav "/tmp/ui_tts_mux_test.wav"
+text t_utm_m4a "/tmp/ui_tts_mux_test.m4a"
+text t_utm_mix "/tmp/ui_tts_mux_mix.wav"
+text t_utm_bad_wav "/tmp/ui_tts_mux_bad.wav"
+text t_utm_bad_m4a "/tmp/ui_tts_mux_bad.m4a"
+text t_utm_trav_wav "/tmp/../tmp/ui_tts_mux_trav.wav"
+text t_utm_trav_m4a "/tmp/../tmp/ui_tts_mux_trav.m4a"
+text t_utm_miss_wav "/tmp/nonexistent_ui_tts_mux_input.wav"
+text t_utm_empty ""
+text t_utm_spaces "   "
+text t_utm_text "Hello OmegaPulsar studio narration."
+
+text t_utm_idle_pfx "UI_STATE idle "
+text t_utm_nl "\n"
+text t_utm_ok "UI_TTS_MUX_TEST PASS\n"
+text t_utm_fail "UI_TTS_MUX_TEST FAIL\n"
+
+fn utm_render to void
+sp_emit_frame 1280 800
+ign = dl_replay_fb 1280 800 1280 800 120
+end
+
+fn utm_fb_fnv64 to ulong
+n = mul mul ulong get g_fb_w 0 ulong get g_fb_h 0 4
+h = ulong 14695981039346656037
+i = ulong 0
+while lt i n bound 16777216
+b = ulong get g_fb i
+h = xor h b
+h = mul h 1099511628211
+i = add i 1
+end
+ret h
+end
+
+fn utm_cleanup to void
+ign0 = unlink t_utm_wav 0 len t_utm_wav
+ign1 = unlink t_utm_m4a 0 len t_utm_m4a
+ign2 = unlink t_utm_mix 0 len t_utm_mix
+ign3 = unlink t_utm_bad_wav 0 len t_utm_bad_wav
+ign4 = unlink t_utm_bad_m4a 0 len t_utm_bad_m4a
+ign5 = unlink t_utm_trav_wav 0 len t_utm_trav_wav
+ign6 = unlink t_utm_trav_m4a 0 len t_utm_trav_m4a
+end
+
+fn utm_verify_wav path view uchar * to int
+fdl = fopen path 0 len path O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+sz = fseek fd 0 SEEK_END
+ign0 = fseek fd 0 SEEK_SET
+rd = read fd g_utm_hdr 0 16
+ign1 = fclose fd
+if or le sz 44 lt rd 12
+ret -1
+end
+if or ne get g_utm_hdr 0 82 or ne get g_utm_hdr 1 73 or ne get g_utm_hdr 2 70 ne get g_utm_hdr 3 70
+ret -1
+end
+if or ne get g_utm_hdr 8 87 or ne get g_utm_hdr 9 65 or ne get g_utm_hdr 10 86 ne get g_utm_hdr 11 69
+ret -1
+end
+ret 0
+end
+
+fn utm_verify_m4a path view uchar * to int
+fdl = fopen path 0 len path O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+sz = fseek fd 0 SEEK_END
+ign0 = fseek fd 0 SEEK_SET
+rd = read fd g_utm_hdr 0 16
+ign1 = fclose fd
+if or le sz 32 lt rd 12
+ret -1
+end
+if or ne get g_utm_hdr 4 102 or ne get g_utm_hdr 5 116 or ne get g_utm_hdr 6 121 ne get g_utm_hdr 7 112
+ret -1
+end
+ret 0
+end
+
+fn main to int
+ac = argcnt
+if lt ac 2
+ret 1
+end
+dn = argread 1 g_utm_dir 0 4096
+if le dn 0
+ret 2
+end
+ign_f = ttf_load_default
+put g_win_w 0 1280
+put g_win_h 0 800
+put g_scale_120 0 120
+put g_scale 0 120
+ed_init
+cv_init
+sd_init
+ag_init
+sd_set_studio_dir g_utm_dir 0 ulong dn
+if lt fb_ensure 1280 800 0
+ret 3
+end
+
+note 0. Verify default idle Studio UI hash is 100% pixel-identical
+utm_render
+h_idle = utm_fb_fnv64
+put_t 1 t_utm_idle_pfx
+put_u64 1 h_idle
+put_t 1 t_utm_nl
+if ne h_idle 216044363868063878
+put_t 2 t_utm_fail
+ret 4
+end
+
+utm_cleanup
+
+note 1. Positive: sd_run_tts_synth synthesizes valid RIFF/WAVE via bin/tts-synth
+if ne sd_run_tts_synth t_utm_text len t_utm_text t_utm_wav len t_utm_wav 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 5
+end
+if or ne get g_tts_status 0 SD_TTS_OK ne get g_tts_wav_len 0 len t_utm_wav
+utm_cleanup
+put_t 2 t_utm_fail
+ret 6
+end
+if ne utm_verify_wav t_utm_wav 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 7
+end
+
+note 2. Positive: sd_run_media_mux converts WAV -> M4A (ftyp) via bin/om-media audio
+sd_mux_clear_fg
+if ne sd_run_media_mux t_utm_wav len t_utm_wav t_utm_m4a len t_utm_m4a 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 8
+end
+if or ne get g_mux_status 0 SD_MUX_OK ne get g_mux_out_len 0 len t_utm_m4a
+utm_cleanup
+put_t 2 t_utm_fail
+ret 9
+end
+if ne utm_verify_m4a t_utm_m4a 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 10
+end
+
+note 3. Positive: sd_run_media_mux mixes two WAVs -> WAV via bin/om-media mix
+if ne sd_mux_set_fg t_utm_wav len t_utm_wav 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 11
+end
+if ne sd_run_media_mux t_utm_wav len t_utm_wav t_utm_mix len t_utm_mix 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 11
+end
+if or ne get g_mux_status 0 SD_MUX_OK ne utm_verify_wav t_utm_mix 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 12
+end
+
+note 4. Positive: Video Options drawer exposes live TTS and Mux action buttons
+sd_set_mode 1
+put g_sp_tuning 0 1
+utm_render
+if or eq get g_hb_tts_w 0 0 eq get g_hb_mux_w 0 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 13
+end
+
+note Mutant 1: empty TTS text MUST fail closed
+if ge sd_run_tts_synth t_utm_empty 0 t_utm_bad_wav len t_utm_bad_wav 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 20
+end
+if or ne get g_tts_status 0 SD_TTS_ERR eq faccess t_utm_bad_wav 0 len t_utm_bad_wav 4 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 21
+end
+
+note Mutant 2: .. path traversal in TTS output path MUST fail closed
+if ge sd_run_tts_synth t_utm_text len t_utm_text t_utm_trav_wav len t_utm_trav_wav 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 22
+end
+if or ne get g_tts_status 0 SD_TTS_ERR eq faccess t_utm_trav_wav 0 len t_utm_trav_wav 4 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 23
+end
+
+note Mutant 3: missing input WAV on mux MUST fail closed
+sd_mux_clear_fg
+if ge sd_run_media_mux t_utm_miss_wav len t_utm_miss_wav t_utm_bad_m4a len t_utm_bad_m4a 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 24
+end
+if or ne get g_mux_status 0 SD_MUX_ERR eq faccess t_utm_bad_m4a 0 len t_utm_bad_m4a 4 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 25
+end
+
+note Mutant 4: empty and .. traversal output paths on mux MUST fail closed
+sd_mux_clear_fg
+if ge sd_run_media_mux t_utm_wav len t_utm_wav t_utm_empty 0 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 26
+end
+if ne get g_mux_status 0 SD_MUX_ERR
+utm_cleanup
+put_t 2 t_utm_fail
+ret 27
+end
+sd_mux_clear_fg
+if ge sd_run_media_mux t_utm_wav len t_utm_wav t_utm_trav_m4a len t_utm_trav_m4a 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 28
+end
+if or ne get g_mux_status 0 SD_MUX_ERR eq faccess t_utm_trav_m4a 0 len t_utm_trav_m4a 4 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 29
+end
+
+note Mutant 5: whitespace-only TTS text MUST fail closed
+if ge sd_run_tts_synth t_utm_spaces len t_utm_spaces t_utm_bad_wav len t_utm_bad_wav 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 30
+end
+if or ne get g_tts_status 0 SD_TTS_ERR eq faccess t_utm_bad_wav 0 len t_utm_bad_wav 4 0
+utm_cleanup
+put_t 2 t_utm_fail
+ret 31
+end
+
+utm_cleanup
+put_t 1 t_utm_ok
+ret 0
+end
