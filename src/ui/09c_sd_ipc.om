@@ -1942,3 +1942,539 @@ put g_at_rlen 0 0
 put g_at_running 0 1
 ret 0
 end
+
+note Non-blocking 1-Click Auto-Fix (bin/vlm-critic --write-note) & Polish Audio (bin/om-media master) helpers (zero /bin/sh, fail-closed)
+const VC_ST_NONE uint 0
+const VC_ST_PASS uint 1
+const VC_ST_FIX uint 2
+const VC_ST_FAIL uint 3
+
+global g_vc_running uint 1
+global g_vc_fd int 1
+global g_vc_pid long 1
+global g_vc_pipe uchar 8
+global g_vc_wst uchar 4
+global g_vc_pkt uchar 2048
+global g_vc_pkt_n ulong 1
+global g_vc_pkt_c ulong 1
+global g_vc_bin uchar 1024
+global g_vc_npath uchar 1024
+global g_vc_rbuf uchar 2048
+global g_vc_rlen ulong 1
+global g_vc_has uint 1
+global g_vc_status uint 1
+global g_vc_badge uchar 32
+global g_vc_badge_n ulong 1
+
+text t_vc_bin_rel "/bin/vlm-critic"
+text t_vc_bin_loc "./bin/vlm-critic"
+text t_vc_note_rel "/notes.txt"
+text t_vc_note_loc "notes.txt"
+text t_vc_f_wnote "--write-note"
+text t_vc_v_fix "FIX"
+text t_vc_b_pass "Fix OK"
+text t_vc_b_fix "Note+"
+text t_vc_b_fail "Fix ERR"
+
+fn sd_vc_pkt_reset to void
+put g_vc_pkt_n 0 2
+put g_vc_pkt_c 0 0
+end
+
+fn sd_vc_pkt_add a view uchar * off ulong n ulong to void
+p = get g_vc_pkt_n 0
+if gt add add p 2 n 2046
+ret
+end
+put g_vc_pkt p uchar and n 255
+put g_vc_pkt add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_vc_pkt add add p 2 i get a add off i
+i = add i 1
+end
+put g_vc_pkt_n 0 add add p 2 n
+put g_vc_pkt_c 0 add get g_vc_pkt_c 0 1
+end
+
+fn sd_vc_pkt_finish to ulong
+c = get g_vc_pkt_c 0
+put g_vc_pkt 0 uchar and c 255
+put g_vc_pkt 1 uchar and shr c 8 255
+ret get g_vc_pkt_n 0
+end
+
+fn sd_stop_critic to void
+if eq get g_vc_running 0 0
+ret
+end
+pid = get g_vc_pid 0
+if gt pid 0
+ign_k = killpid int pid SD_SIGKILL
+wr = waitpid int pid g_vc_wst 0 4 0
+while eq wr -4 bound 16
+wr = waitpid int pid g_vc_wst 0 4 0
+end
+put g_vc_pid 0 0
+end
+fd = get g_vc_fd 0
+if ge fd 0
+ign_c = fclose fd
+put g_vc_fd 0 -1
+end
+put g_vc_running 0 0
+put g_vc_rlen 0 0
+end
+
+fn sd_vc_format_badge st uint to void
+p = ulong 0
+if eq st VC_ST_PASS
+i = ulong 0
+while lt i len t_vc_b_pass bound 16
+put g_vc_badge p get t_vc_b_pass i
+p = add p 1
+i = add i 1
+end
+else
+if eq st VC_ST_FIX
+i = ulong 0
+while lt i len t_vc_b_fix bound 16
+put g_vc_badge p get t_vc_b_fix i
+p = add p 1
+i = add i 1
+end
+else
+i = ulong 0
+while lt i len t_vc_b_fail bound 16
+put g_vc_badge p get t_vc_b_fail i
+p = add p 1
+i = add i 1
+end
+end
+end
+put g_vc_badge_n 0 p
+put g_vc_status 0 st
+put g_vc_has 0 1
+end
+
+fn sd_vc_parse_output to uint
+n = get g_vc_rlen 0
+if eq n 0
+ret 0
+end
+st = uint VC_ST_NONE
+pos = ulong 0
+lines = uint 0
+while and lt pos n lt lines 64 bound 64
+eol = pos
+while and lt eol n ne get g_vc_rbuf eol 10 bound 2048
+eol = add eol 1
+end
+if eq sd_at_match_pfx g_vc_rbuf pos eol t_at_k_st 1
+vp = add pos len t_at_k_st
+if eq sd_at_match_pfx g_vc_rbuf vp eol t_at_v_pass 1
+st = uint VC_ST_PASS
+else
+if eq sd_at_match_pfx g_vc_rbuf vp eol t_vc_v_fix 1
+st = uint VC_ST_FIX
+else
+if eq sd_at_match_pfx g_vc_rbuf vp eol t_at_v_fail 1
+st = uint VC_ST_FAIL
+end
+end
+end
+end
+pos = add eol 1
+lines = add lines 1
+end
+if ne st VC_ST_NONE
+sd_vc_format_badge st
+ret 1
+end
+ret 0
+end
+
+fn sd_poll_critic to uint
+if eq get g_vc_running 0 0
+ret 0
+end
+fd = get g_vc_fd 0
+pid = get g_vc_pid 0
+eof = uint 0
+iter = uint 0
+while lt iter 8 bound 8
+r = waitio fd 1 0
+if le r 0
+break
+end
+cur = get g_vc_rlen 0
+if ge cur 2040
+eof = uint 1
+break
+end
+rd = read fd g_vc_rbuf cur sub 2040 cur
+if gt rd 0
+put g_vc_rlen 0 add cur ulong rd
+else
+if eq rd -4
+iter = add iter 1
+continue
+end
+eof = uint 1
+break
+end
+iter = add iter 1
+end
+done = uint 0
+if eq eof 0
+wr = waitpid int pid g_vc_wst 0 4 SD_WNOHANG
+if eq wr pid
+done = uint 1
+end
+else
+wr2 = waitpid int pid g_vc_wst 0 4 0
+while eq wr2 -4 bound 16
+wr2 = waitpid int pid g_vc_wst 0 4 0
+end
+done = uint 1
+end
+if eq done 0
+ret 0
+end
+if eq eof 0
+d_it = uint 0
+while lt d_it 4 bound 4
+dr = waitio fd 1 0
+if le dr 0
+break
+end
+cur2 = get g_vc_rlen 0
+if ge cur2 2040
+break
+end
+drd = read fd g_vc_rbuf cur2 sub 2040 cur2
+if le drd 0
+break
+end
+put g_vc_rlen 0 add cur2 ulong drd
+d_it = add d_it 1
+end
+end
+ign_c = fclose fd
+put g_vc_fd 0 -1
+put g_vc_pid 0 0
+put g_vc_running 0 0
+sig = and uint get g_vc_wst 0 127
+if ne sig 0
+ret 2
+end
+if eq sd_vc_parse_output 1
+ret 1
+end
+ret 2
+end
+
+fn sd_run_critic path view uchar * plen ulong to int
+if or eq plen 0 gt plen 960
+ret -1
+end
+if ne faccess path 0 plen 4 0
+ret -1
+end
+bn = ulong 0
+nn = ulong 0
+dl = get g_sd_dlen 0
+if gt dl 0
+i = ulong 0
+while and lt i dl lt bn 980 bound 1024
+put g_vc_bin bn get g_sd_dir i
+bn = add bn 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_vc_bin_rel lt bn 1010 bound 32
+put g_vc_bin bn get t_vc_bin_rel j
+bn = add bn 1
+j = add j 1
+end
+i2 = ulong 0
+while and lt i2 dl lt nn 980 bound 1024
+put g_vc_npath nn get g_sd_dir i2
+nn = add nn 1
+i2 = add i2 1
+end
+j2 = ulong 0
+while and lt j2 len t_vc_note_rel lt nn 1010 bound 32
+put g_vc_npath nn get t_vc_note_rel j2
+nn = add nn 1
+j2 = add j2 1
+end
+else
+j = ulong 0
+while and lt j len t_vc_bin_loc lt bn 1010 bound 32
+put g_vc_bin bn get t_vc_bin_loc j
+bn = add bn 1
+j = add j 1
+end
+j2 = ulong 0
+while and lt j2 len t_vc_note_loc lt nn 1010 bound 32
+put g_vc_npath nn get t_vc_note_loc j2
+nn = add nn 1
+j2 = add j2 1
+end
+end
+if ne faccess g_vc_bin 0 bn 1 0
+ret -1
+end
+sd_stop_critic
+sd_vc_pkt_reset
+sd_vc_pkt_add g_vc_bin 0 bn
+sd_vc_pkt_add t_at_f_png 0 len t_at_f_png
+sd_vc_pkt_add path 0 plen
+sd_vc_pkt_add t_vc_f_wnote 0 len t_vc_f_wnote
+sd_vc_pkt_add g_vc_npath 0 nn
+pklen = sd_vc_pkt_finish
+if lt pipefds g_vc_pipe 0 8 0 0
+ret -1
+end
+out_r = sd_fd_le g_vc_pipe 0
+out_w = sd_fd_le g_vc_pipe 4
+pid = fork
+if lt pid 0
+ign1 = fclose out_r
+ign2 = fclose out_w
+ret -1
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+ignc1 = fclose out_r
+if ne out_w 1
+ignc2 = fclose out_w
+end
+ex = execprog g_vc_pkt 0 pklen
+exit 127
+end
+ignp = fclose out_w
+put g_vc_fd 0 out_r
+put g_vc_pid 0 pid
+put g_vc_rlen 0 0
+put g_vc_running 0 1
+ret 0
+end
+
+global g_ma_running uint 1
+global g_ma_fd int 1
+global g_ma_pid long 1
+global g_ma_pipe uchar 8
+global g_ma_wst uchar 4
+global g_ma_pkt uchar 2048
+global g_ma_pkt_n ulong 1
+global g_ma_pkt_c ulong 1
+global g_ma_bin uchar 1024
+global g_ma_out uchar 1024
+global g_ma_rbuf uchar 256
+global g_ma_has uint 1
+global g_ma_ok uint 1
+
+text t_ma_bin_rel "/bin/om-media"
+text t_ma_bin_loc "./bin/om-media"
+text t_ma_cmd "master"
+text t_ma_f_sr "--sr"
+text t_ma_v_sr "48000"
+text t_ma_f_out "--out"
+text t_ma_suf "_master.m4a"
+
+fn sd_ma_pkt_reset to void
+put g_ma_pkt_n 0 2
+put g_ma_pkt_c 0 0
+end
+
+fn sd_ma_pkt_add a view uchar * off ulong n ulong to void
+p = get g_ma_pkt_n 0
+if gt add add p 2 n 2046
+ret
+end
+put g_ma_pkt p uchar and n 255
+put g_ma_pkt add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_ma_pkt add add p 2 i get a add off i
+i = add i 1
+end
+put g_ma_pkt_n 0 add add p 2 n
+put g_ma_pkt_c 0 add get g_ma_pkt_c 0 1
+end
+
+fn sd_ma_pkt_finish to ulong
+c = get g_ma_pkt_c 0
+put g_ma_pkt 0 uchar and c 255
+put g_ma_pkt 1 uchar and shr c 8 255
+ret get g_ma_pkt_n 0
+end
+
+fn sd_stop_master_audio to void
+if eq get g_ma_running 0 0
+ret
+end
+pid = get g_ma_pid 0
+if gt pid 0
+ign_k = killpid int pid SD_SIGKILL
+wr = waitpid int pid g_ma_wst 0 4 0
+while eq wr -4 bound 16
+wr = waitpid int pid g_ma_wst 0 4 0
+end
+put g_ma_pid 0 0
+end
+fd = get g_ma_fd 0
+if ge fd 0
+ign_c = fclose fd
+put g_ma_fd 0 -1
+end
+put g_ma_running 0 0
+end
+
+fn sd_poll_master_audio to uint
+if eq get g_ma_running 0 0
+ret 0
+end
+fd = get g_ma_fd 0
+pid = get g_ma_pid 0
+eof = uint 0
+iter = uint 0
+while lt iter 4 bound 4
+r = waitio fd 1 0
+if le r 0
+break
+end
+rd = read fd g_ma_rbuf 0 256
+if le rd 0
+if eq rd -4
+iter = add iter 1
+continue
+end
+eof = uint 1
+break
+end
+iter = add iter 1
+end
+done = uint 0
+if eq eof 0
+wr = waitpid int pid g_ma_wst 0 4 SD_WNOHANG
+if eq wr pid
+done = uint 1
+end
+else
+wr2 = waitpid int pid g_ma_wst 0 4 0
+while eq wr2 -4 bound 16
+wr2 = waitpid int pid g_ma_wst 0 4 0
+end
+done = uint 1
+end
+if eq done 0
+ret 0
+end
+ign_c = fclose fd
+put g_ma_fd 0 -1
+put g_ma_pid 0 0
+put g_ma_running 0 0
+sig = and uint get g_ma_wst 0 127
+code = uint get g_ma_wst 1
+put g_ma_has 0 1
+if and eq sig 0 eq code 0
+put g_ma_ok 0 1
+ret 1
+end
+put g_ma_ok 0 0
+ret 2
+end
+
+fn sd_run_master_audio wav_path view uchar * plen ulong to int
+if or eq plen 0 gt plen 940
+ret -1
+end
+if ne faccess wav_path 0 plen 4 0
+ret -1
+end
+bn = ulong 0
+dl = get g_sd_dlen 0
+if gt dl 0
+i = ulong 0
+while and lt i dl lt bn 980 bound 1024
+put g_ma_bin bn get g_sd_dir i
+bn = add bn 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_ma_bin_rel lt bn 1010 bound 32
+put g_ma_bin bn get t_ma_bin_rel j
+bn = add bn 1
+j = add j 1
+end
+else
+j = ulong 0
+while and lt j len t_ma_bin_loc lt bn 1010 bound 32
+put g_ma_bin bn get t_ma_bin_loc j
+bn = add bn 1
+j = add j 1
+end
+end
+if ne faccess g_ma_bin 0 bn 1 0
+ret -1
+end
+on = ulong 0
+k = ulong 0
+while and lt k plen lt on 960 bound 1024
+put g_ma_out on get wav_path k
+on = add on 1
+k = add k 1
+end
+s = ulong 0
+while and lt s len t_ma_suf lt on 1010 bound 32
+put g_ma_out on get t_ma_suf s
+on = add on 1
+s = add s 1
+end
+sd_stop_master_audio
+sd_ma_pkt_reset
+sd_ma_pkt_add g_ma_bin 0 bn
+sd_ma_pkt_add t_ma_cmd 0 len t_ma_cmd
+sd_ma_pkt_add wav_path 0 plen
+sd_ma_pkt_add t_ma_f_sr 0 len t_ma_f_sr
+sd_ma_pkt_add t_ma_v_sr 0 len t_ma_v_sr
+sd_ma_pkt_add t_ma_f_out 0 len t_ma_f_out
+sd_ma_pkt_add g_ma_out 0 on
+pklen = sd_ma_pkt_finish
+if lt pipefds g_ma_pipe 0 8 0 0
+ret -1
+end
+out_r = sd_fd_le g_ma_pipe 0
+out_w = sd_fd_le g_ma_pipe 4
+pid = fork
+if lt pid 0
+ign1 = fclose out_r
+ign2 = fclose out_w
+ret -1
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+ignc1 = fclose out_r
+if ne out_w 1
+ignc2 = fclose out_w
+end
+ex = execprog g_ma_pkt 0 pklen
+exit 127
+end
+ignp = fclose out_w
+put g_ma_fd 0 out_r
+put g_ma_pid 0 pid
+put g_ma_running 0 1
+ret 0
+end

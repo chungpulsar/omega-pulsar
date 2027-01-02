@@ -1,0 +1,793 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SHA-256 Prompt Embedding Cache (OMPC v1) for ltx25-22b & flux3-klein.
+note Self-contained FIPS 180-4 SHA-256 + integrity-checked binary cache format.
+note Uses PC_ / pc_ prefixes for zero symbol collision with other src/gpu/*.om units.
+note
+note OMPC v1 Binary Layout (88-byte little-endian header + payload):
+note   [0..3]   magic          uint   = 0x43504D4F ("OMPC")
+note   [4..7]   version        uint   = 1
+note   [8..11]  dim            uint   (1..65536)
+note   [12..15] seq_len        uint   (1..65536)
+note   [16..23] payload_bytes  ulong  (1..67108864)
+note   [24..55] key_sha256     uchar[32]  SHA-256(model_id || 0x00 || prompt || 0x00 || neg)
+note   [56..87] payload_sha256 uchar[32]  SHA-256(payload[0..payload_bytes])
+note   [88..]   payload        uchar[payload_bytes]
+
+note =========================================================================
+note Status Codes & Format Constants
+note =========================================================================
+const PC_OK                int   0
+const PC_MISS              int   1
+const PC_ERR_ARGS          int   2
+const PC_ERR_IO            int   3
+const PC_ERR_MAGIC         int   4
+const PC_ERR_VERSION       int   5
+const PC_ERR_KEY           int   6
+const PC_ERR_SIZE          int   7
+const PC_ERR_HASH          int   8
+
+const PC_MAGIC             uint  0x43504d4f
+const PC_VERSION           uint  1
+const PC_HEADER_BYTES      ulong 88
+const PC_MAX_PAYLOAD_BYTES ulong 67108864
+const PC_MAX_PATH_BYTES    ulong 512
+const PC_MAX_DIM           uint  65536
+const PC_MAX_SEQ           uint  65536
+
+const PC_O_RDONLY          int   0
+const PC_O_WRONLY          int   1
+const PC_O_CREAT           int   64
+const PC_O_EXCL            int   128
+const PC_MODE_0644         int   420
+const PC_SEEK_SET          int   0
+const PC_SEEK_END          int   2
+const PC_ENOENT            long  -2
+const PC_EEXIST            long  -17
+
+note =========================================================================
+note Self-Contained FIPS 180-4 SHA-256 State & Scratch Buffers
+note =========================================================================
+global pc_sh_h    uint  8
+global pc_sh_k    uint  64
+global pc_sh_w    uint  64
+global pc_sh_blk  uchar 64
+global pc_sh_blen ulong 1
+global pc_sh_tlen ulong 1
+global pc_sh_dig  uchar 32
+global pc_sh_hex  uchar 64
+
+global pcHdrBuf   uchar 88
+global pcKeyDig   uchar 32
+global pcKeyHex   uchar 64
+global pcKeyValid uint  1
+global pcPayDig   uchar 32
+global pcPathBuf  uchar 512
+
+global pcLastDim          uint  1
+global pcLastSeq          uint  1
+global pcLastPayloadBytes ulong 1
+
+text pcExtOmpc ".ompc"
+
+note =========================================================================
+note Self-Contained FIPS 180-4 SHA-256 Implementation (pc_sha_*)
+note =========================================================================
+fn pc_sha_rotr x uint n uint to uint
+  ret or shr x n shl x sub 32 n
+end
+
+fn pc_sha_init_k to void
+  put pc_sh_k 0  0x428a2f98
+  put pc_sh_k 1  0x71374491
+  put pc_sh_k 2  0xb5c0fbcf
+  put pc_sh_k 3  0xe9b5dba5
+  put pc_sh_k 4  0x3956c25b
+  put pc_sh_k 5  0x59f111f1
+  put pc_sh_k 6  0x923f82a4
+  put pc_sh_k 7  0xab1c5ed5
+  put pc_sh_k 8  0xd807aa98
+  put pc_sh_k 9  0x12835b01
+  put pc_sh_k 10 0x243185be
+  put pc_sh_k 11 0x550c7dc3
+  put pc_sh_k 12 0x72be5d74
+  put pc_sh_k 13 0x80deb1fe
+  put pc_sh_k 14 0x9bdc06a7
+  put pc_sh_k 15 0xc19bf174
+  put pc_sh_k 16 0xe49b69c1
+  put pc_sh_k 17 0xefbe4786
+  put pc_sh_k 18 0x0fc19dc6
+  put pc_sh_k 19 0x240ca1cc
+  put pc_sh_k 20 0x2de92c6f
+  put pc_sh_k 21 0x4a7484aa
+  put pc_sh_k 22 0x5cb0a9dc
+  put pc_sh_k 23 0x76f988da
+  put pc_sh_k 24 0x983e5152
+  put pc_sh_k 25 0xa831c66d
+  put pc_sh_k 26 0xb00327c8
+  put pc_sh_k 27 0xbf597fc7
+  put pc_sh_k 28 0xc6e00bf3
+  put pc_sh_k 29 0xd5a79147
+  put pc_sh_k 30 0x06ca6351
+  put pc_sh_k 31 0x14292967
+  put pc_sh_k 32 0x27b70a85
+  put pc_sh_k 33 0x2e1b2138
+  put pc_sh_k 34 0x4d2c6dfc
+  put pc_sh_k 35 0x53380d13
+  put pc_sh_k 36 0x650a7354
+  put pc_sh_k 37 0x766a0abb
+  put pc_sh_k 38 0x81c2c92e
+  put pc_sh_k 39 0x92722c85
+  put pc_sh_k 40 0xa2bfe8a1
+  put pc_sh_k 41 0xa81a664b
+  put pc_sh_k 42 0xc24b8b70
+  put pc_sh_k 43 0xc76c51a3
+  put pc_sh_k 44 0xd192e819
+  put pc_sh_k 45 0xd6990624
+  put pc_sh_k 46 0xf40e3585
+  put pc_sh_k 47 0x106aa070
+  put pc_sh_k 48 0x19a4c116
+  put pc_sh_k 49 0x1e376c08
+  put pc_sh_k 50 0x2748774c
+  put pc_sh_k 51 0x34b0bcb5
+  put pc_sh_k 52 0x391c0cb3
+  put pc_sh_k 53 0x4ed8aa4a
+  put pc_sh_k 54 0x5b9cca4f
+  put pc_sh_k 55 0x682e6ff3
+  put pc_sh_k 56 0x748f82ee
+  put pc_sh_k 57 0x78a5636f
+  put pc_sh_k 58 0x84c87814
+  put pc_sh_k 59 0x8cc70208
+  put pc_sh_k 60 0x90befffa
+  put pc_sh_k 61 0xa4506ceb
+  put pc_sh_k 62 0xbef9a3f7
+  put pc_sh_k 63 0xc67178f2
+end
+
+fn pc_sha_begin to void
+  pc_sha_init_k
+  put pc_sh_h 0 0x6a09e667
+  put pc_sh_h 1 0xbb67ae85
+  put pc_sh_h 2 0x3c6ef372
+  put pc_sh_h 3 0xa54ff53a
+  put pc_sh_h 4 0x510e527f
+  put pc_sh_h 5 0x9b05688c
+  put pc_sh_h 6 0x1f83d9ab
+  put pc_sh_h 7 0x5be0cd19
+  put pc_sh_blen 0 0
+  put pc_sh_tlen 0 0
+end
+
+fn pc_sha_compress to void
+  for i ulong 16
+    o = mul i 4
+    w0 = or shl uint get pc_sh_blk o 24 or shl uint get pc_sh_blk add o 1 16 or shl uint get pc_sh_blk add o 2 8 uint get pc_sh_blk add o 3
+    put pc_sh_w i w0
+  end
+  i = ulong 16
+  while lt i 64 bound 48
+    w15 = get pc_sh_w sub i 15
+    w2 = get pc_sh_w sub i 2
+    s0 = xor xor pc_sha_rotr w15 7 pc_sha_rotr w15 18 shr w15 3
+    s1 = xor xor pc_sha_rotr w2 17 pc_sha_rotr w2 19 shr w2 10
+    put pc_sh_w i add add get pc_sh_w sub i 16 s0 add get pc_sh_w sub i 7 s1
+    i = add i 1
+  end
+  a = get pc_sh_h 0
+  b = get pc_sh_h 1
+  c = get pc_sh_h 2
+  d = get pc_sh_h 3
+  e = get pc_sh_h 4
+  f = get pc_sh_h 5
+  g = get pc_sh_h 6
+  h = get pc_sh_h 7
+  for r ulong 64
+    S1 = xor xor pc_sha_rotr e 6 pc_sha_rotr e 11 pc_sha_rotr e 25
+    ch = xor and e f and not e g
+    t1 = add add add add h S1 ch get pc_sh_k r get pc_sh_w r
+    S0 = xor xor pc_sha_rotr a 2 pc_sha_rotr a 13 pc_sha_rotr a 22
+    maj = xor xor and a b and a c and b c
+    t2 = add S0 maj
+    h = g
+    g = f
+    f = e
+    e = add d t1
+    d = c
+    c = b
+    b = a
+    a = add t1 t2
+  end
+  put pc_sh_h 0 add get pc_sh_h 0 a
+  put pc_sh_h 1 add get pc_sh_h 1 b
+  put pc_sh_h 2 add get pc_sh_h 2 c
+  put pc_sh_h 3 add get pc_sh_h 3 d
+  put pc_sh_h 4 add get pc_sh_h 4 e
+  put pc_sh_h 5 add get pc_sh_h 5 f
+  put pc_sh_h 6 add get pc_sh_h 6 g
+  put pc_sh_h 7 add get pc_sh_h 7 h
+end
+
+fn pc_sha_push_byte b uchar to void
+  p = get pc_sh_blen 0
+  put pc_sh_blk p b
+  p = add p 1
+  put pc_sh_tlen 0 add get pc_sh_tlen 0 1
+  if eq p 64
+    pc_sha_compress
+    put pc_sh_blen 0 0
+  else
+    put pc_sh_blen 0 p
+  end
+end
+
+fn pc_sha_feed buf view uchar * off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 67108864
+    pc_sha_push_byte get buf add off i
+    i = add i 1
+  end
+end
+
+fn pc_sha_hex_ch v uint to uchar
+  if lt v 10
+    ret uchar add 48 v
+  end
+  ret uchar add 87 v
+end
+
+fn pc_sha_finish to void
+  bits = mul get pc_sh_tlen 0 8
+  pc_sha_push_byte 0x80
+  while ne get pc_sh_blen 0 56 bound 128
+    pc_sha_push_byte 0
+  end
+  for k ulong 8
+    pc_sha_push_byte uchar and shr bits mul sub 7 k 8 255
+  end
+  for i ulong 8
+    hv = get pc_sh_h i
+    o = mul i 4
+    put pc_sh_dig o uchar and shr hv 24 255
+    put pc_sh_dig add o 1 uchar and shr hv 16 255
+    put pc_sh_dig add o 2 uchar and shr hv 8 255
+    put pc_sh_dig add o 3 uchar and hv 255
+  end
+  for i ulong 32
+    bv = uint get pc_sh_dig i
+    put pc_sh_hex mul i 2 pc_sha_hex_ch shr bv 4
+    put pc_sh_hex add mul i 2 1 pc_sha_hex_ch and bv 15
+  end
+end
+
+note =========================================================================
+note Little-Endian Encoding / Decoding & I/O Helpers
+note =========================================================================
+fn pc_put_u32_le buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn pc_get_u32_le buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  b2 = uint get buf add off 2
+  b3 = uint get buf add off 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn pc_hdr_put_u32 off ulong v uint to void
+  put pcHdrBuf off uchar and v 255
+  put pcHdrBuf add off 1 uchar and shr v 8 255
+  put pcHdrBuf add off 2 uchar and shr v 16 255
+  put pcHdrBuf add off 3 uchar and shr v 24 255
+end
+
+fn pc_hdr_put_u64 off ulong v ulong to void
+  for i ulong 8
+    put pcHdrBuf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn pc_read_hdr_exact fd int to bool
+  got = ulong 0
+  while lt got PC_HEADER_BYTES bound 128
+    rem_b = sub PC_HEADER_BYTES got
+    r = read fd pcHdrBuf got rem_b
+    if le r 0
+      ret false
+    end
+    got = add got ulong r
+  end
+  ret eq got PC_HEADER_BYTES
+end
+
+fn pc_get_u64_le buf view uchar * off ulong to ulong
+  acc = ulong 0
+  for i ulong 8
+    b = ulong get buf add off i
+    acc = or acc shl b mul i 8
+  end
+  ret acc
+end
+
+fn pc_write_all fd int buf view uchar * n ulong to bool
+  sent = ulong 0
+  while lt sent n bound 65536
+    rem_b = sub n sent
+    chunk = rem_b
+    if gt chunk 65536
+      chunk = 65536
+    end
+    w = write fd buf sent chunk
+    if le w 0
+      ret false
+    end
+    sent = add sent ulong w
+  end
+  ret eq sent n
+end
+
+fn pc_read_exact fd int buf edit uchar * n ulong to bool
+  got = ulong 0
+  while lt got n bound 65536
+    rem_b = sub n got
+    chunk = rem_b
+    if gt chunk 65536
+      chunk = 65536
+    end
+    r = read fd buf got chunk
+    if le r 0
+      ret false
+    end
+    got = add got ulong r
+  end
+  ret eq got n
+end
+
+note =========================================================================
+note Deterministic Cache Key & Path Formatting
+note =========================================================================
+fn pc_key_begin model_id view uchar * model_len ulong to int
+  put pcKeyValid 0 0
+  if eq model_len 0
+    ret PC_ERR_ARGS
+  end
+  if gt model_len len model_id
+    ret PC_ERR_ARGS
+  end
+  pc_sha_begin
+  pc_sha_feed model_id 0 model_len
+  pc_sha_push_byte 0
+  ret PC_OK
+end
+
+fn pc_key_prompt prompt view uchar * prompt_len ulong to int
+  if gt prompt_len len prompt
+    ret PC_ERR_ARGS
+  end
+  pc_sha_feed prompt 0 prompt_len
+  pc_sha_push_byte 0
+  ret PC_OK
+end
+
+fn pc_key_finish neg_buf view uchar * neg_len ulong to int
+  if gt neg_len len neg_buf
+    ret PC_ERR_ARGS
+  end
+  pc_sha_feed neg_buf 0 neg_len
+  pc_sha_finish
+  for i ulong 32
+    put pcKeyDig i get pc_sh_dig i
+  end
+  for i ulong 64
+    put pcKeyHex i get pc_sh_hex i
+  end
+  put pcKeyValid 0 1
+  ret PC_OK
+end
+
+fn pc_compute_key model_id view uchar * prompt view uchar * neg_buf view uchar * to int
+  rc0 = pc_key_begin model_id len model_id
+  if ne rc0 PC_OK
+    ret rc0
+  end
+  rc1 = pc_key_prompt prompt len prompt
+  if ne rc1 PC_OK
+    ret rc1
+  end
+  ret pc_key_finish neg_buf len neg_buf
+end
+
+fn pc_copy_key out_key edit uchar * out_hex edit uchar * to int
+  if eq get pcKeyValid 0 0
+    ret PC_ERR_ARGS
+  end
+  if lt len out_key 32
+    ret PC_ERR_ARGS
+  end
+  if lt len out_hex 64
+    ret PC_ERR_ARGS
+  end
+  for i ulong 32
+    put out_key i get pcKeyDig i
+  end
+  for i ulong 64
+    put out_hex i get pcKeyHex i
+  end
+  ret PC_OK
+end
+
+fn pc_dir_valid dir view uchar * dir_len ulong to bool
+  if eq dir_len 0
+    ret false
+  end
+  if gt dir_len len dir
+    ret false
+  end
+  if gt dir_len 400
+    ret false
+  end
+  has_non_ws = false
+  for i ulong dir_len bound 400
+    c = get dir i
+    if eq c 0
+      ret false
+    end
+    if and ne c 32 ne c 9
+      has_non_ws = true
+    end
+  end
+  ret has_non_ws
+end
+
+fn pc_format_path dir view uchar * dir_len ulong key_hex view uchar * out_path edit uchar * to long
+  if not pc_dir_valid dir dir_len
+    ret -1
+  end
+  if lt len key_hex 64
+    ret -1
+  end
+  out_cap = len out_path
+  eff_len = dir_len
+  if gt eff_len 1
+    if eq get dir sub eff_len 1 47
+      eff_len = sub eff_len 1
+    end
+  end
+  need_slash = ulong 1
+  if eq eff_len 1
+    if eq get dir 0 47
+      need_slash = 0
+    end
+  end
+  total = add add add eff_len need_slash 64 len pcExtOmpc
+  if gt total out_cap
+    ret -1
+  end
+  if gt total PC_MAX_PATH_BYTES
+    ret -1
+  end
+  pos = ulong 0
+  for i ulong eff_len bound 400
+    put out_path pos get dir i
+    pos = add pos 1
+  end
+  if eq need_slash 1
+    put out_path pos 47
+    pos = add pos 1
+  end
+  for i ulong 64
+    put out_path pos get key_hex i
+    pos = add pos 1
+  end
+  for i ulong len pcExtOmpc bound 8
+    put out_path pos get pcExtOmpc i
+    pos = add pos 1
+  end
+  ret long pos
+end
+
+note =========================================================================
+note Last-Read Metadata Getters
+note =========================================================================
+fn pc_last_dim to uint
+  ret get pcLastDim 0
+end
+
+fn pc_last_seq_len to uint
+  ret get pcLastSeq 0
+end
+
+fn pc_last_payload_bytes to ulong
+  ret get pcLastPayloadBytes 0
+end
+
+note =========================================================================
+note Atomic Write (O_WRONLY|O_CREAT|O_EXCL + unlink on any error)
+note =========================================================================
+fn pc_write_entry dir view uchar * dir_len ulong dim uint seq_len uint payload view uchar * payload_len ulong to int
+  if eq get pcKeyValid 0 0
+    ret PC_ERR_ARGS
+  end
+  if not pc_dir_valid dir dir_len
+    ret PC_ERR_ARGS
+  end
+  if eq dim 0
+    ret PC_ERR_ARGS
+  end
+  if gt dim PC_MAX_DIM
+    ret PC_ERR_ARGS
+  end
+  if eq seq_len 0
+    ret PC_ERR_ARGS
+  end
+  if gt seq_len PC_MAX_SEQ
+    ret PC_ERR_ARGS
+  end
+  if eq payload_len 0
+    ret PC_ERR_ARGS
+  end
+  if gt payload_len PC_MAX_PAYLOAD_BYTES
+    ret PC_ERR_ARGS
+  end
+  if gt payload_len len payload
+    ret PC_ERR_ARGS
+  end
+
+  note Format path directly into pcPathBuf
+  eff_len = dir_len
+  if gt eff_len 1
+    if eq get dir sub eff_len 1 47
+      eff_len = sub eff_len 1
+    end
+  end
+  need_slash = ulong 1
+  if eq eff_len 1
+    if eq get dir 0 47
+      need_slash = 0
+    end
+  end
+  plen = add add add eff_len need_slash 64 len pcExtOmpc
+  if gt plen PC_MAX_PATH_BYTES
+    ret PC_ERR_ARGS
+  end
+  pos = ulong 0
+  for i ulong eff_len bound 400
+    put pcPathBuf pos get dir i
+    pos = add pos 1
+  end
+  if eq need_slash 1
+    put pcPathBuf pos 47
+    pos = add pos 1
+  end
+  for i ulong 64
+    put pcPathBuf pos get pcKeyHex i
+    pos = add pos 1
+  end
+  for i ulong len pcExtOmpc bound 8
+    put pcPathBuf pos get pcExtOmpc i
+    pos = add pos 1
+  end
+
+  note Compute payload SHA-256
+  pc_sha_begin
+  pc_sha_feed payload 0 payload_len
+  pc_sha_finish
+  for i ulong 32
+    put pcPayDig i get pc_sh_dig i
+  end
+
+  note Serialize 88-byte OMPC v1 header
+  pc_hdr_put_u32 0 PC_MAGIC
+  pc_hdr_put_u32 4 PC_VERSION
+  pc_hdr_put_u32 8 dim
+  pc_hdr_put_u32 12 seq_len
+  pc_hdr_put_u64 16 payload_len
+  for i ulong 32
+    put pcHdrBuf add 24 i get pcKeyDig i
+  end
+  for i ulong 32
+    put pcHdrBuf add 56 i get pcPayDig i
+  end
+
+  note Exclusive create (O_WRONLY|O_CREAT|O_EXCL); on EEXIST unlink and retry once
+  flags = or or PC_O_WRONLY PC_O_CREAT PC_O_EXCL
+  fdl = fopen pcPathBuf 0 plen flags PC_MODE_0644
+  if eq fdl PC_EEXIST
+    ign_u0 = unlink pcPathBuf 0 plen
+    fdl = fopen pcPathBuf 0 plen flags PC_MODE_0644
+  end
+  if lt fdl 0
+    ret PC_ERR_IO
+  end
+  fd = int fdl
+
+  if not pc_write_all fd pcHdrBuf PC_HEADER_BYTES
+    ign_c0 = fclose fd
+    ign_u1 = unlink pcPathBuf 0 plen
+    ret PC_ERR_IO
+  end
+  if not pc_write_all fd payload payload_len
+    ign_c1 = fclose fd
+    ign_u2 = unlink pcPathBuf 0 plen
+    ret PC_ERR_IO
+  end
+  if lt fclose fd 0
+    ign_u3 = unlink pcPathBuf 0 plen
+    ret PC_ERR_IO
+  end
+  ret PC_OK
+end
+
+note =========================================================================
+note Verified Read (magic, version, key_sha256, exact size, payload_sha256)
+note =========================================================================
+fn pc_read_entry_at_path path view uchar * path_len ulong exp_key view uchar * out_payload edit uchar * out_cap ulong to int
+  put pcLastDim 0 0
+  put pcLastSeq 0 0
+  put pcLastPayloadBytes 0 0
+
+  if eq path_len 0
+    ret PC_ERR_ARGS
+  end
+  if gt path_len len path
+    ret PC_ERR_ARGS
+  end
+  if lt len exp_key 32
+    ret PC_ERR_ARGS
+  end
+  if gt out_cap len out_payload
+    ret PC_ERR_ARGS
+  end
+
+  fdl = fopen path 0 path_len PC_O_RDONLY 0
+  if eq fdl PC_ENOENT
+    ret PC_MISS
+  end
+  if lt fdl 0
+    ret PC_ERR_IO
+  end
+  fd = int fdl
+
+  fsize = fseek fd 0 PC_SEEK_END
+  if lt fsize long PC_HEADER_BYTES
+    ign_c0 = fclose fd
+    ret PC_ERR_SIZE
+  end
+  if lt fseek fd 0 PC_SEEK_SET 0
+    ign_c1 = fclose fd
+    ret PC_ERR_IO
+  end
+
+  if not pc_read_hdr_exact fd
+    ign_c2 = fclose fd
+    ret PC_ERR_SIZE
+  end
+
+  magic = pc_get_u32_le pcHdrBuf 0
+  if ne magic PC_MAGIC
+    ign_c3 = fclose fd
+    ret PC_ERR_MAGIC
+  end
+
+  ver = pc_get_u32_le pcHdrBuf 4
+  if ne ver PC_VERSION
+    ign_c4 = fclose fd
+    ret PC_ERR_VERSION
+  end
+
+  dim = pc_get_u32_le pcHdrBuf 8
+  seq_len = pc_get_u32_le pcHdrBuf 12
+  if eq dim 0
+    ign_c5 = fclose fd
+    ret PC_ERR_ARGS
+  end
+  if gt dim PC_MAX_DIM
+    ign_c6 = fclose fd
+    ret PC_ERR_ARGS
+  end
+  if eq seq_len 0
+    ign_c7 = fclose fd
+    ret PC_ERR_ARGS
+  end
+  if gt seq_len PC_MAX_SEQ
+    ign_c8 = fclose fd
+    ret PC_ERR_ARGS
+  end
+
+  pbytes = pc_get_u64_le pcHdrBuf 16
+  if eq pbytes 0
+    ign_c9 = fclose fd
+    ret PC_ERR_SIZE
+  end
+  if gt pbytes PC_MAX_PAYLOAD_BYTES
+    ign_c10 = fclose fd
+    ret PC_ERR_SIZE
+  end
+
+  note Verify exact file size (no truncation and no trailing bytes)
+  if ne ulong fsize add PC_HEADER_BYTES pbytes
+    ign_c11 = fclose fd
+    ret PC_ERR_SIZE
+  end
+
+  note Verify key_sha256 exact match
+  for i ulong 32
+    if ne get pcHdrBuf add 24 i get exp_key i
+      ign_c12 = fclose fd
+      ret PC_ERR_KEY
+    end
+  end
+
+  note Verify caller output buffer capacity
+  if gt pbytes out_cap
+    ign_c13 = fclose fd
+    ret PC_ERR_SIZE
+  end
+
+  note Read exact payload bytes
+  if not pc_read_exact fd out_payload pbytes
+    ign_c14 = fclose fd
+    ret PC_ERR_SIZE
+  end
+  ign_c15 = fclose fd
+
+  note Recompute payload SHA-256 and verify byte-for-byte
+  pc_sha_begin
+  pc_sha_feed out_payload 0 pbytes
+  pc_sha_finish
+  for i ulong 32
+    if ne get pc_sh_dig i get pcHdrBuf add 56 i
+      ret PC_ERR_HASH
+    end
+  end
+
+  put pcLastDim 0 dim
+  put pcLastSeq 0 seq_len
+  put pcLastPayloadBytes 0 pbytes
+  ret PC_OK
+end
+
+fn pc_read_entry dir view uchar * dir_len ulong out_payload edit uchar * out_cap ulong to int
+  if eq get pcKeyValid 0 0
+    ret PC_ERR_ARGS
+  end
+  if not pc_dir_valid dir dir_len
+    ret PC_ERR_ARGS
+  end
+  eff_len = dir_len
+  if gt eff_len 1
+    if eq get dir sub eff_len 1 47
+      eff_len = sub eff_len 1
+    end
+  end
+  need_slash = ulong 1
+  if eq eff_len 1
+    if eq get dir 0 47
+      need_slash = 0
+    end
+  end
+  plen = add add add eff_len need_slash 64 len pcExtOmpc
+  if gt plen PC_MAX_PATH_BYTES
+    ret PC_ERR_ARGS
+  end
+  pos = ulong 0
+  for i ulong eff_len bound 400
+    put pcPathBuf pos get dir i
+    pos = add pos 1
+  end
+  if eq need_slash 1
+    put pcPathBuf pos 47
+    pos = add pos 1
+  end
+  for i ulong 64
+    put pcPathBuf pos get pcKeyHex i
+    pos = add pos 1
+  end
+  for i ulong len pcExtOmpc bound 8
+    put pcPathBuf pos get pcExtOmpc i
+    pos = add pos 1
+  end
+  ret pc_read_entry_at_path pcPathBuf plen pcKeyDig out_payload out_cap
+end

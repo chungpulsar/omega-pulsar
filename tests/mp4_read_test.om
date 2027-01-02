@@ -45,6 +45,18 @@ text t_mr_out24 "/tmp/mrt_out24.wav"
 text t_mr_out48 "/tmp/mrt_out48.wav"
 text t_mr_out48m4a "/tmp/mrt_out48.m4a"
 text t_mr_badsr "/tmp/mrt_bad_sr.wav"
+text t_mr_jpg "jpg"
+text t_mr_j2p "jpg2png"
+text t_mr_q "--q"
+text t_mr_q92 "92"
+text t_mr_q0 "0"
+text t_mr_q101 "101"
+text t_mr_jpng "/tmp/mrt_in.png"
+text t_mr_jout "/tmp/mrt_out.jpg"
+text t_mr_jrt "/tmp/mrt_rt.png"
+text t_mr_jbad "/tmp/mrt_bad.jpg"
+text t_mr_jcor "/tmp/mrt_corrupt.jpg"
+text t_mr_jcorout "/tmp/mrt_corrupt_out.png"
 
 fn mrt_av_reset to void
 put g_mrt_av 0 uchar 0
@@ -974,6 +986,196 @@ end
 ret 0
 end
 
+fn mrt_test_jpg_cli to int
+note Positive test: encode synthetic 64x64 gradient PNG -> JPEG (Q=92) -> decode back to PNG
+w = ulong 64
+h = ulong 64
+npix = mul w h
+er_j0 = enlarge g_rgba mul npix 4
+if lt er_j0 0
+ret 90
+end
+y = ulong 0
+while lt y h bound 64
+x = ulong 0
+while lt x w bound 64
+o = mul add mul y w x 4
+put g_rgba o uchar mul x 4
+put g_rgba add o 1 uchar mul y 4
+put g_rgba add o 2 uchar mul add x y 2
+put g_rgba add o 3 uchar 255
+x = add x 1
+end
+y = add y 1
+end
+put g_w 0 w
+put g_h 0 h
+crc32_init
+if lt png_encode 0
+ret 91
+end
+png_sz = get g_out_len 0
+n0 = len t_mr_jpng
+k0 = ulong 0
+while lt k0 n0 bound 256
+put g_path2 k0 get t_mr_jpng k0
+k0 = add k0 1
+end
+put g_path2_n 0 n0
+if lt file_write_all 2 0
+ret 92
+end
+
+z0 = unlink t_mr_jout 0 len t_mr_jout
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_jpg
+mrt_av_push t_mr_jpng
+mrt_av_push t_mr_out
+mrt_av_push t_mr_jout
+mrt_av_push t_mr_q
+mrt_av_push t_mr_q92
+rc1 = mrt_run_quiet
+if ne rc1 0
+z1 = unlink t_mr_jpng 0 len t_mr_jpng
+z2 = unlink t_mr_jout 0 len t_mr_jout
+ret 93
+end
+
+n1 = len t_mr_jout
+k1 = ulong 0
+while lt k1 n1 bound 256
+put g_path1 k1 get t_mr_jout k1
+k1 = add k1 1
+end
+put g_path1_n 0 n1
+if lt file_read_all 1 0
+z3 = unlink t_mr_jpng 0 len t_mr_jpng
+z4 = unlink t_mr_jout 0 len t_mr_jout
+ret 94
+end
+jpg_sz = get g_in_len 0
+if or lt jpg_sz 64 ge jpg_sz png_sz
+z5 = unlink t_mr_jpng 0 len t_mr_jpng
+z6 = unlink t_mr_jout 0 len t_mr_jout
+ret 95
+end
+if or ne get g_in 0 255 or ne get g_in 1 216 or ne get g_in sub jpg_sz 2 255 ne get g_in sub jpg_sz 1 217
+z7 = unlink t_mr_jpng 0 len t_mr_jpng
+z8 = unlink t_mr_jout 0 len t_mr_jout
+ret 96
+end
+
+z9 = unlink t_mr_jrt 0 len t_mr_jrt
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_j2p
+mrt_av_push t_mr_jout
+mrt_av_push t_mr_out
+mrt_av_push t_mr_jrt
+rc2 = mrt_run_quiet
+z10 = unlink t_mr_jout 0 len t_mr_jout
+if ne rc2 0
+z11 = unlink t_mr_jpng 0 len t_mr_jpng
+z12 = unlink t_mr_jrt 0 len t_mr_jrt
+ret 97
+end
+
+n2 = len t_mr_jrt
+k2 = ulong 0
+while lt k2 n2 bound 256
+put g_path1 k2 get t_mr_jrt k2
+k2 = add k2 1
+end
+put g_path1_n 0 n2
+if lt file_read_all 1 0
+z13 = unlink t_mr_jpng 0 len t_mr_jpng
+z14 = unlink t_mr_jrt 0 len t_mr_jrt
+ret 98
+end
+z15 = unlink t_mr_jrt 0 len t_mr_jrt
+if or ne png_check_sig 1 lt png_decode 0
+z16 = unlink t_mr_jpng 0 len t_mr_jpng
+ret 99
+end
+if or ne get g_w 0 64 ne get g_h 0 64
+z17 = unlink t_mr_jpng 0 len t_mr_jpng
+ret 100
+end
+
+note Negative-control mutant A: invalid --q 0 must fail closed with zero output file
+z18 = unlink t_mr_jbad 0 len t_mr_jbad
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_jpg
+mrt_av_push t_mr_jpng
+mrt_av_push t_mr_out
+mrt_av_push t_mr_jbad
+mrt_av_push t_mr_q
+mrt_av_push t_mr_q0
+rc_nc1 = mrt_run_quiet
+if or eq rc_nc1 0 ne mrt_exists t_mr_jbad 0
+z19 = unlink t_mr_jpng 0 len t_mr_jpng
+z20 = unlink t_mr_jbad 0 len t_mr_jbad
+ret 101
+end
+
+note Negative-control mutant B: invalid --q 101 must fail closed with zero output file
+z21 = unlink t_mr_jbad 0 len t_mr_jbad
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_jpg
+mrt_av_push t_mr_jpng
+mrt_av_push t_mr_out
+mrt_av_push t_mr_jbad
+mrt_av_push t_mr_q
+mrt_av_push t_mr_q101
+rc_nc2 = mrt_run_quiet
+z22 = unlink t_mr_jpng 0 len t_mr_jpng
+if or eq rc_nc2 0 ne mrt_exists t_mr_jbad 0
+z23 = unlink t_mr_jbad 0 len t_mr_jbad
+ret 102
+end
+
+note Negative-control mutant C: corrupt non-JPEG input to jpg2png must fail closed with zero output file
+er_j1 = enlarge g_out 16
+if lt er_j1 0
+ret 103
+end
+put g_out 0 78
+put g_out 1 79
+put g_out 2 74
+put g_out 3 80
+put g_out 4 71
+put g_out 5 33
+put g_out_len 0 6
+n3 = len t_mr_jcor
+k3 = ulong 0
+while lt k3 n3 bound 256
+put g_path2 k3 get t_mr_jcor k3
+k3 = add k3 1
+end
+put g_path2_n 0 n3
+if lt file_write_all 2 0
+ret 104
+end
+z24 = unlink t_mr_jcorout 0 len t_mr_jcorout
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_j2p
+mrt_av_push t_mr_jcor
+mrt_av_push t_mr_out
+mrt_av_push t_mr_jcorout
+rc_nc3 = mrt_run_quiet
+z25 = unlink t_mr_jcor 0 len t_mr_jcor
+if or eq rc_nc3 0 ne mrt_exists t_mr_jcorout 0
+z26 = unlink t_mr_jcorout 0 len t_mr_jcorout
+ret 105
+end
+
+ret 0
+end
+
 fn main to int
 crc32_init
 ac = argcnt
@@ -1024,6 +1226,10 @@ end
 up_rc = mrt_test_upsample48
 if ne up_rc 0
 ret up_rc
+end
+jpg_rc = mrt_test_jpg_cli
+if ne jpg_rc 0
+ret jpg_rc
 end
 put_t 1 t_mr_ok
 ret 0

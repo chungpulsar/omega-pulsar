@@ -1,0 +1,376 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SHA-256 Prompt Embedding Cache Test Suite (positive + 8 negative-control mutants).
+note Composes after hdr om2 + src/gpu/prompt_cache.om.
+
+const PCT_DIM          uint  3840
+const PCT_SEQ          uint  32
+const PCT_PAYLOAD_SIZE ulong 491520
+const PCT_FILE_MAX     ulong 500000
+
+global pctPayIn   uchar 491520
+
+text pctDirOk    "/tmp"
+text pctDirEmpty ""
+text pctDirWs    "   "
+text pctDirNoEnt "/tmp/nonexistent_ompc_dir_999999"
+text pctModelA   "ltx25-22b"
+text pctModelB   "flux3-klein"
+text pctPromptA  "a crimson fox leaping across moonlit snow, 35mm film grain"
+text pctPromptB  "a silver owl gliding over misty pine forest at dawn"
+text pctPromptMs "cache_miss_never_written_prompt_xyz_998877"
+text pctNegA     "blurry, lowres, watermark"
+text pctNegB     "oversaturated, jpeg artifacts"
+text pctAbc      "abc"
+text pctAbcHex   "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+text pctMutPath  "/tmp/pct_mutant_entry.ompc"
+text pctPassMsg  "PROMPT_CACHE_TEST PASS\n"
+text pctFailPfx  "PROMPT_CACHE_TEST FAIL code="
+text pctNl       "\n"
+
+fn pct_fail code int to int
+  ign0 = write 1 pctFailPfx 0 len pctFailPfx
+  b = new uchar 16 0
+  v = ulong code
+  if eq v 0
+    put b 0 48
+    ign1 = write 1 b 0 1
+  else
+    n = ulong 0
+    while gt v 0 bound 16
+      put b n uchar add 48 rem v 10
+      v = div v 10
+      n = add n 1
+    end
+    for i ulong n bound 16
+      ign2 = write 1 b sub sub n 1 i 1
+    end
+  end
+  ign3 = write 1 pctNl 0 len pctNl
+  ret code
+end
+
+fn pct_bytes_eq a view uchar * b view uchar * n ulong to bool
+  i = ulong 0
+  while lt i n bound 524288
+    if ne get a i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn pct_read_whole_file path view uchar * plen ulong dst edit uchar * cap ulong to long
+  fdl = fopen path 0 plen PC_O_RDONLY 0
+  if lt fdl 0
+    ret -1
+  end
+  fd = int fdl
+  sz = fseek fd 0 PC_SEEK_END
+  if lt sz 0
+    ign0 = fclose fd
+    ret -1
+  end
+  if gt ulong sz cap
+    ign1 = fclose fd
+    ret -1
+  end
+  if lt fseek fd 0 PC_SEEK_SET 0
+    ign2 = fclose fd
+    ret -1
+  end
+  if not pc_read_exact fd dst ulong sz
+    ign3 = fclose fd
+    ret -1
+  end
+  ign4 = fclose fd
+  ret sz
+end
+
+fn pct_write_raw_file path view uchar * plen ulong src view uchar * n ulong to bool
+  ign_u = unlink path 0 plen
+  flags = or or PC_O_WRONLY PC_O_CREAT PC_O_EXCL
+  fdl = fopen path 0 plen flags PC_MODE_0644
+  if lt fdl 0
+    ret false
+  end
+  fd = int fdl
+  ok = pc_write_all fd src n
+  ign_c = fclose fd
+  ret ok
+end
+
+fn main to int
+  pctPayOut  = new uchar 491520 0
+  pctFileBuf = new uchar 500000 0
+  pctKeyA    = new uchar 32 0
+  pctHexA    = new uchar 64 0
+  pctKeyA2   = new uchar 32 0
+  pctHexA2   = new uchar 64 0
+  pctKeyB    = new uchar 32 0
+  pctHexB    = new uchar 64 0
+  pctKeyNegB = new uchar 32 0
+  pctHexNegB = new uchar 64 0
+  pctKeyModB = new uchar 32 0
+  pctHexModB = new uchar 64 0
+  pctPathA   = new uchar 512 0
+  note =======================================================================
+  note Positive Check 1: NIST FIPS 180-4 SHA-256 test vector ("abc")
+  note =======================================================================
+  pc_sha_begin
+  pc_sha_feed pctAbc 0 len pctAbc
+  pc_sha_finish
+  if not pct_bytes_eq pc_sh_hex pctAbcHex 64
+    ret pct_fail 1
+  end
+
+  note =======================================================================
+  note Positive Check 2: Deterministic keys (same=equal, diff prompt/neg/model=distinct)
+  note =======================================================================
+  rc0 = pc_compute_key pctModelA pctPromptA pctNegA
+  if ne rc0 PC_OK
+    ret pct_fail 2
+  end
+  if ne pc_copy_key pctKeyA pctHexA PC_OK
+    ret pct_fail 2
+  end
+  rc1 = pc_compute_key pctModelA pctPromptA pctNegA
+  if ne rc1 PC_OK
+    ret pct_fail 3
+  end
+  if ne pc_copy_key pctKeyA2 pctHexA2 PC_OK
+    ret pct_fail 3
+  end
+  if not pct_bytes_eq pctKeyA pctKeyA2 32
+    ret pct_fail 4
+  end
+  if not pct_bytes_eq pctHexA pctHexA2 64
+    ret pct_fail 5
+  end
+
+  rc2 = pc_compute_key pctModelA pctPromptB pctNegA
+  if ne rc2 PC_OK
+    ret pct_fail 6
+  end
+  if ne pc_copy_key pctKeyB pctHexB PC_OK
+    ret pct_fail 6
+  end
+  if pct_bytes_eq pctKeyA pctKeyB 32
+    ret pct_fail 7
+  end
+
+  rc3 = pc_compute_key pctModelA pctPromptA pctNegB
+  if ne rc3 PC_OK
+    ret pct_fail 8
+  end
+  if ne pc_copy_key pctKeyNegB pctHexNegB PC_OK
+    ret pct_fail 8
+  end
+  if pct_bytes_eq pctKeyA pctKeyNegB 32
+    ret pct_fail 9
+  end
+
+  rc4 = pc_compute_key pctModelB pctPromptA pctNegA
+  if ne rc4 PC_OK
+    ret pct_fail 10
+  end
+  if ne pc_copy_key pctKeyModB pctHexModB PC_OK
+    ret pct_fail 10
+  end
+  if pct_bytes_eq pctKeyA pctKeyModB 32
+    ret pct_fail 11
+  end
+
+  note Format expected path for entry A and remove any stale file first
+  path_a_len_l = pc_format_path pctDirOk len pctDirOk pctHexA pctPathA
+  if lt path_a_len_l 0
+    ret pct_fail 12
+  end
+  path_a_len = ulong path_a_len_l
+  ign_pre = unlink pctPathA 0 path_a_len
+
+  note =======================================================================
+  note Positive Check 3: Cache miss returns clean PC_MISS
+  note =======================================================================
+  if ne pc_compute_key pctModelA pctPromptMs pctNegA PC_OK
+    ret pct_fail 13
+  end
+  rc_miss = pc_read_entry pctDirOk len pctDirOk pctPayOut PCT_PAYLOAD_SIZE
+  if ne rc_miss PC_MISS
+    ret pct_fail 13
+  end
+
+  note =======================================================================
+  note Positive Check 4: Round-trip write + verified read of synthetic f32 embedding
+  note (dim=3840, seq=32 -> 491,520 bytes)
+  note =======================================================================
+  i = ulong 0
+  while lt i PCT_PAYLOAD_SIZE bound 524288
+    v = and add mul i 37 shr i 5 255
+    put pctPayIn i uchar v
+    put pctPayOut i 0
+    i = add i 1
+  end
+
+  if ne pc_compute_key pctModelA pctPromptA pctNegA PC_OK
+    ret pct_fail 14
+  end
+  rc_w = pc_write_entry pctDirOk len pctDirOk PCT_DIM PCT_SEQ pctPayIn PCT_PAYLOAD_SIZE
+  if ne rc_w PC_OK
+    ret pct_fail 14
+  end
+
+  rc_r = pc_read_entry pctDirOk len pctDirOk pctPayOut PCT_PAYLOAD_SIZE
+  if ne rc_r PC_OK
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 15
+  end
+  if ne pc_last_dim PCT_DIM
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 16
+  end
+  if ne pc_last_seq_len PCT_SEQ
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 17
+  end
+  if ne pc_last_payload_bytes PCT_PAYLOAD_SIZE
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 18
+  end
+  if not pct_bytes_eq pctPayIn pctPayOut PCT_PAYLOAD_SIZE
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 19
+  end
+
+  note Load raw valid cache file into pctFileBuf for mutation tests
+  raw_sz_l = pct_read_whole_file pctPathA path_a_len pctFileBuf PCT_FILE_MAX
+  if ne raw_sz_l long add PC_HEADER_BYTES PCT_PAYLOAD_SIZE
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 20
+  end
+  raw_sz = ulong raw_sz_l
+
+  note =======================================================================
+  note Negative-Control Mutant 1: 1-byte bit-flip in cached payload -> PC_ERR_HASH
+  note =======================================================================
+  flip_idx = add PC_HEADER_BYTES 12345
+  orig_b = get pctFileBuf flip_idx
+  put pctFileBuf flip_idx xor orig_b 1
+  if not pct_write_raw_file pctMutPath len pctMutPath pctFileBuf raw_sz
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 21
+  end
+  put pctFileBuf flip_idx orig_b
+  rc_m1 = pc_read_entry_at_path pctMutPath len pctMutPath pctKeyA pctPayOut PCT_PAYLOAD_SIZE
+  if ne rc_m1 PC_ERR_HASH
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 22
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 2: Wrong prompt/key reading existing file -> PC_ERR_KEY
+  note =======================================================================
+  rc_m2 = pc_read_entry_at_path pctPathA path_a_len pctKeyB pctPayOut PCT_PAYLOAD_SIZE
+  if ne rc_m2 PC_ERR_KEY
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 23
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 3: Corrupt magic bytes -> PC_ERR_MAGIC
+  note =======================================================================
+  orig_m0 = get pctFileBuf 0
+  put pctFileBuf 0 xor orig_m0 0xff
+  if not pct_write_raw_file pctMutPath len pctMutPath pctFileBuf raw_sz
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 24
+  end
+  put pctFileBuf 0 orig_m0
+  rc_m3 = pc_read_entry_at_path pctMutPath len pctMutPath pctKeyA pctPayOut PCT_PAYLOAD_SIZE
+  if ne rc_m3 PC_ERR_MAGIC
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 25
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 4: Unsupported version (2) -> PC_ERR_VERSION
+  note =======================================================================
+  pc_put_u32_le pctFileBuf 4 2
+  if not pct_write_raw_file pctMutPath len pctMutPath pctFileBuf raw_sz
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 26
+  end
+  pc_put_u32_le pctFileBuf 4 PC_VERSION
+  rc_m4 = pc_read_entry_at_path pctMutPath len pctMutPath pctKeyA pctPayOut PCT_PAYLOAD_SIZE
+  if ne rc_m4 PC_ERR_VERSION
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 27
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 5: Truncated cache file -> PC_ERR_SIZE
+  note =======================================================================
+  if not pct_write_raw_file pctMutPath len pctMutPath pctFileBuf sub raw_sz 17
+    ign_u = unlink pctPathA 0 path_a_len
+    ret pct_fail 28
+  end
+  rc_m5 = pc_read_entry_at_path pctMutPath len pctMutPath pctKeyA pctPayOut PCT_PAYLOAD_SIZE
+  if ne rc_m5 PC_ERR_SIZE
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 29
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 6: Zero-length payload rejected on write -> PC_ERR_ARGS
+  note =======================================================================
+  rc_m6 = pc_write_entry pctDirOk len pctDirOk PCT_DIM PCT_SEQ pctPayIn 0
+  if ne rc_m6 PC_ERR_ARGS
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 30
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 7: Oversized payload (> 64 MiB) rejected -> PC_ERR_ARGS
+  note =======================================================================
+  rc_m7 = pc_write_entry pctDirOk len pctDirOk PCT_DIM PCT_SEQ pctPayIn add PC_MAX_PAYLOAD_BYTES 1
+  if ne rc_m7 PC_ERR_ARGS
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 31
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 8: Invalid/empty cache directory fails closed
+  note =======================================================================
+  rc_m8a = pc_write_entry pctDirEmpty 0 PCT_DIM PCT_SEQ pctPayIn PCT_PAYLOAD_SIZE
+  if ne rc_m8a PC_ERR_ARGS
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 32
+  end
+  rc_m8b = pc_write_entry pctDirWs len pctDirWs PCT_DIM PCT_SEQ pctPayIn PCT_PAYLOAD_SIZE
+  if ne rc_m8b PC_ERR_ARGS
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 33
+  end
+  rc_m8c = pc_write_entry pctDirNoEnt len pctDirNoEnt PCT_DIM PCT_SEQ pctPayIn PCT_PAYLOAD_SIZE
+  if ne rc_m8c PC_ERR_IO
+    ign_u0 = unlink pctMutPath 0 len pctMutPath
+    ign_u1 = unlink pctPathA 0 path_a_len
+    ret pct_fail 34
+  end
+
+  note Clean up all temporary cache files
+  ign_clean0 = unlink pctMutPath 0 len pctMutPath
+  ign_clean1 = unlink pctPathA 0 path_a_len
+
+  ign_ok = write 1 pctPassMsg 0 len pctPassMsg
+  ret 0
+end

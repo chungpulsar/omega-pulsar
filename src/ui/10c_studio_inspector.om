@@ -4,6 +4,10 @@ global g_hb_at_x uint 1
 global g_hb_at_y uint 1
 global g_hb_at_w uint 1
 global g_hb_at_h uint 1
+global g_hb_vc_x uint 1
+global g_hb_vc_y uint 1
+global g_hb_vc_w uint 1
+global g_hb_vc_h uint 1
 
 text t_in_sh0 "Phone"
 text t_in_sh1 "Tall"
@@ -12,6 +16,11 @@ text t_in_sh3 "Photo"
 text t_in_sh4 "Wide"
 text t_in_at_btn "Auto-Tune"
 text t_in_at_run "Tuning..."
+text t_in_vc_btn "Auto-Fix"
+text t_in_vc_run "Fixing..."
+text t_in_ma_run "Polish..."
+text t_in_ma_ok "Polished"
+text t_in_ma_err "Aud ERR"
 
 global g_sp_scrub_foc uint 1
 global g_sp_scrub_x0 int 1
@@ -756,6 +765,7 @@ iw = sp_insp_w lw
 if eq iw 0
 put g_hb_vram_w 0 0
 put g_hb_at_w 0 0
+put g_hb_vc_w 0 0
 sd_stop_gpu_mon
 ret
 end
@@ -1245,8 +1255,11 @@ end
 note Docked Option-A Recessed Hardware Telemetry Card (VRAM Cap + Resident/Streamed + CPU / GPU / RAM / VRAM / DISK)
 sd_poll_mem
 ign_at = sd_poll_autotune
+ign_vc = sd_poll_critic
+ign_ma = sd_poll_master_audio
 put g_hb_vram_w 0 0
 put g_hb_at_w 0 0
+put g_hb_vc_w 0 0
 if gt lh 144
 cy_t = sub lh 128
 ch_t = uint 116
@@ -1386,6 +1399,101 @@ put g_hb_at_x 0 at_bx
 put g_hb_at_y 0 at_by
 put g_hb_at_w 0 at_bw
 put g_hb_at_h 0 at_bh
+end
+if gt get g_hb_at_w 0 0
+vc_bx = add add at_bx at_bw 4
+vc_by = at_by
+vc_bh = at_bh
+vc_bg = th_col TH_CHIP
+vc_bdr = th_col TH_BORDER
+vc_fg = th_col TH_SUBTEXT
+vc_mode = uint 0
+vc_tw = fb_measure_s t_in_vc_btn 11
+if ne get g_vc_running 0 0
+vc_mode = uint 1
+vc_tw = fb_measure_s t_in_vc_run 11
+vc_bg = th_col TH_THUMB
+vc_bdr = th_col TH_ACCENT_A
+vc_fg = th_col TH_WHITEHI
+else
+if ne get g_ma_running 0 0
+vc_mode = uint 3
+vc_tw = fb_measure_s t_in_ma_run 11
+vc_bg = th_col TH_THUMB
+vc_bdr = th_col TH_ACCENT_A
+vc_fg = th_col TH_WHITEHI
+else
+if and ne get g_vc_has 0 0 gt get g_vc_badge_n 0 0
+vc_mode = uint 2
+vc_tw = fb_measure_utf8 g_vc_badge 0 get g_vc_badge_n 0 11
+vc_st = get g_vc_status 0
+if eq vc_st VC_ST_PASS
+vc_bdr = th_col TH_ACCENT_B
+vc_fg = th_col TH_WHITEHI
+end
+if eq vc_st VC_ST_FIX
+vc_bdr = th_col TH_ACCENT_A
+vc_fg = th_col TH_ACCENT_A
+end
+if eq vc_st VC_ST_FAIL
+vc_bg = th_col TH_CANCEL
+vc_bdr = th_col TH_BORDER_RED
+vc_fg = th_col TH_RED
+end
+else
+if ne get g_ma_has 0 0
+vc_mode = uint 4
+if ne get g_ma_ok 0 0
+vc_tw = fb_measure_s t_in_ma_ok 11
+vc_bdr = th_col TH_ACCENT_B
+vc_fg = th_col TH_WHITEHI
+else
+vc_tw = fb_measure_s t_in_ma_err 11
+vc_bg = th_col TH_CANCEL
+vc_bdr = th_col TH_BORDER_RED
+vc_fg = th_col TH_RED
+end
+end
+end
+end
+end
+vc_bw = add vc_tw 12
+if and gt rs_tx 16 le add vc_bx vc_bw sub rs_tx 16
+if ne ui_inrc mx my vc_bx vc_by vc_bw vc_bh 0
+if and ne vc_mode 1 ne vc_mode 3
+vc_bg = th_col TH_CHIPHI
+vc_bdr = th_col TH_BORDER_HI
+vc_fg = th_col TH_WHITEHI
+end
+end
+dl_rrect vc_bx vc_by vc_bw vc_bh 9 vc_bg
+dl_rstr vc_bx vc_by vc_bw vc_bh 9 1 vc_bdr
+if eq vc_mode 1
+dl_text_s add vc_bx 6 add vp_y 5 11 vc_fg t_in_vc_run
+else
+if eq vc_mode 3
+dl_text_s add vc_bx 6 add vp_y 5 11 vc_fg t_in_ma_run
+else
+if eq vc_mode 2
+dl_text add vc_bx 6 add vp_y 5 11 vc_fg g_vc_badge 0 get g_vc_badge_n 0
+else
+if eq vc_mode 4
+if ne get g_ma_ok 0 0
+dl_text_s add vc_bx 6 add vp_y 5 11 vc_fg t_in_ma_ok
+else
+dl_text_s add vc_bx 6 add vp_y 5 11 vc_fg t_in_ma_err
+end
+else
+dl_text_s add vc_bx 6 add vp_y 5 11 vc_fg t_in_vc_btn
+end
+end
+end
+end
+put g_hb_vc_x 0 vc_bx
+put g_hb_vc_y 0 vc_by
+put g_hb_vc_w 0 vc_bw
+put g_hb_vc_h 0 vc_bh
+end
 end
 dl_line px_t add cy_t 34 add px_t pw_t add cy_t 34 th_col TH_DIV
 
