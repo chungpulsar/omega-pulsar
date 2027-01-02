@@ -8,6 +8,14 @@ global g_hb_vc_x uint 1
 global g_hb_vc_y uint 1
 global g_hb_vc_w uint 1
 global g_hb_vc_h uint 1
+global g_hb_acc_x uint 1
+global g_hb_acc_y uint 1
+global g_hb_acc_w uint 1
+global g_hb_acc_h uint 1
+global g_hb_rej_x uint 1
+global g_hb_rej_y uint 1
+global g_hb_rej_w uint 1
+global g_hb_rej_h uint 1
 
 text t_in_sh0 "Phone"
 text t_in_sh1 "Tall"
@@ -21,6 +29,9 @@ text t_in_vc_run "Fixing..."
 text t_in_ma_run "Polish..."
 text t_in_ma_ok "Polished"
 text t_in_ma_err "Aud ERR"
+text t_in_prop_lbl "Proposal #"
+text t_in_prop_acc "Accept"
+text t_in_prop_rej "Reject"
 
 global g_sp_scrub_foc uint 1
 global g_sp_scrub_x0 int 1
@@ -766,6 +777,8 @@ if eq iw 0
 put g_hb_vram_w 0 0
 put g_hb_at_w 0 0
 put g_hb_vc_w 0 0
+put g_hb_acc_w 0 0
+put g_hb_rej_w 0 0
 sd_stop_gpu_mon
 ret
 end
@@ -1187,8 +1200,12 @@ note Pixel-accurate word-wrapped, scrollable recipe prompt (clipped cleanly abov
 pn = get g_cur_prompt_n 0
 y0 = y
 vh = int 0
-if gt lh add y 138
-vh = int sub lh add y 138
+pr_res = uint 138
+if ne get g_prop_pending 0 0
+pr_res = uint 174
+end
+if gt lh add y pr_res
+vh = int sub lh add y pr_res
 end
 tw = sub w 10
 if gt get g_sp_pr_maxs 0 0
@@ -1257,9 +1274,67 @@ sd_poll_mem
 ign_at = sd_poll_autotune
 ign_vc = sd_poll_critic
 ign_ma = sd_poll_master_audio
+ign_pr = sd_poll_proposal
 put g_hb_vram_w 0 0
 put g_hb_at_w 0 0
 put g_hb_vc_w 0 0
+put g_hb_acc_w 0 0
+put g_hb_rej_w 0 0
+if and ne get g_prop_pending 0 0 gt lh 184
+py_p = sub lh 164
+ph_p = uint 28
+dl_rrect x py_p w ph_p 9 th_col TH_INSPIN
+pr_bdr = th_col TH_BORDER_HI
+dl_rstr x py_p w ph_p 9 1 pr_bdr
+acc_w = add fb_measure_s t_in_prop_acc 11 16
+rej_w = add fb_measure_s t_in_prop_rej 11 16
+if ge w add add acc_w rej_w 16
+rej_x = sub add x w add rej_w 6
+acc_x = sub rej_x add acc_w 6
+pb_y = add py_p 4
+pb_h = uint 20
+if and ge acc_x add x 4 le add rej_x rej_w add x w
+tb_reset
+tb_app t_in_prop_lbl
+if gt get g_prop_id_len 0 0
+tb_app_slice g_prop_id 0 get g_prop_id_len 0
+end
+pl_w = fb_measure_utf8 g_tbuf 0 tb_len 11
+if lt add add x 8 pl_w sub acc_x 6
+dl_text add x 8 add py_p 8 11 th_col TH_SUBTEXT g_tbuf 0 tb_len
+end
+acc_bg = th_col TH_THUMB
+acc_bdr = th_col TH_ACCENT_B
+acc_fg = th_col TH_WHITEHI
+if ne ui_inrc mx my acc_x pb_y acc_w pb_h 0
+acc_bg = th_col TH_CHIPHI
+acc_bdr = th_col TH_BORDER_HI
+end
+dl_rrect acc_x pb_y acc_w pb_h 9 acc_bg
+dl_rstr acc_x pb_y acc_w pb_h 9 1 acc_bdr
+dl_text_s add acc_x 8 add pb_y 4 11 acc_fg t_in_prop_acc
+put g_hb_acc_x 0 acc_x
+put g_hb_acc_y 0 pb_y
+put g_hb_acc_w 0 acc_w
+put g_hb_acc_h 0 pb_h
+
+rej_bg = th_col TH_CANCEL
+rej_bdr = th_col TH_BORDER_RED
+rej_fg = th_col TH_RED
+if ne ui_inrc mx my rej_x pb_y rej_w pb_h 0
+rej_bg = th_col TH_CHIPHI
+rej_fg = th_col TH_WHITEHI
+end
+dl_rrect rej_x pb_y rej_w pb_h 9 rej_bg
+dl_rstr rej_x pb_y rej_w pb_h 9 1 rej_bdr
+dl_text_s add rej_x 8 add pb_y 4 11 rej_fg t_in_prop_rej
+put g_hb_rej_x 0 rej_x
+put g_hb_rej_y 0 pb_y
+put g_hb_rej_w 0 rej_w
+put g_hb_rej_h 0 pb_h
+end
+end
+end
 if gt lh 144
 cy_t = sub lh 128
 ch_t = uint 116

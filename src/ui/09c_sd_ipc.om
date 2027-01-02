@@ -2478,3 +2478,241 @@ put g_ma_pid 0 pid
 put g_ma_running 0 1
 ret 0
 end
+
+note Non-blocking Human-Gated Proposal Review (bin/propose-edit --accept / --reject) helpers (zero /bin/sh, fail-closed)
+global g_prop_pending uint 1
+global g_prop_id uchar 64
+global g_prop_id_len ulong 1
+global g_prop_running uint 1
+global g_prop_fd int 1
+global g_prop_pid long 1
+global g_prop_pipe uchar 8
+global g_prop_wst uchar 4
+global g_prop_pkt uchar 2048
+global g_prop_pkt_n ulong 1
+global g_prop_pkt_c ulong 1
+global g_prop_bin uchar 1024
+global g_prop_qpath uchar 1024
+global g_prop_rbuf uchar 256
+global g_prop_last_ok uint 1
+
+text t_prop_bin_rel "/bin/propose-edit"
+text t_prop_bin_loc "./bin/propose-edit"
+text t_prop_q_rel "/proposals.tsv"
+text t_prop_f_acc "--accept"
+text t_prop_f_rej "--reject"
+text t_prop_f_id "--id"
+text t_prop_f_q "--queue"
+
+fn sd_prop_pkt_reset to void
+put g_prop_pkt_n 0 2
+put g_prop_pkt_c 0 0
+end
+
+fn sd_prop_pkt_add a view uchar * off ulong n ulong to void
+p = get g_prop_pkt_n 0
+if gt add add p 2 n 2046
+ret
+end
+put g_prop_pkt p uchar and n 255
+put g_prop_pkt add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_prop_pkt add add p 2 i get a add off i
+i = add i 1
+end
+put g_prop_pkt_n 0 add add p 2 n
+put g_prop_pkt_c 0 add get g_prop_pkt_c 0 1
+end
+
+fn sd_prop_pkt_finish to ulong
+c = get g_prop_pkt_c 0
+put g_prop_pkt 0 uchar and c 255
+put g_prop_pkt 1 uchar and shr c 8 255
+ret get g_prop_pkt_n 0
+end
+
+fn sd_stop_proposal to void
+if eq get g_prop_running 0 0
+ret
+end
+pid = get g_prop_pid 0
+if gt pid 0
+ign_k = killpid int pid SD_SIGKILL
+wr = waitpid int pid g_prop_wst 0 4 0
+while eq wr -4 bound 16
+wr = waitpid int pid g_prop_wst 0 4 0
+end
+put g_prop_pid 0 0
+end
+fd = get g_prop_fd 0
+if ge fd 0
+ign_c = fclose fd
+put g_prop_fd 0 -1
+end
+put g_prop_running 0 0
+end
+
+fn sd_poll_proposal to uint
+if eq get g_prop_running 0 0
+ret 0
+end
+fd = get g_prop_fd 0
+pid = get g_prop_pid 0
+eof = uint 0
+iter = uint 0
+while lt iter 4 bound 4
+r = waitio fd 1 0
+if le r 0
+break
+end
+rd = read fd g_prop_rbuf 0 256
+if le rd 0
+if eq rd -4
+iter = add iter 1
+continue
+end
+eof = uint 1
+break
+end
+iter = add iter 1
+end
+done = uint 0
+if eq eof 0
+wr = waitpid int pid g_prop_wst 0 4 SD_WNOHANG
+if eq wr pid
+done = uint 1
+end
+else
+wr2 = waitpid int pid g_prop_wst 0 4 0
+while eq wr2 -4 bound 16
+wr2 = waitpid int pid g_prop_wst 0 4 0
+end
+done = uint 1
+end
+if eq done 0
+ret 0
+end
+ign_c = fclose fd
+put g_prop_fd 0 -1
+put g_prop_pid 0 0
+put g_prop_running 0 0
+sig = and uint get g_prop_wst 0 127
+code = uint get g_prop_wst 1
+if and eq sig 0 eq code 0
+put g_prop_last_ok 0 1
+ret 1
+end
+put g_prop_last_ok 0 0
+ret 2
+end
+
+fn sd_run_proposal is_accept uint to int
+if eq get g_prop_pending 0 0
+ret -1
+end
+idn = get g_prop_id_len 0
+if or eq idn 0 gt idn 60
+ret -1
+end
+vi = ulong 0
+while lt vi idn bound 64
+vc = get g_prop_id vi
+if or lt vc 33 gt vc 126
+ret -1
+end
+vi = add vi 1
+end
+bn = ulong 0
+qn = ulong 0
+dl = get g_sd_dlen 0
+if gt dl 0
+i = ulong 0
+while and lt i dl lt bn 980 bound 1024
+put g_prop_bin bn get g_sd_dir i
+bn = add bn 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_prop_bin_rel lt bn 1010 bound 32
+put g_prop_bin bn get t_prop_bin_rel j
+bn = add bn 1
+j = add j 1
+end
+i2 = ulong 0
+while and lt i2 dl lt qn 980 bound 1024
+put g_prop_qpath qn get g_sd_dir i2
+qn = add qn 1
+i2 = add i2 1
+end
+j2 = ulong 0
+while and lt j2 len t_prop_q_rel lt qn 1010 bound 32
+put g_prop_qpath qn get t_prop_q_rel j2
+qn = add qn 1
+j2 = add j2 1
+end
+else
+j = ulong 0
+while and lt j len t_prop_bin_loc lt bn 1010 bound 32
+put g_prop_bin bn get t_prop_bin_loc j
+bn = add bn 1
+j = add j 1
+end
+end
+if ne faccess g_prop_bin 0 bn 1 0
+ret -1
+end
+sd_stop_proposal
+sd_prop_pkt_reset
+sd_prop_pkt_add g_prop_bin 0 bn
+if ne is_accept 0
+sd_prop_pkt_add t_prop_f_acc 0 len t_prop_f_acc
+else
+sd_prop_pkt_add t_prop_f_rej 0 len t_prop_f_rej
+end
+sd_prop_pkt_add t_prop_f_id 0 len t_prop_f_id
+sd_prop_pkt_add g_prop_id 0 idn
+if gt qn 0
+sd_prop_pkt_add t_prop_f_q 0 len t_prop_f_q
+sd_prop_pkt_add g_prop_qpath 0 qn
+end
+pklen = sd_prop_pkt_finish
+if lt pipefds g_prop_pipe 0 8 0 0
+ret -1
+end
+out_r = sd_fd_le g_prop_pipe 0
+out_w = sd_fd_le g_prop_pipe 4
+pid = fork
+if lt pid 0
+ign1 = fclose out_r
+ign2 = fclose out_w
+ret -1
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+ignc1 = fclose out_r
+if ne out_w 1
+ignc2 = fclose out_w
+end
+ex = execprog g_prop_pkt 0 pklen
+exit 127
+end
+ignp = fclose out_w
+put g_prop_fd 0 out_r
+put g_prop_pid 0 pid
+put g_prop_running 0 1
+put g_prop_pending 0 0
+ret 0
+end
+
+fn sd_accept_proposal to int
+ret sd_run_proposal 1
+end
+
+fn sd_reject_proposal to int
+ret sd_run_proposal 0
+end
