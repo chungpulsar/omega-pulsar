@@ -12,6 +12,15 @@ const SD_ST_IDLE uint 0
 const SD_ST_LOAD uint 1
 const SD_ST_RUN uint 2
 
+const SD_KIND_IMG uint 0
+const SD_KIND_VID uint 1
+const SD_KIND_REFINE uint 2
+
+const SD_VRAM_AUTO uint 0
+const SD_VRAM_16G uint 1
+const SD_VRAM_12G uint 2
+const SD_VRAM_8G uint 3
+
 global g_sd_dir uchar 1024
 global g_sd_dlen ulong 1
 
@@ -58,6 +67,8 @@ global g_sd_audio uint 1
 global g_sd_vid_init uchar 1024
 global g_sd_vid_init_len ulong 1
 global g_sd_pr_kind uchar 16
+global g_sd_wrk_buf uchar 512
+global g_sd_wrk_len ulong 1
 
 global g_sd_lr_cnt uint 1
 global g_sd_lr_names uchar 1024
@@ -72,6 +83,8 @@ global g_sd_state uint 1
 global g_sd_warm uint 1
 global g_sd_unloaded uint 1
 global g_sd_warm_pr int 1
+global g_sd_vram_cap uint 1
+global g_sd_warm_vram uint 1
 global g_sd_pending_jobs uint 1
 global g_sd_pid long 1
 global g_sd_wfd int 1
@@ -215,16 +228,26 @@ text t_sd_err_mask "Paint a mask on the image first"
 text t_sd_err_spawn "Cannot start Pure-Omega worker"
 text t_sd_err_dead "Worker exited unexpectedly (check Vulkan driver, VRAM, or model weights)"
 text t_sd_envdebug "OMEGAPULSAR_DEBUG="
+text t_sd_envvram "OMEGAPULSAR_VRAM_MB="
+text t_sd_envv16 "OMEGAPULSAR_VRAM_MB=16384"
+text t_sd_envv12 "OMEGAPULSAR_VRAM_MB=12288"
+text t_sd_envv8 "OMEGAPULSAR_VRAM_MB=8192"
+text t_sd_vram_rst "VRAM cap updated (reloads on next run)"
 text t_sd_dbg_arg "debug=1"
 text t_sd_dbg_exit "worker exit "
 text t_sd_dbg_sig "worker signal "
 text t_sd_err_px "Size exceeds safe pixel limit (max 9437184 px)"
 text t_sd_err_vidmask "Masked edit is only available in Image mode"
-text t_sd_bin_mp4 "/bin/spv2mp4"
-text t_sd_err_mp4 "Export MP4 failed (check bin/spv2mp4)"
+text t_sd_bin_mp4 "/bin/om-media"
+text t_sd_mp4_enc "encode"
+text t_sd_mp4_out "--out"
+text t_sd_mp4_aud "--audio"
+text t_sd_mp4_auto "auto"
+text t_sd_err_mp4 "Export MP4 failed (check bin/om-media)"
 text t_sd_loaded_p "Loaded #"
 text t_sd_def_samp "euler"
 text t_sd_ksteps "steps"
+text t_sd_kwrk "worker"
 text t_sd_kcfg "cfg"
 text t_sd_ksamp "sampler"
 text t_sd_binvk "/bin/omega-vk-worker"
@@ -252,6 +275,7 @@ text t_sd_kmaxfr "max_frames"
 text t_sd_clamped "Clamped to model max"
 text t_sd_err_cap "Exceeds model max size/frames"
 text t_sd_vvid "vid"
+text t_sd_vref "refine"
 text t_sd_kvid "kind=vid"
 text t_sd_kframes "frames="
 text t_sd_kfps "fps="
@@ -377,6 +401,8 @@ put g_sd_state 0 SD_ST_IDLE
 put g_sd_warm 0 0
 put g_sd_unloaded 0 0
 put g_sd_warm_pr 0 -1
+put g_sd_vram_cap 0 SD_VRAM_AUTO
+put g_sd_warm_vram 0 SD_VRAM_AUTO
 put g_sd_pending_jobs 0 0
 put g_sd_pid 0 -1
 put g_sd_wfd 0 -1
@@ -509,6 +535,7 @@ end
 put g_sd_sampn 0 len t_sd_def_samp
 put g_sd_pr_kind ulong idx uchar 0
 put g_sd_note_n 0 0
+put g_sd_wrk_len 0 0
 put g_sd_max_w 0 4096
 put g_sd_max_h 0 4096
 put g_sd_max_fr 0 121
@@ -592,8 +619,11 @@ put g_sd_cfgn 0 ci
 put g_sd_cfg10 0 sd_parse_cfg10 g_sd_cfg 0 ci
 end
 if eq sd_key_eq ls klen t_sd_kkind 1
-if and eq vlen 3 and eq get g_sd_fbuf vo 118 and eq get g_sd_fbuf add vo 1 105 eq get g_sd_fbuf add vo 2 100
-put g_sd_pr_kind ulong idx uchar 1
+if eq sd_key_eq vo vlen t_sd_vvid 1
+put g_sd_pr_kind ulong idx uchar SD_KIND_VID
+end
+if eq sd_key_eq vo vlen t_sd_vref 1
+put g_sd_pr_kind ulong idx uchar SD_KIND_REFINE
 end
 end
 if eq sd_key_eq ls klen t_sd_knote 1
@@ -603,6 +633,14 @@ put g_sd_note ni get g_sd_fbuf add vo ni
 ni = add ni 1
 end
 put g_sd_note_n 0 ni
+end
+if eq sd_key_eq ls klen t_sd_kwrk 1
+wi = ulong 0
+while and lt wi vlen lt wi 510 bound 512
+put g_sd_wrk_buf wi get g_sd_fbuf add vo wi
+wi = add wi 1
+end
+put g_sd_wrk_len 0 wi
 end
 if eq sd_key_eq ls klen t_sd_kmaxw 1
 mw = sd_parse_u32_fbuf vo vlen
@@ -831,11 +869,14 @@ end
 if and gt lend ls eq get g_sd_fbuf sub lend 1 13
 lend = sub lend 1
 end
-if and ge sub lend ls 8 eq get g_sd_fbuf ls 107
-if and eq get g_sd_fbuf add ls 1 105 and eq get g_sd_fbuf add ls 2 110 and eq get g_sd_fbuf add ls 3 100 eq get g_sd_fbuf add ls 4 9
-if and eq get g_sd_fbuf add ls 5 118 and eq get g_sd_fbuf add ls 6 105 eq get g_sd_fbuf add ls 7 100
-put g_sd_pr_kind ulong idx uchar 1
+if and ge sub lend ls 8 and eq sd_key_eq ls 4 t_sd_kkind 1 eq get g_sd_fbuf add ls 4 9
+vo = add ls 5
+vlen = sub lend vo
+if eq sd_key_eq vo vlen t_sd_vvid 1
+put g_sd_pr_kind ulong idx uchar SD_KIND_VID
 end
+if eq sd_key_eq vo vlen t_sd_vref 1
+put g_sd_pr_kind ulong idx uchar SD_KIND_REFINE
 end
 end
 pos = add lend 1
@@ -947,15 +988,59 @@ put g_sd_env_n 0 add add p 2 n
 put g_sd_env_c 0 add c 1
 end
 
+fn sd_eone_pfx n ulong t view uchar * to uint
+tl = len t
+if lt n tl
+ret 0
+end
+i = ulong 0
+while lt i tl bound 64
+if ne get g_sd_eone i get t i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn sd_eone_set t view uchar * to ulong
+tl = len t
+i = ulong 0
+while and lt i tl lt i 1020 bound 128
+put g_sd_eone i get t i
+i = add i 1
+end
+ret i
+end
+
 fn sd_env_build to ulong
 put g_sd_env_n 0 2
 put g_sd_env_c 0 0
+cap = get g_sd_vram_cap 0
+if eq cap SD_VRAM_16G
+vn = sd_eone_set t_sd_envv16
+sd_env_put vn
+end
+if eq cap SD_VRAM_12G
+vn = sd_eone_set t_sd_envv12
+sd_env_put vn
+end
+if eq cap SD_VRAM_8G
+vn = sd_eone_set t_sd_envv8
+sd_env_put vn
+end
 ec = envcnt
 i = ulong 0
 while lt long i ec bound 256
 k = envread i g_sd_eone 0 1020
 if gt k 0
+skip = uint 0
+if ne cap SD_VRAM_AUTO
+skip = sd_eone_pfx ulong k t_sd_envvram
+end
+if eq skip 0
 sd_env_put ulong k
+end
 end
 i = add i 1
 end
@@ -1395,6 +1480,7 @@ end
 put g_sd_state 0 SD_ST_IDLE
 put g_sd_warm 0 0
 put g_sd_warm_pr 0 -1
+put g_sd_warm_vram 0 SD_VRAM_AUTO
 put g_sd_req_pend 0 0
 put g_sd_rlen 0 0
 put g_sd_prog_cur 0 0
@@ -1721,9 +1807,36 @@ put g_tmp_path p get g_sd_dir i
 p = add p 1
 i = add i 1
 end
-note Prefer Pure-Omega Vulkan GPU workers for FLUX.3 Klein and LTX-2.5
+note Prefer explicit preset worker= if set, else Pure-Omega GPU workers for FLUX.3 Klein and LTX-2.5
 use_vk = ulong 0
-is_img = eq get g_sd_pr_kind get g_sd_pr_sel 0 0
+wl = get g_sd_wrk_len 0
+if gt wl 0
+p0 = ulong 0
+if eq get g_sd_wrk_buf 0 47
+j = ulong 0
+while and lt j wl lt p0 1010 bound 512
+put g_tmp_path p0 get g_sd_wrk_buf j
+p0 = add p0 1
+j = add j 1
+end
+else
+p0 = p
+put g_tmp_path p0 uchar 47
+p0 = add p0 1
+j = ulong 0
+while and lt j wl lt p0 1010 bound 512
+put g_tmp_path p0 get g_sd_wrk_buf j
+p0 = add p0 1
+j = add j 1
+end
+end
+if eq faccess g_tmp_path 0 p0 1 0
+p = p0
+use_vk = ulong 1
+end
+end
+is_img = eq uint get g_sd_pr_kind ulong get g_sd_pr_sel 0 SD_KIND_IMG
+is_vid = eq uint get g_sd_pr_kind ulong get g_sd_pr_sel 0 SD_KIND_VID
 if and eq use_vk 0 and is_img and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 5 0
 p0 = p
 j = ulong 0
@@ -1737,7 +1850,7 @@ p = p0
 use_vk = ulong 1
 end
 end
-if and eq use_vk 0 and not is_img and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 5 0
+if and eq use_vk 0 and is_vid and ne get g_sd_sl_set 1 0 ne get g_sd_sl_set 5 0
 p0 = p
 j = ulong 0
 while and lt j len t_sd_binlx lt p0 1010 bound 32
@@ -1857,6 +1970,7 @@ put g_sd_state 0 SD_ST_LOAD
 put g_sd_t0 0 monons
 put g_sd_warm 0 0
 put g_sd_warm_pr 0 int get g_sd_pr_sel 0
+put g_sd_warm_vram 0 get g_sd_vram_cap 0
 put g_sd_rlen 0 0
 put g_sd_prog_cur 0 0
 put g_sd_prog_tot 0 0
@@ -2233,7 +2347,7 @@ if lt sd_build_req is_edit 0
 put g_sd_pending_jobs 0 0
 ret -1
 end
-if and ne get g_sd_warm 0 0 eq get g_sd_warm_pr 0 int get g_sd_pr_sel 0
+if and ne get g_sd_warm 0 0 and eq get g_sd_warm_pr 0 int get g_sd_pr_sel 0 eq get g_sd_warm_vram 0 get g_sd_vram_cap 0
 if eq sd_send_pending_req 0
 ret 0
 end
@@ -2307,6 +2421,78 @@ sp_set_toast t_sd_clamped 2200
 end
 end
 
+fn sd_kind_in_mode k uint m uint to uint
+if eq k m
+ret 1
+end
+if and eq m 0 eq k SD_KIND_REFINE
+ret 1
+end
+ret 0
+end
+
+fn sd_vram_cap_mb to uint
+c = get g_sd_vram_cap 0
+if eq c SD_VRAM_16G
+ret 16384
+end
+if eq c SD_VRAM_12G
+ret 12288
+end
+if eq c SD_VRAM_8G
+ret 8192
+end
+ret 0
+end
+
+fn sd_vram_is_streamed to uint
+cap = get g_sd_vram_cap 0
+is_vid = uint 0
+if ne get g_sd_mode 0 0
+is_vid = uint 1
+else
+sel = get g_sd_pr_sel 0
+if lt sel get g_sd_pr_cnt 0
+if eq uint get g_sd_pr_kind ulong sel SD_KIND_VID
+is_vid = uint 1
+end
+end
+end
+if eq cap SD_VRAM_8G
+ret 1
+end
+if and ne is_vid 0 or eq cap SD_VRAM_16G eq cap SD_VRAM_12G
+ret 1
+end
+if eq cap SD_VRAM_AUTO
+tot = get g_sd_vram_tot 0
+if gt tot 0
+if and ne is_vid 0 le tot 16896
+ret 1
+end
+if and eq is_vid 0 le tot 8704
+ret 1
+end
+end
+end
+ret 0
+end
+
+fn sd_set_vram_cap c uint to void
+nc = c
+if ge nc 4
+nc = uint 0
+end
+if eq nc get g_sd_vram_cap 0
+ret
+end
+put g_sd_vram_cap 0 nc
+if and eq get g_sd_state 0 SD_ST_IDLE ne get g_sd_warm 0 0
+sd_stop_worker
+sp_set_toast t_sd_vram_rst 2200
+end
+end
+
 fn sd_switch_model idx uint to void
 if ge idx get g_sd_pr_cnt 0
 ret
@@ -2317,10 +2503,12 @@ end
 put g_sd_pr_sel 0 idx
 sd_load_preset idx
 sd_clamp_caps 1
-if eq uint get g_sd_pr_kind ulong idx 1
+if eq uint get g_sd_pr_kind ulong idx SD_KIND_VID
 put g_sd_last_vid 0 idx
 else
+if eq uint get g_sd_pr_kind ulong idx SD_KIND_IMG
 put g_sd_last_img 0 idx
+end
 end
 put g_sd_cfg10 0 sd_parse_cfg10 g_sd_cfg 0 get g_sd_cfgn 0
 put g_sd_unloaded 0 0
@@ -2339,20 +2527,28 @@ if eq cnt 0
 ret
 end
 cur = get g_sd_pr_sel 0
-if eq uint get g_sd_pr_kind ulong cur m
+if eq sd_kind_in_mode uint get g_sd_pr_kind ulong cur m 1
 ret
 end
 want = get g_sd_last_img 0
 if eq m 1
 want = get g_sd_last_vid 0
 end
-if and lt want cnt eq uint get g_sd_pr_kind ulong want m
+if and lt want cnt eq sd_kind_in_mode uint get g_sd_pr_kind ulong want m 1
 sd_switch_model want
 ret
 end
 i = uint 0
 while lt i cnt bound 16
 if eq uint get g_sd_pr_kind ulong i m
+sd_switch_model i
+ret
+end
+i = add i 1
+end
+i = uint 0
+while lt i cnt bound 16
+if eq sd_kind_in_mode uint get g_sd_pr_kind ulong i m 1
 sd_switch_model i
 ret
 end
@@ -2385,7 +2581,20 @@ j = add j 1
 end
 sd_pkt_reset
 sd_pkt_add g_tmp_path 0 p
+sd_pkt_add t_sd_mp4_enc 0 len t_sd_mp4_enc
 sd_pkt_add g_sd_out_abs 0 al
+sd_pkt_add t_sd_mp4_out 0 len t_sd_mp4_out
+k0 = ulong 0
+while and lt k0 al lt k0 1020 bound 1024
+put g_tmp_path k0 get g_sd_out_abs k0
+k0 = add k0 1
+end
+put g_tmp_path sub al 3 uchar 109
+put g_tmp_path sub al 2 uchar 112
+put g_tmp_path sub al 1 uchar 52
+sd_pkt_add g_tmp_path 0 al
+sd_pkt_add t_sd_mp4_aud 0 len t_sd_mp4_aud
+sd_pkt_add t_sd_mp4_auto 0 len t_sd_mp4_auto
 plen = sd_pkt_finish
 pid = fork
 if lt pid 0
@@ -2442,6 +2651,8 @@ j = add j 1
 end
 sd_pkt_reset
 sd_pkt_add g_tmp_path 0 p
+sd_pkt_add t_sd_mp4_enc 0 len t_sd_mp4_enc
+in_len = ulong 0
 if and gt dl 0 ne get g_img_path 0 47
 q = ulong 0
 k = ulong 0
@@ -2458,10 +2669,25 @@ put g_tmp_path q get g_img_path m
 q = add q 1
 m = add m 1
 end
-sd_pkt_add g_tmp_path 0 q
+in_len = q
 else
-sd_pkt_add g_img_path 0 il
+m = ulong 0
+while and lt m il lt m 1020 bound 1024
+put g_tmp_path m get g_img_path m
+m = add m 1
 end
+in_len = m
+end
+sd_pkt_add g_tmp_path 0 in_len
+sd_pkt_add t_sd_mp4_out 0 len t_sd_mp4_out
+if ge in_len 4
+put g_tmp_path sub in_len 3 uchar 109
+put g_tmp_path sub in_len 2 uchar 112
+put g_tmp_path sub in_len 1 uchar 52
+end
+sd_pkt_add g_tmp_path 0 in_len
+sd_pkt_add t_sd_mp4_aud 0 len t_sd_mp4_aud
+sd_pkt_add t_sd_mp4_auto 0 len t_sd_mp4_auto
 plen = sd_pkt_finish
 pid = fork
 if lt pid 0

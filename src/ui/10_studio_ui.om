@@ -143,6 +143,13 @@ text t_in_vrm_s "VRAM"
 text t_in_dsk_s "DISK"
 text t_in_g_u "G"
 text t_in_free_s "G free"
+text t_in_vc0 "VRAM: Auto"
+text t_in_vc1 "VRAM: 16 GB"
+text t_in_vc2 "VRAM: 12 GB"
+text t_in_vc3 "VRAM: 8 GB"
+text t_in_res "Resident"
+text t_in_strm "Streamed"
+text t_sp_refine "Refine"
 text t_vb_play ">"
 text t_vb_pause "||"
 text t_vb_prev "<"
@@ -381,12 +388,16 @@ global g_hb_ch_bat_x uint 1
 global g_hb_ch_bat_w uint 1
 global g_hb_thm_x uint 1
 global g_hb_thm_w uint 1
+global g_hb_vram_x uint 1
+global g_hb_vram_y uint 1
+global g_hb_vram_w uint 1
+global g_hb_vram_h uint 1
 
 fn sp_sync_flags to void
 if and gt get g_sd_pr_cnt 0 0 eq get g_sd_state 0 SD_ST_IDLE
 sel_i = get g_sd_pr_sel 0
 if lt sel_i get g_sd_pr_cnt 0
-if ne uint get g_sd_pr_kind ulong sel_i get g_sd_mode 0
+if eq sd_kind_in_mode uint get g_sd_pr_kind ulong sel_i get g_sd_mode 0 0
 sd_set_mode get g_sd_mode 0
 end
 end
@@ -3051,6 +3062,7 @@ end
 fn sp_emit_inspector lw uint lh uint to void
 iw = sp_insp_w lw
 if eq iw 0
+put g_hb_vram_w 0 0
 sd_stop_gpu_mon
 ret
 end
@@ -3472,8 +3484,8 @@ note Pixel-accurate word-wrapped, scrollable recipe prompt (clipped cleanly abov
 pn = get g_cur_prompt_n 0
 y0 = y
 vh = int 0
-if gt lh add y 106
-vh = int sub lh add y 106
+if gt lh add y 138
+vh = int sub lh add y 138
 end
 tw = sub w 10
 if gt get g_sp_pr_maxs 0 0
@@ -3537,11 +3549,12 @@ dl_clip_reset
 end
 end
 
-note Docked Option-A Recessed Hardware Telemetry Card (CPU / GPU / RAM / VRAM / DISK)
+note Docked Option-A Recessed Hardware Telemetry Card (VRAM Cap + Resident/Streamed + CPU / GPU / RAM / VRAM / DISK)
 sd_poll_mem
-if gt lh 112
-cy_t = sub lh 96
-ch_t = uint 84
+put g_hb_vram_w 0 0
+if gt lh 144
+cy_t = sub lh 128
+ch_t = uint 116
 dl_rrect x cy_t w ch_t 10 th_col TH_INSPIN
 tel_bdr = uint 0x1effffff
 if eq get g_ui_theme 0 THEME_DAYLIGHT
@@ -3553,8 +3566,77 @@ pw_t = sub w 20
 cw_t = shr sub pw_t 12 1
 rx_t = add px_t add cw_t 12
 
+note Row 0: VRAM Tier Selector Pill (left) | Resident / Streamed Status (right)
+vc_v = get g_sd_vram_cap 0
+vl_w = fb_measure_s t_in_vc0 11
+if eq vc_v SD_VRAM_16G
+vl_w = fb_measure_s t_in_vc1 11
+end
+if eq vc_v SD_VRAM_12G
+vl_w = fb_measure_s t_in_vc2 11
+end
+if eq vc_v SD_VRAM_8G
+vl_w = fb_measure_s t_in_vc3 11
+end
+vp_w = add vl_w 18
+vp_h = uint 22
+vp_y = add cy_t 7
+vp_hov = ui_inrc mx my px_t vp_y vp_w vp_h
+vp_bg = th_col TH_CHIP
+vp_bdr = th_col TH_BORDER
+vp_fg = th_col TH_SUBTEXT
+if ne vc_v SD_VRAM_AUTO
+vp_bg = th_col TH_THUMB
+vp_bdr = th_col TH_BORDER_HI
+vp_fg = th_col TH_WHITEHI
+else
+if ne vp_hov 0
+vp_bg = th_col TH_CHIPHI
+vp_bdr = th_col TH_BORDER_HI
+vp_fg = th_col TH_WHITEHI
+end
+end
+if and ne vc_v SD_VRAM_AUTO ne vp_hov 0
+vp_bg = th_col TH_CHIPHI
+end
+sp_draw_machined px_t vp_y vp_w vp_h 11 vp_bg vp_bdr
+if eq vc_v SD_VRAM_AUTO
+dl_text_s add px_t 9 add vp_y 5 11 vp_fg t_in_vc0
+end
+if eq vc_v SD_VRAM_16G
+dl_text_s add px_t 9 add vp_y 5 11 vp_fg t_in_vc1
+end
+if eq vc_v SD_VRAM_12G
+dl_text_s add px_t 9 add vp_y 5 11 vp_fg t_in_vc2
+end
+if eq vc_v SD_VRAM_8G
+dl_text_s add px_t 9 add vp_y 5 11 vp_fg t_in_vc3
+end
+put g_hb_vram_x 0 px_t
+put g_hb_vram_y 0 vp_y
+put g_hb_vram_w 0 vp_w
+put g_hb_vram_h 0 vp_h
+
+is_strm = sd_vram_is_streamed
+rs_w = fb_measure_s t_in_res 11
+rs_col = th_col TH_ACCENT_B
+rs_fg = th_col TH_SUBTEXT
+if ne is_strm 0
+rs_w = fb_measure_s t_in_strm 11
+rs_col = th_col TH_ACCENT_A
+rs_fg = th_col TH_ACCENT_A
+end
+rs_tx = sub add px_t pw_t rs_w
+sp_draw_gem sub rs_tx 11 add vp_y 8 6 rs_col
+if ne is_strm 0
+dl_text_s rs_tx add vp_y 5 11 rs_fg t_in_strm
+else
+dl_text_s rs_tx add vp_y 5 11 rs_fg t_in_res
+end
+dl_line px_t add cy_t 34 add px_t pw_t add cy_t 34 th_col TH_DIV
+
 note Row 1: CPU (left) | GPU (right)
-ry1 = add cy_t 8
+ry1 = add cy_t 40
 dl_text_s px_t ry1 11 th_col TH_META t_in_cpu_s
 cpct = uint 0
 if ne get g_sd_cpu_ok 0 0
@@ -3596,7 +3678,7 @@ dl_rrect rx_t add ry1 15 gf1 3 2 gc1
 end
 
 note Row 2: RAM (left) | VRAM (right)
-ry2 = add cy_t 34
+ry2 = add cy_t 65
 dl_text_s px_t ry2 11 th_col TH_META t_in_ram_s
 rpct = uint 0
 if gt get g_sd_ram_tot 0 0
@@ -3650,7 +3732,7 @@ dl_rrect rx_t add ry2 15 vf1 3 2 vc1
 end
 
 note Row 3: DISK (full width)
-ry3 = add cy_t 60
+ry3 = add cy_t 90
 dl_text_s px_t ry3 11 th_col TH_META t_in_dsk_s
 dpct = uint 0
 if ne get g_sd_disk_ok 0 0
@@ -3686,14 +3768,22 @@ py = get g_sp_pop_y 0
 if eq pop POP_MODEL
 cnt = get g_sd_pr_cnt 0
 vis = uint 0
+has_ref = uint 0
 i = uint 0
 while lt i cnt bound 16
-if eq uint get g_sd_pr_kind ulong i get g_sd_mode 0
+ki = uint get g_sd_pr_kind ulong i
+if eq sd_kind_in_mode ki get g_sd_mode 0 1
 vis = add vis 1
+if eq ki SD_KIND_REFINE
+has_ref = uint 1
+end
 end
 i = add i 1
 end
 pw = uint 180
+if ne has_ref 0
+pw = uint 216
+end
 ph = add mul add vis 1 28 20
 if lt py ph
 py = ph
@@ -3704,13 +3794,18 @@ dl_rstr px by pw ph 12 1 th_col TH_BORDER
 iy = add by 8
 i = uint 0
 while lt i cnt bound 16
-if eq uint get g_sd_pr_kind ulong i get g_sd_mode 0
+ki = uint get g_sd_pr_kind ulong i
+if eq sd_kind_in_mode ki get g_sd_mode 0 1
 bg = th_col TH_CARD
 if or eq i get g_sd_pr_sel 0 ne ui_inrc mx my add px 6 iy sub pw 12 26 0
 bg = th_col TH_CHIPHI
 end
 dl_rrect add px 6 iy sub pw 12 26 6 bg
 dl_text add px 14 add iy 5 14 th_col TH_TEXT g_sd_pr_names get g_sd_pr_noff ulong i get g_sd_pr_nlen ulong i
+if eq ki SD_KIND_REFINE
+rfw = fb_measure_s t_sp_refine 11
+dl_text_s sub add px pw add rfw 14 add iy 7 11 th_col TH_ACCENT_A t_sp_refine
+end
 iy = add iy 28
 end
 i = add i 1
@@ -4223,6 +4318,7 @@ text t_tip_use "Load this image's prompt and settings"
 text t_tip_copy "Copy prompt"
 text t_tip_loaded "loaded"
 text t_tip_img "Image"
+text t_tip_ref "Refine"
 text t_tip_vid "Video"
 text t_tip_vida "Video + audio"
 text t_tip_loading "loading"
@@ -4478,14 +4574,18 @@ if gt get g_sd_note_n 0 0
 tip_cat g_sd_note 0 get g_sd_note_n 0
 else
 sel = ulong get g_sd_pr_sel 0
-if eq uint get g_sd_pr_kind sel 1
+if eq uint get g_sd_pr_kind sel SD_KIND_VID
 if ne get g_sd_sl_set 9 0
 tip_cat t_tip_vida 0 len t_tip_vida
 else
 tip_cat t_tip_vid 0 len t_tip_vid
 end
 else
+if eq uint get g_sd_pr_kind sel SD_KIND_REFINE
+tip_cat t_tip_ref 0 len t_tip_ref
+else
 tip_cat t_tip_img 0 len t_tip_img
+end
 end
 end
 ret
@@ -6118,14 +6218,22 @@ py = get g_sp_pop_y 0
 if eq pop POP_MODEL
 cnt = get g_sd_pr_cnt 0
 vis = uint 0
+has_ref = uint 0
 i = uint 0
 while lt i cnt bound 16
-if eq uint get g_sd_pr_kind ulong i get g_sd_mode 0
+ki = uint get g_sd_pr_kind ulong i
+if eq sd_kind_in_mode ki get g_sd_mode 0 1
 vis = add vis 1
+if eq ki SD_KIND_REFINE
+has_ref = uint 1
+end
 end
 i = add i 1
 end
 pw = uint 180
+if ne has_ref 0
+pw = uint 216
+end
 ph = add mul add vis 1 28 20
 if lt py ph
 py = ph
@@ -6135,7 +6243,7 @@ if eq ui_inrc mx my px by pw ph 1
 iy = add by 8
 i = uint 0
 while lt i cnt bound 16
-if eq uint get g_sd_pr_kind ulong i get g_sd_mode 0
+if eq sd_kind_in_mode uint get g_sd_pr_kind ulong i get g_sd_mode 0 1
 if eq ui_inrc mx my add px 6 iy sub pw 12 26 1
 sd_switch_model i
 put g_sp_pop 0 POP_NONE
@@ -6784,6 +6892,16 @@ put g_sp_fld_fresh 0 1
 end
 ret 1
 end
+end
+
+note VRAM cap tier pill cycler (Auto / 16 GB / 12 GB / 8 GB)
+if and gt get g_hb_vram_w 0 0 eq ui_inrc mx my get g_hb_vram_x 0 get g_hb_vram_y 0 get g_hb_vram_w 0 get g_hb_vram_h 0 1
+next_vc = add get g_sd_vram_cap 0 1
+if ge next_vc 4
+next_vc = uint 0
+end
+sd_set_vram_cap next_vc
+ret 1
 end
 
 note Selected Prompt Use prompt / Copy / Double-click highlight
