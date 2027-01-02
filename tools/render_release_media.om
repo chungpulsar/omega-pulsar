@@ -1,0 +1,626 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note tools/render_release_media.om: 100% Pure-Omega release social media generator (zero /bin/sh, zero bash, zero make).
+note Usage: ./bin/render-release-media [VERSION] [OUT_DIR]
+note Defaults: VERSION=v1.2.0, OUT_DIR=out
+note Produces:
+note   <OUT_DIR>/<VERSION>-poster-x.png   (1600x1200 4:3 X feed poster)
+note   <OUT_DIR>/x-banner-1500x500.png    (1500x500 3:1 X profile header banner)
+
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_TRUNC int 512
+const MODE_0644 int 420
+const MODE_0755 int 493
+
+global rm_ver uchar 128
+global rm_ver_n ulong 1
+global rm_out uchar 512
+global rm_out_n ulong 1
+global rm_p_poster uchar 1024
+global rm_p_poster_n ulong 1
+global rm_p_banner uchar 1024
+global rm_p_banner_n ulong 1
+global rm_pill uchar 256
+global rm_pill_n ulong 1
+
+global rm_av uchar 8192
+global rm_av_n ulong 1
+global rm_av_c ulong 1
+global rm_st uchar 4
+
+text t_def_ver "v1.2.0"
+text t_def_out "out"
+text t_om_media "./bin/om-media"
+text t_logo_svg "docs/banner-dark.svg"
+text t_f_bold "/usr/share/fonts/noto/NotoSans-Bold.ttf"
+text t_f_reg "/usr/share/fonts/noto/NotoSans-Regular.ttf"
+text t_f_mono "/usr/share/fonts/noto/NotoSansMono-Bold.ttf"
+
+text t_tmp_psvg "/tmp/om_rel_poster_x.svg"
+text t_tmp_bsvg "/tmp/om_rel_banner_x.svg"
+text t_tmp_pbg "/tmp/om_rel_poster_bg.png"
+text t_tmp_plg "/tmp/om_rel_logo_lg.png"
+text t_tmp_pov "/tmp/om_rel_poster_ov.png"
+text t_tmp_pt1 "/tmp/om_rel_poster_t1.png"
+text t_tmp_pt2 "/tmp/om_rel_poster_t2.png"
+text t_tmp_bbg "/tmp/om_rel_banner_bg.png"
+text t_tmp_bsm "/tmp/om_rel_logo_sm.png"
+text t_tmp_bov "/tmp/om_rel_banner_ov.png"
+text t_tmp_bt1 "/tmp/om_rel_banner_t1.png"
+
+text t_sfx_poster "-poster-x.png"
+text t_sfx_banner "x-banner-1500x500.png"
+text t_pill_pre "RELEASE "
+text t_pill_suf "  ·  MIT"
+
+text t_c_svg "svg2png"
+text t_c_ov "overlay"
+text t_c_dt "drawtext"
+text t_fl_size "--size"
+text t_fl_x "--x"
+text t_fl_y "--y"
+text t_fl_font "--font"
+text t_fl_text "--text"
+text t_fl_col "--color"
+text t_fl_shd "--shadow"
+text t_fl_ctr "--center"
+
+text t_sz_poster "1600x1200"
+text t_sz_logo_lg "1320x288"
+text t_sz_banner "1500x500"
+text t_sz_logo_sm "1056x230"
+
+text t_x_140 "140"
+text t_y_124 "124"
+text t_x_222 "222"
+text t_y_68 "68"
+
+text t_x_296 "296"
+text t_x_750 "750"
+text t_x_800 "800"
+text t_x_1304 "1304"
+
+text t_y_66 "66"
+text t_y_346 "346"
+text t_y_400 "400"
+text t_y_448 "448"
+text t_y_624 "624"
+text t_y_712 "712"
+text t_y_766 "766"
+text t_y_818 "818"
+text t_y_966 "966"
+text t_y_1030 "1030"
+text t_y_1084 "1084"
+
+text t_fs_19 "19"
+text t_fs_21 "21"
+text t_fs_22 "22"
+text t_fs_24 "24"
+text t_fs_29 "29"
+text t_fs_31 "31"
+text t_fs_40 "40"
+text t_fs_42 "42"
+text t_fs_62 "62"
+
+text t_c_white "F8FAFC"
+text t_c_pill "E2E8F0"
+text t_c_cyan "38BDF8"
+text t_c_amber "F59E0B"
+text t_c_violet "A78BFA"
+text t_c_body "CBD5E1"
+text t_c_sub "94A3B8"
+text t_c_muted "64748B"
+
+text t_p_tag "Local AI Image, Video & Audio Studio"
+text t_p_c1_h "1.2 MB"
+text t_p_c2_h "8 - 24 GB"
+text t_p_c3_h "ALL GPUs"
+text t_p_c1_s "0 Python · 0 CUDA"
+text t_p_c2_s "RTX 4060 - 4090"
+text t_p_c3_s "RTX 30/50 · AMD · Intel"
+text t_p_c1_d "0 FFmpeg · Pure Omega"
+text t_p_c2_d "FLUX.3 + 22B Video"
+text t_p_c3_d "Direct Silicon + Vulkan"
+text t_p_c1_f "8 Static Linux ELFs"
+text t_p_c2_f "Bit-Exact + Stereo Audio"
+text t_p_c3_f "Open-Source Community"
+text t_p_cta_h "100% Open Source — Test Your GPU With Us"
+text t_p_cta_s "3-minute test guide · PRs & hardware reports welcome"
+text t_p_cta_u "github.com/chungpulsar/omega-pulsar"
+
+text t_b_tag "1.2 MB Pure-Omega AI Image, Video & Audio Studio"
+text t_b_sub "0 Python  ·  0 CUDA  ·  0 FFmpeg  ·  100% Open Source (MIT)"
+
+text t_err_svg "render-release-media: failed to write temporary SVG\n"
+text t_err_run "render-release-media: om-media step failed\n"
+
+text t_psvg_1 "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1600 1200\" width=\"1600\" height=\"1200\">\n  <defs>\n    <radialGradient id=\"pBg\" cx=\"50%\" cy=\"36%\" r=\"72%\">\n      <stop offset=\"0%\" stop-color=\"#0F172A\"/>\n      <stop offset=\"55%\" stop-color=\"#070B16\"/>\n      <stop offset=\"100%\" stop-color=\"#03050C\"/>\n    </radialGradient>\n"
+text t_psvg_2 "    <linearGradient id=\"pFrame\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">\n      <stop offset=\"0%\" stop-color=\"#38BDF8\" stop-opacity=\"0.34\"/>\n      <stop offset=\"50%\" stop-color=\"#6366F1\" stop-opacity=\"0.20\"/>\n      <stop offset=\"100%\" stop-color=\"#D946EF\" stop-opacity=\"0.34\"/>\n    </linearGradient>\n"
+text t_psvg_3 "    <linearGradient id=\"pDiv\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\n      <stop offset=\"0%\" stop-color=\"#38BDF8\" stop-opacity=\"0.05\"/>\n      <stop offset=\"50%\" stop-color=\"#818CF8\" stop-opacity=\"0.32\"/>\n      <stop offset=\"100%\" stop-color=\"#D946EF\" stop-opacity=\"0.05\"/>\n    </linearGradient>\n"
+text t_psvg_4 "    <linearGradient id=\"pBar1\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\n      <stop offset=\"0%\" stop-color=\"#38BDF8\"/>\n      <stop offset=\"100%\" stop-color=\"#818CF8\"/>\n    </linearGradient>\n    <linearGradient id=\"pBar2\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\n      <stop offset=\"0%\" stop-color=\"#F59E0B\"/>\n      <stop offset=\"100%\" stop-color=\"#FB7185\"/>\n    </linearGradient>\n"
+text t_psvg_5 "    <linearGradient id=\"pBar3\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\n      <stop offset=\"0%\" stop-color=\"#C084FC\"/>\n      <stop offset=\"100%\" stop-color=\"#38BDF8\"/>\n    </linearGradient>\n    <linearGradient id=\"pBarCta\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\n      <stop offset=\"0%\" stop-color=\"#38BDF8\"/>\n      <stop offset=\"50%\" stop-color=\"#818CF8\"/>\n      <stop offset=\"100%\" stop-color=\"#A78BFA\"/>\n    </linearGradient>\n  </defs>\n"
+text t_psvg_6 "  <rect x=\"0\" y=\"0\" width=\"1600\" height=\"1200\" fill=\"url(#pBg)\"/>\n  <rect x=\"28\" y=\"28\" width=\"1544\" height=\"1144\" rx=\"26\" fill=\"none\" stroke=\"url(#pFrame)\" stroke-width=\"1.5\"/>\n  <rect x=\"614\" y=\"52\" width=\"372\" height=\"48\" rx=\"24\" fill=\"#0B1328\" stroke=\"#38BDF8\" stroke-opacity=\"0.82\" stroke-width=\"1.8\"/>\n  <line x1=\"62\" y1=\"518\" x2=\"1538\" y2=\"518\" stroke=\"url(#pDiv)\" stroke-width=\"1.5\"/>\n"
+text t_psvg_7 "  <rect x=\"62\" y=\"548\" width=\"468\" height=\"332\" rx=\"20\" fill=\"#0B1224\" stroke=\"#1E2E4D\" stroke-width=\"1.5\"/>\n  <rect x=\"62\" y=\"548\" width=\"468\" height=\"5\" rx=\"2.5\" fill=\"url(#pBar1)\"/>\n  <rect x=\"566\" y=\"548\" width=\"468\" height=\"332\" rx=\"20\" fill=\"#0B1224\" stroke=\"#1E2E4D\" stroke-width=\"1.5\"/>\n  <rect x=\"566\" y=\"548\" width=\"468\" height=\"5\" rx=\"2.5\" fill=\"url(#pBar2)\"/>\n"
+text t_psvg_8 "  <rect x=\"1070\" y=\"548\" width=\"468\" height=\"332\" rx=\"20\" fill=\"#0B1224\" stroke=\"#1E2E4D\" stroke-width=\"1.5\"/>\n  <rect x=\"1070\" y=\"548\" width=\"468\" height=\"5\" rx=\"2.5\" fill=\"url(#pBar3)\"/>\n  <rect x=\"62\" y=\"918\" width=\"1476\" height=\"224\" rx=\"20\" fill=\"#0B1327\" stroke=\"#243A61\" stroke-width=\"1.5\"/>\n  <rect x=\"62\" y=\"918\" width=\"1476\" height=\"5\" rx=\"2.5\" fill=\"url(#pBarCta)\"/>\n</svg>\n"
+
+text t_bsvg_1 "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1500 500\" width=\"1500\" height=\"500\">\n  <defs>\n    <radialGradient id=\"bBg\" cx=\"50%\" cy=\"42%\" r=\"70%\">\n      <stop offset=\"0%\" stop-color=\"#101A33\"/>\n      <stop offset=\"55%\" stop-color=\"#070C19\"/>\n      <stop offset=\"100%\" stop-color=\"#03050C\"/>\n    </radialGradient>\n"
+text t_bsvg_2 "    <linearGradient id=\"bEdge\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\n      <stop offset=\"0%\" stop-color=\"#38BDF8\" stop-opacity=\"0.18\"/>\n      <stop offset=\"35%\" stop-color=\"#38BDF8\" stop-opacity=\"0.85\"/>\n      <stop offset=\"65%\" stop-color=\"#818CF8\" stop-opacity=\"0.85\"/>\n      <stop offset=\"100%\" stop-color=\"#D946EF\" stop-opacity=\"0.22\"/>\n    </linearGradient>\n"
+text t_bsvg_3 "    <linearGradient id=\"bRule\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\n      <stop offset=\"0%\" stop-color=\"#38BDF8\" stop-opacity=\"0.0\"/>\n      <stop offset=\"25%\" stop-color=\"#38BDF8\" stop-opacity=\"0.42\"/>\n      <stop offset=\"75%\" stop-color=\"#A855F7\" stop-opacity=\"0.42\"/>\n      <stop offset=\"100%\" stop-color=\"#D946EF\" stop-opacity=\"0.0\"/>\n    </linearGradient>\n  </defs>\n"
+text t_bsvg_4 "  <rect x=\"0\" y=\"0\" width=\"1500\" height=\"500\" fill=\"url(#bBg)\"/>\n  <rect x=\"0\" y=\"0\" width=\"1500\" height=\"3\" fill=\"url(#bEdge)\"/>\n  <rect x=\"0\" y=\"497\" width=\"1500\" height=\"3\" fill=\"url(#bEdge)\"/>\n  <circle cx=\"140\" cy=\"92\" r=\"1.8\" fill=\"#BAE6FD\" opacity=\"0.48\"/>\n  <circle cx=\"1360\" cy=\"88\" r=\"1.8\" fill=\"#E9D5FF\" opacity=\"0.46\"/>\n"
+text t_bsvg_5 "  <circle cx=\"1290\" cy=\"210\" r=\"1.4\" fill=\"#A5F3FC\" opacity=\"0.34\"/>\n  <circle cx=\"1420\" cy=\"340\" r=\"1.5\" fill=\"#C4B5FD\" opacity=\"0.36\"/>\n  <line x1=\"320\" y1=\"322\" x2=\"1180\" y2=\"322\" stroke=\"url(#bRule)\" stroke-width=\"1.5\"/>\n</svg>\n"
+
+fn rm_puts fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn rm_set_ver s view uchar * sn ulong to void
+i = ulong 0
+while lt i sn bound 128
+put rm_ver i get s i
+i = add i 1
+end
+put rm_ver_n 0 sn
+end
+
+fn rm_set_out s view uchar * sn ulong to void
+i = ulong 0
+while lt i sn bound 512
+put rm_out i get s i
+i = add i 1
+end
+put rm_out_n 0 sn
+end
+
+fn rm_append_pill s view uchar * sn ulong to void
+p = get rm_pill_n 0
+i = ulong 0
+while lt i sn bound 256
+put rm_pill add p i get s i
+i = add i 1
+end
+put rm_pill_n 0 add p sn
+end
+
+fn rm_append_poster s view uchar * sn ulong to void
+p = get rm_p_poster_n 0
+i = ulong 0
+while lt i sn bound 512
+put rm_p_poster add p i get s i
+i = add i 1
+end
+put rm_p_poster_n 0 add p sn
+end
+
+fn rm_append_banner s view uchar * sn ulong to void
+p = get rm_p_banner_n 0
+i = ulong 0
+while lt i sn bound 512
+put rm_p_banner add p i get s i
+i = add i 1
+end
+put rm_p_banner_n 0 add p sn
+end
+
+fn rm_av_reset to void
+put rm_av 0 uchar 0
+put rm_av 1 uchar 0
+put rm_av_n 0 2
+put rm_av_c 0 0
+end
+
+fn rm_av_push buf view uchar * n ulong to void
+p = get rm_av_n 0
+if gt add add p 2 n 8184
+ret
+end
+put rm_av p uchar and n 255
+put rm_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 2048
+put rm_av add add p 2 i get buf i
+i = add i 1
+end
+put rm_av_n 0 add add p 2 n
+c = add get rm_av_c 0 1
+put rm_av_c 0 c
+put rm_av 0 uchar and c 255
+put rm_av 1 uchar and shr c 8 255
+end
+
+fn rm_av_push_t s view uchar * to void
+rm_av_push s len s
+end
+
+fn rm_exec to int
+pid = fork
+if lt pid 0
+ret -1
+end
+if eq pid 0
+r = execprog rm_av 0 get rm_av_n 0
+exit 127
+end
+w = waitpid int pid rm_st 0 4 0
+if ne w pid
+ret -1
+end
+if ne get rm_st 0 0
+ret -1
+end
+ret int get rm_st 1
+end
+
+fn rm_write_all fd int s view uchar * to int
+n = len s
+p = ulong 0
+while lt p n bound 1000
+w = write fd s p sub n p
+if le w 0
+ret -1
+end
+p = add p ulong w
+end
+ret 0
+end
+
+fn rm_write_poster_svg to int
+fdl = fopen t_tmp_psvg 0 len t_tmp_psvg or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+ok = int 0
+if lt rm_write_all fd t_psvg_1 0
+ok = int -1
+end
+if lt rm_write_all fd t_psvg_2 0
+ok = int -1
+end
+if lt rm_write_all fd t_psvg_3 0
+ok = int -1
+end
+if lt rm_write_all fd t_psvg_4 0
+ok = int -1
+end
+if lt rm_write_all fd t_psvg_5 0
+ok = int -1
+end
+if lt rm_write_all fd t_psvg_6 0
+ok = int -1
+end
+if lt rm_write_all fd t_psvg_7 0
+ok = int -1
+end
+if lt rm_write_all fd t_psvg_8 0
+ok = int -1
+end
+ign = fclose fd
+ret ok
+end
+
+fn rm_write_banner_svg to int
+fdl = fopen t_tmp_bsvg 0 len t_tmp_bsvg or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+ok = int 0
+if lt rm_write_all fd t_bsvg_1 0
+ok = int -1
+end
+if lt rm_write_all fd t_bsvg_2 0
+ok = int -1
+end
+if lt rm_write_all fd t_bsvg_3 0
+ok = int -1
+end
+if lt rm_write_all fd t_bsvg_4 0
+ok = int -1
+end
+if lt rm_write_all fd t_bsvg_5 0
+ok = int -1
+end
+ign = fclose fd
+ret ok
+end
+
+fn rm_cleanup to void
+z0 = unlink t_tmp_psvg 0 len t_tmp_psvg
+z1 = unlink t_tmp_bsvg 0 len t_tmp_bsvg
+z2 = unlink t_tmp_pbg 0 len t_tmp_pbg
+z3 = unlink t_tmp_plg 0 len t_tmp_plg
+z4 = unlink t_tmp_pov 0 len t_tmp_pov
+z5 = unlink t_tmp_pt1 0 len t_tmp_pt1
+z6 = unlink t_tmp_pt2 0 len t_tmp_pt2
+z7 = unlink t_tmp_bbg 0 len t_tmp_bbg
+z8 = unlink t_tmp_bsm 0 len t_tmp_bsm
+z9 = unlink t_tmp_bov 0 len t_tmp_bov
+z10 = unlink t_tmp_bt1 0 len t_tmp_bt1
+end
+
+fn rm_lbl_pos x view uchar * y view uchar * to void
+rm_av_push_t t_fl_x
+rm_av_push_t x
+rm_av_push_t t_fl_y
+rm_av_push_t y
+end
+
+fn rm_lbl_sty sz view uchar * col view uchar * shd int to void
+rm_av_push_t t_fl_size
+rm_av_push_t sz
+rm_av_push_t t_fl_col
+rm_av_push_t col
+if ne shd 0
+rm_av_push_t t_fl_shd
+end
+rm_av_push_t t_fl_ctr
+end
+
+fn rm_lbl_txt txt view uchar * x view uchar * y view uchar * to void
+rm_av_push_t t_fl_text
+rm_av_push_t txt
+rm_lbl_pos x y
+end
+
+fn rm_lbl_buf buf view uchar * n ulong to void
+rm_av_push_t t_fl_text
+rm_av_push buf n
+end
+
+fn rm_render_poster to int
+note 1. Rasterize poster background SVG (1600x1200)
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_svg
+rm_av_push_t t_tmp_psvg
+rm_av_push_t t_tmp_pbg
+rm_av_push_t t_fl_size
+rm_av_push_t t_sz_poster
+if ne rm_exec 0
+ret -1
+end
+
+note 2. Rasterize docs/banner-dark.svg at 1320x288
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_svg
+rm_av_push_t t_logo_svg
+rm_av_push_t t_tmp_plg
+rm_av_push_t t_fl_size
+rm_av_push_t t_sz_logo_lg
+if ne rm_exec 0
+ret -1
+end
+
+note 3. Overlay banner at x=140, y=124
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_ov
+rm_av_push_t t_tmp_pbg
+rm_av_push_t t_tmp_plg
+rm_av_push_t t_tmp_pov
+rm_av_push_t t_fl_x
+rm_av_push_t t_x_140
+rm_av_push_t t_fl_y
+rm_av_push_t t_y_124
+if ne rm_exec 0
+ret -1
+end
+
+note 4. Draw monospace bold labels (pill, card sublines, card footers, CTA URL)
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_dt
+rm_av_push_t t_tmp_pov
+rm_av_push_t t_tmp_pt1
+rm_av_push_t t_fl_font
+rm_av_push_t t_f_mono
+rm_lbl_buf rm_pill get rm_pill_n 0
+rm_lbl_pos t_x_800 t_y_66
+rm_lbl_sty t_fs_21 t_c_pill 0
+rm_lbl_txt t_p_c1_s t_x_296 t_y_712
+rm_lbl_sty t_fs_24 t_c_cyan 0
+rm_lbl_txt t_p_c2_s t_x_800 t_y_712
+rm_lbl_sty t_fs_24 t_c_amber 0
+rm_lbl_txt t_p_c3_s t_x_1304 t_y_712
+rm_lbl_sty t_fs_24 t_c_violet 0
+rm_lbl_txt t_p_c1_f t_x_296 t_y_818
+rm_lbl_sty t_fs_19 t_c_muted 0
+rm_lbl_txt t_p_c2_f t_x_800 t_y_818
+rm_lbl_sty t_fs_19 t_c_muted 0
+rm_lbl_txt t_p_c3_f t_x_1304 t_y_818
+rm_lbl_sty t_fs_19 t_c_muted 0
+rm_lbl_txt t_p_cta_u t_x_800 t_y_1084
+rm_lbl_sty t_fs_29 t_c_cyan 0
+if ne rm_exec 0
+ret -1
+end
+
+note 5. Draw sans bold headlines (tagline, 3 card headlines, CTA headline)
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_dt
+rm_av_push_t t_tmp_pt1
+rm_av_push_t t_tmp_pt2
+rm_av_push_t t_fl_font
+rm_av_push_t t_f_bold
+rm_lbl_txt t_p_tag t_x_800 t_y_448
+rm_lbl_sty t_fs_42 t_c_white 1
+rm_lbl_txt t_p_c1_h t_x_296 t_y_624
+rm_lbl_sty t_fs_62 t_c_white 1
+rm_lbl_txt t_p_c2_h t_x_800 t_y_624
+rm_lbl_sty t_fs_62 t_c_white 1
+rm_lbl_txt t_p_c3_h t_x_1304 t_y_624
+rm_lbl_sty t_fs_62 t_c_white 1
+rm_lbl_txt t_p_cta_h t_x_800 t_y_966
+rm_lbl_sty t_fs_40 t_c_white 1
+if ne rm_exec 0
+ret -1
+end
+
+note 6. Draw sans regular body lines (3 card descriptions, CTA subline) -> final poster PNG
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_dt
+rm_av_push_t t_tmp_pt2
+rm_av_push rm_p_poster get rm_p_poster_n 0
+rm_av_push_t t_fl_font
+rm_av_push_t t_f_reg
+rm_lbl_txt t_p_c1_d t_x_296 t_y_766
+rm_lbl_sty t_fs_24 t_c_body 0
+rm_lbl_txt t_p_c2_d t_x_800 t_y_766
+rm_lbl_sty t_fs_24 t_c_body 0
+rm_lbl_txt t_p_c3_d t_x_1304 t_y_766
+rm_lbl_sty t_fs_24 t_c_body 0
+rm_lbl_txt t_p_cta_s t_x_800 t_y_1030
+rm_lbl_sty t_fs_24 t_c_sub 0
+if ne rm_exec 0
+ret -1
+end
+ret 0
+end
+
+fn rm_render_banner to int
+note 1. Rasterize banner background SVG (1500x500)
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_svg
+rm_av_push_t t_tmp_bsvg
+rm_av_push_t t_tmp_bbg
+rm_av_push_t t_fl_size
+rm_av_push_t t_sz_banner
+if ne rm_exec 0
+ret -1
+end
+
+note 2. Rasterize docs/banner-dark.svg at 1056x230
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_svg
+rm_av_push_t t_logo_svg
+rm_av_push_t t_tmp_bsm
+rm_av_push_t t_fl_size
+rm_av_push_t t_sz_logo_sm
+if ne rm_exec 0
+ret -1
+end
+
+note 3. Overlay banner at x=222, y=68
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_ov
+rm_av_push_t t_tmp_bbg
+rm_av_push_t t_tmp_bsm
+rm_av_push_t t_tmp_bov
+rm_av_push_t t_fl_x
+rm_av_push_t t_x_222
+rm_av_push_t t_fl_y
+rm_av_push_t t_y_68
+if ne rm_exec 0
+ret -1
+end
+
+note 4. Draw sans bold tagline
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_dt
+rm_av_push_t t_tmp_bov
+rm_av_push_t t_tmp_bt1
+rm_av_push_t t_fl_font
+rm_av_push_t t_f_bold
+rm_lbl_txt t_b_tag t_x_750 t_y_346
+rm_lbl_sty t_fs_31 t_c_white 1
+if ne rm_exec 0
+ret -1
+end
+
+note 5. Draw monospace bold subline -> final banner PNG
+rm_av_reset
+rm_av_push_t t_om_media
+rm_av_push_t t_c_dt
+rm_av_push_t t_tmp_bt1
+rm_av_push rm_p_banner get rm_p_banner_n 0
+rm_av_push_t t_fl_font
+rm_av_push_t t_f_mono
+rm_lbl_txt t_b_sub t_x_750 t_y_400
+rm_lbl_sty t_fs_22 t_c_cyan 0
+if ne rm_exec 0
+ret -1
+end
+ret 0
+end
+
+fn main to int
+rm_set_ver t_def_ver len t_def_ver
+rm_set_out t_def_out len t_def_out
+
+if ge argcnt 2
+a1 = argread 1 rm_ver 0 120
+if gt a1 0
+put rm_ver_n 0 ulong a1
+end
+end
+if ge argcnt 3
+a2 = argread 2 rm_out 0 500
+if gt a2 0
+put rm_out_n 0 ulong a2
+end
+end
+
+note Trim trailing slash on OUT_DIR if present
+on = get rm_out_n 0
+while and gt on 1 eq get rm_out sub on 1 47 bound 16
+on = sub on 1
+end
+put rm_out_n 0 on
+
+ign_mk = makedir rm_out 0 on MODE_0755
+
+note Build pill text: "RELEASE <VERSION>  ·  MIT"
+put rm_pill_n 0 0
+rm_append_pill t_pill_pre len t_pill_pre
+rm_append_pill rm_ver get rm_ver_n 0
+rm_append_pill t_pill_suf len t_pill_suf
+
+note Build output paths
+put rm_p_poster_n 0 0
+rm_append_poster rm_out on
+put rm_p_poster get rm_p_poster_n 0 47
+put rm_p_poster_n 0 add get rm_p_poster_n 0 1
+rm_append_poster rm_ver get rm_ver_n 0
+rm_append_poster t_sfx_poster len t_sfx_poster
+
+put rm_p_banner_n 0 0
+rm_append_banner rm_out on
+put rm_p_banner get rm_p_banner_n 0 47
+put rm_p_banner_n 0 add get rm_p_banner_n 0 1
+rm_append_banner t_sfx_banner len t_sfx_banner
+
+if lt rm_write_poster_svg 0
+rm_puts 2 t_err_svg
+rm_cleanup
+ret 1
+end
+if lt rm_write_banner_svg 0
+rm_puts 2 t_err_svg
+rm_cleanup
+ret 1
+end
+
+if ne rm_render_poster 0
+rm_puts 2 t_err_run
+rm_cleanup
+ret 1
+end
+if ne rm_render_banner 0
+rm_puts 2 t_err_run
+rm_cleanup
+ret 1
+end
+
+rm_cleanup
+ret 0
+end

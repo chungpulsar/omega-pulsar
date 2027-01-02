@@ -95,5 +95,5 @@ Pipe commands (send with no argument to clear `ref`, `init`, `mask`, `strength`,
 - Keep OmegaPulsar **100% clean-room MIT Pure Omega** (only build dependency is `omc` `2.1.7+`):
   - Clean-room MIT media modules `src/img/{08_sha256,09_wav,10_mp4_av}.om` power `bin/spv2mp4` (`./bin/spv2mp4 <clip.spv> [out.mp4]` and `--verify <file.mp4>`).
   - Clean-room MIT direct-to-silicon Ada Lovelace (`sm_89`) GPU workers (`./build gpu-workers`) build static ELFs `bin/omega-{flux3,ltx25}-worker` (zero `libvulkan.so.1`, zero `libc`).
-  - Optional CPU fallback: `make cpu-worker` builds `bin/omega-sd-worker` via `omc --build-app diffusion-cpu --target x86linux`.
+  - Optional CPU fallback: `./build cpu-worker` builds `bin/omega-sd-worker` via `omc --build-app diffusion-cpu --target x86linux` (zero `Makefile`, zero `.sh` scripts).
 

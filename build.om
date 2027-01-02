@@ -82,6 +82,7 @@ text t_tmp_rgt "/tmp/sp_build_rgate"
 text t_tmp_rts "/tmp/sp_build_rgate_selftest"
 text t_tmp_rep "/tmp/sp_build_report"
 text t_tmp_rlk "/tmp/sp_build_rlock"
+text t_tmp_tgpu "/tmp/sp_build_gpu_receipt"
 text t_tmp_bad "/tmp/sp_build_bad.spv"
 text t_tmp_badm "/tmp/sp_build_bad.mp4"
 
@@ -124,6 +125,7 @@ text t_t_agt "tests/agent_pipe_test.om"
 text t_t_ubt "tests/ub_audit_test.om"
 text t_t_rgt "tests/release_gate.om"
 text t_t_rts "tests/release_gate_test.om"
+text t_t_gpu "tests/gpu_receipt.om"
 text t_tl_rep "tools/report.om"
 text t_tl_rlk "tools/release_lock.om"
 
@@ -188,7 +190,6 @@ text t_out_omav "bin/omav-tool"
 
 text t_sh "/bin/sh"
 text t_sh_c "-c"
-text t_tgpu_cmd "sh tests/gpu_receipt.sh"
 text t_rel_cmd "rm -rf /tmp/sp_rel && mkdir -p /tmp/sp_rel/omegapulsar/bin /tmp/sp_rel/omegapulsar/models /tmp/sp_rel/omegapulsar/src/ui dist && cp omegapulsar omegapulsar-ui omegapulsar-drm omegapulsar-rec README.md LICENSE AGENTS.md /tmp/sp_rel/omegapulsar/ && cp bin/spv2mp4 bin/om-media bin/omega-flux3-worker bin/omega-ltx25-worker /tmp/sp_rel/omegapulsar/bin/ && cp models/*.tsv /tmp/sp_rel/omegapulsar/models/ && cp src/ui/icon.png /tmp/sp_rel/omegapulsar/src/ui/ && chmod 0755 /tmp/sp_rel/omegapulsar/omegapulsar /tmp/sp_rel/omegapulsar/omegapulsar-ui /tmp/sp_rel/omegapulsar/omegapulsar-drm /tmp/sp_rel/omegapulsar/omegapulsar-rec /tmp/sp_rel/omegapulsar/bin/* && tar -C /tmp/sp_rel --sort=name --owner=0 --group=0 --numeric-owner --mtime='UTC 2026-01-01' -cf - omegapulsar | gzip -n -9 > dist/omegapulsar-linux-x86_64.tar.gz && (cd dist && sha256sum omegapulsar-linux-x86_64.tar.gz > omegapulsar-linux-x86_64.tar.gz.sha256) && rm -rf /tmp/sp_rel"
 
 text t_m_bld "BUILD "
@@ -1275,6 +1276,30 @@ z_rp = unlink t_tmp_rep 0 len t_tmp_rep
 ret rc
 end
 
+fn run_test_gpu to int
+if lt tmp_begin 0
+ret -1
+end
+if lt tmp_append t_t_gpu 0
+tmp_abort
+ret -1
+end
+if ne tmp_compile t_tmp_tgpu 0
+ret -1
+end
+av_reset
+av_push_t t_tmp_tgpu
+if gt argcnt 2
+an2 = argread 2 g_arg 0 255
+if gt an2 0
+av_push g_arg ulong an2
+end
+end
+rc = spawn_cmd -1 -1
+z_tg = unlink t_tmp_tgpu 0 len t_tmp_tgpu
+ret rc
+end
+
 fn has_allow_host_env to int
 ec = envcnt
 idx = ulong 0
@@ -1705,11 +1730,7 @@ end
 ret 0
 end
 if eq str_eq_arg t_cmd_tgpu 1
-av_reset
-av_push_t t_sh
-av_push_t t_sh_c
-av_push_t t_tgpu_cmd
-if ne spawn_cmd -1 -1 0
+if ne run_test_gpu 0
 ret 1
 end
 put_s 1 t_m_tgpuok

@@ -270,7 +270,7 @@ Whenever emitting JSON receipts:
 - `--mask <init> <out> <x> <y> <w> <h>`: requires identical dimensions, **outside-mask max pixel diff `== 0`** (beyond 16 px feather margin), and **inside-mask mean diff `> 5`**.
 - `--upscale <init> <up2x>`: requires exact `2×` dimensions and downsample MAE `< 25` (rejects ghosting, darkening, and color inversion).
 - `bin/spv2mp4 --verify <file.mp4>`: rejects 1-bit structural/payload tampering in muxed MP4+WAV.
-- Companion `.wav` check in `tests/gpu_receipt.sh`: requires `.wav` file present and `> 44` bytes (non-empty PCM payload) for `ltx25-22b --audio`.
+- Companion `.wav` check in `tests/gpu_receipt.om`: requires `.wav` file present and `> 44` bytes (non-empty PCM payload) for `ltx25-22b --audio`.
 - `--metrics <png>` (Perceptual Visual Baseline): emits `w h r_mean g_mean b_mean r_span g_span b_span` so receipts capture perceptual RGB statistics alongside SHA-256s.
 
 ### 6.6 Studio-Specific Governance Extensions (Beyond Compiler Repos)
@@ -332,7 +332,7 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
   - Always push to `origin` (`omega-pulsar-dev`) first. **Never** push to `public` (`omegapulsar`) or delete files/directories without explicit user confirmation.
 
 ### 8.2 Automated Enforcement
-- **Local hook (`sh tools/install-hooks.sh`):** `.git/hooks/pre-commit` enforces (1) `git diff --cached --check`, (2) append-only `evidence/`, (3) `./build release-gate` (`17` checks + `16/16` mutants + `UNITS.tsv` + `LESSONS.tsv` + `.env`), and (4) `./build test`.
+- **Local hook (`tools/install_hooks.om` -> `bin/install-hooks`):** `.git/hooks/pre-commit` (Pure-Omega static ELF) enforces (1) `git diff --cached --check`, (2) append-only `evidence/`, (3) `./build release-gate` (`17` checks + `16/16` mutants + `UNITS.tsv` + `LESSONS.tsv` + `.env`), and (4) `./build test`.
 - **GitHub Actions CI:**
   - `.github/workflows/ci.yml`: 4-distro container matrix (`ubuntu:24.04`, `debian:12-slim`, `rockylinux:9`, `alpine:3.20`) running `git diff --check`, `./build all`, `./build cpu-worker`, `./build gpu-workers`, `./build release-gate`, and `./build test`.
   - `.github/workflows/evidence-immutable.yml`: fails any PR/push that modifies, renames, or deletes an existing file under `evidence/`.
@@ -356,7 +356,7 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
 | `./build test-gpu` | Run 12-case 4-model GPU matrix + `pixel_verify` + `.wav` check + write `evidence/` receipt (on `dirty=0`) |
 | `./build report` | Machine-generate live Markdown status from `CURRENT.tsv` + `evidence/*.tsv` |
 | `./build release` | Gate-locked deterministic tarball build (requires clean-commit GPU receipt) |
-| `sh tools/install-hooks.sh` | Install local `.git/hooks/pre-commit` enforcement hook |
+| `./bin/install-hooks` (`tools/install_hooks.om`) | Install Pure-Omega local `.git/hooks/pre-commit` enforcement hook |
 
 | File | Role |
 |---|---|

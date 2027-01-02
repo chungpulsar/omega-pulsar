@@ -1,0 +1,641 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note tools/install_hooks.om: 100% Pure-Omega git pre-commit hook installer & hook runner (zero /bin/sh).
+note Usage:
+note   install-hooks [repo_root]          Install Pure-Omega pre-commit hook binary at <repo_root>/.git/hooks/pre-commit
+note   install-hooks --check [repo_root]  Verify hook is installed and executable
+note   install-hooks --run [repo_root]    Run pre-commit checks directly (also auto-selected when argv[0] ends in pre-commit)
+note   install-hooks --help               Show usage
+
+const O_RDONLY int 0
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_TRUNC int 512
+const MODE_0755 int 493
+
+global hk_root uchar 512
+global hk_root_n ulong 1
+global hk_arg0 uchar 512
+global hk_arg0_n ulong 1
+global hk_arg1 uchar 512
+global hk_arg1_n ulong 1
+global hk_arg2 uchar 512
+global hk_arg2_n ulong 1
+global hk_hook uchar 1024
+global hk_hook_n ulong 1
+global hk_hdir uchar 1024
+global hk_hdir_n ulong 1
+global hk_io uchar 65536
+
+global hk_git uchar 64
+global hk_git_n ulong 1
+global hk_av uchar 4096
+global hk_av_n ulong 1
+global hk_av_c ulong 1
+global hk_pipe uchar 8
+global hk_st uchar 4
+global hk_out uchar 131072
+global hk_out_n ulong 1
+
+text t_self_exe "/proc/self/exe"
+text t_devnull "/dev/null"
+text t_git1 "/usr/bin/git"
+text t_git2 "/usr/local/bin/git"
+text t_git3 "/bin/git"
+
+text t_pre_commit "pre-commit"
+text t_f_help "--help"
+text t_f_h "-h"
+text t_f_check "--check"
+text t_f_run "--run"
+text t_f_install "--install"
+
+text t_g_C "-C"
+text t_g_nopager "--no-pager"
+text t_g_rev "rev-parse"
+text t_g_top "--show-toplevel"
+text t_g_gpath "--git-path"
+text t_g_hpath "hooks/pre-commit"
+text t_g_hdir "hooks"
+text t_g_diff "diff"
+text t_g_cached "--cached"
+text t_g_check "--check"
+text t_g_nstat "--name-status"
+text t_g_u0 "--unified=0"
+text t_g_sep "--"
+text t_p_gate "evidence/gpu-gate-*.tsv"
+text t_p_ledg "evidence/FAILURE_LEDGER.tsv"
+
+text t_build "./build"
+text t_rgate "release-gate"
+text t_test "test"
+
+text t_usage "Usage: install-hooks [--install|--check|--run|--help] [repo_root]\n"
+text t_ok_inst "Installed Pure-Omega pre-commit hook at "
+text t_ok_chk "HOOK_CHECK PASS "
+text t_err_chk "HOOK_CHECK FAIL missing or non-executable hook at "
+text t_err_nogit "install-hooks: git not found in PATH\n"
+text t_err_repo "install-hooks: not a git repository\n"
+text t_err_copy "install-hooks: failed to install hook binary\n"
+text t_err_gate "PRE-COMMIT FAIL: existing receipt under evidence/ was modified, renamed, or deleted (write-once).\n"
+text t_err_ldel "PRE-COMMIT FAIL: evidence/FAILURE_LEDGER.tsv cannot be deleted or renamed.\n"
+text t_err_lapp "PRE-COMMIT FAIL: evidence/FAILURE_LEDGER.tsv is append-only (prior rows cannot be modified or deleted).\n"
+text t_nl "\n"
+
+fn hk_puts fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn hk_putb fd int buf view uchar * off ulong n ulong to void
+if gt n 0
+ign = write fd buf off n
+end
+end
+
+fn hk_eq buf view uchar * n ulong s view uchar * to int
+if ne n len s
+ret 0
+end
+i = ulong 0
+while lt i n bound 512
+if ne get buf i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn hk_ends_with buf view uchar * n ulong s view uchar * to int
+sl = len s
+if lt n sl
+ret 0
+end
+off = sub n sl
+i = ulong 0
+while lt i sl bound 256
+if ne get buf add off i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn hk_find_git to int
+if eq faccess t_git1 0 len t_git1 1 0
+i = ulong 0
+while lt i len t_git1 bound 64
+put hk_git i get t_git1 i
+i = add i 1
+end
+put hk_git_n 0 len t_git1
+ret 1
+end
+if eq faccess t_git2 0 len t_git2 1 0
+i = ulong 0
+while lt i len t_git2 bound 64
+put hk_git i get t_git2 i
+i = add i 1
+end
+put hk_git_n 0 len t_git2
+ret 1
+end
+if eq faccess t_git3 0 len t_git3 1 0
+i = ulong 0
+while lt i len t_git3 bound 64
+put hk_git i get t_git3 i
+i = add i 1
+end
+put hk_git_n 0 len t_git3
+ret 1
+end
+ret 0
+end
+
+fn hk_av_reset to void
+put hk_av 0 0
+put hk_av 1 0
+put hk_av_n 0 2
+put hk_av_c 0 0
+end
+
+fn hk_av_push buf view uchar * off ulong n ulong to void
+p = get hk_av_n 0
+if gt add add p 2 n 4080
+ret
+end
+put hk_av p uchar and n 255
+put hk_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put hk_av add add p 2 i get buf add off i
+i = add i 1
+end
+put hk_av_n 0 add add p 2 n
+c = add get hk_av_c 0 1
+put hk_av_c 0 c
+put hk_av 0 uchar and c 255
+put hk_av 1 uchar and shr c 8 255
+end
+
+fn hk_av_push_t s view uchar * to void
+hk_av_push s 0 len s
+end
+
+fn hk_fd_le off ulong to int
+b0 = int get hk_pipe off
+b1 = shl int get hk_pipe add off 1 8
+b2 = shl int get hk_pipe add off 2 16
+b3 = shl int get hk_pipe add off 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn hk_run_capture to int
+put hk_out_n 0 0
+if lt pipefds hk_pipe 0 8 0 0
+ret -1
+end
+rfd = hk_fd_le 0
+wfd = hk_fd_le 4
+pid = fork
+if lt pid 0
+z0 = fclose rfd
+z1 = fclose wfd
+ret -1
+end
+if eq pid 0
+if ne wfd 1
+if ne dupfd wfd 1 0 1
+exit 127
+end
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if ge dn 0
+zd = dupfd int dn 2 0
+if ne int dn 2
+zdc = fclose int dn
+end
+end
+zcr = fclose rfd
+if ne wfd 1
+zcw = fclose wfd
+end
+ex = execprog hk_av 0 get hk_av_n 0
+exit 127
+end
+zpw = fclose wfd
+tot = ulong 0
+while lt tot 131060 bound 512
+r = read rfd hk_out tot sub 131060 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+zpr = fclose rfd
+put hk_out_n 0 tot
+w = waitpid int pid hk_st 0 4 0
+if or ne w pid ne get hk_st 0 0
+ret -1
+end
+ret int get hk_st 1
+end
+
+fn hk_run_inherit to int
+pid = fork
+if lt pid 0
+ret -1
+end
+if eq pid 0
+ex = execprog hk_av 0 get hk_av_n 0
+exit 127
+end
+w = waitpid int pid hk_st 0 4 0
+if or ne w pid ne get hk_st 0 0
+ret -1
+end
+ret int get hk_st 1
+end
+
+fn hk_trim_out to ulong
+n = get hk_out_n 0
+while and gt n 0 or eq get hk_out sub n 1 10 eq get hk_out sub n 1 13 bound 16
+n = sub n 1
+end
+ret n
+end
+
+fn hk_resolve_paths to int
+note Resolve repo top-level via git -C <hk_root> rev-parse --show-toplevel
+hk_av_reset
+hk_av_push hk_git 0 get hk_git_n 0
+hk_av_push_t t_g_C
+hk_av_push hk_root 0 get hk_root_n 0
+hk_av_push_t t_g_rev
+hk_av_push_t t_g_top
+if ne hk_run_capture 0
+ret -1
+end
+tn = hk_trim_out
+if or eq tn 0 gt tn 500
+ret -1
+end
+i = ulong 0
+while lt i tn bound 512
+put hk_root i get hk_out i
+i = add i 1
+end
+put hk_root_n 0 tn
+
+note Resolve hooks dir via git -C <root> rev-parse --git-path hooks
+hk_av_reset
+hk_av_push hk_git 0 get hk_git_n 0
+hk_av_push_t t_g_C
+hk_av_push hk_root 0 get hk_root_n 0
+hk_av_push_t t_g_rev
+hk_av_push_t t_g_gpath
+hk_av_push_t t_g_hdir
+if ne hk_run_capture 0
+ret -1
+end
+dn = hk_trim_out
+if or eq dn 0 gt dn 500
+ret -1
+end
+if eq get hk_out 0 47
+j = ulong 0
+while lt j dn bound 512
+put hk_hdir j get hk_out j
+j = add j 1
+end
+put hk_hdir_n 0 dn
+else
+rn = get hk_root_n 0
+k = ulong 0
+while lt k rn bound 512
+put hk_hdir k get hk_root k
+k = add k 1
+end
+put hk_hdir rn 47
+p = add rn 1
+j = ulong 0
+while lt j dn bound 512
+put hk_hdir add p j get hk_out j
+j = add j 1
+end
+put hk_hdir_n 0 add p dn
+end
+
+note Build hook path <hk_hdir>/pre-commit
+hn = get hk_hdir_n 0
+m = ulong 0
+while lt m hn bound 1000
+put hk_hook m get hk_hdir m
+m = add m 1
+end
+put hk_hook hn 47
+hp = add hn 1
+pl = len t_pre_commit
+q = ulong 0
+while lt q pl bound 32
+put hk_hook add hp q get t_pre_commit q
+q = add q 1
+end
+put hk_hook_n 0 add hp pl
+ret 0
+end
+
+fn hk_do_install to int
+if lt hk_resolve_paths 0
+hk_puts 2 t_err_repo
+ret 1
+end
+z_mk = makedir hk_hdir 0 get hk_hdir_n 0 MODE_0755
+sfd = fopen t_self_exe 0 len t_self_exe O_RDONLY 0
+if lt sfd 0
+hk_puts 2 t_err_copy
+ret 1
+end
+z_ul = unlink hk_hook 0 get hk_hook_n 0
+dfd = fopen hk_hook 0 get hk_hook_n 0 or or O_WRONLY O_CREAT O_TRUNC MODE_0755
+if lt dfd 0
+z0 = fclose int sfd
+hk_puts 2 t_err_copy
+ret 1
+end
+while true bound 100000
+r = read int sfd hk_io 0 65536
+if lt r 0
+z1 = fclose int sfd
+z2 = fclose int dfd
+hk_puts 2 t_err_copy
+ret 1
+end
+if eq r 0
+break
+end
+p = ulong 0
+ur = ulong r
+while lt p ur bound 10000
+w = write int dfd hk_io p sub ur p
+if le w 0
+z3 = fclose int sfd
+z4 = fclose int dfd
+hk_puts 2 t_err_copy
+ret 1
+end
+p = add p ulong w
+end
+end
+z5 = fclose int sfd
+z6 = fclose int dfd
+z7 = chmod hk_hook 0 get hk_hook_n 0 MODE_0755
+if lt z7 0
+hk_puts 2 t_err_copy
+ret 1
+end
+hk_puts 1 t_ok_inst
+hk_putb 1 hk_hook 0 get hk_hook_n 0
+hk_puts 1 t_nl
+ret 0
+end
+
+fn hk_do_check to int
+if lt hk_resolve_paths 0
+hk_puts 2 t_err_repo
+ret 1
+end
+if eq faccess hk_hook 0 get hk_hook_n 0 1 0
+hk_puts 1 t_ok_chk
+hk_putb 1 hk_hook 0 get hk_hook_n 0
+hk_puts 1 t_nl
+ret 0
+end
+hk_puts 2 t_err_chk
+hk_putb 2 hk_hook 0 get hk_hook_n 0
+hk_puts 2 t_nl
+ret 1
+end
+
+fn hk_has_status_char c1 uchar c2 uchar c3 uchar c4 uchar to int
+n = get hk_out_n 0
+p = ulong 0
+while lt p n bound 65536
+b = get hk_out p
+if or eq b c1 or eq b c2 or eq b c3 eq b c4
+ret 1
+end
+while and lt p n ne get hk_out p 10 bound 4096
+p = add p 1
+end
+if lt p n
+p = add p 1
+end
+end
+ret 0
+end
+
+fn hk_has_deleted_line to int
+n = get hk_out_n 0
+p = ulong 0
+while lt p n bound 65536
+ls = p
+while and lt p n ne get hk_out p 10 bound 4096
+p = add p 1
+end
+le0 = p
+if lt p n
+p = add p 1
+end
+if gt le0 ls
+if eq get hk_out ls 45
+if or eq sub le0 ls 1 ne get hk_out add ls 1 45
+ret 1
+end
+end
+end
+end
+ret 0
+end
+
+fn hk_do_run to int
+if lt hk_resolve_paths 0
+hk_puts 2 t_err_repo
+ret 1
+end
+if lt chdir hk_root 0 get hk_root_n 0 0
+hk_puts 2 t_err_repo
+ret 1
+end
+
+note 1. Enforce clean whitespace (git --no-pager diff --cached --check)
+hk_av_reset
+hk_av_push hk_git 0 get hk_git_n 0
+hk_av_push_t t_g_nopager
+hk_av_push_t t_g_diff
+hk_av_push_t t_g_cached
+hk_av_push_t t_g_check
+if ne hk_run_inherit 0
+ret 1
+end
+
+note 2a. Enforce write-once evidence/gpu-gate-*.tsv receipts (no M/D/C/R)
+hk_av_reset
+hk_av_push hk_git 0 get hk_git_n 0
+hk_av_push_t t_g_diff
+hk_av_push_t t_g_cached
+hk_av_push_t t_g_nstat
+hk_av_push_t t_g_sep
+hk_av_push_t t_p_gate
+if ne hk_run_capture 0
+ret 1
+end
+if eq hk_has_status_char 77 68 67 82 1
+hk_puts 2 t_err_gate
+ret 1
+end
+
+note 2b. Enforce evidence/FAILURE_LEDGER.tsv cannot be deleted or renamed (no D/R)
+hk_av_reset
+hk_av_push hk_git 0 get hk_git_n 0
+hk_av_push_t t_g_diff
+hk_av_push_t t_g_cached
+hk_av_push_t t_g_nstat
+hk_av_push_t t_g_sep
+hk_av_push_t t_p_ledg
+if ne hk_run_capture 0
+ret 1
+end
+if eq hk_has_status_char 68 82 68 82 1
+hk_puts 2 t_err_ldel
+ret 1
+end
+
+note 2c. Enforce evidence/FAILURE_LEDGER.tsv is append-only (no removed lines)
+hk_av_reset
+hk_av_push hk_git 0 get hk_git_n 0
+hk_av_push_t t_g_diff
+hk_av_push_t t_g_cached
+hk_av_push_t t_g_u0
+hk_av_push_t t_g_sep
+hk_av_push_t t_p_ledg
+if ne hk_run_capture 0
+ret 1
+end
+if eq hk_has_deleted_line 1
+hk_puts 2 t_err_lapp
+ret 1
+end
+
+note 3. Run Pure-Omega release governance gate
+hk_av_reset
+hk_av_push_t t_build
+hk_av_push_t t_rgate
+if ne hk_run_inherit 0
+ret 1
+end
+
+note 4. Run fast Pure-Omega host test suite
+hk_av_reset
+hk_av_push_t t_build
+hk_av_push_t t_test
+if ne hk_run_inherit 0
+ret 1
+end
+ret 0
+end
+
+fn main to int
+put hk_root 0 46
+put hk_root_n 0 1
+
+a0 = argread 0 hk_arg0 0 510
+if gt a0 0
+put hk_arg0_n 0 ulong a0
+else
+put hk_arg0_n 0 0
+end
+
+if eq hk_find_git 0
+hk_puts 2 t_err_nogit
+ret 1
+end
+
+if eq hk_ends_with hk_arg0 get hk_arg0_n 0 t_pre_commit 1
+ret hk_do_run
+end
+
+ac = argcnt
+if le ac 1
+ret hk_do_install
+end
+
+a1 = argread 1 hk_arg1 0 510
+if le a1 0
+hk_puts 2 t_usage
+ret 2
+end
+put hk_arg1_n 0 ulong a1
+
+if or eq hk_eq hk_arg1 ulong a1 t_f_help 1 eq hk_eq hk_arg1 ulong a1 t_f_h 1
+hk_puts 1 t_usage
+ret 0
+end
+
+mode = int 0
+has_root_arg = int 0
+if eq hk_eq hk_arg1 ulong a1 t_f_install 1
+mode = int 0
+if ge ac 3
+has_root_arg = int 1
+end
+else
+if eq hk_eq hk_arg1 ulong a1 t_f_check 1
+mode = int 1
+if ge ac 3
+has_root_arg = int 1
+end
+else
+if eq hk_eq hk_arg1 ulong a1 t_f_run 1
+mode = int 2
+if ge ac 3
+has_root_arg = int 1
+end
+else
+if eq get hk_arg1 0 45
+hk_puts 2 t_usage
+ret 2
+end
+i = ulong 0
+while lt i ulong a1 bound 512
+put hk_root i get hk_arg1 i
+i = add i 1
+end
+put hk_root_n 0 ulong a1
+end
+end
+end
+
+if eq has_root_arg 1
+a2 = argread 2 hk_arg2 0 510
+if gt a2 0
+j = ulong 0
+while lt j ulong a2 bound 512
+put hk_root j get hk_arg2 j
+j = add j 1
+end
+put hk_root_n 0 ulong a2
+end
+end
+
+if eq mode 1
+ret hk_do_check
+end
+if eq mode 2
+ret hk_do_run
+end
+ret hk_do_install
+end

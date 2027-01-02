@@ -1,0 +1,1997 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note tests/gpu_receipt.om: 100% Pure-Omega commit-bound 2-preset (flux3-klein + ltx25-22b)
+note GPU qualification harness + Pure-Omega pixel verifier + append-only receipt & failure ledger.
+note Zero /bin/sh, zero external coreutils.
+
+const O_RDONLY int 0
+const O_WRONLY int 1
+const O_CREAT int 64
+const O_EXCL int 128
+const O_TRUNC int 512
+const O_APPEND int 1024
+const MODE_0644 int 420
+const MODE_0755 int 493
+
+note --- SHA-256 state (clean-room FIPS 180-4) ---
+global sh_h    uint 8
+global sh_k    uint 64
+global sh_w    uint 64
+global sh_blk  uchar 64
+global sh_blen ulong 1
+global sh_tlen ulong 1
+global sh_dig  uchar 32
+global sh_hex  uchar 64
+
+note --- Harness state ---
+global gr_root uchar 512
+global gr_root_n ulong 1
+global gr_omc uchar 512
+global gr_omc_n ulong 1
+global gr_git uchar 64
+global gr_git_n ulong 1
+global gr_head uchar 64
+global gr_head_n ulong 1
+global gr_dirty ulong 1
+global gr_suite ulong 1
+global gr_utc uchar 32
+global gr_fails ulong 1
+global gr_num uchar 32
+
+global gr_env uchar 4096
+global gr_av uchar 8192
+global gr_av_n ulong 1
+global gr_av_c ulong 1
+global gr_pipe uchar 8
+global gr_st uchar 4
+global gr_out uchar 65536
+global gr_out_n ulong 1
+global gr_io uchar 65536
+global gr_io2 uchar 65536
+global gr_dent uchar 32768
+global gr_sym uchar 2048
+
+global gr_path uchar 1024
+global gr_path_n ulong 1
+global gr_path2 uchar 1024
+global gr_path2_n ulong 1
+global gr_rec uchar 1024
+global gr_rec_n ulong 1
+global gr_dest uchar 1024
+global gr_dest_n ulong 1
+global gr_cli uchar 1024
+global gr_cli_n ulong 1
+global gr_mp4bin uchar 1024
+global gr_mp4bin_n ulong 1
+
+global gr_last_path uchar 1024
+global gr_last_path_n ulong 1
+global gr_last_ms uchar 64
+global gr_last_ms_n ulong 1
+global gr_f3b uchar 1024
+global gr_f3b_n ulong 1
+global gr_f3k uchar 1024
+global gr_f3k_n ulong 1
+global gr_lora uchar 256
+global gr_lora_n ulong 1
+global gr_wav uchar 1024
+global gr_wav_n ulong 1
+global gr_fsize ulong 1
+global gr_arg1 uchar 256
+
+text t_nl "\n"
+text t_tab "\t"
+text t_zero "0"
+text t_none "none"
+text t_unk "unknown"
+text t_devnull "/dev/null"
+
+text t_f_stills "--stills"
+text t_f_help "--help"
+text t_f_h "-h"
+text t_usage "Usage: gpu-receipt [--stills|--help]\n"
+
+text t_env_omc "OMC="
+text t_omc_rel "omc-x86_64"
+text t_omc_u1 "/usr/local/bin/omc-x86_64"
+text t_omc_u2 "/usr/bin/omc-x86_64"
+text t_omc_u3 "/usr/local/bin/omc"
+text t_omc_u4 "/usr/bin/omc"
+text t_git1 "/usr/bin/git"
+text t_git2 "/usr/local/bin/git"
+text t_git3 "/bin/git"
+
+text t_g_C "-C"
+text t_g_rev "rev-parse"
+text t_g_short "--short"
+text t_g_head "HEAD"
+text t_g_stat "status"
+text t_g_porc "--porcelain"
+
+text t_d_root "/tmp/sp_visual_gate"
+text t_d_work "/tmp/sp_visual_gate/work"
+text t_d_wmod "/tmp/sp_visual_gate/work/models"
+text t_d_wbin "/tmp/sp_visual_gate/work/bin"
+text t_pv_src "/tmp/sp_visual_gate/pv_src.om"
+text t_pv_bin "/tmp/sp_visual_gate/pixel_verify"
+
+text t_rel_models "models"
+text t_rel_bin "bin"
+text t_rel_cli "omegapulsar"
+text t_rel_spv2mp4 "bin/spv2mp4"
+text t_rel_bench "bench/HISTORY.tsv"
+text t_rel_ev "evidence"
+text t_rel_ledg "evidence/FAILURE_LEDGER.tsv"
+text t_rel_lora "models/lora"
+text t_rel_ltx "models/ltx2.5/ltx-2.5-22b-distilled-Q6_K.gguf"
+
+text t_om2_hdr "target x86linux\nom2\n"
+text t_s_i01 "src/img/01_io.om"
+text t_s_i02 "src/img/02_deflate.om"
+text t_s_i03 "src/img/03_png.om"
+text t_s_pv "tests/pixel_verify.om"
+
+text t_f_tgt "--target"
+text t_t_x86 "x86linux"
+text t_f_out "--out"
+text t_f_selftest "--self-test"
+text t_f_nonflat "--nonflat"
+text t_f_mask "--mask"
+text t_f_upscale "--upscale"
+text t_f_verify "--verify"
+
+text t_suite_full "full"
+text t_suite_stills "stills"
+text t_h_ghead "git_head\t"
+text t_h_dirty "dirty\t"
+text t_h_suite "suite\t"
+text t_h_utc "timestamp_utc\t"
+text t_h_cols "record_type\tid\tverdict\tbytes\tsha256\tartifact\n"
+text t_h_case "case\t"
+text t_h_ledg "timestamp_utc\tgit_head\tverdict\tfails\treceipt\n"
+text t_v_pass "PASS"
+text t_v_fail "FAIL"
+text t_v_nr "NOT_RUN"
+text t_v_bhw "BLOCKED_HARDWARE"
+text t_v_admit "ADMIT"
+text t_v_reject "REJECT"
+
+text t_pfx_gate "/gpu-gate-"
+text t_ev_gate "/evidence/gpu-gate-"
+text t_sfx_tsv ".tsv"
+text t_sfx_st ".safetensors"
+text t_sfx_gguf ".gguf"
+text t_sfx_spv ".spv"
+text t_sfx_wav ".wav"
+
+text t_m_agent "--agent"
+text t_m_model "--model"
+text t_m_size "--size"
+text t_m_steps "--steps"
+text t_m_cfg "--cfg"
+text t_m_seed "--seed"
+text t_m_ref "--ref"
+text t_m_init "--init"
+text t_m_region "--region"
+text t_m_strength "--strength"
+text t_m_neg "--neg"
+text t_m_lora "--lora"
+text t_m_frames "--frames"
+text t_m_audio "--audio"
+
+text t_mod_f3 "flux3-klein"
+text t_mod_ltx "ltx25-22b"
+text t_sz_512 "512x512"
+text t_sz_1024 "1024x1024"
+text t_sz_512x320 "512x320"
+text t_n_4 "4"
+text t_n_8 "8"
+text t_n_9 "9"
+text t_n_1p0 "1.0"
+text t_n_095 "0.95"
+text t_n_035 "0.35"
+text t_n_24 "24"
+text t_n_272 "272"
+text t_n_136 "136"
+text t_n_176 "176"
+text t_reg_box "24,272,136,176"
+text t_sd_42 "42"
+text t_sd_46 "46"
+text t_sd_49 "49"
+text t_sd_102 "102"
+text t_sd_303 "303"
+text t_sd_404 "404"
+text t_sd_505 "505"
+text t_sd_707 "707"
+text t_sd_708 "708"
+
+text t_p_01 "a red fox sitting upright in fresh white snow, natural daylight, sharp wildlife photography"
+text t_p_02 "a sleek brass astronomical astrolabe on dark slate table, studio macro lighting, ultra crisp"
+text t_p_03 "the same red fox wearing a royal blue knitted scarf on a sunny sandy beach"
+text t_p_04 "a glowing vintage brass lantern resting in fresh white snow"
+text t_p_05 "an ornate brass astrolabe lantern resting in fresh white snow"
+text t_p_06 "a ceramic bowl of assorted fresh fruit on a sunlit oak kitchen table, crisp studio photography"
+text t_p_06n "red, strawberries, red apples, cherries, raspberries, crimson, scarlet"
+text t_p_07 "crisp details"
+text t_p_10a "a red fox sitting alertly in fresh white snow, wide cinematic wildlife photography"
+text t_p_09 "red fox in winter wind as snowflakes drift softly"
+text t_p_10 "the red fox looks around alertly in crisp winter snow wind"
+
+text t_c_01 "01_f3_base_512"
+text t_c_02 "02_f3_base_1024"
+text t_c_03 "03_f3_ref"
+text t_c_04 "04_f3_mask"
+text t_c_05 "05_f3_mask_ref"
+text t_c_06 "06_f3_neg_autocfg"
+text t_c_07 "07_f3_up2x"
+text t_c_08 "08_f3_lora"
+text t_c_09 "09_ltx_t2v"
+text t_c_10 "10_ltx_i2v"
+
+text t_f_01 "/tmp/sp_visual_gate/01_f3_base_512.png"
+text t_f_02 "/tmp/sp_visual_gate/02_f3_base_1024.png"
+text t_f_03 "/tmp/sp_visual_gate/03_f3_ref.png"
+text t_f_04 "/tmp/sp_visual_gate/04_f3_mask.png"
+text t_f_05 "/tmp/sp_visual_gate/05_f3_mask_ref.png"
+text t_f_06a "/tmp/sp_visual_gate/06a_f3_no_neg.png"
+text t_f_06 "/tmp/sp_visual_gate/06_f3_neg_autocfg.png"
+text t_f_07 "/tmp/sp_visual_gate/07_f3_up2x.png"
+text t_f_08 "/tmp/sp_visual_gate/08_f3_lora.png"
+text t_f_10a "/tmp/sp_visual_gate/10a_ltx_init.png"
+text t_f_09 "/tmp/sp_visual_gate/09_ltx_t2v.mp4"
+text t_f_10 "/tmp/sp_visual_gate/10_ltx_i2v.mp4"
+
+text t_k_path "path "
+text t_k_ms "ms "
+text t_m_written "RECEIPT WRITTEN "
+text t_m_dirty1 "NOTE: dirty tree (dirty="
+text t_m_dirty2 "); receipt kept in "
+text t_m_dirty3 " (not written to immutable evidence/)\n"
+text t_m_fail "GPU_FEATURE_MATRIX_TEST FAIL fails="
+text t_e_noomc "gpu-receipt: omc compiler not found\n"
+text t_e_pv "gpu-receipt: failed to build or self-test pixel_verify\n"
+text t_e_work "gpu-receipt: failed to initialize /tmp/sp_visual_gate\n"
+
+note --- SHA-256 implementation ---
+
+fn sh_rotr x uint n uint to uint
+ret or shr x n shl x sub 32 n
+end
+
+fn sh_init_k to void
+put sh_k 0 0x428a2f98
+put sh_k 1 0x71374491
+put sh_k 2 0xb5c0fbcf
+put sh_k 3 0xe9b5dba5
+put sh_k 4 0x3956c25b
+put sh_k 5 0x59f111f1
+put sh_k 6 0x923f82a4
+put sh_k 7 0xab1c5ed5
+put sh_k 8 0xd807aa98
+put sh_k 9 0x12835b01
+put sh_k 10 0x243185be
+put sh_k 11 0x550c7dc3
+put sh_k 12 0x72be5d74
+put sh_k 13 0x80deb1fe
+put sh_k 14 0x9bdc06a7
+put sh_k 15 0xc19bf174
+put sh_k 16 0xe49b69c1
+put sh_k 17 0xefbe4786
+put sh_k 18 0x0fc19dc6
+put sh_k 19 0x240ca1cc
+put sh_k 20 0x2de92c6f
+put sh_k 21 0x4a7484aa
+put sh_k 22 0x5cb0a9dc
+put sh_k 23 0x76f988da
+put sh_k 24 0x983e5152
+put sh_k 25 0xa831c66d
+put sh_k 26 0xb00327c8
+put sh_k 27 0xbf597fc7
+put sh_k 28 0xc6e00bf3
+put sh_k 29 0xd5a79147
+put sh_k 30 0x06ca6351
+put sh_k 31 0x14292967
+put sh_k 32 0x27b70a85
+put sh_k 33 0x2e1b2138
+put sh_k 34 0x4d2c6dfc
+put sh_k 35 0x53380d13
+put sh_k 36 0x650a7354
+put sh_k 37 0x766a0abb
+put sh_k 38 0x81c2c92e
+put sh_k 39 0x92722c85
+put sh_k 40 0xa2bfe8a1
+put sh_k 41 0xa81a664b
+put sh_k 42 0xc24b8b70
+put sh_k 43 0xc76c51a3
+put sh_k 44 0xd192e819
+put sh_k 45 0xd6990624
+put sh_k 46 0xf40e3585
+put sh_k 47 0x106aa070
+put sh_k 48 0x19a4c116
+put sh_k 49 0x1e376c08
+put sh_k 50 0x2748774c
+put sh_k 51 0x34b0bcb5
+put sh_k 52 0x391c0cb3
+put sh_k 53 0x4ed8aa4a
+put sh_k 54 0x5b9cca4f
+put sh_k 55 0x682e6ff3
+put sh_k 56 0x748f82ee
+put sh_k 57 0x78a5636f
+put sh_k 58 0x84c87814
+put sh_k 59 0x8cc70208
+put sh_k 60 0x90befffa
+put sh_k 61 0xa4506ceb
+put sh_k 62 0xbef9a3f7
+put sh_k 63 0xc67178f2
+end
+
+fn sh_begin to void
+sh_init_k
+put sh_h 0 0x6a09e667
+put sh_h 1 0xbb67ae85
+put sh_h 2 0x3c6ef372
+put sh_h 3 0xa54ff53a
+put sh_h 4 0x510e527f
+put sh_h 5 0x9b05688c
+put sh_h 6 0x1f83d9ab
+put sh_h 7 0x5be0cd19
+put sh_blen 0 0
+put sh_tlen 0 0
+end
+
+fn sh_compress to void
+for i ulong 16
+o = mul i 4
+w0 = or shl uint get sh_blk o 24 or shl uint get sh_blk add o 1 16 or shl uint get sh_blk add o 2 8 uint get sh_blk add o 3
+put sh_w i w0
+end
+i = ulong 16
+while lt i 64 bound 48
+w15 = get sh_w sub i 15
+w2 = get sh_w sub i 2
+s0 = xor xor sh_rotr w15 7 sh_rotr w15 18 shr w15 3
+s1 = xor xor sh_rotr w2 17 sh_rotr w2 19 shr w2 10
+put sh_w i add add get sh_w sub i 16 s0 add get sh_w sub i 7 s1
+i = add i 1
+end
+a = get sh_h 0
+b = get sh_h 1
+c = get sh_h 2
+d = get sh_h 3
+e = get sh_h 4
+f = get sh_h 5
+g = get sh_h 6
+h = get sh_h 7
+for r ulong 64
+S1 = xor xor sh_rotr e 6 sh_rotr e 11 sh_rotr e 25
+ch = xor and e f and not e g
+t1 = add add add add h S1 ch get sh_k r get sh_w r
+S0 = xor xor sh_rotr a 2 sh_rotr a 13 sh_rotr a 22
+maj = xor xor and a b and a c and b c
+t2 = add S0 maj
+h = g
+g = f
+f = e
+e = add d t1
+d = c
+c = b
+b = a
+a = add t1 t2
+end
+put sh_h 0 add get sh_h 0 a
+put sh_h 1 add get sh_h 1 b
+put sh_h 2 add get sh_h 2 c
+put sh_h 3 add get sh_h 3 d
+put sh_h 4 add get sh_h 4 e
+put sh_h 5 add get sh_h 5 f
+put sh_h 6 add get sh_h 6 g
+put sh_h 7 add get sh_h 7 h
+end
+
+fn sh_push_byte b uchar to void
+p = get sh_blen 0
+put sh_blk p b
+p = add p 1
+put sh_tlen 0 add get sh_tlen 0 1
+if eq p 64
+sh_compress
+put sh_blen 0 0
+else
+put sh_blen 0 p
+end
+end
+
+fn sh_feed buf view uchar * off ulong n ulong to void
+i = ulong 0
+while lt i n bound 268435456
+sh_push_byte get buf add off i
+i = add i 1
+end
+end
+
+fn sh_hex_ch v uint to uchar
+if lt v 10
+ret uchar add 48 v
+end
+ret uchar add 87 v
+end
+
+fn sh_finish to void
+bits = mul get sh_tlen 0 8
+sh_push_byte 0x80
+while ne get sh_blen 0 56 bound 128
+sh_push_byte 0
+end
+for k ulong 8
+sh_push_byte uchar and shr bits mul sub 7 k 8 255
+end
+for i ulong 8
+hv = get sh_h i
+o = mul i 4
+put sh_dig o uchar and shr hv 24 255
+put sh_dig add o 1 uchar and shr hv 16 255
+put sh_dig add o 2 uchar and shr hv 8 255
+put sh_dig add o 3 uchar and hv 255
+end
+for i ulong 32
+bv = uint get sh_dig i
+put sh_hex mul i 2 sh_hex_ch shr bv 4
+put sh_hex add mul i 2 1 sh_hex_ch and bv 15
+end
+end
+
+note --- Utility helpers ---
+
+fn gr_puts fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn gr_putb fd int buf view uchar * off ulong n ulong to void
+if gt n 0
+ign = write fd buf off n
+end
+end
+
+fn gr_putu fd int v ulong to void
+if eq v 0
+put gr_num 0 48
+ign = write fd gr_num 0 1
+ret
+end
+p = ulong 31
+x = v
+while gt x 0 bound 24
+put gr_num p uchar add 48 rem x 10
+x = div x 10
+if eq p 0
+break
+end
+p = sub p 1
+end
+st = add p 1
+ign = write fd gr_num st sub 32 st
+end
+
+fn gr_eq buf view uchar * n ulong s view uchar * to int
+if ne n len s
+ret 0
+end
+i = ulong 0
+while lt i n bound 256
+if ne get buf i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn gr_ends_with buf view uchar * off ulong n ulong s view uchar * to int
+sl = len s
+if lt n sl
+ret 0
+end
+st = add off sub n sl
+i = ulong 0
+while lt i sl bound 64
+if ne get buf add st i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn gr_starts_with buf view uchar * off ulong n ulong s view uchar * to int
+sl = len s
+if lt n sl
+ret 0
+end
+i = ulong 0
+while lt i sl bound 64
+if ne get buf add off i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn gr_format_utc to void
+secs = div ulong realns 1000000000
+z = add div secs 86400 719468
+era = div z 146097
+doe = sub z mul era 146097
+yoe = div sub add sub doe div doe 1460 div doe 36524 div doe 146096 365
+y = add yoe mul era 400
+doy = sub doe sub add mul 365 yoe div yoe 4 div yoe 100
+mp = div add mul 5 doy 2 153
+d = add sub doy div add mul 153 mp 2 5 1
+mo = add mp 3
+if ge mp 10
+mo = sub mp 9
+end
+if le mo 2
+y = add y 1
+end
+sod = rem secs 86400
+put gr_utc 0 uchar add 48 div y 1000
+put gr_utc 1 uchar add 48 rem div y 100 10
+put gr_utc 2 uchar add 48 rem div y 10 10
+put gr_utc 3 uchar add 48 rem y 10
+put gr_utc 4 45
+put gr_utc 5 uchar add 48 div mo 10
+put gr_utc 6 uchar add 48 rem mo 10
+put gr_utc 7 45
+put gr_utc 8 uchar add 48 div d 10
+put gr_utc 9 uchar add 48 rem d 10
+put gr_utc 10 84
+put gr_utc 11 uchar add 48 div div sod 3600 10
+put gr_utc 12 uchar add 48 rem div sod 3600 10
+put gr_utc 13 58
+put gr_utc 14 uchar add 48 div div rem sod 3600 60 10
+put gr_utc 15 uchar add 48 rem div rem sod 3600 60 10
+put gr_utc 16 58
+put gr_utc 17 uchar add 48 div rem sod 60 10
+put gr_utc 18 uchar add 48 rem rem sod 60 10
+put gr_utc 19 90
+end
+
+fn gr_join_root rel view uchar * to void
+rn = get gr_root_n 0
+i = ulong 0
+while lt i rn bound 512
+put gr_path i get gr_root i
+i = add i 1
+end
+put gr_path rn 47
+p = add rn 1
+sn = len rel
+j = ulong 0
+while lt j sn bound 510
+put gr_path add p j get rel j
+j = add j 1
+end
+put gr_path_n 0 add p sn
+end
+
+fn gr_file_exists buf view uchar * n ulong to int
+fd = fopen buf 0 n O_RDONLY 0
+if lt fd 0
+ret 0
+end
+z0 = fclose int fd
+ret 1
+end
+
+fn gr_file_size buf view uchar * n ulong to long
+fd = fopen buf 0 n O_RDONLY 0
+if lt fd 0
+ret -1
+end
+sz = fseek int fd 0 2
+z0 = fclose int fd
+ret sz
+end
+
+fn gr_copy_file src view uchar * sn ulong dst view uchar * dn ulong to int
+sfd = fopen src 0 sn O_RDONLY 0
+if lt sfd 0
+ret -1
+end
+dfd = fopen dst 0 dn or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt dfd 0
+z0 = fclose int sfd
+ret -1
+end
+while true bound 1000000
+r = read int sfd gr_io 0 65536
+if lt r 0
+z1 = fclose int sfd
+z2 = fclose int dfd
+ret -1
+end
+if eq r 0
+break
+end
+p = ulong 0
+ur = ulong r
+while lt p ur bound 10000
+w = write int dfd gr_io p sub ur p
+if le w 0
+z3 = fclose int sfd
+z4 = fclose int dfd
+ret -1
+end
+p = add p ulong w
+end
+end
+z5 = fclose int sfd
+z6 = fclose int dfd
+ret 0
+end
+
+fn gr_cmp_files a view uchar * an ulong b view uchar * bn ulong to int
+fa = fopen a 0 an O_RDONLY 0
+if lt fa 0
+ret 0
+end
+fb = fopen b 0 bn O_RDONLY 0
+if lt fb 0
+z0 = fclose int fa
+ret 0
+end
+same = int 1
+while true bound 1000000
+ra = read int fa gr_io 0 65536
+rb = read int fb gr_io2 0 65536
+if ne ra rb
+same = int 0
+break
+end
+if le ra 0
+break
+end
+i = ulong 0
+ur = ulong ra
+while lt i ur bound 65536
+if ne get gr_io i get gr_io2 i
+same = int 0
+break
+end
+i = add i 1
+end
+if eq same 0
+break
+end
+end
+z1 = fclose int fa
+z2 = fclose int fb
+ret same
+end
+
+fn gr_sha256_file buf view uchar * n ulong to int
+fd = fopen buf 0 n O_RDONLY 0
+if lt fd 0
+put gr_fsize 0 0
+ret 0
+end
+sh_begin
+tot = ulong 0
+while true bound 1000000
+r = read int fd gr_io 0 65536
+if le r 0
+break
+end
+ur = ulong r
+sh_feed gr_io 0 ur
+tot = add tot ur
+end
+z0 = fclose int fd
+sh_finish
+put gr_fsize 0 tot
+ret 1
+end
+
+fn gr_symlink target view uchar * tn ulong linkp view uchar * ln ulong to int
+put gr_sym 0 2
+put gr_sym 1 0
+put gr_sym 2 uchar and tn 255
+put gr_sym 3 uchar and shr tn 8 255
+i = ulong 0
+while lt i tn bound 1024
+put gr_sym add 4 i get target i
+i = add i 1
+end
+p = add 4 tn
+put gr_sym p uchar and ln 255
+put gr_sym add p 1 uchar and shr ln 8 255
+j = ulong 0
+while lt j ln bound 1024
+put gr_sym add add p 2 j get linkp j
+j = add j 1
+end
+if lt symlnk gr_sym 0 add add p 2 ln 0
+ret -1
+end
+ret 0
+end
+
+fn gr_clear_dir dir view uchar * dn ulong to void
+fdl = fopen dir 0 dn O_RDONLY 0
+if lt fdl 0
+ret
+end
+fd = int fdl
+blk = ulong 0
+while lt blk 64 bound 64
+blk = add blk 1
+rd = getdnts fd gr_dent 0 32768
+if le rd 0
+break
+end
+pos = ulong 0
+tot = ulong rd
+while lt pos tot bound 1024
+reclen = or ulong get gr_dent add pos 16 shl ulong get gr_dent add pos 17 8
+if lt reclen 20
+break
+end
+noff = add pos 19
+nl = ulong 0
+while and lt add noff nl add pos reclen ne get gr_dent add noff nl 0 bound 256
+nl = add nl 1
+end
+skip = int 0
+if and eq nl 1 eq get gr_dent noff 46
+skip = int 1
+end
+if and eq nl 2 and eq get gr_dent noff 46 eq get gr_dent add noff 1 46
+skip = int 1
+end
+if eq skip 0
+i = ulong 0
+while lt i dn bound 512
+put gr_path2 i get dir i
+i = add i 1
+end
+put gr_path2 dn 47
+p = add dn 1
+j = ulong 0
+while lt j nl bound 256
+put gr_path2 add p j get gr_dent add noff j
+j = add j 1
+end
+pl = add p nl
+z0 = unlink gr_path2 0 pl
+if lt z0 0
+z1 = rmdir gr_path2 0 pl
+end
+end
+pos = add pos reclen
+end
+end
+z2 = fclose fd
+end
+
+fn gr_clean_workspace to void
+note Clean /tmp/sp_visual_gate/work/out, work, then /tmp/sp_visual_gate
+i = ulong 0
+wn = len t_d_work
+while lt i wn bound 256
+put gr_path i get t_d_work i
+i = add i 1
+end
+put gr_path wn 47
+put gr_path add wn 1 111
+put gr_path add wn 2 117
+put gr_path add wn 3 116
+gr_clear_dir gr_path add wn 4
+z0 = rmdir gr_path 0 add wn 4
+gr_clear_dir t_d_work len t_d_work
+z1 = rmdir t_d_work 0 len t_d_work
+gr_clear_dir t_d_root len t_d_root
+z2 = rmdir t_d_root 0 len t_d_root
+end
+
+note --- Subprocess helpers ---
+
+fn gr_av_reset to void
+put gr_av 0 0
+put gr_av 1 0
+put gr_av_n 0 2
+put gr_av_c 0 0
+end
+
+fn gr_av_push buf view uchar * off ulong n ulong to void
+p = get gr_av_n 0
+if gt add add p 2 n 8180
+ret
+end
+put gr_av p uchar and n 255
+put gr_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 2048
+put gr_av add add p 2 i get buf add off i
+i = add i 1
+end
+put gr_av_n 0 add add p 2 n
+c = add get gr_av_c 0 1
+put gr_av_c 0 c
+put gr_av 0 uchar and c 255
+put gr_av 1 uchar and shr c 8 255
+end
+
+fn gr_av_push_t s view uchar * to void
+gr_av_push s 0 len s
+end
+
+fn gr_fd_le off ulong to int
+b0 = int get gr_pipe off
+b1 = shl int get gr_pipe add off 1 8
+b2 = shl int get gr_pipe add off 2 16
+b3 = shl int get gr_pipe add off 3 24
+ret or or b0 b1 or b2 b3
+end
+
+fn gr_run_capture in_work int to int
+put gr_out_n 0 0
+if lt pipefds gr_pipe 0 8 0 0
+ret -1
+end
+rfd = gr_fd_le 0
+wfd = gr_fd_le 4
+pid = fork
+if lt pid 0
+z0 = fclose rfd
+z1 = fclose wfd
+ret -1
+end
+if eq pid 0
+if eq in_work 1
+if lt chdir t_d_work 0 len t_d_work 0
+exit 127
+end
+end
+if ne wfd 1
+if ne dupfd wfd 1 0 1
+exit 127
+end
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if ge dn 0
+zd = dupfd int dn 2 0
+if ne int dn 2
+zdc = fclose int dn
+end
+end
+zcr = fclose rfd
+if ne wfd 1
+zcw = fclose wfd
+end
+ex = execprog gr_av 0 get gr_av_n 0
+exit 127
+end
+zpw = fclose wfd
+tot = ulong 0
+while lt tot 65530 bound 256
+r = read rfd gr_out tot sub 65530 tot
+if le r 0
+break
+end
+tot = add tot ulong r
+end
+zpr = fclose rfd
+put gr_out_n 0 tot
+w = waitpid int pid gr_st 0 4 0
+if or ne w pid ne get gr_st 0 0
+ret -1
+end
+ret int get gr_st 1
+end
+
+fn gr_run_quiet fi int to int
+pid = fork
+if lt pid 0
+if ge fi 0
+z0 = fclose fi
+end
+ret -1
+end
+if eq pid 0
+if ge fi 0
+if ne dupfd fi 0 0 0
+exit 127
+end
+end
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if ge dn 0
+zd1 = dupfd int dn 1 0
+zd2 = dupfd int dn 2 0
+if and ne int dn 1 ne int dn 2
+zdc = fclose int dn
+end
+end
+ex = execprog gr_av 0 get gr_av_n 0
+exit 127
+end
+if ge fi 0
+z1 = fclose fi
+end
+w = waitpid int pid gr_st 0 4 0
+if or ne w pid ne get gr_st 0 0
+ret -1
+end
+ret int get gr_st 1
+end
+
+fn gr_find_omc to int
+put gr_omc_n 0 0
+ec = envcnt
+idx = ulong 0
+while lt long idx ec bound 512
+k = envread idx gr_env 0 4095
+if lt k 0
+break
+end
+uk = ulong k
+if eq gr_starts_with gr_env 0 uk t_env_omc 1
+vl = sub uk 4
+if and gt vl 0 lt vl 500
+i = ulong 0
+while lt i vl bound 512
+put gr_omc i get gr_env add 4 i
+i = add i 1
+end
+put gr_omc_n 0 vl
+if eq faccess gr_omc 0 vl 1 0
+ret 1
+end
+end
+end
+idx = add idx 1
+end
+
+gr_join_root t_omc_rel
+if eq faccess gr_path 0 get gr_path_n 0 1 0
+pn = get gr_path_n 0
+i = ulong 0
+while lt i pn bound 512
+put gr_omc i get gr_path i
+i = add i 1
+end
+put gr_omc_n 0 pn
+ret 1
+end
+if eq faccess t_omc_u1 0 len t_omc_u1 1 0
+i = ulong 0
+while lt i len t_omc_u1 bound 64
+put gr_omc i get t_omc_u1 i
+i = add i 1
+end
+put gr_omc_n 0 len t_omc_u1
+ret 1
+end
+if eq faccess t_omc_u2 0 len t_omc_u2 1 0
+i = ulong 0
+while lt i len t_omc_u2 bound 64
+put gr_omc i get t_omc_u2 i
+i = add i 1
+end
+put gr_omc_n 0 len t_omc_u2
+ret 1
+end
+if eq faccess t_omc_u3 0 len t_omc_u3 1 0
+i = ulong 0
+while lt i len t_omc_u3 bound 64
+put gr_omc i get t_omc_u3 i
+i = add i 1
+end
+put gr_omc_n 0 len t_omc_u3
+ret 1
+end
+if eq faccess t_omc_u4 0 len t_omc_u4 1 0
+i = ulong 0
+while lt i len t_omc_u4 bound 64
+put gr_omc i get t_omc_u4 i
+i = add i 1
+end
+put gr_omc_n 0 len t_omc_u4
+ret 1
+end
+ret 0
+end
+
+fn gr_find_git to int
+if eq faccess t_git1 0 len t_git1 1 0
+i = ulong 0
+while lt i len t_git1 bound 64
+put gr_git i get t_git1 i
+i = add i 1
+end
+put gr_git_n 0 len t_git1
+ret 1
+end
+if eq faccess t_git2 0 len t_git2 1 0
+i = ulong 0
+while lt i len t_git2 bound 64
+put gr_git i get t_git2 i
+i = add i 1
+end
+put gr_git_n 0 len t_git2
+ret 1
+end
+if eq faccess t_git3 0 len t_git3 1 0
+i = ulong 0
+while lt i len t_git3 bound 64
+put gr_git i get t_git3 i
+i = add i 1
+end
+put gr_git_n 0 len t_git3
+ret 1
+end
+ret 0
+end
+
+fn gr_query_git to void
+i = ulong 0
+while lt i len t_unk bound 16
+put gr_head i get t_unk i
+i = add i 1
+end
+put gr_head_n 0 len t_unk
+put gr_dirty 0 0
+
+if eq gr_find_git 0
+ret
+end
+
+gr_av_reset
+gr_av_push gr_git 0 get gr_git_n 0
+gr_av_push_t t_g_C
+gr_av_push gr_root 0 get gr_root_n 0
+gr_av_push_t t_g_rev
+gr_av_push_t t_g_short
+gr_av_push_t t_g_head
+if eq gr_run_capture 0 0
+hn = get gr_out_n 0
+while and gt hn 0 or eq get gr_out sub hn 1 10 or eq get gr_out sub hn 1 13 eq get gr_out sub hn 1 32 bound 64
+hn = sub hn 1
+end
+if and gt hn 0 le hn 60
+j = ulong 0
+while lt j hn bound 64
+put gr_head j get gr_out j
+j = add j 1
+end
+put gr_head_n 0 hn
+end
+end
+
+gr_av_reset
+gr_av_push gr_git 0 get gr_git_n 0
+gr_av_push_t t_g_C
+gr_av_push gr_root 0 get gr_root_n 0
+gr_av_push_t t_g_stat
+gr_av_push_t t_g_porc
+if eq gr_run_capture 0 0
+lines = ulong 0
+on = get gr_out_n 0
+k = ulong 0
+while lt k on bound 65536
+if eq get gr_out k 10
+lines = add lines 1
+end
+k = add k 1
+end
+put gr_dirty 0 lines
+end
+end
+
+fn gr_append_file ofd int rel view uchar * skip2 int to int
+gr_join_root rel
+ifd = fopen gr_path 0 get gr_path_n 0 O_RDONLY 0
+if lt ifd 0
+ret -1
+end
+skipped = ulong 0
+while true bound 100000
+r = read int ifd gr_io 0 65536
+if lt r 0
+z0 = fclose int ifd
+ret -1
+end
+if eq r 0
+break
+end
+p = ulong 0
+ur = ulong r
+if eq skip2 1
+while and lt p ur lt skipped 2 bound 65536
+if eq get gr_io p 10
+skipped = add skipped 1
+end
+p = add p 1
+end
+end
+while lt p ur bound 10000
+w = write ofd gr_io p sub ur p
+if le w 0
+z1 = fclose int ifd
+ret -1
+end
+p = add p ulong w
+end
+end
+z2 = fclose int ifd
+ret 0
+end
+
+fn gr_build_pixel_verify to int
+ofd = fopen t_pv_src 0 len t_pv_src or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt ofd 0
+ret -1
+end
+ign = write int ofd t_om2_hdr 0 len t_om2_hdr
+if or lt gr_append_file int ofd t_s_i01 1 0 or lt gr_append_file int ofd t_s_i02 0 0 or lt gr_append_file int ofd t_s_i03 0 0 lt gr_append_file int ofd t_s_pv 0 0
+z0 = fclose int ofd
+ret -1
+end
+z1 = fclose int ofd
+
+ifd = fopen t_pv_src 0 len t_pv_src O_RDONLY 0
+if lt ifd 0
+ret -1
+end
+gr_av_reset
+gr_av_push gr_omc 0 get gr_omc_n 0
+gr_av_push_t t_f_tgt
+gr_av_push_t t_t_x86
+gr_av_push_t t_f_out
+gr_av_push_t t_pv_bin
+rc = gr_run_quiet int ifd
+z2 = unlink t_pv_src 0 len t_pv_src
+if ne rc 0
+ret -1
+end
+if lt chmod t_pv_bin 0 len t_pv_bin MODE_0755 0
+ret -1
+end
+gr_av_reset
+gr_av_push_t t_pv_bin
+gr_av_push_t t_f_selftest
+if ne gr_run_quiet -1 0
+ret -1
+end
+ret 0
+end
+
+note --- Receipt, bench, and agent execution ---
+
+fn gr_parse_agent_out to void
+put gr_last_path_n 0 0
+put gr_last_ms 0 48
+put gr_last_ms_n 0 1
+on = get gr_out_n 0
+p = ulong 0
+while lt p on bound 2048
+ls = p
+while and lt p on ne get gr_out p 10 bound 2048
+p = add p 1
+end
+le0 = p
+if lt p on
+p = add p 1
+end
+if and gt le0 ls eq get gr_out sub le0 1 13
+le0 = sub le0 1
+end
+ll = sub le0 ls
+if eq gr_starts_with gr_out ls ll t_k_path 1
+vs = add ls 5
+vl = sub le0 vs
+wn = len t_d_work
+i = ulong 0
+while lt i wn bound 256
+put gr_last_path i get t_d_work i
+i = add i 1
+end
+put gr_last_path wn 47
+bp = add wn 1
+if gt vl 700
+vl = ulong 700
+end
+j = ulong 0
+while lt j vl bound 700
+put gr_last_path add bp j get gr_out add vs j
+j = add j 1
+end
+put gr_last_path_n 0 add bp vl
+end
+if eq gr_starts_with gr_out ls ll t_k_ms 1
+vs = add ls 3
+vl = sub le0 vs
+if and gt vl 0 lt vl 60
+k = ulong 0
+while lt k vl bound 64
+put gr_last_ms k get gr_out add vs k
+k = add k 1
+end
+put gr_last_ms_n 0 vl
+end
+end
+end
+end
+
+fn gr_run_agent to void
+ign = gr_run_capture 1
+gr_parse_agent_out
+end
+
+fn gr_check_nonflat fpath view uchar * to int
+gr_av_reset
+gr_av_push_t t_pv_bin
+gr_av_push_t t_f_nonflat
+gr_av_push_t fpath
+if eq gr_run_quiet -1 0
+ret 1
+end
+ret 0
+end
+
+fn gr_check_mask a view uchar * b view uchar * to int
+gr_av_reset
+gr_av_push_t t_pv_bin
+gr_av_push_t t_f_mask
+gr_av_push_t a
+gr_av_push_t b
+gr_av_push_t t_n_24
+gr_av_push_t t_n_272
+gr_av_push_t t_n_136
+gr_av_push_t t_n_176
+if eq gr_run_quiet -1 0
+ret 1
+end
+ret 0
+end
+
+fn gr_check_up a view uchar * b view uchar * to int
+gr_av_reset
+gr_av_push_t t_pv_bin
+gr_av_push_t t_f_upscale
+gr_av_push_t a
+gr_av_push_t b
+if eq gr_run_quiet -1 0
+ret 1
+end
+ret 0
+end
+
+fn gr_log_case cid view uchar * verdict view uchar * fpath view uchar * to void
+if eq gr_eq verdict len verdict t_v_fail 1
+put gr_fails 0 add get gr_fails 0 1
+end
+has_f = gr_sha256_file fpath len fpath
+fd = fopen gr_rec 0 get gr_rec_n 0 or or O_WRONLY O_CREAT O_APPEND MODE_0644
+if lt fd 0
+ret
+end
+gr_puts int fd t_h_case
+gr_puts int fd cid
+gr_puts int fd t_tab
+gr_puts int fd verdict
+gr_puts int fd t_tab
+if eq has_f 1
+gr_putu int fd get gr_fsize 0
+gr_puts int fd t_tab
+gr_putb int fd sh_hex 0 64
+else
+gr_puts int fd t_zero
+gr_puts int fd t_tab
+gr_puts int fd t_none
+end
+gr_puts int fd t_tab
+note basename(fpath)
+fl = len fpath
+bs = ulong 0
+i = ulong 0
+while lt i fl bound 512
+if eq get fpath i 47
+bs = add i 1
+end
+i = add i 1
+end
+gr_putb int fd fpath bs sub fl bs
+gr_puts int fd t_nl
+z0 = fclose int fd
+end
+
+fn gr_log_bench model view uchar * cid view uchar * verdict view uchar * to void
+if ne get gr_dirty 0 0
+ret
+end
+gr_join_root t_rel_bench
+fd = fopen gr_path 0 get gr_path_n 0 or or O_WRONLY O_CREAT O_APPEND MODE_0644
+if lt fd 0
+ret
+end
+gr_putb int fd gr_utc 0 20
+gr_puts int fd t_tab
+gr_putb int fd gr_head 0 get gr_head_n 0
+gr_puts int fd t_tab
+gr_puts int fd model
+gr_puts int fd t_tab
+gr_puts int fd cid
+gr_puts int fd t_tab
+gr_putb int fd gr_last_ms 0 get gr_last_ms_n 0
+gr_puts int fd t_tab
+gr_puts int fd verdict
+gr_puts int fd t_nl
+z0 = fclose int fd
+end
+
+fn gr_find_lora to int
+put gr_lora_n 0 0
+gr_join_root t_rel_lora
+fdl = fopen gr_path 0 get gr_path_n 0 O_RDONLY 0
+if lt fdl 0
+ret 0
+end
+fd = int fdl
+found = int 0
+blk = ulong 0
+while and lt blk 16 eq found 0 bound 16
+blk = add blk 1
+rd = getdnts fd gr_dent 0 32768
+if le rd 0
+break
+end
+pos = ulong 0
+tot = ulong rd
+while and lt pos tot eq found 0 bound 512
+reclen = or ulong get gr_dent add pos 16 shl ulong get gr_dent add pos 17 8
+if lt reclen 20
+break
+end
+noff = add pos 19
+nl = ulong 0
+while and lt add noff nl add pos reclen ne get gr_dent add noff nl 0 bound 256
+nl = add nl 1
+end
+if or eq gr_ends_with gr_dent noff nl t_sfx_st 1 eq gr_ends_with gr_dent noff nl t_sfx_gguf 1
+if lt nl 250
+k = ulong 0
+while lt k nl bound 256
+put gr_lora k get gr_dent add noff k
+k = add k 1
+end
+put gr_lora_n 0 nl
+found = int 1
+end
+end
+pos = add pos reclen
+end
+end
+z0 = fclose fd
+ret found
+end
+
+fn gr_check_ltx_clip mp4_out view uchar * to int
+lp = get gr_last_path_n 0
+if eq lp 0
+ret 0
+end
+note Build companion .wav path from last_path (.spv -> .wav)
+wn = lp
+if eq gr_ends_with gr_last_path 0 lp t_sfx_spv 1
+wn = sub lp 4
+end
+i = ulong 0
+while lt i wn bound 1000
+put gr_wav i get gr_last_path i
+i = add i 1
+end
+j = ulong 0
+while lt j 4 bound 8
+put gr_wav add wn j get t_sfx_wav j
+j = add j 1
+end
+put gr_wav_n 0 add wn 4
+
+gr_av_reset
+gr_av_push gr_mp4bin 0 get gr_mp4bin_n 0
+gr_av_push gr_last_path 0 lp
+gr_av_push_t mp4_out
+if ne gr_run_quiet -1 0
+ret 0
+end
+gr_av_reset
+gr_av_push gr_mp4bin 0 get gr_mp4bin_n 0
+gr_av_push_t t_f_verify
+gr_av_push_t mp4_out
+if ne gr_run_quiet -1 0
+ret 0
+end
+wsz = gr_file_size gr_wav get gr_wav_n 0
+if le wsz 44
+ret 0
+end
+ret 1
+end
+
+fn gr_write_evidence to void
+if ne get gr_dirty 0 0
+gr_puts 1 t_m_dirty1
+gr_putu 1 get gr_dirty 0
+gr_puts 1 t_m_dirty2
+gr_putb 1 gr_rec 0 get gr_rec_n 0
+gr_puts 1 t_m_dirty3
+ret
+end
+
+gr_join_root t_rel_ev
+z_mk = makedir gr_path 0 get gr_path_n 0 MODE_0755
+
+if eq gr_sha256_file gr_rec get gr_rec_n 0 0
+ret
+end
+
+note DEST = <ROOT>/evidence/gpu-gate-<HEAD>.<RSHA12>.tsv
+rn = get gr_root_n 0
+p = ulong 0
+i = ulong 0
+while lt i rn bound 512
+put gr_dest p get gr_root i
+p = add p 1
+i = add i 1
+end
+i = ulong 0
+while lt i len t_ev_gate bound 32
+put gr_dest p get t_ev_gate i
+p = add p 1
+i = add i 1
+end
+hn = get gr_head_n 0
+i = ulong 0
+while lt i hn bound 64
+put gr_dest p get gr_head i
+p = add p 1
+i = add i 1
+end
+put gr_dest p 46
+p = add p 1
+i = ulong 0
+while lt i 12 bound 16
+put gr_dest p get sh_hex i
+p = add p 1
+i = add i 1
+end
+i = ulong 0
+while lt i len t_sfx_tsv bound 8
+put gr_dest p get t_sfx_tsv i
+p = add p 1
+i = add i 1
+end
+put gr_dest_n 0 p
+
+note Atomic write-once (O_WRONLY | O_CREAT | O_EXCL)
+dfd = fopen gr_dest 0 p or or O_WRONLY O_CREAT O_EXCL MODE_0644
+if ge dfd 0
+sfd = fopen gr_rec 0 get gr_rec_n 0 O_RDONLY 0
+if ge sfd 0
+while true bound 10000
+r = read int sfd gr_io 0 65536
+if le r 0
+break
+end
+ign = write int dfd gr_io 0 ulong r
+end
+z0 = fclose int sfd
+end
+z1 = fclose int dfd
+gr_puts 1 t_m_written
+gr_putb 1 gr_dest 0 p
+gr_puts 1 t_nl
+end
+
+note Append to evidence/FAILURE_LEDGER.tsv
+gr_join_root t_rel_ledg
+ex = gr_file_exists gr_path get gr_path_n 0
+lfd = fopen gr_path 0 get gr_path_n 0 or or O_WRONLY O_CREAT O_APPEND MODE_0644
+if ge lfd 0
+if eq ex 0
+gr_puts int lfd t_h_ledg
+end
+gr_putb int lfd gr_utc 0 20
+gr_puts int lfd t_tab
+gr_putb int lfd gr_head 0 get gr_head_n 0
+gr_puts int lfd t_tab
+if gt get gr_fails 0 0
+gr_puts int lfd t_v_reject
+else
+gr_puts int lfd t_v_admit
+end
+gr_puts int lfd t_tab
+gr_putu int lfd get gr_fails 0
+gr_puts int lfd t_tab
+note basename(DEST)
+bs = ulong 0
+k = ulong 0
+while lt k p bound 1024
+if eq get gr_dest k 47
+bs = add k 1
+end
+k = add k 1
+end
+gr_putb int lfd gr_dest bs sub p bs
+gr_puts int lfd t_nl
+z2 = fclose int lfd
+end
+end
+
+fn main to int
+put gr_suite 0 0
+put gr_fails 0 0
+
+ac = argcnt
+if gt ac 1
+a1 = argread 1 gr_arg1 0 250
+if le a1 0
+gr_puts 2 t_usage
+ret 2
+end
+if or eq gr_eq gr_arg1 ulong a1 t_f_help 1 eq gr_eq gr_arg1 ulong a1 t_f_h 1
+gr_puts 1 t_usage
+ret 0
+end
+if eq gr_eq gr_arg1 ulong a1 t_f_stills 1
+put gr_suite 0 1
+else
+gr_puts 2 t_usage
+ret 2
+end
+end
+
+cn = cwd gr_root 0 510
+if le cn 1
+ret 1
+end
+put gr_root_n 0 sub ulong cn 1
+
+if eq gr_find_omc 0
+gr_puts 2 t_e_noomc
+ret 1
+end
+
+gr_query_git
+gr_format_utc
+
+note Precompute ROOT/omegapulsar and ROOT/bin/spv2mp4
+gr_join_root t_rel_cli
+i = ulong 0
+while lt i get gr_path_n 0 bound 1024
+put gr_cli i get gr_path i
+i = add i 1
+end
+put gr_cli_n 0 get gr_path_n 0
+
+gr_join_root t_rel_spv2mp4
+i = ulong 0
+while lt i get gr_path_n 0 bound 1024
+put gr_mp4bin i get gr_path i
+i = add i 1
+end
+put gr_mp4bin_n 0 get gr_path_n 0
+
+note Initialize clean /tmp/sp_visual_gate/work with models and bin symlinks
+gr_clean_workspace
+if lt makedir t_d_root 0 len t_d_root MODE_0755 0
+gr_puts 2 t_e_work
+ret 1
+end
+if lt makedir t_d_work 0 len t_d_work MODE_0755 0
+gr_puts 2 t_e_work
+ret 1
+end
+gr_join_root t_rel_models
+if lt gr_symlink gr_path get gr_path_n 0 t_d_wmod len t_d_wmod 0
+gr_puts 2 t_e_work
+ret 1
+end
+gr_join_root t_rel_bin
+if lt gr_symlink gr_path get gr_path_n 0 t_d_wbin len t_d_wbin 0
+gr_puts 2 t_e_work
+ret 1
+end
+
+if lt gr_build_pixel_verify 0
+gr_puts 2 t_e_pv
+ret 1
+end
+
+note Build REC path /tmp/sp_visual_gate/gpu-gate-<HEAD>.tsv
+p = ulong 0
+i = ulong 0
+while lt i len t_d_root bound 64
+put gr_rec p get t_d_root i
+p = add p 1
+i = add i 1
+end
+i = ulong 0
+while lt i len t_pfx_gate bound 32
+put gr_rec p get t_pfx_gate i
+p = add p 1
+i = add i 1
+end
+hn = get gr_head_n 0
+i = ulong 0
+while lt i hn bound 64
+put gr_rec p get gr_head i
+p = add p 1
+i = add i 1
+end
+i = ulong 0
+while lt i len t_sfx_tsv bound 8
+put gr_rec p get t_sfx_tsv i
+p = add p 1
+i = add i 1
+end
+put gr_rec_n 0 p
+
+rfd = fopen gr_rec 0 p or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt rfd 0
+ret 1
+end
+gr_puts int rfd t_h_ghead
+gr_putb int rfd gr_head 0 hn
+gr_puts int rfd t_nl
+gr_puts int rfd t_h_dirty
+gr_putu int rfd get gr_dirty 0
+gr_puts int rfd t_nl
+gr_puts int rfd t_h_suite
+if eq get gr_suite 0 1
+gr_puts int rfd t_suite_stills
+else
+gr_puts int rfd t_suite_full
+end
+gr_puts int rfd t_nl
+gr_puts int rfd t_h_utc
+gr_putb int rfd gr_utc 0 20
+gr_puts int rfd t_nl
+gr_puts int rfd t_h_cols
+z_rc = fclose int rfd
+
+note G-01a: flux3-klein base t2i 512x512
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_512
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_cfg
+gr_av_push_t t_n_1p0
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_42
+gr_av_push_t t_p_01
+gr_run_agent
+i = ulong 0
+while lt i get gr_last_path_n 0 bound 1024
+put gr_f3b i get gr_last_path i
+i = add i 1
+end
+put gr_f3b_n 0 get gr_last_path_n 0
+z_cp01 = gr_copy_file gr_f3b get gr_f3b_n 0 t_f_01 len t_f_01
+if eq gr_check_nonflat t_f_01 1
+gr_log_case t_c_01 t_v_pass t_f_01
+gr_log_bench t_mod_f3 t_c_01 t_v_pass
+else
+gr_log_case t_c_01 t_v_fail t_f_01
+gr_log_bench t_mod_f3 t_c_01 t_v_fail
+end
+
+note G-01b: flux3-klein base t2i 1024x1024
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_1024
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_cfg
+gr_av_push_t t_n_1p0
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_42
+gr_av_push_t t_p_02
+gr_run_agent
+i = ulong 0
+while lt i get gr_last_path_n 0 bound 1024
+put gr_f3k i get gr_last_path i
+i = add i 1
+end
+put gr_f3k_n 0 get gr_last_path_n 0
+z_cp02 = gr_copy_file gr_f3k get gr_f3k_n 0 t_f_02 len t_f_02
+if eq gr_check_nonflat t_f_02 1
+gr_log_case t_c_02 t_v_pass t_f_02
+gr_log_bench t_mod_f3 t_c_02 t_v_pass
+else
+gr_log_case t_c_02 t_v_fail t_f_02
+gr_log_bench t_mod_f3 t_c_02 t_v_fail
+end
+
+note G-02: flux3-klein --ref style/subject reference
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_512
+gr_av_push_t t_m_ref
+gr_av_push gr_f3b 0 get gr_f3b_n 0
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_102
+gr_av_push_t t_p_03
+gr_run_agent
+z_cp03 = gr_copy_file gr_last_path get gr_last_path_n 0 t_f_03 len t_f_03
+if eq gr_check_nonflat t_f_03 1
+gr_log_case t_c_03 t_v_pass t_f_03
+gr_log_bench t_mod_f3 t_c_03 t_v_pass
+else
+gr_log_case t_c_03 t_v_fail t_f_03
+gr_log_bench t_mod_f3 t_c_03 t_v_fail
+end
+
+note G-03: flux3-klein Masked Edit (--init + --region)
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_init
+gr_av_push gr_f3b 0 get gr_f3b_n 0
+gr_av_push_t t_m_region
+gr_av_push_t t_reg_box
+gr_av_push_t t_m_strength
+gr_av_push_t t_n_095
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_303
+gr_av_push_t t_p_04
+gr_run_agent
+z_cp04 = gr_copy_file gr_last_path get gr_last_path_n 0 t_f_04 len t_f_04
+if eq gr_check_mask t_f_01 t_f_04 1
+gr_log_case t_c_04 t_v_pass t_f_04
+gr_log_bench t_mod_f3 t_c_04 t_v_pass
+else
+gr_log_case t_c_04 t_v_fail t_f_04
+gr_log_bench t_mod_f3 t_c_04 t_v_fail
+end
+
+note G-04: flux3-klein Masked + --ref combined
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_init
+gr_av_push gr_f3b 0 get gr_f3b_n 0
+gr_av_push_t t_m_region
+gr_av_push_t t_reg_box
+gr_av_push_t t_m_ref
+gr_av_push gr_f3k 0 get gr_f3k_n 0
+gr_av_push_t t_m_strength
+gr_av_push_t t_n_095
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_404
+gr_av_push_t t_p_05
+gr_run_agent
+z_cp05 = gr_copy_file gr_last_path get gr_last_path_n 0 t_f_05 len t_f_05
+if eq gr_check_mask t_f_01 t_f_05 1
+gr_log_case t_c_05 t_v_pass t_f_05
+gr_log_bench t_mod_f3 t_c_05 t_v_pass
+else
+gr_log_case t_c_05 t_v_fail t_f_05
+gr_log_bench t_mod_f3 t_c_05 t_v_fail
+end
+
+note G-05: flux3-klein Negative prompt + Auto-CFG A/B pair
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_512
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_505
+gr_av_push_t t_p_06
+gr_run_agent
+z_cp06a = gr_copy_file gr_last_path get gr_last_path_n 0 t_f_06a len t_f_06a
+
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_512
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_505
+gr_av_push_t t_m_neg
+gr_av_push_t t_p_06n
+gr_av_push_t t_p_06
+gr_run_agent
+z_cp06 = gr_copy_file gr_last_path get gr_last_path_n 0 t_f_06 len t_f_06
+v06 = gr_check_nonflat t_f_06
+if eq v06 1
+if eq gr_cmp_files t_f_06a len t_f_06a t_f_06 len t_f_06 1
+v06 = int 0
+end
+end
+if eq v06 1
+gr_log_case t_c_06 t_v_pass t_f_06
+gr_log_bench t_mod_f3 t_c_06 t_v_pass
+else
+gr_log_case t_c_06 t_v_fail t_f_06
+gr_log_bench t_mod_f3 t_c_06 t_v_fail
+end
+
+note 2x upscale check
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_init
+gr_av_push gr_f3b 0 get gr_f3b_n 0
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_1024
+gr_av_push_t t_m_strength
+gr_av_push_t t_n_035
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_46
+gr_av_push_t t_p_07
+gr_run_agent
+z_cp07 = gr_copy_file gr_last_path get gr_last_path_n 0 t_f_07 len t_f_07
+if eq gr_check_up t_f_01 t_f_07 1
+gr_log_case t_c_07 t_v_pass t_f_07
+gr_log_bench t_mod_f3 t_c_07 t_v_pass
+else
+gr_log_case t_c_07 t_v_fail t_f_07
+gr_log_bench t_mod_f3 t_c_07 t_v_fail
+end
+
+note G-06: flux3-klein LoRA discovery & application
+if eq gr_find_lora 1
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_512
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_42
+gr_av_push_t t_m_lora
+gr_av_push gr_lora 0 get gr_lora_n 0
+gr_av_push_t t_p_01
+gr_run_agent
+z_cp08 = gr_copy_file gr_last_path get gr_last_path_n 0 t_f_08 len t_f_08
+if eq gr_check_nonflat t_f_08 1
+gr_log_case t_c_08 t_v_pass t_f_08
+gr_log_bench t_mod_f3 t_c_08 t_v_pass
+else
+gr_log_case t_c_08 t_v_fail t_f_08
+gr_log_bench t_mod_f3 t_c_08 t_v_fail
+end
+else
+gr_log_case t_c_08 t_v_bhw t_f_08
+end
+
+note G-07: ltx25-22b T2V & I2V
+if eq get gr_suite 0 1
+gr_log_case t_c_09 t_v_nr t_f_09
+gr_log_case t_c_10 t_v_nr t_f_10
+else
+gr_join_root t_rel_ltx
+if eq gr_file_exists gr_path get gr_path_n 0 1
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_f3
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_512x320
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_4
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_707
+gr_av_push_t t_p_10a
+gr_run_agent
+z_cp10a = gr_copy_file gr_last_path get gr_last_path_n 0 t_f_10a len t_f_10a
+
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_ltx
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_512x320
+gr_av_push_t t_m_frames
+gr_av_push_t t_n_9
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_8
+gr_av_push_t t_m_audio
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_49
+gr_av_push_t t_p_09
+gr_run_agent
+if eq gr_check_ltx_clip t_f_09 1
+gr_log_case t_c_09 t_v_pass t_f_09
+gr_log_bench t_mod_ltx t_c_09 t_v_pass
+else
+gr_log_case t_c_09 t_v_fail t_f_09
+gr_log_bench t_mod_ltx t_c_09 t_v_fail
+end
+
+gr_av_reset
+gr_av_push gr_cli 0 get gr_cli_n 0
+gr_av_push_t t_m_agent
+gr_av_push_t t_m_model
+gr_av_push_t t_mod_ltx
+gr_av_push_t t_m_init
+gr_av_push_t t_f_10a
+gr_av_push_t t_m_size
+gr_av_push_t t_sz_512x320
+gr_av_push_t t_m_frames
+gr_av_push_t t_n_9
+gr_av_push_t t_m_steps
+gr_av_push_t t_n_8
+gr_av_push_t t_m_audio
+gr_av_push_t t_m_seed
+gr_av_push_t t_sd_708
+gr_av_push_t t_p_10
+gr_run_agent
+if eq gr_check_ltx_clip t_f_10 1
+gr_log_case t_c_10 t_v_pass t_f_10
+gr_log_bench t_mod_ltx t_c_10 t_v_pass
+else
+gr_log_case t_c_10 t_v_fail t_f_10
+gr_log_bench t_mod_ltx t_c_10 t_v_fail
+end
+else
+gr_log_case t_c_09 t_v_bhw t_f_09
+gr_log_case t_c_10 t_v_bhw t_f_10
+end
+end
+
+gr_write_evidence
+
+if gt get gr_fails 0 0
+gr_puts 2 t_m_fail
+gr_putu 2 get gr_fails 0
+gr_puts 2 t_nl
+ret 1
+end
+ret 0
+end
