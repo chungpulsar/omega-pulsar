@@ -12,7 +12,7 @@
 
 <br/>
 
-**[Download `v1.3.0` (`1.2 MB`)](https://github.com/chungpulsar/omega-pulsar/releases/tag/v1.3.0)** · **[60-Second Setup](docs/GETTING-STARTED.md)** · **[Test Your GPU (3 min)](docs/HARDWARE-TESTING.md)** · **[Architecture](docs/ARCHITECTURE.md)** · **[Docs Hub](docs/README.md)**
+**[Download `v1.4.0` (`1.2 MB`)](https://github.com/chungpulsar/omega-pulsar/releases/tag/v1.4.0)** · **[60-Second Setup](docs/GETTING-STARTED.md)** · **[Test Your GPU (3 min)](docs/HARDWARE-TESTING.md)** · **[Architecture](docs/ARCHITECTURE.md)** · **[Docs Hub](docs/README.md)**
 
 > **Formats:** `PNG` · `JPG` · `QOI` · `SVG` · `SPV1` · `MP4 (H.264 + AAC-LC)` · `M4A` · `WAV (24/48 kHz)` · `GGUF` · `Safetensors`
 > **GPUs:** `NVIDIA RTX 4000 (sm_89)` · `RTX 3000 (sm_86)` · `RTX 5000 (sm_120)` · `AMD RDNA 3/4 (/dev/kfd)` · `Intel Arc Xe2` · `Apple Silicon (AGX)` · `Vulkan 1.1`
@@ -262,7 +262,7 @@ With a prompt, OmegaPulsar runs one generation, prints `out/NNNN.png (X.XXs)` (o
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md` & [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). |
 | `--pipe` | Line-delimited warm-VRAM `stdin`/`stdout` protocol used by `omegapulsar-ui` / `omegapulsar-drm`. |
 | `--daemon` / `--daemon-stop` | Start or stop a persistent warm-VRAM CLI daemon (`0.66s` one-shot `flux3-klein`). |
-| `--version` / `-V` | Print version (`omegapulsar 1.3.0`) and exit `0`. |
+| `--version` / `-V` | Print version (`omegapulsar 1.4.0`) and exit `0`. |
 
 Interactive commands: `:size WxH`, `:steps N`, `:cfg F`, `:seed N|random`, `:n N`, `:model <preset>`, `:neg [text]`, `:lora [spec]`, `:ref [png]`, `:init [png]`, `:mask [spec]`, `:strength [F]`, `:replay <id>`, `:history`, `:open`, `:help`, `:quit`.
 
