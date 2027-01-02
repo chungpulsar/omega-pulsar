@@ -1,0 +1,477 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/agx_ctx.om (Asahi Linux drm/asahi compute context, 16 KiB VA allocator,
+note                       5 DRM ioctl struct builders, compute dispatch descriptor)
+note Composes with src/gpu/agx_arch.om + src/gpu/agx_enc.om + src/gpu/agx_ctx.om.
+note Live Apple Silicon Asahi Linux GPU execution is BLOCKED_HARDWARE on non-Apple hosts.
+
+text t_agx_ctx_pass "AGX_CTX_TEST PASS\n"
+text t_agx_ctx_fail "AGX_CTX_TEST FAIL step="
+
+fn agxct_fail step ulong to int
+  ign = write 2 t_agx_ctx_fail 0 len t_agx_ctx_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn test_ctx_lifecycle_and_va to int
+  ctx = new ulong AGXC_CTX_WORDS 0
+
+  note 1. Init for M1 (G13, 8 GB -> 5632 MiB unified pool)
+  if ne agx_ctx_init ctx AGX_CHIP_G13G 8 AGXC_ERR_OK
+    ret agxct_fail 1
+  end
+  if not agx_ctx_is_valid ctx
+    ret agxct_fail 2
+  end
+  if or ne agx_ctx_arch ctx AGX_ARCH_G13 ne agx_ctx_chip ctx AGX_CHIP_G13G
+    ret agxct_fail 3
+  end
+  if ne agx_ctx_budget_bytes ctx mul ulong 5632 1048576
+    ret agxct_fail 4
+  end
+  if ne get ctx AGXC_F_DYN_CACHE 0
+    ret agxct_fail 5
+  end
+
+  note 2. 16 KiB page-aligned VA bump allocations (1 byte -> 16384B, 16385B -> 32768B)
+  if ne agx_ctx_alloc_buf ctx 1 AGXC_ERR_OK
+    ret agxct_fail 6
+  end
+  if or ne agx_ctx_last_va ctx AGXC_VA_BASE ne agx_ctx_last_size ctx 16384
+    ret agxct_fail 7
+  end
+  if ne agx_ctx_last_handle ctx 1
+    ret agxct_fail 8
+  end
+  if ne agx_ctx_alloc_buf ctx 16385 AGXC_ERR_OK
+    ret agxct_fail 9
+  end
+  if or ne agx_ctx_last_va ctx add AGXC_VA_BASE 16384 ne agx_ctx_last_size ctx 32768
+    ret agxct_fail 10
+  end
+  if ne agx_ctx_last_handle ctx 2
+    ret agxct_fail 11
+  end
+  if ne agx_ctx_alloc_bytes ctx 49152
+    ret agxct_fail 12
+  end
+  if ne agx_ctx_va_cursor ctx add AGXC_VA_BASE 49152
+    ret agxct_fail 13
+  end
+
+  note 3. Switch chip to M2 (G14), M3 (G15, dynamic caching), M4 (G16, dynamic caching)
+  if ne agx_ctx_set_chip ctx AGX_CHIP_G14C AGX_ARCH_G14 AGXC_ERR_OK
+    ret agxct_fail 14
+  end
+  if or ne agx_ctx_arch ctx AGX_ARCH_G14 ne get ctx AGXC_F_DYN_CACHE 0
+    ret agxct_fail 15
+  end
+  if ne agx_ctx_set_chip ctx AGX_CHIP_G15C AGX_ARCH_G15 AGXC_ERR_OK
+    ret agxct_fail 16
+  end
+  if or ne agx_ctx_arch ctx AGX_ARCH_G15 ne get ctx AGXC_F_DYN_CACHE 1
+    ret agxct_fail 17
+  end
+  if ne agx_ctx_set_chip ctx AGX_CHIP_G16C AGX_ARCH_G16 AGXC_ERR_OK
+    ret agxct_fail 18
+  end
+  if or ne agx_ctx_arch ctx AGX_ARCH_G16 ne get ctx AGXC_F_DYN_CACHE 1
+    ret agxct_fail 19
+  end
+
+  note 4. Close context & verify it becomes invalid
+  if ne agx_ctx_close ctx AGXC_ERR_OK
+    ret agxct_fail 20
+  end
+  if agx_ctx_is_valid ctx
+    ret agxct_fail 21
+  end
+  ret 0
+end
+
+fn test_asahi_ioctl_packets to int
+  ctx = new ulong AGXC_CTX_WORDS 0
+  if ne agx_ctx_init ctx AGX_CHIP_G16G 16 AGXC_ERR_OK
+    ret agxct_fail 30
+  end
+
+  note 1. DRM_IOCTL_ASAHI_VM_CREATE (32 bytes)
+  p_vm = new uchar 64 0xff
+  if ne agx_build_vm_create ctx p_vm 64 0 AGXC_ERR_OK
+    ret agxct_fail 31
+  end
+  if or ne agxc_get_u64 p_vm 0 AGXC_VA_BASE ne agxc_get_u64 p_vm 8 AGX_VA_BITS_LIMIT
+    ret agxct_fail 32
+  end
+  if or ne agxc_get_u32 p_vm 16 0 or ne agxc_get_u32 p_vm 20 0 ne agxc_get_u64 p_vm 24 0
+    ret agxct_fail 33
+  end
+
+  note 2. DRM_IOCTL_ASAHI_GEM_CREATE (32 bytes)
+  p_gem = new uchar 64 0xff
+  gflags = or AGX_ASAHI_GEM_WRITEBACK AGX_ASAHI_GEM_VM_PRIVATE
+  if ne agx_build_gem_create ctx p_gem 64 65536 gflags AGXC_ERR_OK
+    ret agxct_fail 34
+  end
+  if or ne agxc_get_u64 p_gem 0 65536 ne agxc_get_u32 p_gem 8 gflags
+    ret agxct_fail 35
+  end
+  if or ne agxc_get_u32 p_gem 12 1 or ne agxc_get_u32 p_gem 16 0 ne agxc_get_u64 p_gem 24 0
+    ret agxct_fail 36
+  end
+
+  note 3. DRM_IOCTL_ASAHI_GEM_BIND (48 bytes)
+  p_bind = new uchar 64 0xff
+  breq = new ulong AGXC_BIND_WORDS 0
+  bflags = or AGX_ASAHI_BIND_READ AGX_ASAHI_BIND_WRITE
+  agx_bind_pack breq AGX_ASAHI_BIND_OP_BIND bflags 7 0 65536 AGXC_VA_BASE
+  if ne agx_build_gem_bind ctx p_bind 64 breq AGXC_ERR_OK
+    ret agxct_fail 37
+  end
+  if or ne agxc_get_u32 p_bind 0 AGX_ASAHI_BIND_OP_BIND ne agxc_get_u32 p_bind 4 bflags
+    ret agxct_fail 38
+  end
+  if or ne agxc_get_u32 p_bind 8 7 ne agxc_get_u32 p_bind 12 1
+    ret agxct_fail 39
+  end
+  if or ne agxc_get_u64 p_bind 16 0 or ne agxc_get_u64 p_bind 24 65536 ne agxc_get_u64 p_bind 32 AGXC_VA_BASE
+    ret agxct_fail 40
+  end
+  if ne agxc_get_u64 p_bind 40 0
+    ret agxct_fail 41
+  end
+
+  note 4. DRM_IOCTL_ASAHI_QUEUE_CREATE (32 bytes)
+  p_q = new uchar 64 0xff
+  if ne agx_build_queue_create ctx p_q 64 AGX_ASAHI_QUEUE_CAP_COMPUTE 1 AGXC_ERR_OK
+    ret agxct_fail 42
+  end
+  if or ne agxc_get_u32 p_q 0 0 ne agxc_get_u32 p_q 4 1
+    ret agxct_fail 43
+  end
+  if or ne agxc_get_u32 p_q 8 AGX_ASAHI_QUEUE_CAP_COMPUTE ne agxc_get_u32 p_q 12 1
+    ret agxct_fail 44
+  end
+  if or ne agxc_get_u32 p_q 16 0 ne agxc_get_u64 p_q 24 0
+    ret agxct_fail 45
+  end
+
+  note 5. DRM_IOCTL_ASAHI_SUBMIT (48 bytes)
+  p_sub = new uchar 64 0xff
+  sreq = new ulong AGXC_SUB_WORDS 0
+  desc_va = add AGXC_VA_BASE 65536
+  agx_submit_pack sreq desc_va 1 101 102
+  if ne agx_build_submit ctx p_sub 64 sreq AGXC_ERR_OK
+    ret agxct_fail 46
+  end
+  if or ne agxc_get_u32 p_sub 0 0 ne agxc_get_u32 p_sub 4 1
+    ret agxct_fail 47
+  end
+  if or ne agxc_get_u32 p_sub 8 1 ne agxc_get_u32 p_sub 12 1
+    ret agxct_fail 48
+  end
+  if or ne agxc_get_u64 p_sub 16 101 ne agxc_get_u64 p_sub 24 102
+    ret agxct_fail 49
+  end
+  if or ne agxc_get_u32 p_sub 32 1 or ne agxc_get_u32 p_sub 36 AGXC_CMD_TYPE_COMPUTE ne agxc_get_u64 p_sub 40 desc_va
+    ret agxct_fail 50
+  end
+  ret 0
+end
+
+fn test_e2e_mock_vecadd_dispatch to int
+  note Encode a real AGX vecadd compute kernel via agx_enc.om
+  agxe_reset
+  if not agxe_get_sr 0 AGXE_SR_THREAD_POS_IN_GRID_X
+    ret agxct_fail 60
+  end
+  if not agxe_device_load 1 0 0 AGXE_FMT_I32 1 2
+    ret agxct_fail 61
+  end
+  if not agxe_device_load 2 2 0 AGXE_FMT_I32 1 2
+    ret agxct_fail 62
+  end
+  if not agxe_fadd32 3 1 2
+    ret agxct_fail 63
+  end
+  if not agxe_device_store 3 4 0 AGXE_FMT_I32 1 2
+    ret agxct_fail 64
+  end
+  if not agxe_stop
+    ret agxct_fail 65
+  end
+  shader_len = uint agxe_get_bytes
+  if ne shader_len 38
+    ret agxct_fail 66
+  end
+
+  note Init M3 Max (G15, 64 GB) context and allocate 3 unified buffers + shader + desc buffer
+  ctx = new ulong AGXC_CTX_WORDS 0
+  if ne agx_ctx_init ctx AGX_CHIP_G15C 64 AGXC_ERR_OK
+    ret agxct_fail 67
+  end
+
+  note Buffer A (4096 floats = 16384B), Buffer B (16384B), Buffer C (16384B)
+  if ne agx_ctx_alloc_buf ctx 16384 AGXC_ERR_OK
+    ret agxct_fail 68
+  end
+  va_a = agx_ctx_last_va ctx
+  if ne agx_ctx_alloc_buf ctx 16384 AGXC_ERR_OK
+    ret agxct_fail 69
+  end
+  va_b = agx_ctx_last_va ctx
+  if ne agx_ctx_alloc_buf ctx 16384 AGXC_ERR_OK
+    ret agxct_fail 70
+  end
+  va_c = agx_ctx_last_va ctx
+
+  note Shader buffer (38B -> 16384B page-aligned, also 64B-aligned)
+  if ne agx_ctx_alloc_buf ctx ulong shader_len AGXC_ERR_OK
+    ret agxct_fail 71
+  end
+  va_shader = agx_ctx_last_va ctx
+  hdl_shader = agx_ctx_last_handle ctx
+  if or ne agx_ctx_last_size ctx 16384 ne hdl_shader 4
+    ret agxct_fail 72
+  end
+
+  note Dispatch descriptor buffer (256B -> 16384B page-aligned)
+  if ne agx_ctx_alloc_buf ctx AGXC_DESC_BYTES AGXC_ERR_OK
+    ret agxct_fail 73
+  end
+  va_desc = agx_ctx_last_va ctx
+
+  note Bind shader buffer via GEM_BIND
+  p_bind = new uchar 64 0
+  breq = new ulong AGXC_BIND_WORDS 0
+  agx_bind_pack breq AGX_ASAHI_BIND_OP_BIND AGX_ASAHI_BIND_READ hdl_shader 0 16384 va_shader
+  if ne agx_build_gem_bind ctx p_bind 64 breq AGXC_ERR_OK
+    ret agxct_fail 74
+  end
+  if ne agxc_get_u64 p_bind 32 va_shader
+    ret agxct_fail 75
+  end
+
+  note Build 256B compute dispatch descriptor (grid=16x1x1, tg=256x1x1, tg_mem=4096, 3 bindings)
+  cfg = new ulong AGXC_CFG_WORDS 0
+  agx_disp_reset cfg
+  agx_disp_set_shader cfg va_shader shader_len
+  agx_disp_set_grid cfg 16 1 1
+  agx_disp_set_tg cfg 256 1 1 4096
+  if ne agx_disp_add_binding cfg va_a AGXC_ERR_OK
+    ret agxct_fail 76
+  end
+  if ne agx_disp_add_binding cfg va_b AGXC_ERR_OK
+    ret agxct_fail 76
+  end
+  if ne agx_disp_add_binding cfg va_c AGXC_ERR_OK
+    ret agxct_fail 76
+  end
+  desc = new uchar 256 0xff
+  if ne agx_build_dispatch_desc ctx desc 256 cfg AGXC_ERR_OK
+    ret agxct_fail 76
+  end
+  if not agx_validate_dispatch_desc desc 256
+    ret agxct_fail 77
+  end
+
+  note Verify every field of the compute dispatch descriptor
+  if or ne agxc_get_u32 desc 0 AGXC_DESC_MAGIC ne agxc_get_u32 desc 4 AGXC_DESC_VERSION
+    ret agxct_fail 78
+  end
+  if or ne agxc_get_u32 desc 8 AGX_CHIP_G15C ne agxc_get_u32 desc 12 AGX_ARCH_G15
+    ret agxct_fail 79
+  end
+  if or ne agxc_get_u64 desc 16 va_shader ne agxc_get_u32 desc 24 38
+    ret agxct_fail 80
+  end
+  if or ne agxc_get_u32 desc 28 AGX_SIMD_WIDTH ne agxc_get_u32 desc 32 16
+    ret agxct_fail 81
+  end
+  if or ne agxc_get_u32 desc 44 256 ne agxc_get_u32 desc 56 4096
+    ret agxct_fail 82
+  end
+  if ne agxc_get_u32 desc 60 3
+    ret agxct_fail 83
+  end
+  if or ne agxc_get_u64 desc 64 va_a or ne agxc_get_u64 desc 72 va_b ne agxc_get_u64 desc 80 va_c
+    ret agxct_fail 84
+  end
+  if or ne agxc_get_u64 desc 88 0 ne agxc_get_u32 desc 200 1
+    ret agxct_fail 85
+  end
+
+  note Build SUBMIT ioctl packet referencing va_desc + fresh out_sync fence
+  fence = ulong agx_ctx_next_syncobj ctx
+  if eq fence 0
+    ret agxct_fail 86
+  end
+  p_sub = new uchar 64 0
+  sreq = new ulong AGXC_SUB_WORDS 0
+  agx_submit_pack sreq va_desc 1 0 fence
+  if ne agx_build_submit ctx p_sub 64 sreq AGXC_ERR_OK
+    ret agxct_fail 87
+  end
+  if or ne agxc_get_u32 p_sub 8 0 or ne agxc_get_u32 p_sub 12 1 ne agxc_get_u64 p_sub 24 fence
+    ret agxct_fail 88
+  end
+  if or ne agxc_get_u32 p_sub 36 AGXC_CMD_TYPE_COMPUTE ne agxc_get_u64 p_sub 40 va_desc
+    ret agxct_fail 89
+  end
+  ret 0
+end
+
+fn test_negative_control_mutants to int
+  pkt = new uchar 256 0
+  cfg = new ulong AGXC_CFG_WORDS 0
+  sreq = new ulong AGXC_SUB_WORDS 0
+  agx_disp_reset cfg
+
+  note Mutant 1: Uninitialized context must fail closed on every operation
+  uninit = new ulong AGXC_CTX_WORDS 0
+  if ne agx_ctx_alloc_buf uninit 4096 AGXC_ERR_UNINIT
+    ret agxct_fail 100
+  end
+  if ne agx_build_vm_create uninit pkt 64 0 AGXC_ERR_UNINIT
+    ret agxct_fail 101
+  end
+  if ne agx_build_dispatch_desc uninit pkt 256 cfg AGXC_ERR_UNINIT
+    ret agxct_fail 102
+  end
+  if ne agx_ctx_close uninit AGXC_ERR_UNINIT
+    ret agxct_fail 103
+  end
+
+  note Setup valid 8 GB M1 context (5632 MiB unified pool) for remaining mutants
+  ctx = new ulong AGXC_CTX_WORDS 0
+  if ne agx_ctx_init ctx AGX_CHIP_G13G 8 AGXC_ERR_OK
+    ret agxct_fail 104
+  end
+
+  note Mutant 2: 0-byte buffer allocation must fail closed
+  if ne agx_ctx_alloc_buf ctx 0 AGXC_ERR_BAD_ARG
+    ret agxct_fail 105
+  end
+  if ne agx_build_gem_create ctx pkt 64 0 AGX_ASAHI_GEM_WRITEBACK AGXC_ERR_BAD_ARG
+    ret agxct_fail 106
+  end
+
+  note Mutant 3: OOM exceeding unified memory budget (6 GiB > 5632 MiB on 8 GB M1)
+  six_gib = mul ulong 6144 1048576
+  if ne agx_ctx_alloc_buf ctx six_gib AGXC_ERR_OOM
+    ret agxct_fail 107
+  end
+  if ne agx_ctx_alloc_bytes ctx 0
+    ret agxct_fail 108
+  end
+
+  note Mutant 4: Unaligned shader VA (must be 64-byte aligned)
+  agx_disp_reset cfg
+  agx_disp_set_shader cfg add AGXC_VA_BASE 4 38
+  agx_disp_set_grid cfg 1 1 1
+  agx_disp_set_tg cfg 32 1 1 0
+  ign_b = agx_disp_add_binding cfg AGXC_VA_BASE
+  if ne agx_build_dispatch_desc ctx pkt 256 cfg AGXC_ERR_ALIGN
+    ret agxct_fail 109
+  end
+  agx_submit_pack sreq add AGXC_VA_BASE 8 1 0 1
+  if ne agx_build_submit ctx pkt 64 sreq AGXC_ERR_ALIGN
+    ret agxct_fail 110
+  end
+
+  note Mutant 5: Threadgroup > 1024 threads (32*32*2 = 2048) and invalid SIMD width (64)
+  agx_disp_set_shader cfg AGXC_VA_BASE 38
+  agx_disp_set_tg cfg 32 32 2 0
+  if ne agx_build_dispatch_desc ctx pkt 256 cfg AGXC_ERR_GEOMETRY
+    ret agxct_fail 111
+  end
+  agx_disp_set_tg cfg 32 1 1 0
+  put cfg AGXC_C_SIMD 64
+  if ne agx_build_dispatch_desc ctx pkt 256 cfg AGXC_ERR_GEOMETRY
+    ret agxct_fail 112
+  end
+
+  note Mutant 6: Threadgroup memory > 32 KiB (32769 bytes)
+  agx_disp_set_tg cfg 32 1 1 32769
+  if ne agx_build_dispatch_desc ctx pkt 256 cfg AGXC_ERR_GEOMETRY
+    ret agxct_fail 113
+  end
+
+  note Mutant 7: > 16 buffer bindings (both via add_binding and raw cfg count=17)
+  agx_disp_reset cfg
+  agx_disp_set_shader cfg AGXC_VA_BASE 38
+  agx_disp_set_grid cfg 1 1 1
+  agx_disp_set_tg cfg 32 1 1 0
+  for i ulong 16 bound 16
+    if ne agx_disp_add_binding cfg add AGXC_VA_BASE mul i 16384 AGXC_ERR_OK
+      ret agxct_fail 114
+    end
+  end
+  if ne agx_disp_add_binding cfg add AGXC_VA_BASE mul ulong 16 16384 AGXC_ERR_BINDINGS
+    ret agxct_fail 114
+  end
+  put cfg AGXC_C_BIND_CNT 17
+  if ne agx_build_dispatch_desc ctx pkt 256 cfg AGXC_ERR_BINDINGS
+    ret agxct_fail 114
+  end
+  put cfg AGXC_C_BIND_CNT 1
+
+  note Mutant 8: Invalid arch ID (0x12, 0x17) & invalid/mismatched chip ID
+  bad_ctx = new ulong AGXC_CTX_WORDS 0
+  if ne agx_ctx_init bad_ctx 0x9999 16 AGXC_ERR_BAD_ARCH
+    ret agxct_fail 115
+  end
+  if ne agx_ctx_set_chip ctx AGX_CHIP_G13G 0x12 AGXC_ERR_BAD_ARCH
+    ret agxct_fail 116
+  end
+  if ne agx_ctx_set_chip ctx AGX_CHIP_G13G AGX_ARCH_G16 AGXC_ERR_BAD_ARCH
+    ret agxct_fail 117
+  end
+
+  note Mutant 9: Truncated output packet buffer & unaligned GEM_BIND VA
+  if ne agx_build_dispatch_desc ctx pkt 128 cfg AGXC_ERR_OVERFLOW
+    ret agxct_fail 118
+  end
+  bad_bind = new ulong AGXC_BIND_WORDS 0
+  agx_bind_pack bad_bind AGX_ASAHI_BIND_OP_BIND AGX_ASAHI_BIND_READ 1 0 16384 add AGXC_VA_BASE 4096
+  if ne agx_build_gem_bind ctx pkt 64 bad_bind AGXC_ERR_ALIGN
+    ret agxct_fail 119
+  end
+
+  note Mutant 10: Corrupted dispatch descriptor checksum fails validation
+  if ne agx_build_dispatch_desc ctx pkt 256 cfg AGXC_ERR_OK
+    ret agxct_fail 120
+  end
+  put pkt 204 xor get pkt 204 1
+  if agx_validate_dispatch_desc pkt 256
+    ret agxct_fail 121
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_ctx_lifecycle_and_va
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_asahi_ioctl_packets
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_e2e_mock_vecadd_dispatch
+  if ne r2 0
+    ret r2
+  end
+  r3 = test_negative_control_mutants
+  if ne r3 0
+    ret r3
+  end
+  ign = write 1 t_agx_ctx_pass 0 len t_agx_ctx_pass
+  ret 0
+end

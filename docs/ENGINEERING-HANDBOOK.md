@@ -2,7 +2,7 @@
 
 Complete, self-contained operational handbook for OmegaPulsar's planning, architecture, implementation, hostile review, mutation testing, immutable receipts, automated reporting, and release governance.
 
-This handbook adapts **100% of the engineering and verification disciplines** from the Pure-Omega `omega-mv` system to OmegaPulsar (100% clean-room MIT Pure Omega, `omc 2.1.0+`). Disciplines that belong to the compiler/OS repo or post-1.0.0 hardening are **never omitted** — they are documented in full in **Section 11 (Out-of-Scope & Inherited Disciplines)** with their exact mechanisms and dispositions.
+This handbook adapts **100% of the engineering and verification disciplines** from the Pure-Omega `omega-mv` system to OmegaPulsar (100% clean-room MIT Pure Omega, `omc 2.1.7+`). Disciplines that belong to the compiler/OS repo or post-1.0.0 hardening are **never omitted** — they are documented in full in **Section 12 (Out-of-Scope & Inherited Disciplines)** with their exact mechanisms and dispositions.
 
 ---
 
@@ -29,7 +29,7 @@ This handbook adapts **100% of the engineering and verification disciplines** fr
 8. **Never Substitute a Targeted Pass for the Full Gate:**
    - Running one targeted unit test or lowering check does not replace `./build test`, `./build release-gate`, or `./build test-gpu`.
 9. **100% Clean-Room MIT Pure Omega:**
-   - Only build dependency is `omc 2.1.0+` (pinned by exact 64-hex SHA-256 in `release/CURRENT.tsv`). Zero C, C++, CUDA, Python runtime deps, or `LicenseRef-SRCL` sources.
+   - Only build dependency is `omc 2.1.7+` (pinned by exact 64-hex SHA-256 in `release/CURRENT.tsv`). Zero C, C++, CUDA, Python runtime deps, `.sh` scripts, `Makefile`, or `LicenseRef-SRCL` sources (`0` `.sh` / `0` `Makefile` / `0` Python).
 
 ---
 
@@ -270,6 +270,7 @@ Whenever emitting JSON receipts:
 - `--mask <init> <out> <x> <y> <w> <h>`: requires identical dimensions, **outside-mask max pixel diff `== 0`** (beyond 16 px feather margin), and **inside-mask mean diff `> 5`**.
 - `--upscale <init> <up2x>`: requires exact `2×` dimensions and downsample MAE `< 25` (rejects ghosting, darkening, and color inversion).
 - `bin/spv2mp4 --verify <file.mp4>`: rejects 1-bit structural/payload tampering in muxed MP4+WAV.
+- `bin/om-media audio <in.wav> --out <out.m4a>`: clean-room Pure-Omega AAC-LC `.m4a` audio encoding (alongside `encode`, `drawtext`, `png2spv`, `spv-edit`, `fit`, `overlay`, `svg2png`), failing closed on invalid 16-bit PCM WAV input.
 - Companion `.wav` check in `tests/gpu_receipt.om`: requires `.wav` file present and `> 44` bytes (non-empty PCM payload) for `ltx25-22b --audio`.
 - `--metrics <png>` (Perceptual Visual Baseline): emits `w h r_mean g_mean b_mean r_span g_span b_span` so receipts capture perceptual RGB statistics alongside SHA-256s.
 
@@ -291,7 +292,7 @@ Compiles with `omc` + `src/img/08_sha256.om` into a standalone static binary and
 2. `LICENSE` exact SHA-256 match (prevents accidental license drift).
 3. `AGENTS.md` exact `omc_sha256` alignment.
 4. `README.md` exact `release_version` alignment.
-5. All 4 `models/*.tsv` presets present and non-empty.
+5. All active `models/*.tsv` presets listed in `release/CURRENT.tsv` present and non-empty.
 6. All governance docs present (`docs/ROADMAP-1.0.md`, `docs/adr/0001-worker-ipc-and-gates.md`, `REVIEW-LESSONS.md`, `docs/COMPATIBILITY.md`, `docs/ENGINEERING-HANDBOOK.md`, `src/UNITS.tsv`).
 7. `docs/LESSONS.tsv` has `>= 1` data row, every row has 4 non-empty tab fields, and every `positive_gate` exists in `build.om` / `tests/` / `.github/workflows/`.
 8. `src/UNITS.tsv` completeness: every `src/**/*.om` file on disk is registered (zero orphaned modules).
@@ -322,7 +323,7 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
   <type>(<scope>): <imperative summary>
 
   <1-2 sentences explaining why the change was made and what invariant it enforces.>
-  Verified: ./build release-gate (checks=14, mutants=15/15), ./build test (9/9 PASS),
+  Verified: ./build release-gate (checks=17, mutants=16/16), ./build test (all suites PASS),
   git diff --cached --check clean.
   Unchanged trust anchors: LICENSE and omc-x86_64 SHA-256 pin untouched byte-for-byte.
   ```
@@ -340,43 +341,81 @@ When publishing a frozen release manifest (`release/<ver>/SHA256SUMS.txt` + `doc
 
 ### 8.3 Operator Handoff Checklist (Public Release)
 1. Verify `sha256sum -c` on `omc-x86_64` against `release/CURRENT.tsv`.
-2. Confirm clean tree (`dirty=0`), `./build release-gate` (`15/15`), `./build test` (`9/9`), and `./build test-gpu` (`0 FAIL`, `12/12 VISUALLY_VERIFIED`).
+2. Confirm clean tree (`dirty=0`), `./build release-gate` (`checks=17`, `mutants=16/16`), `./build test` (all suites `PASS`), and `./build test-gpu` (`0 FAIL`, `12/12 VISUALLY_VERIFIED`).
 3. Run `./build report` to verify live status directly from `evidence/`.
 4. Stop immediately on any `FAIL` or `BLOCKED_HARDWARE` — never force or bypass a gate.
 5. Push to `origin` (`omega-pulsar-dev`) first; wait for explicit user confirmation before pushing to `public` (`omega-pulsar`) or updating `chungpulsar.com`.
 
 ---
 
-## 9. Quick Command & Governance File Index
+## 9. Multi-Agent Orchestration & Constant-Goal Loop
+
+OmegaPulsar uses a **Lead + Non-Conflicting Specialist Engineers (Constant-Goal Mode)** operating protocol to ship parallel Pure-Omega slices rapidly without merge conflicts, manifest thrash, or weakened verification.
+
+### 9.1 Topology
+- **1 Lead Orchestrator:** Owns architecture alignment, milestone selection, shared-manifest wiring, full-gate verification, and all git operations (`commit` / `push`).
+- **2–3 Parallel Specialist Engineers:** Work concurrently on strictly disjoint vertical slices (hard cap of **3–4 concurrent engineers** to avoid shared-manifest thrash and review bottlenecks).
+- **1 Read-Only Cold Reviewer (`research`):** Runs an independent hostile review (Section 5) on a clean commit (`dirty=0`) before any release tag.
+
+### 9.2 Strict Disjoint File Ownership
+- Every Specialist Engineer receives an **explicit write-file allowlist** in its assignment and must never modify files outside that allowlist.
+- **Lead-Only Shared Manifests:** Only the Lead edits shared build/governance manifests (`src/UNITS.tsv`, `build_targets.tsv`, `build_tests.tsv`, `build.om`) and runs `git commit` or `git push`.
+- Engineers never edit another active engineer's files or run concurrent `git` write operations against the working tree.
+
+### 9.3 Hard Engineer Exit Contract
+Before reporting completion to the Lead, every Specialist Engineer **must** satisfy and report all six items:
+1. **Exact files changed:** Complete list of created/modified paths (strictly within the assigned allowlist).
+2. **Positive test verdict:** Exact command run and observed `PASS` result (using Section 2.4 strict verdicts).
+3. **Negative-control mutant:** At least **1 negative-control mutant** that fails closed with the expected non-zero exit code / diagnostic.
+4. **Zero local home-directory path leaks:** Verified zero local home-directory paths or local usernames in edited files.
+5. **Pure-Omega hygiene:** `0` `.sh` scripts, `0` `Makefile`, `0` Python introduced.
+6. **Whitespace cleanliness:** `git diff --check` clean on all owned files.
+
+### 9.4 Constant-Goal Loop
+1. **Read plan:** Inspect `docs/PROJECT-PLAN.md` at exact `HEAD`.
+2. **Select wave:** Pick 2–3 strictly disjoint milestone slices with non-overlapping file allowlists.
+3. **Launch in parallel:** Spawn Specialist Engineers with explicit write-file allowlists and exit contracts; **wait reactively** (never poll in a loop).
+4. **Wire & verify (Lead):** Register new modules/targets/tests in `src/UNITS.tsv`, `build_targets.tsv`, `build_tests.tsv`, and `build.om` as needed, then run `./build release-gate && ./build test`.
+5. **Commit & push (Lead):** Create an atomic `TZ=UTC` commit (`git diff --cached --check` clean) and push to `origin` (`omega-pulsar-dev`).
+6. **Advance plan:** Update `docs/PROJECT-PLAN.md` and start the next wave.
+7. **Human-gated stops only:** Pause only when an action requires operator authority — pushing to `public`, deleting files/directories, or `BLOCKED_HARDWARE` silicon runs.
+
+---
+
+## 10. Quick Command & Governance File Index
 
 | Command | Purpose |
 |---|---|
-| `./build test` | Run all 9 Pure-Omega host & composed-binary test suites |
-| `./build release-gate` | Run Pure-Omega `release_gate.om` (`checks=14`) + `UNITS.tsv` + `LESSONS.tsv` + 15 shadow-copy mutants |
-| `./build test-gpu` | Run 12-case 4-model GPU matrix + `pixel_verify` + `.wav` check + write `evidence/` receipt (on `dirty=0`) |
+| `./build test` | Run all Pure-Omega host & composed-binary test suites defined in `build_tests.tsv` |
+| `./build release-gate` | Run Pure-Omega `release_gate.om` (`checks=17`) + `UNITS.tsv` + `LESSONS.tsv` + 16 shadow-copy mutants |
+| `./build test-gpu` | Run 12-case GPU matrix + `pixel_verify` + `.wav` check + write `evidence/` receipt (on `dirty=0`) |
 | `./build report` | Machine-generate live Markdown status from `CURRENT.tsv` + `evidence/*.tsv` |
 | `./build release` | Gate-locked deterministic tarball build (requires clean-commit GPU receipt) |
+| `./bin/om-media audio <in.wav> --out <out.m4a>` | Encode 16-bit PCM WAV to AAC-LC `.m4a` (plus `encode`, `drawtext`, `svg2png`) |
 | `./bin/install-hooks` (`tools/install_hooks.om`) | Install Pure-Omega local `.git/hooks/pre-commit` enforcement hook |
+| `./bin/render-release-media` (`tools/render_release_media.om`) | Render Pure-Omega release poster & banner PNGs (zero `.sh`/Python) |
+| `./bin/agent-worker` (`tools/agent_worker.om`) | Run Pure-Omega Studio Agent worker over tab-separated stdin/stdout |
 
 | File | Role |
 |---|---|
 | `release/CURRENT.tsv` | Single source of truth for version, `omc` SHA-256, `LICENSE` SHA-256, presets, gates |
 | `docs/ENGINEERING-HANDBOOK.md` | This complete standalone engineering & verification handbook |
+| `docs/PROJECT-PLAN.md` | Active milestone plan & wave queue for Constant-Goal execution |
 | `docs/ROADMAP-1.0.md` | Bounded `1.0.0` includes/excludes contract & milestones `SM1..SM4` |
 | `docs/COMPATIBILITY.md` | Supported vs fail-closed rejected matrix & per-model verdicts |
 | `docs/LESSONS.tsv` | Machine-checked defect-class -> positive gate -> negative mutant ledger |
 | `docs/adr/0001-worker-ipc-and-gates.md` | Frozen ADR for worker IPC, negative controls & immutable receipts |
-| `src/UNITS.tsv` | Complete 63-module ledger mapping every `src/**/*.om` file to its owning gate |
+| `src/UNITS.tsv` | Complete module ledger mapping every `src/**/*.om` file to its owning gate |
 | `bench/HISTORY.tsv` | Performance regression baseline (`ms` per model/case across commits) |
 | `REVIEW-LESSONS.md` | 4-column human post-mortem & corrective-action ledger |
-| `AGENTS.md` | CLI/pipe usage, studio layout, strict verdicts & git/privacy rules |
+| `AGENTS.md` | CLI/pipe usage, studio layout, strict verdicts, orchestration & git/privacy rules |
 | `evidence/` | Append-only commit-bound qualification receipts & `FAILURE_LEDGER.tsv` |
 
 ---
 
-## 10. C-to-OM Migration & Parity Rules (Historical Reference From `omega-mv` Waves 29–36)
+## 11. C-to-OM Migration & Parity Rules (Historical Reference From `omega-mv` Waves 29–36)
 
-Preserved here in full because OmegaPulsar has already completed its 100% Pure-Omega MIT retirement (`0` `.c`/`.cpp`/`.h`/`.cu`/`.py` files), and any future port of an external reference algorithm must respect these 5 lessons (`K1..K5`):
+Preserved here in full because OmegaPulsar has already completed its 100% Pure-Omega MIT retirement (`0` `.c`/`.cpp`/`.h`/`.cu`/`.py`/`.sh`/`Makefile` files), and any future port of an external reference algorithm must respect these 5 lessons (`K1..K5`):
 
 - **K1 (Differential Before Switch):** Never switch a consumer from a reference implementation to an `.om` replacement until a real differential test compares both on a shared corpus and its negative controls fail.
 - **K2 (Update Checks When Retiring Code):** Any check whose input was an old file/format must be updated to scan the `.om` replacement, or it will keep passing while covering nothing.
@@ -386,7 +425,7 @@ Preserved here in full because OmegaPulsar has already completed its 100% Pure-O
 
 ---
 
-## 11. Out-of-Scope & Inherited Disciplines (Complete `omega-mv` Reference)
+## 12. Out-of-Scope & Inherited Disciplines (Complete `omega-mv` Reference)
 
 Every engineering and verification discipline practiced in `omega-mv` that is **outside OmegaPulsar's direct scope** is explicitly documented here (never silently ignored), with its exact mechanism and disposition:
 
@@ -401,4 +440,4 @@ Every engineering and verification discipline practiced in `omega-mv` that is **
 | **7** | **Pinned CI Action Commit SHAs & SPDX SBOM (`sbom.yml`)** | Pins every GitHub Action (`actions/checkout`, etc.) to a 40-hex commit SHA instead of `@v4` tags and emits an SPDX SBOM artifact on build. | **OUT OF SCOPE FOR 1.0.0 (POST-1.0.0 HARDENING)** — Tracked as optional supply-chain hardening after `1.0.0` ships. |
 | **8** | **Embedded Media `oMGa` Provenance Chunks & OS-Isolated Blind Breaker (`monons`/`WNOHANG`/`SIGKILL`)** | Embeds cryptographic `oMGa` ancillary chunks inside PNG/MP4 files and evaluates untrusted candidates in OS-isolated subprocesses under a hard `SIGKILL` watchdog (`rc=78`, zero orphans, `REJECT_AGGREGATE_CHEAT` `rc=75`, `REJECT_SEALED_CASE_FAIL`). | **OUT OF SCOPE FOR 1.0.0 (POST-1.0.0)** — OmegaPulsar currently enforces SHA-256 receipts in `evidence/`, `pixel_verify.om`, and `bin/spv2mp4 --verify` 1-bit tamper rejection. |
 | **9** | **Turing Calibration Blinding & Preregistration (`calibration/`)** | Formal preregistration and blinding protocols for statistical model/hardware calibration experiments. | **OUT OF SCOPE (RESEARCH-ONLY)** — Belongs to `omega-mv` research experiments, not local image/video studio execution. |
-| **10** | **Multi-Layer `FOLDERS.md`, `CONTRIBUTORS.md` & Standalone `OMEGA-SYSTEM-PROMPT.md`** | Maintains per-folder rule ledgers across 1,575 units, per-commit contributor credit files, and a dedicated compiler prompt pack checked by CI. | **OUT OF SCOPE (SCALE-SPECIFIC)** — Covered cleanly at OmegaPulsar's 63-module scale by `AGENTS.md`, `src/UNITS.tsv`, and this Handbook. |
+| **10** | **Multi-Layer `FOLDERS.md`, `CONTRIBUTORS.md` & Standalone `OMEGA-SYSTEM-PROMPT.md`** | Maintains per-folder rule ledgers across 1,575 units, per-commit contributor credit files, and a dedicated compiler prompt pack checked by CI. | **OUT OF SCOPE (SCALE-SPECIFIC)** — Covered cleanly at OmegaPulsar's current module scale by `AGENTS.md`, `src/UNITS.tsv`, and this Handbook. |

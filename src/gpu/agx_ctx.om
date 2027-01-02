@@ -1,0 +1,853 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Bare-Metal Apple Silicon Asahi Linux (drm/asahi) Compute Context,
+note 16 KiB Page-Aligned GPU VA & Unified-Memory Buffer Manager, Asahi DRM IOCTL
+note Packet Builders (VM_CREATE, GEM_CREATE, GEM_BIND, QUEUE_CREATE, SUBMIT),
+note and Compute Dispatch Descriptor Builder (agx_build_dispatch_desc).
+note Composes after src/gpu/agx_arch.om. Uses AGXC_ / agx_ctx_ / agx_build_ / agxc_ prefixes.
+note Live Apple Silicon Asahi Linux GPU execution is BLOCKED_HARDWARE on non-Apple hosts.
+
+note =========================================================================
+note Fail-Closed Error Codes
+note =========================================================================
+const AGXC_ERR_OK       uint 0
+const AGXC_ERR_UNINIT   uint 1
+const AGXC_ERR_BAD_ARG  uint 2
+const AGXC_ERR_BAD_ARCH uint 3
+const AGXC_ERR_OOM      uint 4
+const AGXC_ERR_ALIGN    uint 5
+const AGXC_ERR_GEOMETRY uint 6
+const AGXC_ERR_BINDINGS uint 7
+const AGXC_ERR_OVERFLOW uint 8
+const AGXC_ERR_STATE    uint 9
+
+note =========================================================================
+note Context Struct Layout (ulong[32]) & Hardware / Protocol Constants
+note =========================================================================
+const AGXC_CTX_WORDS ulong 32
+const AGXC_CTX_MAGIC ulong 0x4147584354583031
+const AGXC_STATE_CLOSED ulong 0
+const AGXC_STATE_READY  ulong 1
+
+const AGXC_F_MAGIC        ulong 0
+const AGXC_F_STATE        ulong 1
+const AGXC_F_FD           ulong 2
+const AGXC_F_CHIP_ID      ulong 3
+const AGXC_F_ARCH         ulong 4
+const AGXC_F_TOTAL_RAM_GB ulong 5
+const AGXC_F_BUDGET_BYTES ulong 6
+const AGXC_F_ALLOC_BYTES  ulong 7
+const AGXC_F_VA_BASE      ulong 8
+const AGXC_F_VA_CURSOR    ulong 9
+const AGXC_F_VA_LIMIT     ulong 10
+const AGXC_F_VM_ID        ulong 11
+const AGXC_F_QUEUE_ID     ulong 12
+const AGXC_F_NEXT_HANDLE  ulong 13
+const AGXC_F_NEXT_SYNCOBJ ulong 14
+const AGXC_F_BUF_COUNT    ulong 15
+const AGXC_F_LAST_ERR     ulong 16
+const AGXC_F_SIMD_WIDTH   ulong 17
+const AGXC_F_TG_MEM_MAX   ulong 18
+const AGXC_F_PAGE_BYTES   ulong 19
+const AGXC_F_DYN_CACHE    ulong 20
+const AGXC_F_SUBMIT_SEQ   ulong 21
+const AGXC_F_LAST_VA      ulong 22
+const AGXC_F_LAST_SIZE    ulong 23
+const AGXC_F_LAST_HANDLE  ulong 24
+
+note GPU VA range (4 GiB .. 256 TiB, 16 KiB Apple Silicon page aligned)
+const AGXC_VA_BASE        ulong 0x0000000100000000
+const AGXC_MAX_BUFS       ulong 64
+const AGXC_MAX_BINDINGS   ulong 16
+const AGXC_BIND_ALIGN     ulong 16
+
+note Compute dispatch descriptor (256 bytes) & Asahi queue/command constants
+const AGXC_DESC_BYTES       ulong 256
+const AGXC_DESC_MAGIC       uint 0x41475843
+const AGXC_DESC_VERSION     uint 1
+const AGXC_CMD_TYPE_COMPUTE uint 2
+const AGXC_QUEUE_PRIO_MAX   uint 3
+const AGXC_GEM_FLAGS_MASK   uint 3
+const AGXC_BIND_FLAGS_MASK  uint 3
+const AGXC_QUEUE_CAPS_MASK  uint 7
+
+note GEM_BIND request array indices (ulong[6])
+const AGXC_BIND_WORDS ulong 6
+const AGXC_B_OP       ulong 0
+const AGXC_B_FLAGS    ulong 1
+const AGXC_B_HANDLE   ulong 2
+const AGXC_B_OFF      ulong 3
+const AGXC_B_RANGE    ulong 4
+const AGXC_B_VA       ulong 5
+
+note SUBMIT request array indices (ulong[4])
+const AGXC_SUB_WORDS  ulong 4
+const AGXC_S_DESC_VA  ulong 0
+const AGXC_S_CMD_CNT  ulong 1
+const AGXC_S_IN_SYNC  ulong 2
+const AGXC_S_OUT_SYNC ulong 3
+
+note Dispatch config array indices (ulong[28]) for agx_build_dispatch_desc
+const AGXC_CFG_WORDS     ulong 28
+const AGXC_C_SHADER_VA   ulong 0
+const AGXC_C_SHADER_LEN  ulong 1
+const AGXC_C_GX          ulong 2
+const AGXC_C_GY          ulong 3
+const AGXC_C_GZ          ulong 4
+const AGXC_C_TG_X        ulong 5
+const AGXC_C_TG_Y        ulong 6
+const AGXC_C_TG_Z        ulong 7
+const AGXC_C_TG_MEM      ulong 8
+const AGXC_C_SIMD        ulong 9
+const AGXC_C_BIND_CNT    ulong 10
+const AGXC_C_BIND_BASE   ulong 11
+
+note =========================================================================
+note Little-Endian Byte Packing Helpers (distinct agxc_ prefix)
+note =========================================================================
+
+fn agxc_zero buf edit uchar * n ulong to void
+  for i ulong n bound 512
+    put buf i 0
+  end
+end
+
+fn agxc_put_u32 buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn agxc_put_u64 buf edit uchar * off ulong v ulong to void
+  for i ulong 8 bound 8
+    put buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn agxc_get_u32 buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = shl uint get buf add off 1 8
+  b2 = shl uint get buf add off 2 16
+  b3 = shl uint get buf add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn agxc_get_u64 buf view uchar * off ulong to ulong
+  r = ulong 0
+  for i ulong 8 bound 8
+    r = or r shl ulong get buf add off i mul i 8
+  end
+  ret r
+end
+
+note =========================================================================
+note Context Validation, Lifecycle & Accessors
+note =========================================================================
+
+fn agx_ctx_is_valid ctx view ulong * to bool
+  if ne get ctx AGXC_F_MAGIC AGXC_CTX_MAGIC
+    ret false
+  end
+  if ne get ctx AGXC_F_STATE AGXC_STATE_READY
+    ret false
+  end
+  if not agx_arch_valid uint get ctx AGXC_F_ARCH
+    ret false
+  end
+  ret true
+end
+
+fn agx_ctx_init ctx edit ulong * chip_id uint total_ram_gb ulong to uint
+  for i ulong AGXC_CTX_WORDS bound 32
+    put ctx i 0
+  end
+  if not agx_chip_valid chip_id
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_BAD_ARCH
+    ret AGXC_ERR_BAD_ARCH
+  end
+  arch = agx_chip_arch chip_id
+  if not agx_arch_valid arch
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_BAD_ARCH
+    ret AGXC_ERR_BAD_ARCH
+  end
+  if or lt total_ram_gb 8 gt total_ram_gb 4096
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OOM
+    ret AGXC_ERR_OOM
+  end
+  pool_mb = agx_unified_gpu_pool_mb total_ram_gb
+  if eq pool_mb 0
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OOM
+    ret AGXC_ERR_OOM
+  end
+  budget_bytes = mul pool_mb 1048576
+  dyn = ulong 0
+  if agx_arch_has_dynamic_caching arch
+    dyn = ulong 1
+  end
+  put ctx AGXC_F_MAGIC AGXC_CTX_MAGIC
+  put ctx AGXC_F_STATE AGXC_STATE_READY
+  put ctx AGXC_F_FD 0
+  put ctx AGXC_F_CHIP_ID ulong chip_id
+  put ctx AGXC_F_ARCH ulong arch
+  put ctx AGXC_F_TOTAL_RAM_GB total_ram_gb
+  put ctx AGXC_F_BUDGET_BYTES budget_bytes
+  put ctx AGXC_F_ALLOC_BYTES 0
+  put ctx AGXC_F_VA_BASE AGXC_VA_BASE
+  put ctx AGXC_F_VA_CURSOR AGXC_VA_BASE
+  put ctx AGXC_F_VA_LIMIT AGX_VA_BITS_LIMIT
+  put ctx AGXC_F_VM_ID 1
+  put ctx AGXC_F_QUEUE_ID 1
+  put ctx AGXC_F_NEXT_HANDLE 1
+  put ctx AGXC_F_NEXT_SYNCOBJ 1
+  put ctx AGXC_F_BUF_COUNT 0
+  put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OK
+  put ctx AGXC_F_SIMD_WIDTH ulong AGX_SIMD_WIDTH
+  put ctx AGXC_F_TG_MEM_MAX ulong AGX_TG_MEM_BYTES
+  put ctx AGXC_F_PAGE_BYTES ulong AGX_PAGE_BYTES
+  put ctx AGXC_F_DYN_CACHE dyn
+  put ctx AGXC_F_SUBMIT_SEQ 0
+  ret AGXC_ERR_OK
+end
+
+fn agx_ctx_set_chip ctx edit ulong * chip_id uint arch_id uint to uint
+  if not agx_ctx_is_valid ctx
+    ret AGXC_ERR_UNINIT
+  end
+  if not agx_arch_valid arch_id
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_BAD_ARCH
+    ret AGXC_ERR_BAD_ARCH
+  end
+  if not agx_chip_valid chip_id
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_BAD_ARCH
+    ret AGXC_ERR_BAD_ARCH
+  end
+  if ne agx_chip_arch chip_id arch_id
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_BAD_ARCH
+    ret AGXC_ERR_BAD_ARCH
+  end
+  dyn = ulong 0
+  if agx_arch_has_dynamic_caching arch_id
+    dyn = ulong 1
+  end
+  put ctx AGXC_F_CHIP_ID ulong chip_id
+  put ctx AGXC_F_ARCH ulong arch_id
+  put ctx AGXC_F_DYN_CACHE dyn
+  put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OK
+  ret AGXC_ERR_OK
+end
+
+fn agx_ctx_close ctx edit ulong * to uint
+  if not agx_ctx_is_valid ctx
+    ret AGXC_ERR_UNINIT
+  end
+  for i ulong AGXC_CTX_WORDS bound 32
+    put ctx i 0
+  end
+  ret AGXC_ERR_OK
+end
+
+fn agx_ctx_last_err ctx view ulong * to uint
+  ret uint get ctx AGXC_F_LAST_ERR
+end
+
+fn agx_ctx_budget_bytes ctx view ulong * to ulong
+  if not agx_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx AGXC_F_BUDGET_BYTES
+end
+
+fn agx_ctx_alloc_bytes ctx view ulong * to ulong
+  if not agx_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx AGXC_F_ALLOC_BYTES
+end
+
+fn agx_ctx_free_bytes ctx view ulong * to ulong
+  if not agx_ctx_is_valid ctx
+    ret 0
+  end
+  b = get ctx AGXC_F_BUDGET_BYTES
+  u = get ctx AGXC_F_ALLOC_BYTES
+  if ge u b
+    ret 0
+  end
+  ret sub b u
+end
+
+fn agx_ctx_va_cursor ctx view ulong * to ulong
+  if not agx_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx AGXC_F_VA_CURSOR
+end
+
+fn agx_ctx_arch ctx view ulong * to uint
+  if not agx_ctx_is_valid ctx
+    ret AGX_ARCH_UNKNOWN
+  end
+  ret uint get ctx AGXC_F_ARCH
+end
+
+fn agx_ctx_chip ctx view ulong * to uint
+  if not agx_ctx_is_valid ctx
+    ret 0
+  end
+  ret uint get ctx AGXC_F_CHIP_ID
+end
+
+fn agx_ctx_last_va ctx view ulong * to ulong
+  if not agx_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx AGXC_F_LAST_VA
+end
+
+fn agx_ctx_last_size ctx view ulong * to ulong
+  if not agx_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx AGXC_F_LAST_SIZE
+end
+
+fn agx_ctx_last_handle ctx view ulong * to uint
+  if not agx_ctx_is_valid ctx
+    ret 0
+  end
+  ret uint get ctx AGXC_F_LAST_HANDLE
+end
+
+note =========================================================================
+note 16 KiB Apple Silicon Page-Aligned GPU VA & Unified Memory Allocator
+note =========================================================================
+
+fn agx_is_aligned addr ulong align ulong to bool
+  if eq align 0
+    ret false
+  end
+  ret eq rem addr align 0
+end
+
+fn agx_align_page size ulong to ulong
+  if eq size 0
+    ret 0
+  end
+  pg = ulong AGX_PAGE_BYTES
+  pad = sub pg 1
+  if gt size sub ulong 0xffffffffffffffff pad
+    ret 0
+  end
+  ret mul div add size pad pg pg
+end
+
+fn agx_ctx_alloc_buf ctx edit ulong * req_bytes ulong to uint
+  if not agx_ctx_is_valid ctx
+    ret AGXC_ERR_UNINIT
+  end
+  if eq req_bytes 0
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_BAD_ARG
+    ret AGXC_ERR_BAD_ARG
+  end
+  if ge get ctx AGXC_F_BUF_COUNT AGXC_MAX_BUFS
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OOM
+    ret AGXC_ERR_OOM
+  end
+  aligned = agx_align_page req_bytes
+  if eq aligned 0
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OVERFLOW
+    ret AGXC_ERR_OVERFLOW
+  end
+  used = get ctx AGXC_F_ALLOC_BYTES
+  budget = get ctx AGXC_F_BUDGET_BYTES
+  if ge used budget
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OOM
+    ret AGXC_ERR_OOM
+  end
+  if gt aligned sub budget used
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OOM
+    ret AGXC_ERR_OOM
+  end
+  cur = get ctx AGXC_F_VA_CURSOR
+  lim = get ctx AGXC_F_VA_LIMIT
+  if not agx_is_aligned cur ulong AGX_PAGE_BYTES
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_ALIGN
+    ret AGXC_ERR_ALIGN
+  end
+  if ge cur lim
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OOM
+    ret AGXC_ERR_OOM
+  end
+  if gt aligned sub lim cur
+    put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OOM
+    ret AGXC_ERR_OOM
+  end
+  handle = get ctx AGXC_F_NEXT_HANDLE
+  put ctx AGXC_F_NEXT_HANDLE add handle 1
+  put ctx AGXC_F_VA_CURSOR add cur aligned
+  put ctx AGXC_F_ALLOC_BYTES add used aligned
+  put ctx AGXC_F_BUF_COUNT add get ctx AGXC_F_BUF_COUNT 1
+  put ctx AGXC_F_LAST_VA cur
+  put ctx AGXC_F_LAST_SIZE aligned
+  put ctx AGXC_F_LAST_HANDLE handle
+  put ctx AGXC_F_LAST_ERR ulong AGXC_ERR_OK
+  ret AGXC_ERR_OK
+end
+
+fn agx_ctx_next_syncobj ctx edit ulong * to uint
+  if not agx_ctx_is_valid ctx
+    ret 0
+  end
+  s = uint get ctx AGXC_F_NEXT_SYNCOBJ
+  put ctx AGXC_F_NEXT_SYNCOBJ add get ctx AGXC_F_NEXT_SYNCOBJ 1
+  ret s
+end
+
+note =========================================================================
+note Bare-Metal Asahi Linux DRM (drm/asahi) IOCTL Request Struct Builders
+note   1. DRM_IOCTL_ASAHI_VM_CREATE    (32B = AGX_SZ_VM_CREATE)
+note   2. DRM_IOCTL_ASAHI_GEM_CREATE   (32B = AGX_SZ_GEM_CREATE)
+note   3. DRM_IOCTL_ASAHI_GEM_BIND     (48B = AGX_SZ_GEM_BIND)
+note   4. DRM_IOCTL_ASAHI_QUEUE_CREATE (32B = AGX_SZ_QUEUE_CREATE)
+note   5. DRM_IOCTL_ASAHI_SUBMIT       (48B = AGX_SZ_SUBMIT)
+note =========================================================================
+
+note VM_CREATE (32B):
+note   [0..7]   kernel_start (u64, 16 KiB aligned VA base)
+note   [8..15]  kernel_end   (u64, 16 KiB aligned VA limit)
+note   [16..19] vm_id        (u32, kernel out = 0)
+note   [20..23] pad          (u32 = 0)
+note   [24..31] flags        (u64 = 0)
+fn agx_build_vm_create ctx view ulong * dst edit uchar * cap ulong flags ulong to uint
+  if not agx_ctx_is_valid ctx
+    ret AGXC_ERR_UNINIT
+  end
+  if lt cap ulong AGX_SZ_VM_CREATE
+    ret AGXC_ERR_OVERFLOW
+  end
+  if ne flags 0
+    ret AGXC_ERR_BAD_ARG
+  end
+  vbase = get ctx AGXC_F_VA_BASE
+  vlim = get ctx AGXC_F_VA_LIMIT
+  if ge vbase vlim
+    ret AGXC_ERR_STATE
+  end
+  if not agx_is_aligned vbase ulong AGX_PAGE_BYTES
+    ret AGXC_ERR_ALIGN
+  end
+  if not agx_is_aligned vlim ulong AGX_PAGE_BYTES
+    ret AGXC_ERR_ALIGN
+  end
+  agxc_zero dst ulong AGX_SZ_VM_CREATE
+  agxc_put_u64 dst 0 vbase
+  agxc_put_u64 dst 8 vlim
+  agxc_put_u32 dst 16 0
+  agxc_put_u32 dst 20 0
+  agxc_put_u64 dst 24 flags
+  ret AGXC_ERR_OK
+end
+
+note GEM_CREATE (32B):
+note   [0..7]   size     (u64, > 0, 16 KiB aligned)
+note   [8..11]  flags    (u32, WRITEBACK=1 | VM_PRIVATE=2)
+note   [12..15] vm_id    (u32, ctx VM ID when VM_PRIVATE set, else 0)
+note   [16..19] handle   (u32, kernel out = 0)
+note   [20..23] pad      (u32 = 0)
+note   [24..31] reserved (u64 = 0)
+fn agx_build_gem_create ctx view ulong * dst edit uchar * cap ulong size ulong flags uint to uint
+  if not agx_ctx_is_valid ctx
+    ret AGXC_ERR_UNINIT
+  end
+  if lt cap ulong AGX_SZ_GEM_CREATE
+    ret AGXC_ERR_OVERFLOW
+  end
+  if eq size 0
+    ret AGXC_ERR_BAD_ARG
+  end
+  if not agx_is_aligned size ulong AGX_PAGE_BYTES
+    ret AGXC_ERR_ALIGN
+  end
+  if gt size get ctx AGXC_F_BUDGET_BYTES
+    ret AGXC_ERR_OOM
+  end
+  if gt flags AGXC_GEM_FLAGS_MASK
+    ret AGXC_ERR_BAD_ARG
+  end
+  vm_id = uint 0
+  if ne and flags AGX_ASAHI_GEM_VM_PRIVATE 0
+    vm_id = uint get ctx AGXC_F_VM_ID
+    if eq vm_id 0
+      ret AGXC_ERR_STATE
+    end
+  end
+  agxc_zero dst ulong AGX_SZ_GEM_CREATE
+  agxc_put_u64 dst 0 size
+  agxc_put_u32 dst 8 flags
+  agxc_put_u32 dst 12 vm_id
+  agxc_put_u32 dst 16 0
+  agxc_put_u32 dst 20 0
+  agxc_put_u64 dst 24 0
+  ret AGXC_ERR_OK
+end
+
+note GEM_BIND (48B) — unified CPU/GPU zero-copy VM mapping:
+note   [0..3]   op       (u32, BIND=0 / UNBIND=1)
+note   [4..7]   flags    (u32, READ=1 | WRITE=2)
+note   [8..11]  obj      (u32, GEM handle > 0 for BIND)
+note   [12..15] vm_id    (u32, > 0)
+note   [16..23] offset   (u64, 16 KiB aligned offset in GEM)
+note   [24..31] range    (u64, > 0, 16 KiB aligned byte length)
+note   [32..39] addr     (u64, 16 KiB aligned GPU VA within [va_base, va_limit))
+note   [40..47] reserved (u64 = 0)
+fn agx_bind_pack req edit ulong * op uint flags uint gem_handle uint obj_off ulong range ulong gpu_va ulong to void
+  put req AGXC_B_OP ulong op
+  put req AGXC_B_FLAGS ulong flags
+  put req AGXC_B_HANDLE ulong gem_handle
+  put req AGXC_B_OFF obj_off
+  put req AGXC_B_RANGE range
+  put req AGXC_B_VA gpu_va
+end
+
+fn agx_build_gem_bind ctx view ulong * dst edit uchar * cap ulong req view ulong * to uint
+  if not agx_ctx_is_valid ctx
+    ret AGXC_ERR_UNINIT
+  end
+  if lt cap ulong AGX_SZ_GEM_BIND
+    ret AGXC_ERR_OVERFLOW
+  end
+  op = uint get req AGXC_B_OP
+  flags = uint get req AGXC_B_FLAGS
+  gem_handle = uint get req AGXC_B_HANDLE
+  obj_off = get req AGXC_B_OFF
+  range = get req AGXC_B_RANGE
+  gpu_va = get req AGXC_B_VA
+  if gt op AGX_ASAHI_BIND_OP_UNBIND
+    ret AGXC_ERR_BAD_ARG
+  end
+  if gt flags AGXC_BIND_FLAGS_MASK
+    ret AGXC_ERR_BAD_ARG
+  end
+  if eq op AGX_ASAHI_BIND_OP_BIND
+    if eq flags 0
+      ret AGXC_ERR_BAD_ARG
+    end
+    if eq gem_handle 0
+      ret AGXC_ERR_BAD_ARG
+    end
+  end
+  vm_id = uint get ctx AGXC_F_VM_ID
+  if eq vm_id 0
+    ret AGXC_ERR_STATE
+  end
+  if eq range 0
+    ret AGXC_ERR_BAD_ARG
+  end
+  if not agx_is_aligned obj_off ulong AGX_PAGE_BYTES
+    ret AGXC_ERR_ALIGN
+  end
+  if not agx_is_aligned range ulong AGX_PAGE_BYTES
+    ret AGXC_ERR_ALIGN
+  end
+  if not agx_is_aligned gpu_va ulong AGX_PAGE_BYTES
+    ret AGXC_ERR_ALIGN
+  end
+  vbase = get ctx AGXC_F_VA_BASE
+  vlim = get ctx AGXC_F_VA_LIMIT
+  if lt gpu_va vbase
+    ret AGXC_ERR_BAD_ARG
+  end
+  if ge gpu_va vlim
+    ret AGXC_ERR_BAD_ARG
+  end
+  if gt range sub vlim gpu_va
+    ret AGXC_ERR_OVERFLOW
+  end
+  agxc_zero dst ulong AGX_SZ_GEM_BIND
+  agxc_put_u32 dst 0 op
+  agxc_put_u32 dst 4 flags
+  agxc_put_u32 dst 8 gem_handle
+  agxc_put_u32 dst 12 vm_id
+  agxc_put_u64 dst 16 obj_off
+  agxc_put_u64 dst 24 range
+  agxc_put_u64 dst 32 gpu_va
+  agxc_put_u64 dst 40 0
+  ret AGXC_ERR_OK
+end
+
+note QUEUE_CREATE (32B):
+note   [0..3]   flags      (u32 = 0)
+note   [4..7]   vm_id      (u32 > 0)
+note   [8..11]  queue_caps (u32, RENDER=1 | BLIT=2 | COMPUTE=4)
+note   [12..15] priority   (u32, 0..3)
+note   [16..19] queue_id   (u32, kernel out = 0)
+note   [20..23] pad        (u32 = 0)
+note   [24..31] reserved   (u64 = 0)
+fn agx_build_queue_create ctx view ulong * dst edit uchar * cap ulong caps uint priority uint to uint
+  if not agx_ctx_is_valid ctx
+    ret AGXC_ERR_UNINIT
+  end
+  if lt cap ulong AGX_SZ_QUEUE_CREATE
+    ret AGXC_ERR_OVERFLOW
+  end
+  vm_id = uint get ctx AGXC_F_VM_ID
+  if eq vm_id 0
+    ret AGXC_ERR_STATE
+  end
+  if or eq caps 0 gt caps AGXC_QUEUE_CAPS_MASK
+    ret AGXC_ERR_BAD_ARG
+  end
+  if gt priority AGXC_QUEUE_PRIO_MAX
+    ret AGXC_ERR_BAD_ARG
+  end
+  agxc_zero dst ulong AGX_SZ_QUEUE_CREATE
+  agxc_put_u32 dst 0 0
+  agxc_put_u32 dst 4 vm_id
+  agxc_put_u32 dst 8 caps
+  agxc_put_u32 dst 12 priority
+  agxc_put_u32 dst 16 0
+  agxc_put_u32 dst 20 0
+  agxc_put_u64 dst 24 0
+  ret AGXC_ERR_OK
+end
+
+note SUBMIT (48B) — compute command descriptor + syncobj fence:
+note   [0..3]   flags          (u32 = 0)
+note   [4..7]   queue_id       (u32 > 0)
+note   [8..11]  in_sync_count  (u32, 0 or 1)
+note   [12..15] out_sync_count (u32 = 1)
+note   [16..23] in_syncs_ptr   (u64, 0 if none)
+note   [24..31] out_syncs_ptr  (u64, non-zero syncobj handle / ptr)
+note   [32..35] cmd_count      (u32 >= 1)
+note   [36..39] cmd_type       (u32 = AGXC_CMD_TYPE_COMPUTE = 2)
+note   [40..47] cmds_ptr       (u64, 64B-aligned compute descriptor VA)
+fn agx_submit_pack req edit ulong * cmd_desc_va ulong cmd_count uint in_sync ulong out_sync ulong to void
+  put req AGXC_S_DESC_VA cmd_desc_va
+  put req AGXC_S_CMD_CNT ulong cmd_count
+  put req AGXC_S_IN_SYNC in_sync
+  put req AGXC_S_OUT_SYNC out_sync
+end
+
+fn agx_build_submit ctx view ulong * dst edit uchar * cap ulong req view ulong * to uint
+  if not agx_ctx_is_valid ctx
+    ret AGXC_ERR_UNINIT
+  end
+  if lt cap ulong AGX_SZ_SUBMIT
+    ret AGXC_ERR_OVERFLOW
+  end
+  qid = uint get ctx AGXC_F_QUEUE_ID
+  if eq qid 0
+    ret AGXC_ERR_STATE
+  end
+  cmd_desc_va = get req AGXC_S_DESC_VA
+  cmd_count = uint get req AGXC_S_CMD_CNT
+  in_sync = get req AGXC_S_IN_SYNC
+  out_sync = get req AGXC_S_OUT_SYNC
+  if eq cmd_count 0
+    ret AGXC_ERR_BAD_ARG
+  end
+  if eq cmd_desc_va 0
+    ret AGXC_ERR_BAD_ARG
+  end
+  if not agx_is_aligned cmd_desc_va AGX_KERNEL_ALIGN
+    ret AGXC_ERR_ALIGN
+  end
+  if eq out_sync 0
+    ret AGXC_ERR_BAD_ARG
+  end
+  in_cnt = uint 0
+  if ne in_sync 0
+    in_cnt = uint 1
+  end
+  agxc_zero dst ulong AGX_SZ_SUBMIT
+  agxc_put_u32 dst 0 0
+  agxc_put_u32 dst 4 qid
+  agxc_put_u32 dst 8 in_cnt
+  agxc_put_u32 dst 12 1
+  agxc_put_u64 dst 16 in_sync
+  agxc_put_u64 dst 24 out_sync
+  agxc_put_u32 dst 32 cmd_count
+  agxc_put_u32 dst 36 AGXC_CMD_TYPE_COMPUTE
+  agxc_put_u64 dst 40 cmd_desc_va
+  ret AGXC_ERR_OK
+end
+
+note =========================================================================
+note Compute Dispatch Descriptor Builder (256B = AGXC_DESC_BYTES)
+note   [0..3]    magic         = AGXC_DESC_MAGIC (0x41475843 "AGXC")
+note   [4..7]    version       = AGXC_DESC_VERSION (1)
+note   [8..11]   chip_id       = ctx.chip_id
+note   [12..15]  arch          = ctx.arch (G13..G16)
+note   [16..23]  shader_va     = 64B-aligned non-zero AGX shader GPU VA
+note   [24..27]  shader_bytes  = non-zero shader byte length
+note   [28..31]  simd_width    = 32 (AGX_SIMD_WIDTH)
+note   [32..35]  grid_x        (> 0)
+note   [36..39]  grid_y        (> 0)
+note   [40..43]  grid_z        (> 0)
+note   [44..47]  tg_x          (> 0)
+note   [48..51]  tg_y          (> 0)
+note   [52..55]  tg_z          (> 0)
+note   [56..59]  tg_mem_bytes  (<= 32768)
+note   [60..63]  binding_count (0..16)
+note   [64..191] bindings[0..15] (16 x u64 GPU VAs, each non-zero & 16B aligned)
+note   [192..195] vm_id
+note   [196..199] queue_id
+note   [200..203] flags (bit 0 = dynamic_caching)
+note   [204..207] fnv1a_32 checksum over bytes [0..203]
+note   [208..255] reserved (0)
+note =========================================================================
+
+fn agx_disp_reset cfg edit ulong * to void
+  for i ulong AGXC_CFG_WORDS bound 28
+    put cfg i 0
+  end
+  put cfg AGXC_C_SIMD ulong AGX_SIMD_WIDTH
+end
+
+fn agx_disp_set_shader cfg edit ulong * shader_va ulong shader_bytes uint to void
+  put cfg AGXC_C_SHADER_VA shader_va
+  put cfg AGXC_C_SHADER_LEN ulong shader_bytes
+end
+
+fn agx_disp_set_grid cfg edit ulong * gx uint gy uint gz uint to void
+  put cfg AGXC_C_GX ulong gx
+  put cfg AGXC_C_GY ulong gy
+  put cfg AGXC_C_GZ ulong gz
+end
+
+fn agx_disp_set_tg cfg edit ulong * tg_x uint tg_y uint tg_z uint tg_mem uint to void
+  put cfg AGXC_C_TG_X ulong tg_x
+  put cfg AGXC_C_TG_Y ulong tg_y
+  put cfg AGXC_C_TG_Z ulong tg_z
+  put cfg AGXC_C_TG_MEM ulong tg_mem
+  put cfg AGXC_C_SIMD ulong AGX_SIMD_WIDTH
+end
+
+fn agx_disp_add_binding cfg edit ulong * buf_va ulong to uint
+  cnt = get cfg AGXC_C_BIND_CNT
+  if ge cnt AGXC_MAX_BINDINGS
+    ret AGXC_ERR_BINDINGS
+  end
+  put cfg add AGXC_C_BIND_BASE cnt buf_va
+  put cfg AGXC_C_BIND_CNT add cnt 1
+  ret AGXC_ERR_OK
+end
+
+fn agx_build_dispatch_desc ctx view ulong * dst edit uchar * cap ulong cfg view ulong * to uint
+  if not agx_ctx_is_valid ctx
+    ret AGXC_ERR_UNINIT
+  end
+  if lt cap AGXC_DESC_BYTES
+    ret AGXC_ERR_OVERFLOW
+  end
+  shader_va = get cfg AGXC_C_SHADER_VA
+  shader_bytes = uint get cfg AGXC_C_SHADER_LEN
+  if eq shader_va 0
+    ret AGXC_ERR_BAD_ARG
+  end
+  if not agx_is_aligned shader_va AGX_KERNEL_ALIGN
+    ret AGXC_ERR_ALIGN
+  end
+  if eq shader_bytes 0
+    ret AGXC_ERR_BAD_ARG
+  end
+  gx = uint get cfg AGXC_C_GX
+  gy = uint get cfg AGXC_C_GY
+  gz = uint get cfg AGXC_C_GZ
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret AGXC_ERR_GEOMETRY
+  end
+  tg_x = uint get cfg AGXC_C_TG_X
+  tg_y = uint get cfg AGXC_C_TG_Y
+  tg_z = uint get cfg AGXC_C_TG_Z
+  tg_mem = uint get cfg AGXC_C_TG_MEM
+  simd = uint get cfg AGXC_C_SIMD
+  if not agx_dispatch_dims_ok simd tg_x tg_y tg_z tg_mem
+    ret AGXC_ERR_GEOMETRY
+  end
+  binding_count = get cfg AGXC_C_BIND_CNT
+  if gt binding_count AGXC_MAX_BINDINGS
+    ret AGXC_ERR_BINDINGS
+  end
+  for i ulong binding_count bound 16
+    bva = get cfg add AGXC_C_BIND_BASE i
+    if eq bva 0
+      ret AGXC_ERR_BINDINGS
+    end
+    if not agx_is_aligned bva AGXC_BIND_ALIGN
+      ret AGXC_ERR_ALIGN
+    end
+  end
+  agxc_zero dst AGXC_DESC_BYTES
+  agxc_put_u32 dst 0 AGXC_DESC_MAGIC
+  agxc_put_u32 dst 4 AGXC_DESC_VERSION
+  agxc_put_u32 dst 8 uint get ctx AGXC_F_CHIP_ID
+  agxc_put_u32 dst 12 uint get ctx AGXC_F_ARCH
+  agxc_put_u64 dst 16 shader_va
+  agxc_put_u32 dst 24 shader_bytes
+  agxc_put_u32 dst 28 simd
+  agxc_put_u32 dst 32 gx
+  agxc_put_u32 dst 36 gy
+  agxc_put_u32 dst 40 gz
+  agxc_put_u32 dst 44 tg_x
+  agxc_put_u32 dst 48 tg_y
+  agxc_put_u32 dst 52 tg_z
+  agxc_put_u32 dst 56 tg_mem
+  agxc_put_u32 dst 60 uint binding_count
+  for j ulong binding_count bound 16
+    agxc_put_u64 dst add 64 mul j 8 get cfg add AGXC_C_BIND_BASE j
+  end
+  agxc_put_u32 dst 192 uint get ctx AGXC_F_VM_ID
+  agxc_put_u32 dst 196 uint get ctx AGXC_F_QUEUE_ID
+  agxc_put_u32 dst 200 uint get ctx AGXC_F_DYN_CACHE
+  ck = agx_fnv1a_32 dst 0 204
+  agxc_put_u32 dst 204 ck
+  ret AGXC_ERR_OK
+end
+
+fn agx_validate_dispatch_desc buf view uchar * buf_len ulong to bool
+  if lt buf_len AGXC_DESC_BYTES
+    ret false
+  end
+  if ne agxc_get_u32 buf 0 AGXC_DESC_MAGIC
+    ret false
+  end
+  if ne agxc_get_u32 buf 4 AGXC_DESC_VERSION
+    ret false
+  end
+  arch = agxc_get_u32 buf 12
+  if not agx_arch_valid arch
+    ret false
+  end
+  sva = agxc_get_u64 buf 16
+  if or eq sva 0 not agx_is_aligned sva AGX_KERNEL_ALIGN
+    ret false
+  end
+  if eq agxc_get_u32 buf 24 0
+    ret false
+  end
+  simd = agxc_get_u32 buf 28
+  gx = agxc_get_u32 buf 32
+  gy = agxc_get_u32 buf 36
+  gz = agxc_get_u32 buf 40
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  tg_x = agxc_get_u32 buf 44
+  tg_y = agxc_get_u32 buf 48
+  tg_z = agxc_get_u32 buf 52
+  tg_mem = agxc_get_u32 buf 56
+  if not agx_dispatch_dims_ok simd tg_x tg_y tg_z tg_mem
+    ret false
+  end
+  bcnt = ulong agxc_get_u32 buf 60
+  if gt bcnt AGXC_MAX_BINDINGS
+    ret false
+  end
+  want_ck = agx_fnv1a_32 buf 0 204
+  got_ck = agxc_get_u32 buf 204
+  if ne got_ck want_ck
+    ret false
+  end
+  ret true
+end

@@ -19,8 +19,12 @@ text lxwDbgOut "ltx written"
 text lxwDbgFail "ltx fail generation"
 text lxwVramPfx "VRAM "
 text lxwErrVram "ERR insufficient VRAM or Vulkan init failed\n"
+text lxwEnvAudOnly "OMEGAPULSAR_AUDIO_ONLY="
+text lxwAudOnlyMsg "[ltx25] audio-only mode: skipped video VAE decode, wrote "
 
 global lxwOom ulong 1
+global lxwAudioOnly ulong 1
+global lxwEnvBuf uchar 64
 
 global lxwWavPath uchar 512
 global lxwStatMean f32 128
@@ -72,6 +76,26 @@ global lxwLastNegNtok ulong 1
 global lxwLastNegTctx ulong 1
 global lxwHasUncond  ulong 1
 global lxwHasStat    ulong 1
+
+fn lxw_scan_audio_only to void
+put lxwAudioOnly 0 0
+c = envcnt
+i = ulong 0
+kl = len lxwEnvAudOnly
+while lt long i c bound 100000
+k = envread i lxwEnvBuf 0 63
+if gt k 0
+uk = ulong k
+if wio_starts lxwEnvBuf 0 uk lxwEnvAudOnly
+if and eq sub uk kl 1 eq get lxwEnvBuf kl 49
+put lxwAudioOnly 0 1
+ret
+end
+end
+end
+i = add i 1
+end
+end
 
 fn lxw_make_wav_path to void
 ol = get wioOutLen 0
@@ -457,6 +481,10 @@ fn lxw_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong wa
 put lxwOom 0 0
 put spvoHasInit 0 0
 put ltxCondToks 0 0
+audOnly = ne get lxwAudioOnly 0 0
+if audOnly
+wantAud = ulong 1
+end
 hasInit = gt get wioInitLen 0 0
 if hasInit
 if not spvo_load_init wioInitPath get wioInitLen 0
@@ -855,7 +883,7 @@ end
 end
 
 note Ensure 3D Video VAE Decoder weights + stats are loaded before streaming segments
-if eq get l2vLoaded 0 0
+if and not audOnly eq get l2vLoaded 0 0
 if not st_open wioVaePath get wioVaeLen 0
 ret false
 end
@@ -877,7 +905,15 @@ flags = ulong 0
 if ne wantAud 0
 flags = ulong 1
 end
-if not spvo_begin_stream wioOutPath get wioOutLen 0 outW outH fps tOutTotal flags
+spvW = outW
+spvH = outH
+spvNf = tOutTotal
+if audOnly
+spvW = ulong 64
+spvH = ulong 64
+spvNf = ulong 1
+end
+if not spvo_begin_stream wioOutPath get wioOutLen 0 spvW spvH fps spvNf flags
 ret false
 end
 put lxwOutFr 0 0
@@ -1227,6 +1263,7 @@ st = add st 1
 wio_prog st steps
 wio_dbg_u lxwDbgStep st
 end
+if not audOnly
 wio_dbg lxwDbgVae
 for i ulong fullLatNel bound 1081344
 lv = get lxwFullLat i
@@ -1239,6 +1276,7 @@ end
 if not lxw_decode_and_emit tLatTotal hLat wLat tileT tileStride 0
 ign_mdv = spvo_finish_stream
 ret false
+end
 end
 if ne wantAud 0
 audTotFr = div mul tOutTotal 24000 fps
@@ -1592,7 +1630,7 @@ initNel = ovNel
 
 note Q5: Optional Stage-2 HD 2x Latent Bicubic Upsample + 3-Step Distilled Refine (up to 1024x640!)
 decLatNel = segLatNel
-if isHd
+if and isHd not audOnly
 for bi ulong segLatNel bound 524288
 put lxwBaseLat bi get lxwLat bi
 end
@@ -1630,13 +1668,6 @@ end
 end
 end
 
-wio_dbg lxwDbgVae
-if ne get lxwHasStat 0 0
-for i ulong decLatNel bound 524288
-cc = rem i 128
-put lxwLat i add mul get lxwLat i get lxwStatStd cc get lxwStatMean cc
-end
-end
 ovBlendF = ulong 0
 if gt ovLat 1
 ovBlendF = mul sub ovLat 1 8
@@ -1648,6 +1679,14 @@ fBytesCh = mul mul outW outH 3
 maxOvCh = div 16777216 fBytesCh
 if gt ovBlendF maxOvCh
 ovBlendF = maxOvCh
+end
+if not audOnly
+wio_dbg lxwDbgVae
+if ne get lxwHasStat 0 0
+for i ulong decLatNel bound 524288
+cc = rem i 128
+put lxwLat i add mul get lxwLat i get lxwStatStd cc get lxwStatMean cc
+end
 end
 nextDone = add latDone segTLat
 if gt segIdx 0
@@ -1676,6 +1715,7 @@ ret false
 end
 put lxwChainBlend 0 0
 put lxwChainHold 0 0
+end
 
 if ne wantAud 0
 segAllAudFr = div mul segVFrames 24000 fps
@@ -1776,6 +1816,15 @@ end
 segIdx = add segIdx 1
 end
 
+if audOnly
+for zp ulong 12288
+put lxwRgb zp 0
+end
+if not spvo_add_frame 0 lxwRgb
+ign_ao = spvo_finish_stream
+ret false
+end
+end
 if not spvo_finish_stream
 ret false
 end
@@ -1784,6 +1833,11 @@ lxw_make_wav_path
 if not spvo_write_wav lxwWavPath get lxwWavLen 0 lxwAllPcm pcmDone 24000
 ret false
 end
+if audOnly
+ign_ao1 = write 2 lxwAudOnlyMsg 0 len lxwAudOnlyMsg
+ign_ao2 = write 2 lxwWavPath 0 get lxwWavLen 0
+ign_ao3 = write 2 wioNl 0 1
+end
 end
 ret true
 end
@@ -1791,6 +1845,7 @@ end
 fn main to int
 wio_parse_args
 wio_scan_debug
+lxw_scan_audio_only
 wio_puts wioReady
 while true bound 10000
 llen = wio_read_line
