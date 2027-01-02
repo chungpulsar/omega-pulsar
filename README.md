@@ -49,7 +49,9 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 
 ## Benchmarks (Stock RTX 4090, `sm_89`)
 
-![OmegaPulsar 1.1.0 Stock RTX 4090 Benchmark Overview](docs/bench-overview.svg)
+![OmegaPulsar 1.7.0 Stock RTX 4090 Benchmark Overview](docs/bench-overview.svg)
+
+![OmegaPulsar 1.7.0 Direct-to-Silicon Kernel Speedups on RTX 4090](docs/bench-kernels-170.svg)
 
 <details>
 <summary>More RTX 4090 Benchmarks (Latency, Energy &amp; Silicon Utilization)</summary>

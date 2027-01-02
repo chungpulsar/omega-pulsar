@@ -476,3 +476,50 @@ Direct code + checkpoint metadata audit (`ltx-2.5-video-vae-conv-bf16.safetensor
 2. **NVIDIA Open GPU Kernel Modules (NVRM / UVM / `NVC9C0_QMDV03_00` / `AMPERE_DMA_COPY_B` ABI):** https://github.com/NVIDIA/open-gpu-kernel-modules
 3. **FlashAttention-2:** Tri Dao, *"FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning"*, ICLR 2024 (arXiv:2307.08691).
 4. **Omega Language & Compiler (`omc`):** Drake Stapleton, `omega-compiler` (`v2.1.0`–`v2.1.4`), https://github.com/drakestapleton/omega-compiler · https://omegese.com/
+
+---
+
+## 1.7.0 Live RTX 4090 Kernel & Receipt Addendum (`b106719`)
+
+![OmegaPulsar 1.7.0 Direct-to-Silicon Kernel Speedups on RTX 4090](bench-kernels-170.svg)
+
+### Clean-Commit RTX 4090 Receipt (`evidence/gpu-gate-b106719.d9348df32906.tsv`)
+
+- **Receipt:** [`evidence/gpu-gate-b106719.d9348df32906.tsv`](../evidence/gpu-gate-b106719.d9348df32906.tsv) (`git_head=b106719`, `dirty=0`, `suite=full`, `timestamp_utc=2027-01-02T14:07:50Z`, `9/9` runnable `PASS`, `08_f3_lora` `BLOCKED_HARDWARE`, `GPU_FEATURE_MATRIX_TEST PASS` in `1m42s`, `ZERO_XID`).
+
+| Case ID | Model | `bench/HISTORY.tsv` Time | Artifact Bytes | SHA-256 (prefix) | Verdict |
+|---|---|---:|---:|---|---|
+| `01_f3_base_512` | `flux3-klein` | `5138 ms` | `787072` | `98668408b53b3740` | `PASS` |
+| `02_f3_base_1024` | `flux3-klein` | `6842 ms` | `3147060` | `fc5e2c1c334b488a` | `PASS` |
+| `03_f3_ref` | `flux3-klein` | `6365 ms` | `787072` | `f541e947da271d5c` | `PASS` |
+| `04_f3_mask` | `flux3-klein` | `5435 ms` | `787072` | `ebdab9a835271897` | `PASS` |
+| `05_f3_mask_ref` | `flux3-klein` | `5611 ms` | `787072` | `3c0f0fa4352f8c3f` | `PASS` |
+| `06_f3_neg_autocfg` | `flux3-klein` | `8313 ms` | `787072` | `6d3c4e13c311295c` | `PASS` |
+| `07_f3_up2x` | `flux3-klein` | `5316 ms` | `3147060` | `cfe6c77f80f4220b` | `PASS` |
+| `08_f3_lora` | `flux3-klein` | — | `0` | `none` | `BLOCKED_HARDWARE` |
+| `09_ltx_t2v` | `ltx25-22b` | `22889 ms` | `2278768` | `74b80bbb003c9700` | `PASS` |
+| `10_ltx_i2v` | `ltx25-22b` | `23927 ms` | `2278768` | `f7b6a499badbba85` | `PASS` |
+
+### Live `./bin/gpu-bench` Microbenchmarks (`--iters 20`, `9/9` `PASS`)
+
+Measured directly on RTX 4090 (`sm_89`) via `./bin/gpu-bench --run --iters 20` (alongside the `b106719` baseline recorded in `README.md` / `docs/LAWS-STATUS.tsv`):
+
+| Kernel | `M × N × K` | Iters | `b106719` Recorded (`µs/iter`) | Live Re-Run (`µs/iter`) | Verdict |
+|---|---|---:|---:|---:|---|
+| `fp8_gemm` | `64 × 64 × 128` | `20` | `86.17` | `84.63` | `PASS` |
+| `nvfp4_gemm` | `64 × 64 × 128` | `20` | `94.29` | `95.41` | `PASS` |
+| `flash_attn_noncausal` | `64 × 64 × 32` | `20` | — | `155.77` | `PASS` |
+| `flash_attn_causal` | `64 × 64 × 32` | `20` | — | `151.00` | `PASS` |
+| `flash_attn_d128` | `128 × 128 × 128` | `20` | `520.79` | `500.25` | `PASS` |
+| `ditop_rmsnorm` | `16 × 128 × 1` | `20` | `54.92` | `53.21` | `PASS` |
+| `ditop_rope` | `32 × 64 × 1` | `20` | `88.81` | `48.94` | `PASS` |
+| `ditop_swiglu` | `2048 × 1 × 1` | `20` | `50.42` | `48.84` | `PASS` |
+| `ditop_adaln_zero` | `16 × 128 × 1` | `20` | `58.63` | `79.49` | `PASS` |
+
+### Verified `1.7.0` Kernel & Loader Measurements (`13/13` Live RTX 4090 Suites + `FP8_LOADER_TEST`)
+
+| Optimization / Gate | Workload & Configuration | Measured Result | Accuracy / Mutants |
+|---|---|---|---|
+| **HMMA `FlashAttention-2` (`D=128`)** (`vk_flash_attn_hmma_test`) | `spv_flash_attn.om` `emit_flash_attn_hmma128_buf` (`mode=2` in `flux3_vk.om`, `O(N)` VRAM, `T=256, H=4`) | **`1446 µs → 75 µs`** (**`19.3×` speedup**) | `max_abs_err=0.000154` · `0` transpose · `4/4` mutants · `ZERO_XID` |
+| **Live `FP8` & `NVFP4` Safetensors Loaders** (`e2e_fp8_nvfp4_ckpt_test`, `nvfp4_loader_test`, `FP8_LOADER_TEST`) | Auto-detect & zero-host-FP32-expansion across `flux3_vk.om` (`WT0` & `WT1/LORA`), `ltx25_vk.om`, `flux3_worker.om`, `ltx25_worker.om` | **`52 µs`** (`FP8`) · **`54–94 µs`** (`NVFP4`) | `fp8_err=0.000000` · `nvfp4_err=0.000004..0.000006` · `11/11` + `6/6` + `5/5` mutants |
+| **Dual-Engine Stream-DMA Overlap** (`stream_dma_overlap_test`) | `AMPERE_DMA_COPY_B` (`0xC7B5`) + `ADA_COMPUTE_A` (`0xC9C0`) async double-buffered H2D+compute (`32 MiB` / `8` layers, `stream_dma.om` + `nvrm_ctx.om`) | **`18686 µs → 14603 µs`** (**`1.28×`** in `b106719`; live re-run `32595 → 28103 µs`) | `0 ULP` error · `5/5` mutants · `7` overlap cycles |
