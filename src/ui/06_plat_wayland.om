@@ -16,15 +16,6 @@ const ID_SYNC uint 3
 const MIME_UTF8 uint 1
 const MIME_PLAIN uint 2
 const MIME_URI uint 4
-const DIRTY_FULL uint 1
-const DIRTY_ED uint 2
-const DIRTY_STAT uint 3
-const DIRTY_CANVAS uint 4
-const DIRTY_MASK uint 5
-const DIRTY_CARD uint 6
-const DIRTY_INSP uint 7
-const DIRTY_BOTH uint 8
-const DIRTY_GAL uint 9
 
 global g_wl_fd int 1
 global g_tx uchar 8192
@@ -422,24 +413,7 @@ ret 0
 end
 
 fn set_dirty mode uint to void
-cur = get g_dirty 0
-if eq cur 0
-put g_dirty 0 mode
-ret
-end
-if and ne cur mode or eq cur DIRTY_GAL eq mode DIRTY_GAL
-put g_dirty 0 DIRTY_FULL
-ret
-end
-if and ne cur mode or eq cur DIRTY_INSP eq mode DIRTY_INSP
-if or or eq cur DIRTY_INSP eq mode DIRTY_INSP or eq cur DIRTY_BOTH eq mode DIRTY_BOTH
-put g_dirty 0 DIRTY_FULL
-ret
-end
-end
-if lt mode cur
-put g_dirty 0 mode
-end
+put g_dirty 0 platc_dirty_merge get g_dirty 0 mode
 end
 
 fn shm_cleanup to void
@@ -1055,24 +1029,18 @@ sc = get g_scale_120 0
 if eq sc 0
 sc = uint 120
 end
-d120 = uint 120
-pw = div add mul lw sc 60 d120
-ph = div add mul lh sc 60 d120
-if gt pw 3840
-pw = uint 3840
-end
-if gt ph 2160
-ph = uint 2160
-end
+pw = platc_phys_dim lw sc DTILE_MAX_W
+ph = platc_phys_dim lh sc DTILE_MAX_H
 if or eq pw 0 eq ph 0
 ret 0
 end
 if lt shm_resize pw ph 0
 ret -1
 end
+ign_dt = dtile_ensure pw ph
 mode = get g_dirty 0
 if eq get g_fb_init 0 0
-mode = uint DIRTY_FULL
+mode = uint PLATC_DIRTY_FULL
 end
 dx0 = uint 0
 dx1 = pw
@@ -1083,30 +1051,30 @@ sp_sync_flags
 card_now = sp_card_h
 if ne card_now get g_card_h_prev 0
 put g_card_h_prev 0 card_now
-if ne mode DIRTY_FULL
-mode = uint DIRTY_FULL
+if ne mode PLATC_DIRTY_FULL
+mode = uint PLATC_DIRTY_FULL
 end
 end
-if or eq mode DIRTY_INSP eq mode DIRTY_BOTH
+if or eq mode PLATC_DIRTY_INSP eq mode PLATC_DIRTY_BOTH
 if or or eq get g_fb_init 0 0 eq sp_insp_w lw 0 or ne get g_fp_open 0 0 ne get g_sp_pop 0 POP_NONE
-mode = uint DIRTY_FULL
+mode = uint PLATC_DIRTY_FULL
 else
 if or ne sp_tip_crosses lw lh 0 ne get g_tip_spill 0 0
-mode = uint DIRTY_FULL
+mode = uint PLATC_DIRTY_FULL
 end
 end
 end
-if eq mode DIRTY_GAL
+if eq mode PLATC_DIRTY_GAL
 if or or eq get g_fb_init 0 0 ne get g_fp_open 0 0 ne get g_sp_pop 0 POP_NONE
-mode = uint DIRTY_FULL
+mode = uint PLATC_DIRTY_FULL
 end
 end
-if eq mode DIRTY_CARD
+if eq mode PLATC_DIRTY_CARD
 if or eq get g_fb_init 0 0 or ne get g_sp_full 0 0 or ne get g_fp_open 0 0 ne get g_sp_pop 0 POP_NONE
-mode = uint DIRTY_FULL
+mode = uint PLATC_DIRTY_FULL
 end
 end
-if eq mode DIRTY_INSP
+if eq mode PLATC_DIRTY_INSP
 put g_scale 0 sc
 dl_reset
 ixp = sp_insp_x lw
@@ -1123,7 +1091,7 @@ dy0 = sc_px iy0
 dx1 = pw
 dy1 = ph
 put g_tip_spill 0 0
-if eq mode DIRTY_BOTH
+if eq mode PLATC_DIRTY_BOTH
 dl_reset
 dl_clip sp_card_x lw sp_card_y lh sp_card_w lw sp_card_h
 dl_aurora get g_atmo_mode 0
@@ -1134,7 +1102,7 @@ end
 dx0 = uint 0
 end
 else
-if eq mode DIRTY_CARD
+if eq mode PLATC_DIRTY_CARD
 put g_scale 0 sc
 dl_reset
 ccx = sp_card_x lw
@@ -1156,7 +1124,7 @@ if gt dy1 ph
 dy1 = ph
 end
 else
-if eq mode DIRTY_GAL
+if eq mode PLATC_DIRTY_GAL
 rw_g = sp_rail_w lw
 if eq rw_g 0
 put g_dirty 0 0
@@ -1177,7 +1145,7 @@ dx1 = sc_px add rx_g rw_g
 dy0 = sc_px ry_g
 dy1 = ph
 else
-if or eq mode DIRTY_FULL eq mode DIRTY_ED
+if or eq mode PLATC_DIRTY_FULL eq mode PLATC_DIRTY_ED
 put g_scale 0 sc
 if and eq get g_cv_fitted 0 0 ne get g_img_ok 0 0
 sp_sync_flags
@@ -1191,7 +1159,7 @@ end
 cv_record_brush_bbox lw lh
 put g_fb_init 0 1
 else
-if eq mode DIRTY_MASK
+if eq mode PLATC_DIRTY_MASK
 put g_scale 0 sc
 if eq cv_blit_mask_and_brush lw lh 0
 put g_dirty 0 0
@@ -1202,7 +1170,7 @@ dy0 = get g_cv_fl_y0 0
 dx1 = get g_cv_fl_x1 0
 dy1 = get g_cv_fl_y1 0
 end
-if eq mode DIRTY_CANVAS
+if eq mode PLATC_DIRTY_CANVAS
 put g_scale 0 sc
 cv_blit_canvas lw lh
 sp_draw_brush_overlay lw lh
@@ -1213,7 +1181,7 @@ if gt dy1 ph
 dy1 = ph
 end
 else
-if ne mode DIRTY_MASK
+if ne mode PLATC_DIRTY_MASK
 put g_scale 0 sc
 sp_emit_frame lw lh
 if lt dl_replay_fb lw lh pw ph sc 0
@@ -1226,7 +1194,24 @@ end
 end
 end
 end
-if lt shm_flush_rows dy0 dy1 0
+if and eq dx0 0 and eq dy0 0 and eq dx1 pw eq dy1 ph
+ign_ma = dtile_mark_all
+else
+if and gt dx1 dx0 gt dy1 dy0
+ign_mr = dtile_mark_rect int dx0 int dy0 sub dx1 dx0 sub dy1 dy0
+end
+end
+tx0 = dx0
+ty0 = dy0
+tx1 = dx1
+ty1 = dy1
+if gt dtile_compute_bounds 0
+tx0 = dtile_box_get 0
+ty0 = dtile_box_get 1
+tx1 = dtile_box_get 2
+ty1 = dtile_box_get 3
+end
+if lt shm_flush_rows ty0 ty1 0
 ret -1
 end
 put g_tip_spill 0 sp_tip_crosses lw lh
@@ -1244,10 +1229,10 @@ wl_hdr get g_id_surf 0 9 24
 else
 wl_hdr get g_id_surf 0 2 24
 end
-tx_u32 dx0
-tx_u32 dy0
-tx_u32 sub dx1 dx0
-tx_u32 sub dy1 dy0
+tx_u32 tx0
+tx_u32 ty0
+tx_u32 sub tx1 tx0
+tx_u32 sub ty1 ty0
 if and eq get g_frame_pend 0 0 or ne get g_msk_drag 0 0 ne get g_cv_pan_drag 0 0
 fcb = get g_next_id 0
 put g_next_id 0 add fcb 1
@@ -1260,9 +1245,10 @@ wl_hdr get g_id_surf 0 6 8
 if lt tx_flush 0
 ret -1
 end
-if ne mode DIRTY_STAT
+if ne mode PLATC_DIRTY_STAT
 ime_update_rect
 end
+ign_dc = dtile_clear
 put g_dirty 0 0
 ret 0
 end
@@ -1371,22 +1357,22 @@ fn handle_key_action code uint to void
 lw = get g_win_w 0
 lh = get g_win_h 0
 foc = get g_sp_focus 0
-ctrl = and get g_kbd_mods 0 4
-if and ne ctrl 0 or eq foc FOC_NEG or eq foc FOC_SEED or eq foc FOC_LORA eq foc FOC_AGENT
-if eq code 30
+fe = platc_map_field_edit code get g_kbd_mods 0
+if and ne fe PLATC_FEDIT_NONE or eq foc FOC_NEG or eq foc FOC_SEED or eq foc FOC_LORA eq foc FOC_AGENT
+if eq fe PLATC_FEDIT_SEL_ALL
 put g_sp_fld_fresh 0 1
 if eq foc FOC_AGENT
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 else
-set_dirty DIRTY_INSP
+set_dirty PLATC_DIRTY_INSP
 end
 ret
 end
-if eq code 46
+if eq fe PLATC_FEDIT_COPY
 wl_copy_field foc
 ret
 end
-if eq code 45
+if eq fe PLATC_FEDIT_CUT
 wl_copy_field foc
 if eq foc FOC_NEG
 put g_sd_neg_len 0 0
@@ -1402,37 +1388,25 @@ put g_ag_in_len 0 0
 end
 put g_sp_fld_fresh 0 0
 if eq foc FOC_AGENT
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 else
-set_dirty DIRTY_INSP
+set_dirty PLATC_DIRTY_INSP
 end
 ret
 end
-if eq code 47
+if eq fe PLATC_FEDIT_PASTE
 wl_paste_field foc
 if eq foc FOC_AGENT
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 else
-set_dirty DIRTY_INSP
+set_dirty PLATC_DIRTY_INSP
 end
 ret
 end
 end
 kr = sp_handle_key code get g_kbd_mods 0 lw lh
-if eq kr 8
-set_dirty DIRTY_BOTH
-ret
-end
-if eq kr 7
-set_dirty DIRTY_INSP
-ret
-end
-if eq kr 6
-set_dirty DIRTY_CARD
-ret
-end
 if ne kr 0
-set_dirty DIRTY_FULL
+set_dirty platc_dirty_from_ui_rc kr
 ret
 end
 if eq get g_sp_focus 0 FOC_PROMPT
@@ -1444,16 +1418,16 @@ ret
 end
 if eq act 2
 wl_set_selection
-set_dirty DIRTY_CARD
+set_dirty PLATC_DIRTY_CARD
 ret
 end
 if eq act 3
 wl_paste
-set_dirty DIRTY_CARD
+set_dirty PLATC_DIRTY_CARD
 ret
 end
 if eq act 1
-set_dirty DIRTY_CARD
+set_dirty PLATC_DIRTY_CARD
 end
 end
 end
@@ -1497,36 +1471,24 @@ lh = get g_win_h 0
 if ne get g_fp_open 0 0
 fp_move mx my lw lh
 cur_update
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 ret
 end
 if ne get g_ed_drag 0 0
 put g_ed_cur 0 ed_hit_pos mx my lw lh
-set_dirty DIRTY_CARD
+set_dirty PLATC_DIRTY_CARD
 ret
 end
 cm = sp_handle_move mx my lw lh
-if eq cm 3
-set_dirty DIRTY_MASK
-cur_update
-ret
-end
-if eq cm 2
-set_dirty DIRTY_CANVAS
-cur_update
-ret
-end
-if eq cm 7
-set_dirty DIRTY_INSP
-end
-if eq cm 8
-set_dirty DIRTY_BOTH
-end
 if eq cm 1
 if and ne get g_sp_tuning 0 0 and gt sp_insp_w lw 0 ge mx sp_cw lw
-set_dirty DIRTY_INSP
+set_dirty PLATC_DIRTY_INSP
 else
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
+end
+else
+if ne cm 0
+set_dirty platc_dirty_from_ui_rc cm
 end
 end
 cur_update
@@ -1554,7 +1516,7 @@ end
 put g_sd_ref_len 0 ri
 end
 cur_update
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 ret
 end
@@ -1576,7 +1538,7 @@ put g_ed_foc 0 1
 put g_ed_drag 0 1
 ed_click mx my lw lh get g_kbd_mods 0
 ime_sync 1
-set_dirty DIRTY_CARD
+set_dirty PLATC_DIRTY_CARD
 ret
 end
 end
@@ -1633,27 +1595,7 @@ put g_ed_foc 0 0
 ime_sync 0
 end
 end
-if eq cb 3
-set_dirty DIRTY_MASK
-else
-if eq cb 2
-set_dirty DIRTY_CANVAS
-else
-if eq cb 8
-set_dirty DIRTY_BOTH
-else
-if eq cb 7
-set_dirty DIRTY_INSP
-else
-if eq cb 6
-set_dirty DIRTY_CARD
-else
-set_dirty DIRTY_FULL
-end
-end
-end
-end
-end
+set_dirty platc_dirty_from_ui_rc cb
 cur_update
 ret
 end
@@ -1677,31 +1619,22 @@ end
 end
 if ne get g_fp_open 0 0
 fp_scroll step
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 else
 cw_r = sp_handle_wheel get g_mx 0 get g_my 0 get g_win_w 0 get g_win_h 0 step get g_kbd_mods 0
-if eq cw_r 7
-set_dirty DIRTY_INSP
-end
-if eq cw_r 9
-set_dirty DIRTY_GAL
-end
-if eq cw_r 8
-set_dirty DIRTY_BOTH
-end
-if eq cw_r 2
-set_dirty DIRTY_CANVAS
-else
 if eq cw_r 1
 if and ne get g_sp_tuning 0 0 and gt sp_insp_w get g_win_w 0 0 ge get g_mx 0 sp_cw get g_win_w 0
-set_dirty DIRTY_INSP
+set_dirty PLATC_DIRTY_INSP
 else
 if and eq get g_sp_full 0 0 eq ui_inrc get g_mx 0 get g_my 0 sp_card_x get g_win_w 0 sp_card_y get g_win_h 0 sp_card_w get g_win_w 0 sp_card_h 1
-set_dirty DIRTY_CARD
+set_dirty PLATC_DIRTY_CARD
 else
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 end
+else
+if ne cw_r 0
+set_dirty platc_dirty_from_ui_rc cw_r
 end
 end
 end
@@ -1733,14 +1666,14 @@ ser = get_u32_le add off 8
 code = get_u32_le add off 16
 kst = get_u32_le add off 20
 put g_last_ser 0 ser
-if eq code 57
+if eq code PLATC_KEY_SPACE
 put g_sp_space 0 0
 if and ne kst 0 or eq get g_vid_active 0 0 ne get g_ed_foc 0 0
 put g_sp_space 0 1
 end
 end
-if eq code 46
-if and eq get g_ed_foc 0 0 eq and get g_kbd_mods 0 4 0
+if eq code PLATC_KEY_C
+if and eq get g_ed_foc 0 0 eq and get g_kbd_mods 0 PLATC_MOD_CTRL 0
 if ne kst 0
 put g_cmp_want 0 1
 else
@@ -1748,25 +1681,13 @@ put g_cmp_want 0 0
 end
 end
 end
-if or eq code 42 eq code 54
-if ne kst 0
-put g_kbd_mods 0 or get g_kbd_mods 0 1
-else
-put g_kbd_mods 0 and get g_kbd_mods 0 4294967294
-end
-ret
-end
-if or eq code 29 eq code 97
-if ne kst 0
-put g_kbd_mods 0 or get g_kbd_mods 0 4
-else
-put g_kbd_mods 0 and get g_kbd_mods 0 4294967291
-end
+if ne platc_key_mod_bit code PLATC_MOD_NONE
+put g_kbd_mods 0 platc_apply_mod get g_kbd_mods 0 code kst
 ret
 end
 if ne kst 0
 handle_key_action code
-if and eq and get g_kbd_mods 0 4 0 ne code 1
+if and eq and get g_kbd_mods 0 PLATC_MOD_CTRL 0 ne code PLATC_KEY_ESC
 if gt get g_rep_rate 0 0
 put g_rep_key 0 code
 put g_rep_active 0 1
@@ -1781,36 +1702,16 @@ end
 ret
 end
 if eq op 4
-dep = get_u32_le add off 12
-m = uint 0
-if ne and dep 1 0
-m = or m 1
-end
-if ne and dep 4 0
-m = or m 4
-end
-put g_kbd_mods 0 m
+put g_kbd_mods 0 platc_norm_xkb_mods get_u32_le add off 12
 ret
 end
 if eq op 5
-rate = get_i32_le add off 8
-delay = get_i32_le add off 12
-if lt rate 0
-rate = int 0
-end
-if and gt rate 0 lt rate 45
-rate = int 45
-end
-if lt delay 50
-delay = int 50
-end
-if gt delay 260
-delay = int 260
-end
-put g_rep_rate 0 uint rate
-put g_rep_delay 0 uint delay
-if gt rate 0
-put g_rep_iv 0 div long 1000000000 long rate
+rate_u = platc_rep_clamp_rate get_i32_le add off 8
+delay_u = platc_rep_clamp_delay get_i32_le add off 12
+put g_rep_rate 0 rate_u
+put g_rep_delay 0 delay_u
+if gt rate_u 0
+put g_rep_iv 0 div long 1000000000 long rate_u
 else
 put g_rep_iv 0 0
 end
@@ -1866,7 +1767,7 @@ if ne and offer_flags oid MIME_URI 0
 n = offer_receive_pipe oid t_mime_uri
 if gt n 0
 decode_uri_drop n
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 if ge get g_ddm_ver 0 3
 wl_hdr oid 3 8
@@ -1899,7 +1800,7 @@ if eq op 1
 put g_ime_entered 0 0
 put g_ime_en 0 0
 put g_pre_len 0 0
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 ret
 end
 if eq op 2
@@ -1953,7 +1854,7 @@ put g_ime_pend_clen 0 0
 end
 ed_set_preedit g_ime_pend_pre 0 get g_ime_pend_plen 0
 put g_ime_pend_plen 0 0
-set_dirty DIRTY_CARD
+set_dirty PLATC_DIRTY_CARD
 end
 end
 
@@ -2015,7 +1916,7 @@ put g_win_w 0 get g_pend_w 0
 put g_win_h 0 get g_pend_h 0
 end
 put g_conf 0 1
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 ret
 end
@@ -2057,7 +1958,7 @@ sc = get_u32_le add off 8
 if and ge sc 60 le sc 480
 if ne sc get g_scale_120 0
 put g_scale_120 0 sc
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 end
 end
@@ -2481,6 +2382,8 @@ put g_rep_rate 0 45
 put g_rep_delay 0 250
 put g_rep_iv 0 22000000
 put g_next_id 0 4
+platc_ev_reset
+dtile_sched_reset
 ed_init
 cv_init
 sd_init
@@ -2525,6 +2428,7 @@ end
 if lt wl_create_window 0
 ret 1
 end
+wl_pbuf = new uchar 64 0
 while eq get g_quit 0 0 bound 100000000
 if ne get g_rep_active 0 0
 iv = get g_rep_iv 0
@@ -2532,41 +2436,37 @@ if gt iv 0
 now_r = monons
 if ge now_r get g_rep_next 0
 handle_key_action get g_rep_key 0
-nx = add get g_rep_next 0 iv
-if le nx now_r
-nx = add now_r iv
-end
-put g_rep_next 0 nx
+put g_rep_next 0 platc_rep_next_due get g_rep_next 0 now_r iv
 end
 end
 end
 if ne sd_poll get g_win_w 0 get g_win_h 0 0
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 if ne ag_poll 0
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 if ne sd_watch_recipes get g_win_w 0 get g_win_h 0 0
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 if ne get g_sd_state 0 SD_ST_IDLE
-set_dirty DIRTY_CARD
+set_dirty PLATC_DIRTY_CARD
 end
 if ne get g_sp_tuning 0 0
 if or eq get g_sd_ram_ts 0 0 ge sub monons get g_sd_ram_ts 0 2000000000
-set_dirty DIRTY_INSP
+set_dirty PLATC_DIRTY_INSP
 end
 end
 if and gt get g_sp_toast_n 0 0 ge ulong monons get g_sp_toast_until 0
 put g_sp_toast_n 0 0
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 if ne vid_tick 0
-set_dirty DIRTY_FULL
+set_dirty PLATC_DIRTY_FULL
 end
 gth = gal_thumb_tick get g_win_w 0 get g_win_h 0
 if ne gth 0
-set_dirty DIRTY_GAL
+set_dirty PLATC_DIRTY_GAL
 end
 if and ne get g_conf 0 0 ne get g_dirty 0 0
 if or eq get g_frame_pend 0 0 and eq get g_msk_drag 0 0 eq get g_cv_pan_drag 0 0
@@ -2576,33 +2476,50 @@ break
 end
 end
 end
-tmo = long 1000000000
-if ne get g_sd_state 0 SD_ST_IDLE
-tmo = long 16000000
+is_act = uint 0
+if or ne get g_vid_playing 0 0 ne gth 0
+is_act = uint 1
 end
+is_anim = uint 0
+if ne get g_sd_state 0 SD_ST_IDLE
+is_anim = uint 1
+end
+has_d = uint 0
+if ne get g_dirty 0 0
+has_d = uint 1
+end
+pwr_st = dtile_sched_step is_act is_anim has_d
+tmo = dtile_sched_timeout_ns pwr_st
 if ne get g_rep_active 0 0
 if gt get g_rep_iv 0 0
 now_w = monons
 rem_ns = sub get g_rep_next 0 now_w
-if le rem_ns 0
-tmo = long 0
-else
-tmo = rem_ns
+if lt rem_ns 0
+rem_ns = long 0
+end
+tmo = dtile_sched_clamp_ns tmo rem_ns
 end
 end
+if gt get g_sp_toast_n 0 0
+tmo = dtile_sched_clamp_ns tmo 100000000
 end
-if and ne get g_vid_playing 0 0 or lt tmo 0 gt tmo 8000000
-tmo = long 8000000
+nslots = ulong 0
+nslots = platc_poll_pack wl_pbuf nslots get g_wl_fd 0 uint POLLIN
+if ge get g_sd_rfd 0 0
+nslots = platc_poll_pack wl_pbuf nslots get g_sd_rfd 0 uint POLLIN
 end
-if and ne gth 0 or lt tmo 0 gt tmo 8000000
-tmo = long 8000000
+if ge get g_ag_rfd 0 0
+nslots = platc_poll_pack wl_pbuf nslots get g_ag_rfd 0 uint POLLIN
 end
-r = waitio get g_wl_fd 0 POLLIN tmo
+if ge get g_gpu_mon_fd 0 0
+nslots = platc_poll_pack wl_pbuf nslots get g_gpu_mon_fd 0 uint POLLIN
+end
+r = pollfds wl_pbuf 0 mul nslots 8 tmo
 if and lt r 0 ne r -4
 ign_i = write 2 t_err_wait 0 len t_err_wait
 break
 end
-if gt r 0
+if and gt r 0 ne and platc_poll_revents wl_pbuf 0 uint POLLIN 0
 if lt wl_pump 0
 ign_i = write 2 t_err_pump 0 len t_err_pump
 break

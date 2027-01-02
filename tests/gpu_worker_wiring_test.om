@@ -1,0 +1,441 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Live RTX 4090 GPU Worker Wiring Test (FlashAttention-2 D=128 + FP8 E4M3).
+note Verifies the live flux3_vk.om dispatch wiring end-to-end on RTX 4090:
+note   1. f3_build_pipes compiles all 23 pipelines (including spv_flash_attn.om, head_xpose128, spv_fp8.om).
+note   2. Multi-head D=128 A/B toggle (f3_set_flash_attn 0 vs 1) via f3_attn_hd128 on [T=64, H=4, D=128]:
+note      - Live GPU FlashAttention-2 vs exact CPU oracle (ditop_flash_attn_f32): max_abs_err < 1e-4.
+note      - Live GPU FlashAttention-2 vs HMMA emit_dit_attn_hd128: max_abs_err < 1e-2.
+note   3. Live FP8 (F8_E4M3) Safetensors load via f3_register_fp8_tensor (zero host FP32 expansion)
+note      + f3_linear dispatch on [M=32, N=64, K=128] vs exact CPU fp8_e4m3_decode_f32: max_abs_err < 1e-4.
+note   4. 6 fail-closed negative-control mutants (bad head dim, T=0, unaligned offset, K%4!=0, NaN scale, BF16 dtype).
+
+const GWW_T      ulong 64
+const GWW_H      ulong 4
+const GWW_D      ulong 128
+const GWW_ELEMS  ulong 32768
+const GWW_FP8_M  ulong 32
+const GWW_FP8_N  ulong 64
+const GWW_FP8_K  ulong 128
+
+text gwwPassPre  "GPU_WORKER_WIRING_TEST PASS fa2_cpu_err="
+text gwwMidHmma  " fa2_hmma_err="
+text gwwMidFp8   " fp8_err="
+text gwwMidUs1   " hmma_us="
+text gwwMidUs2   " fa2_us="
+text gwwMidUs3   " fp8_us="
+text gwwPassEnd  " mutants=6/6\n"
+text gwwFail     "GPU_WORKER_WIRING_TEST FAIL step="
+
+text gwwWName    "proj.weight"
+text gwwBadName  "bad.weight"
+text gwwHdrFp8   "{'proj.weight':{'dtype':'F8_E4M3','shape':[64,128],'data_offsets':[0,8192]},'proj.weight.scale':{'dtype':'F32','shape':[64],'data_offsets':[8192,8448]}}"
+text gwwHdrBadSc "{'bad.weight':{'dtype':'F8_E4M3','shape':[4,8],'data_offsets':[0,32]},'bad.weight.scale':{'dtype':'F32','shape':[1],'data_offsets':[32,36]}}"
+text gwwHdrBf16  "{'bad.weight':{'dtype':'BF16','shape':[4,8],'data_offsets':[0,64]}}"
+
+global gwwQ      f32 32768
+global gwwK      f32 32768
+global gwwV      f32 32768
+global gwwHmma   f32 32768
+global gwwFa2    f32 32768
+global gwwRef    f32 32768
+global gwwHeadQ  f32 8192
+global gwwHeadK  f32 8192
+global gwwHeadV  f32 8192
+global gwwFp8A   f32 4096
+global gwwFp8B   uchar 8192
+global gwwFp8S   f32 64
+global gwwFp8C   f32 2048
+global gwwNumBuf uchar 32
+
+fn gww_die code ulong to void
+  ign1 = write 1 gwwFail 0 len gwwFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn gww_write_ulong v ulong to void
+  if eq v 0
+    put gwwNumBuf 0 48
+    ign0 = write 1 gwwNumBuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put gwwNumBuf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 32
+    ign1 = write 1 gwwNumBuf sub sub n 1 i 1
+  end
+end
+
+fn gww_write_f32 val f32 to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  if gt whole 9
+    whole = ulong 9
+  end
+  frac = sub v f64 whole
+  scaled = ulong add mul frac f64 1000000.0 f64 0.5
+  if ge scaled 1000000
+    scaled = ulong 999999
+  end
+  put gwwNumBuf 0 uchar add 48 whole
+  put gwwNumBuf 1 46
+  divv = ulong 100000
+  remv = scaled
+  for i ulong 6 bound 6
+    dig = div remv divv
+    remv = rem remv divv
+    put gwwNumBuf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 gwwNumBuf 0 8
+end
+
+fn gww_is_bad_f32 x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn gww_abs_f32 x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+fn gww_max_err a view f32 * b view f32 * n ulong to f32
+  m = 0.0f32
+  for i ulong n bound 32768
+    va = get a i
+    vb = get b i
+    if or gww_is_bad_f32 va gww_is_bad_f32 vb
+      ret 999.0f32
+    end
+    d = gww_abs_f32 sub va vb
+    if gt d m
+      m = d
+    end
+  end
+  ret m
+end
+
+fn gww_upload_work src view f32 * dst_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 16
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint get src add pos i
+    end
+    if not vk_upload VK_BUF_WORK add dst_bytes mul pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn gww_download_work dst_id ulong src_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 16
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK add src_bytes mul pos 4 mul ch 4
+      ret false
+    end
+    for i ulong ch bound 8192
+      v = bitcast f32 vk_r32 add 16384 mul i 4
+      if eq dst_id 0
+        put gwwHmma add pos i v
+      else
+        if eq dst_id 1
+          put gwwFa2 add pos i v
+        else
+          put gwwFp8C add pos i v
+        end
+      end
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn gww_write_u64_le dst edit uchar * off ulong v ulong to void
+  for i ulong 8 bound 8
+    put dst add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn gww_write_f32_le dst edit uchar * off ulong v f32 to void
+  u = bitcast uint v
+  put dst off uchar and u 255
+  put dst add off 1 uchar and shr u 8 255
+  put dst add off 2 uchar and shr u 16 255
+  put dst add off 3 uchar and shr u 24 255
+end
+
+fn gww_build_st dst edit uchar * hdr view uchar * data_bytes ulong to ulong
+  hlen = len hdr
+  gww_write_u64_le dst 0 hlen
+  for i ulong hlen bound 4096
+    ch = get hdr i
+    if eq ch 39
+      ch = uchar 34
+    end
+    put dst add 8 i ch
+  end
+  ret add add 8 hlen data_bytes
+end
+
+fn gww_run_mutants to void
+  mut_buf = new uchar 2048 0
+
+  note Mutant 1: invalid head dim D=64 in f3_attn_hd128 MUST fail closed
+  f3_set_flash_attn 1
+  if f3_attn_hd128 64 4 64 F3_W_Q F3_W_K F3_W_V F3_W_O F3_SCALE
+    gww_die 61
+  end
+
+  note Mutant 2: T=0 in f3_attn_hd128 MUST fail closed
+  if f3_attn_hd128 0 4 128 F3_W_Q F3_W_K F3_W_V F3_W_O F3_SCALE
+    gww_die 62
+  end
+
+  note Mutant 3: unaligned offset offQ=2 in f3_attn_hd128 MUST fail closed
+  if f3_attn_hd128 64 4 128 2 F3_W_K F3_W_V F3_W_O F3_SCALE
+    gww_die 63
+  end
+
+  note Mutant 4: K=126 (not multiple of 4) in f3_fp8_linear_direct MUST fail closed
+  if f3_fp8_linear_direct 32 64 126 F3_W_XMOD 0 8192 F3_W_O VK_BUF_WT
+    gww_die 64
+  end
+
+  note Mutant 5: corrupted NaN FP8 scale in f3_register_fp8_tensor MUST fail closed
+  mlen5 = gww_build_st mut_buf gwwHdrBadSc 36
+  db5 = add 8 len gwwHdrBadSc
+  gww_write_f32_le mut_buf add db5 32 bitcast f32 uint 0x7fc00000
+  if f3_register_fp8_tensor 8 mut_buf mlen5 gwwBadName VK_BUF_WT
+    gww_die 65
+  end
+
+  note Mutant 6: wrong dtype BF16 in f3_register_fp8_tensor MUST fail closed
+  mlen6 = gww_build_st mut_buf gwwHdrBf16 64
+  if f3_register_fp8_tensor 9 mut_buf mlen6 gwwBadName VK_BUF_WT
+    gww_die 66
+  end
+end
+
+fn main to int
+  note 1. Init RTX 4090 direct SM_89 context (1.75 GiB WORK to cover F3_W_MLP1 scratch)
+  if not vk_init 1879048192 16777216 4194304 4194304
+    gww_die 1
+  end
+  if not f3_build_pipes
+    gww_die 2
+  end
+  stg = add get vkState 14 16384
+
+  note 2. Prepare deterministic multi-head Q, K, V [T=64, H=4, D=128]
+  for i ulong GWW_ELEMS bound 32768
+    qi = sub long rem add mul i 17 5 23 11
+    ki = sub long rem add mul i 31 11 29 14
+    vi = sub long rem add mul i 13 7 19 9
+    put gwwQ i mul f32 qi 0.08f32
+    put gwwK i mul f32 ki 0.07f32
+    put gwwV i mul f32 vi 0.11f32
+  end
+  if not gww_upload_work gwwQ F3_W_Q GWW_ELEMS stg
+    gww_die 3
+  end
+  if not gww_upload_work gwwK F3_W_K GWW_ELEMS stg
+    gww_die 4
+  end
+  if not gww_upload_work gwwV F3_W_V GWW_ELEMS stg
+    gww_die 5
+  end
+
+  note 3. A/B Path A: f3_set_flash_attn 0 (HMMA emit_dit_attn_hd128)
+  f3_set_flash_attn 0
+  if ne f3_get_flash_attn 0
+    gww_die 6
+  end
+  if or not f3_attn_hd128 GWW_T GWW_H GWW_D F3_W_Q F3_W_K F3_W_V F3_W_O F3_SCALE not f3_flush
+    gww_die 7
+  end
+  t0_hmma = monons
+  for it ulong 10 bound 10
+    if or not f3_attn_hd128 GWW_T GWW_H GWW_D F3_W_Q F3_W_K F3_W_V F3_W_O F3_SCALE not f3_flush
+      gww_die 8
+    end
+  end
+  t1_hmma = monons
+  hmma_us = div sub ulong t1_hmma ulong t0_hmma 10000
+  if not gww_download_work 0 F3_W_O GWW_ELEMS stg
+    gww_die 9
+  end
+
+  note 4. A/B Path B: f3_set_flash_attn 1 (spv_flash_attn.om D=128 FP32 + head_xpose128)
+  f3_set_flash_attn 1
+  if ne f3_get_flash_attn 1
+    gww_die 10
+  end
+  if or not f3_attn_hd128 GWW_T GWW_H GWW_D F3_W_Q F3_W_K F3_W_V F3_W_O F3_SCALE not f3_flush
+    gww_die 11
+  end
+  t0_fa2 = monons
+  for it ulong 10 bound 10
+    if or not f3_attn_hd128 GWW_T GWW_H GWW_D F3_W_Q F3_W_K F3_W_V F3_W_O F3_SCALE not f3_flush
+      gww_die 12
+    end
+  end
+  t1_fa2 = monons
+  fa2_us = div sub ulong t1_fa2 ulong t0_fa2 10000
+  if not gww_download_work 1 F3_W_O GWW_ELEMS stg
+    gww_die 13
+  end
+
+  note 5. CPU exact FlashAttention-2 reference per head h=0..3
+  if ne ditop_flash_config long GWW_T long GWW_D 16 16 0 DITOP_OK
+    gww_die 14
+  end
+  headO = new f32 8192 0.0f32
+  for h ulong GWW_H bound 4
+    for t ulong GWW_T bound 64
+      srcBase = mul add mul t GWW_H h GWW_D
+      dstBase = mul t GWW_D
+      for d ulong GWW_D bound 128
+        put gwwHeadQ add dstBase d get gwwQ add srcBase d
+        put gwwHeadK add dstBase d get gwwK add srcBase d
+        put gwwHeadV add dstBase d get gwwV add srcBase d
+      end
+    end
+    if ne ditop_flash_attn_f32 headO gwwHeadQ gwwHeadK gwwHeadV DITOP_OK
+      gww_die 15
+    end
+    for t ulong GWW_T bound 64
+      dstBase = mul add mul t GWW_H h GWW_D
+      srcBase = mul t GWW_D
+      for d ulong GWW_D bound 128
+        put gwwRef add dstBase d get headO add srcBase d
+      end
+    end
+  end
+
+  err_fa2_cpu = gww_max_err gwwFa2 gwwRef GWW_ELEMS
+  if ge err_fa2_cpu 0.0001f32
+    gww_die 16
+  end
+  err_fa2_hmma = gww_max_err gwwFa2 gwwHmma GWW_ELEMS
+  if ge err_fa2_hmma 0.01f32
+    gww_die 17
+  end
+
+  note 6. Live FP8 (F8_E4M3) Safetensors load + f3_linear dispatch
+  for i ulong mul GWW_FP8_M GWW_FP8_K bound 4096
+    v = sub long rem add mul i 13 5 17 8
+    if eq v 0
+      v = long 1
+    end
+    put gwwFp8A i mul f32 v 0.0625f32
+  end
+  for r ulong GWW_FP8_N bound 64
+    for k ulong GWW_FP8_K bound 128
+      idx = add mul r GWW_FP8_K k
+      sv = sub long rem add mul r 17 mul k 11 31 15
+      put gwwFp8B idx fp8_e4m3_encode_f32 mul f32 sv 0.125f32
+    end
+    put gwwFp8S r mul f32 add rem add mul r 5 1 11 1 0.0625f32
+  end
+
+  st_buf = new uchar 16384 0
+  st_len = gww_build_st st_buf gwwHdrFp8 8448
+  db = add 8 len gwwHdrFp8
+  for i ulong 8192 bound 8192
+    put st_buf add db i get gwwFp8B i
+  end
+  for r ulong GWW_FP8_N bound 64
+    gww_write_f32_le st_buf add add db 8192 mul r 4 get gwwFp8S r
+  end
+
+  put f3WtPos0 0 0
+  if not f3_register_fp8_tensor 7 st_buf st_len gwwWName VK_BUF_WT
+    gww_die 20
+  end
+  if not gww_upload_work gwwFp8A F3_W_XMOD mul GWW_FP8_M GWW_FP8_K stg
+    gww_die 21
+  end
+  if or not f3_linear 7 GWW_FP8_M F3_W_XMOD F3_W_O not f3_flush
+    gww_die 22
+  end
+  t0_fp8 = monons
+  for it ulong 10 bound 10
+    if or not f3_linear 7 GWW_FP8_M F3_W_XMOD F3_W_O not f3_flush
+      gww_die 23
+    end
+  end
+  t1_fp8 = monons
+  fp8_us = div sub ulong t1_fp8 ulong t0_fp8 10000
+  if not gww_download_work 2 F3_W_O mul GWW_FP8_M GWW_FP8_N stg
+    gww_die 24
+  end
+
+  err_fp8 = 0.0f32
+  for r ulong GWW_FP8_M bound 32
+    for c ulong GWW_FP8_N bound 64
+      acc = 0.0f32
+      for k ulong GWW_FP8_K bound 128
+        a = get gwwFp8A add mul r GWW_FP8_K k
+        w = fp8_e4m3_decode_f32 get gwwFp8B add mul c GWW_FP8_K k
+        acc = add acc mul a w
+      end
+      refv = mul acc get gwwFp8S c
+      gotv = get gwwFp8C add mul r GWW_FP8_N c
+      if gww_is_bad_f32 gotv
+        gww_die 25
+      end
+      d = gww_abs_f32 sub gotv refv
+      if gt d err_fp8
+        err_fp8 = d
+      end
+    end
+  end
+  if ge err_fp8 0.0001f32
+    gww_die 26
+  end
+
+  note 7. Negative-control mutants (6/6 must fail closed)
+  gww_run_mutants
+
+  ign_a = write 1 gwwPassPre 0 len gwwPassPre
+  gww_write_f32 err_fa2_cpu
+  ign_b = write 1 gwwMidHmma 0 len gwwMidHmma
+  gww_write_f32 err_fa2_hmma
+  ign_c = write 1 gwwMidFp8 0 len gwwMidFp8
+  gww_write_f32 err_fp8
+  ign_d = write 1 gwwMidUs1 0 len gwwMidUs1
+  gww_write_ulong hmma_us
+  ign_e = write 1 gwwMidUs2 0 len gwwMidUs2
+  gww_write_ulong fa2_us
+  ign_f = write 1 gwwMidUs3 0 len gwwMidUs3
+  gww_write_ulong fp8_us
+  ign_g = write 1 gwwPassEnd 0 len gwwPassEnd
+  ret 0
+end

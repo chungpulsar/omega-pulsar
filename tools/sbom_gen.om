@@ -1,6 +1,6 @@
 note SPDX-License-Identifier: MIT
 note Pure-Omega Deterministic SPDX 2.3 SBOM Generator CLI (bin/sbom-gen).
-note Composes with: hdr om2 + src/core/fs_atomic.om + src/core/sha256.om + tools/sbom_gen.om.
+note Composes with: hdr om2 + src/core/fs_atomic.om + src/core/sha256.om + src/core/tsv.om + tools/sbom_gen.om.
 note Reads release/CURRENT.tsv and src/UNITS.tsv, validates pinned SHA-256 anchors,
 note and atomically writes a byte-for-byte deterministic SPDX 2.3 JSON document
 note with zero local home-directory path leaks. Fails closed on any invalid input.
@@ -21,6 +21,7 @@ global sbomPathBuf       uchar 1032
 global sbomOutBuf        uchar 16384
 global sbomOutLen        ulong 1
 global sbomOutErr        uint  1
+global sbomLineBuf       uchar 1024
 
 text sbomT_usage         "Usage: sbom-gen [--help] --out <path.spdx.json> [--dir <repo_dir>]\n"
 text sbomT_f_help        "--help"
@@ -207,8 +208,23 @@ fn sbom_is_safe_ver buf view uchar * n ulong to bool
   ret true
 end
 
+fn sbom_copy_line src view uchar * ls ulong le0 ulong to ulong
+  ll = sub le0 ls
+  if gt ll 1024
+    ll = 1024
+  end
+  i = ulong 0
+  while lt i ll bound 1024
+    put sbomLineBuf i get src add ls i
+    i = add i 1
+  end
+  ret ll
+end
+
 fn sbom_tsv_get tsv view uchar * n ulong key view uchar * dst edit uchar * dst_cap ulong to ulong
   kl = len key
+  fOff = new ulong 1 0
+  fLen = new ulong 1 0
   p = ulong 0
   while lt p n bound 512
     ls = p
@@ -219,35 +235,39 @@ fn sbom_tsv_get tsv view uchar * n ulong key view uchar * dst edit uchar * dst_c
     if lt p n
       p = add p 1
     end
-    tb = ls
-    while and lt tb le0 ne get tsv tb 9 bound 512
-      tb = add tb 1
-    end
-    if and eq sub tb ls kl lt add tb 1 le0
-      ok = true
-      k = ulong 0
-      while lt k kl bound 128
-        if ne get tsv add ls k get key k
-          ok = false
-          break
+    ll = sbom_copy_line tsv ls le0
+    if eq core_tsv_nth_field sbomLineBuf ll 0 fOff fLen 1
+      koff = get fOff 0
+      klen = get fLen 0
+      if eq klen kl
+        ok = true
+        k = ulong 0
+        while lt k kl bound 128
+          if ne get sbomLineBuf add koff k get key k
+            ok = false
+            break
+          end
+          k = add k 1
         end
-        k = add k 1
-      end
-      if ok
-        vs = add tb 1
-        vl = sub le0 vs
-        if and gt vl 0 eq get tsv sub le0 1 13
-          vl = sub vl 1
+        if ok
+          if ne core_tsv_nth_field sbomLineBuf ll 1 fOff fLen 1
+            ret 0
+          end
+          vs = get fOff 0
+          vl = get fLen 0
+          if or eq vl 0 gt vl dst_cap
+            ret 0
+          end
+          if ne core_tsv_field_safe sbomLineBuf vs vl 1
+            ret 0
+          end
+          m = ulong 0
+          while lt m vl bound 256
+            put dst m get sbomLineBuf add vs m
+            m = add m 1
+          end
+          ret vl
         end
-        if or eq vl 0 gt vl dst_cap
-          ret 0
-        end
-        m = ulong 0
-        while lt m vl bound 256
-          put dst m get tsv add vs m
-          m = add m 1
-        end
-        ret vl
       end
     end
   end
@@ -256,6 +276,8 @@ end
 
 fn sbom_count_units buf view uchar * n ulong to ulong
   cnt = ulong 0
+  fOff = new ulong 1 0
+  fLen = new ulong 1 0
   p = ulong 0
   while lt p n bound 2048
     ls = p
@@ -266,23 +288,18 @@ fn sbom_count_units buf view uchar * n ulong to ulong
     if lt p n
       p = add p 1
     end
-    if eq le0 ls
+    if or eq le0 ls eq get buf ls 35
       continue
     end
-    if eq get buf ls 35
-      continue
-    end
-    tb = ls
-    while and lt tb le0 ne get buf tb 9 bound 512
-      tb = add tb 1
-    end
-    clen = sub tb ls
-    if ge clen 4
-      c0 = get buf sub tb 3
-      c1 = get buf sub tb 2
-      c2 = get buf sub tb 1
-      if and and eq c0 46 eq c1 111 eq c2 109
-        cnt = add cnt 1
+    ll = sbom_copy_line buf ls le0
+    if eq core_tsv_nth_field sbomLineBuf ll 0 fOff fLen 1
+      coff = get fOff 0
+      clen = get fLen 0
+      if ge clen 4
+        cend = add coff clen
+        if and and eq get sbomLineBuf sub cend 3 46 eq get sbomLineBuf sub cend 2 111 eq get sbomLineBuf sub cend 1 109
+          cnt = add cnt 1
+        end
       end
     end
   end

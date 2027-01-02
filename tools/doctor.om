@@ -1,6 +1,6 @@
 note SPDX-License-Identifier: MIT
 note Pure-Omega Zero-Dependency System & Studio Doctor CLI (bin/pulsar-doctor).
-note Composes with: hdr om2 + src/core/fs_atomic.om + src/core/sha256.om + tools/doctor.om.
+note Composes with: hdr om2 + src/core/fs_atomic.om + src/core/sha256.om + src/core/tsv.om + tools/doctor.om.
 note Inspects GPU/DRI device nodes and OmegaPulsar studio anchors/binaries,
 note verifies release/CURRENT.tsv pinned SHA-256 digests for LICENSE & omc-x86_64,
 note emits a 0-space plain-text diagnostic block with zero local path leaks,
@@ -20,6 +20,7 @@ global docDirBuf        uchar 1032
 global docDirLen        ulong 1
 global docPathBuf       uchar 1032
 global docElfHdr        uchar 4
+global docLineBuf       uchar 1024
 
 text docT_usage         "Usage: pulsar-doctor [--help] [--dir <repo_dir>]\n"
 text docT_f_help        "--help"
@@ -224,6 +225,8 @@ end
 
 fn doc_tsv_get tsv view uchar * n ulong key view uchar * dst edit uchar * dst_cap ulong to ulong
   kl = len key
+  fOff = new ulong 1 0
+  fLen = new ulong 1 0
   p = ulong 0
   while lt p n bound 512
     ls = p
@@ -234,35 +237,46 @@ fn doc_tsv_get tsv view uchar * n ulong key view uchar * dst edit uchar * dst_ca
     if lt p n
       p = add p 1
     end
-    tb = ls
-    while and lt tb le0 ne get tsv tb 9 bound 512
-      tb = add tb 1
+    ll = sub le0 ls
+    if gt ll 1024
+      ll = 1024
     end
-    if and eq sub tb ls kl lt add tb 1 le0
-      ok = true
-      k = ulong 0
-      while lt k kl bound 128
-        if ne get tsv add ls k get key k
-          ok = false
-          break
+    ci = ulong 0
+    while lt ci ll bound 1024
+      put docLineBuf ci get tsv add ls ci
+      ci = add ci 1
+    end
+    if eq core_tsv_nth_field docLineBuf ll 0 fOff fLen 1
+      koff = get fOff 0
+      if eq get fLen 0 kl
+        ok = true
+        k = ulong 0
+        while lt k kl bound 128
+          if ne get docLineBuf add koff k get key k
+            ok = false
+            break
+          end
+          k = add k 1
         end
-        k = add k 1
-      end
-      if ok
-        vs = add tb 1
-        vl = sub le0 vs
-        if and gt vl 0 eq get tsv sub le0 1 13
-          vl = sub vl 1
+        if ok
+          if ne core_tsv_nth_field docLineBuf ll 1 fOff fLen 1
+            ret 0
+          end
+          vs = get fOff 0
+          vl = get fLen 0
+          if or eq vl 0 gt vl dst_cap
+            ret 0
+          end
+          if ne core_tsv_field_safe docLineBuf vs vl 1
+            ret 0
+          end
+          m = ulong 0
+          while lt m vl bound 256
+            put dst m get docLineBuf add vs m
+            m = add m 1
+          end
+          ret vl
         end
-        if or eq vl 0 gt vl dst_cap
-          ret 0
-        end
-        m = ulong 0
-        while lt m vl bound 256
-          put dst m get tsv add vs m
-          m = add m 1
-        end
-        ret vl
       end
     end
   end
@@ -481,12 +495,11 @@ fn main to int
 
   pinOmc = new uchar 64 0
   pinLic = new uchar 64 0
-  licBuf = new uchar DOC_LIC_CAP 0
-  chunkBuf = new uchar DOC_CHUNK_CAP 0
+  fileBuf = new uchar DOC_CHUNK_CAP 0
 
   ok_tsv = doc_check_release_tsv pinOmc pinLic
-  ok_lic = doc_check_file_sha256 docT_p_lic pinLic ok_tsv licBuf DOC_LIC_CAP
-  ok_omc = doc_check_omc_sha256 pinOmc ok_tsv chunkBuf
+  ok_lic = doc_check_file_sha256 docT_p_lic pinLic ok_tsv fileBuf DOC_LIC_CAP
+  ok_omc = doc_check_omc_sha256 pinOmc ok_tsv fileBuf
   ok_cli = doc_check_elf docT_p_cli
   ok_ui = doc_check_elf docT_p_ui
   ok_media = doc_check_elf docT_p_media

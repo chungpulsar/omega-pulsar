@@ -1,11 +1,6 @@
-target x86linux
-om2
-
 note SPDX-License-Identifier: MIT
 note tools/release_lock.om: 100% Pure-Omega clean-commit & GPU qualification receipt lock for ./build release.
-
-const O_RDONLY int 0
-const O_WRONLY int 1
+note Composes with: hdr om2 + src/core/fs_atomic.om + src/core/tsv.om + tools/release_lock.om.
 
 global rl_root uchar 512
 global rl_root_n ulong 1
@@ -37,6 +32,7 @@ global rl_flen ulong 256
 global rl_fcnt ulong 1
 global rl_num uchar 32
 global rl_revrng uchar 64
+global rl_line uchar 2048
 
 text t_devnull "/dev/null"
 text t_allow "ALLOW_HOST_ONLY_RELEASE=1"
@@ -222,7 +218,7 @@ if ne dupfd wfd 1 0 1
 exit 127
 end
 end
-dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+dn = fopen t_devnull 0 len t_devnull CORE_O_WRONLY 0
 if ge dn 0
 ign_d = dupfd int dn 2 0
 if ne int dn 2
@@ -287,21 +283,30 @@ end
 
 fn rl_read_ev fo ulong fl ulong to long
 rl_join_ev fo fl
-fdl = fopen rl_path 0 get rl_path_n 0 O_RDONLY 0
-if lt fdl 0
-ret -1
+tmp = new uchar 131072 0
+rn = core_read_exact_n rl_path get rl_path_n 0 tmp 131072
+if gt rn 0
+un = ulong rn
+i = ulong 0
+while lt i un bound 131072
+put rl_buf i get tmp i
+i = add i 1
 end
-fd = int fdl
-tot = ulong 0
-while lt tot 131072 bound 256
-r = read fd rl_buf tot sub 131072 tot
-if le r 0
-break
 end
-tot = add tot ulong r
+ret rn
 end
-ign = fclose fd
-ret long tot
+
+fn rl_copy_line ls ulong le0 ulong to ulong
+ll = sub le0 ls
+if gt ll 2048
+ll = ulong 2048
+end
+i = ulong 0
+while lt i ll bound 2048
+put rl_line i get rl_buf add ls i
+i = add i 1
+end
+ret ll
 end
 
 fn rl_slice_eq buf view uchar * off ulong n ulong s view uchar * to int
@@ -319,7 +324,8 @@ ret 1
 end
 
 fn rl_tsv_get slen ulong key view uchar * to int
-kl = len key
+fOff = new ulong 1 0
+fLen = new ulong 1 0
 p = ulong 0
 while lt p slen bound 1024
 ls = p
@@ -330,28 +336,23 @@ le0 = p
 if lt p slen
 p = add p 1
 end
-tb = ls
-while and lt tb le0 ne get rl_buf tb 9 bound 512
-tb = add tb 1
-end
-if and eq sub tb ls kl lt tb le0
-if eq rl_slice_eq rl_buf ls kl key 1
-vs = add tb 1
-ve = le0
-if and gt ve vs eq get rl_buf sub ve 1 13
-ve = sub ve 1
-end
-vl = sub ve vs
+ll = rl_copy_line ls le0
+if eq core_tsv_nth_field rl_line ll 0 fOff fLen 1
+if eq rl_slice_eq rl_line get fOff 0 get fLen 0 key 1
+if eq core_tsv_nth_field rl_line ll 1 fOff fLen 1
+vs = get fOff 0
+vl = get fLen 0
 if gt vl 120
 vl = ulong 120
 end
 k = ulong 0
 while lt k vl bound 128
-put rl_val k get rl_buf add vs k
+put rl_val k get rl_line add vs k
 k = add k 1
 end
 put rl_val_n 0 vl
 ret 1
+end
 end
 end
 end
@@ -361,7 +362,7 @@ end
 fn rl_scan_ev to void
 put rl_fcnt 0 0
 rl_join t_ev_rel
-fdl = fopen rl_path 0 get rl_path_n 0 O_RDONLY 0
+fdl = fopen rl_path 0 get rl_path_n 0 CORE_O_RDONLY 0
 if lt fdl 0
 ret
 end
@@ -601,6 +602,8 @@ end
 np = ulong 0
 nf = ulong 0
 nn = ulong 0
+fOff = new ulong 1 0
+fLen = new ulong 1 0
 p = ulong 0
 while lt p un2 bound 2048
 ls = p
@@ -611,33 +614,21 @@ le0 = p
 if lt p un2
 p = add p 1
 end
-if and gt le0 ls eq get rl_buf sub le0 1 13
-le0 = sub le0 1
-end
-t1 = ls
-while and lt t1 le0 ne get rl_buf t1 9 bound 512
-t1 = add t1 1
-end
-if and eq rl_slice_eq rl_buf ls sub t1 ls t_k_case 1 lt add t1 1 le0
-t2 = add t1 1
-while and lt t2 le0 ne get rl_buf t2 9 bound 512
-t2 = add t2 1
-end
-if lt add t2 1 le0
-vs = add t2 1
-t3 = vs
-while and lt t3 le0 ne get rl_buf t3 9 bound 512
-t3 = add t3 1
-end
-vl = sub t3 vs
-if or eq rl_slice_eq rl_buf vs vl t_v_pass 1 eq rl_slice_eq rl_buf vs vl t_v_vv 1
+ll = rl_copy_line ls le0
+if eq core_tsv_nth_field rl_line ll 0 fOff fLen 1
+if eq rl_slice_eq rl_line get fOff 0 get fLen 0 t_k_case 1
+if eq core_tsv_nth_field rl_line ll 2 fOff fLen 1
+vs = get fOff 0
+vl = get fLen 0
+if or eq rl_slice_eq rl_line vs vl t_v_pass 1 eq rl_slice_eq rl_line vs vl t_v_vv 1
 np = add np 1
 end
-if eq rl_slice_eq rl_buf vs vl t_v_fail 1
+if eq rl_slice_eq rl_line vs vl t_v_fail 1
 nf = add nf 1
 end
-if eq rl_slice_eq rl_buf vs vl t_v_nr 1
+if eq rl_slice_eq rl_line vs vl t_v_nr 1
 nn = add nn 1
+end
 end
 end
 end

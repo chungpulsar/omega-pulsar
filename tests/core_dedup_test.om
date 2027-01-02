@@ -1,0 +1,168 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Core Deduplication Verification Test (tests/core_dedup_test.om).
+note Verifies src/img/08_sha256.om (delegating to src/core/sha256.om) matches
+note canonical FIPS 180-4 SHA-256 test vectors, streaming equivalence, and
+note fail-closed negative-control mutants.
+note Composes with: hdr om2 + src/core/sha256.om + src/img/08_sha256.om + tests/core_dedup_test.om.
+
+text cdVec1In   ""
+text cdVec1Hex  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+text cdVec2In   "abc"
+text cdVec2Hex  "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+text cdVec3In   "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+text cdVec3Hex  "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+
+text cdMut2In   "abd"
+
+text cdPassMsg  "CORE_DEDUP_TEST PASS checks=7\n"
+text cdFailPfx  "CORE_DEDUP_TEST FAIL step="
+text cdNl       "\n"
+
+fn cd_fail step ulong to int
+  ensures eq result 1
+  ign0 = write 2 cdFailPfx 0 len cdFailPfx
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  ign1 = write 2 b 0 3
+  ign2 = write 2 cdNl 0 len cdNl
+  ret 1
+end
+
+fn cd_eq64 a view uchar * b view uchar * to bool
+  if or lt len a 64 lt len b 64
+    ret false
+  end
+  for i ulong 64
+    if ne get a i get b i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn main to int
+  coreDig = new uchar 32 0
+  coreHex = new uchar 64 0
+
+  note =======================================================================
+  note Positive 1: Empty string ("") via 08_sha256.om matches NIST & core_sha256
+  note =======================================================================
+  sh_begin
+  sh_feed cdVec1In 0 0
+  sh_finish
+  if not cd_eq64 sh_hex cdVec1Hex
+    ret cd_fail 1
+  end
+  if not core_sha256_buf cdVec1In 0 coreDig
+    ret cd_fail 2
+  end
+  if not core_sha256_eq sh_dig coreDig
+    ret cd_fail 3
+  end
+
+  note =======================================================================
+  note Positive 2: "abc" via 08_sha256.om matches NIST & core_sha256
+  note =======================================================================
+  sh_begin
+  sh_feed cdVec2In 0 len cdVec2In
+  sh_finish
+  if not cd_eq64 sh_hex cdVec2Hex
+    ret cd_fail 4
+  end
+  if not core_sha256_buf cdVec2In len cdVec2In coreDig
+    ret cd_fail 5
+  end
+  if not core_sha256_eq sh_dig coreDig
+    ret cd_fail 6
+  end
+
+  note =======================================================================
+  note Positive 3: Multi-call streaming (sh_push_byte + sh_feed) on Vector 3
+  note =======================================================================
+  sh_begin
+  sh_push_byte get cdVec3In 0
+  sh_feed cdVec3In 1 sub len cdVec3In 1
+  sh_finish
+  if not cd_eq64 sh_hex cdVec3Hex
+    ret cd_fail 7
+  end
+  if not core_sha256_buf cdVec3In len cdVec3In coreDig
+    ret cd_fail 8
+  end
+  if not core_sha256_eq sh_dig coreDig
+    ret cd_fail 9
+  end
+
+  note =======================================================================
+  note Positive 4: Multi-block (160-byte) payload parity between 08_sha256 & core
+  note =======================================================================
+  bigBuf = new uchar 160 0
+  for i ulong 160
+    put bigBuf i uchar and add mul i 17 31 255
+  end
+  sh_begin
+  sh_feed bigBuf 0 64
+  sh_feed bigBuf 64 96
+  sh_finish
+  if not core_sha256_buf bigBuf 160 coreDig
+    ret cd_fail 10
+  end
+  if not core_sha256_hex coreDig coreHex
+    ret cd_fail 11
+  end
+  if not core_sha256_eq sh_dig coreDig
+    ret cd_fail 12
+  end
+  if not cd_eq64 sh_hex coreHex
+    ret cd_fail 13
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 1: 1-bit flipped input ("abd" vs "abc") fails closed
+  note =======================================================================
+  sh_begin
+  sh_feed cdMut2In 0 len cdMut2In
+  sh_finish
+  if cd_eq64 sh_hex cdVec2Hex
+    ret cd_fail 21
+  end
+  if not core_sha256_buf cdVec2In len cdVec2In coreDig
+    ret cd_fail 22
+  end
+  if core_sha256_eq sh_dig coreDig
+    ret cd_fail 23
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 2: 1-char tampered golden hex digest fails closed
+  note =======================================================================
+  mutHex = new uchar 64 0
+  for j ulong 64
+    put mutHex j get cdVec2Hex j
+  end
+  put mutHex 63 48
+  sh_begin
+  sh_feed cdVec2In 0 len cdVec2In
+  sh_finish
+  if cd_eq64 sh_hex mutHex
+    ret cd_fail 24
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 3: Out-of-bounds sh_feed fails closed (no-op)
+  note =======================================================================
+  sh_begin
+  sh_feed cdVec2In 10 1
+  sh_feed cdVec2In 1 10
+  sh_finish
+  if not cd_eq64 sh_hex cdVec1Hex
+    ret cd_fail 25
+  end
+
+  ignOk = write 1 cdPassMsg 0 len cdPassMsg
+  ret 0
+end

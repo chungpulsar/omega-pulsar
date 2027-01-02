@@ -1,12 +1,7 @@
-target x86linux
-om2
-
 note SPDX-License-Identifier: MIT
 note tools/report.om: 100% Pure-Omega machine-generated readiness report (zero /bin/sh, zero hand-typed metrics).
+note Composes with: hdr om2 + src/core/fs_atomic.om + src/core/tsv.om + tools/report.om.
 note Reads release/CURRENT.tsv, git HEAD/dirty state via direct execprog, and immutable evidence/*.tsv receipts.
-
-const O_RDONLY int 0
-const O_WRONLY int 1
 
 global rp_root uchar 512
 global rp_root_n ulong 1
@@ -45,6 +40,7 @@ global rp_csha uchar 64
 global rp_csha_n ulong 1
 global rp_cdty uchar 32
 global rp_cdty_n ulong 1
+global rp_line uchar 2048
 
 text t_dot "."
 text t_devnull "/dev/null"
@@ -201,25 +197,36 @@ put rp_path_n 0 add p fn_len
 end
 
 fn rp_read_path to long
-fdl = fopen rp_path 0 get rp_path_n 0 O_RDONLY 0
-if lt fdl 0
-ret -1
+tmp = new uchar 131072 0
+rn = core_read_exact_n rp_path get rp_path_n 0 tmp 131072
+if gt rn 0
+un = ulong rn
+i = ulong 0
+while lt i un bound 131072
+put rp_buf i get tmp i
+i = add i 1
 end
-fd = int fdl
-tot = ulong 0
-while lt tot 131072 bound 256
-r = read fd rp_buf tot sub 131072 tot
-if le r 0
-break
 end
-tot = add tot ulong r
+ret rn
 end
-ign = fclose fd
-ret long tot
+
+fn rp_copy_line src view uchar * ls ulong le0 ulong to ulong
+ll = sub le0 ls
+if gt ll 2048
+ll = ulong 2048
+end
+i = ulong 0
+while lt i ll bound 2048
+put rp_line i get src add ls i
+i = add i 1
+end
+ret ll
 end
 
 fn rp_tsv_get src view uchar * slen ulong key view uchar * to int
 kl = len key
+fOff = new ulong 1 0
+fLen = new ulong 1 0
 p = ulong 0
 while lt p slen bound 1024
 ls = p
@@ -230,45 +237,35 @@ le0 = p
 if lt p slen
 p = add p 1
 end
-tb = ls
-while and lt tb le0 ne get src tb 9 bound 512
-tb = add tb 1
-end
-if and eq sub tb ls kl lt tb le0
+ll = rp_copy_line src ls le0
+if eq core_tsv_nth_field rp_line ll 0 fOff fLen 1
+if eq get fLen 0 kl
+koff = get fOff 0
 ok = int 1
 k = ulong 0
 while lt k kl bound 128
-if ne get src add ls k get key k
+if ne get rp_line add koff k get key k
 ok = int 0
 break
 end
 k = add k 1
 end
 if eq ok 1
-vs = add tb 1
-ve = le0
-while and gt ve vs ne get src sub ve 1 9 bound 512
-if eq get src sub ve 1 13
-ve = sub ve 1
-else
-break
-end
-end
-tb2 = vs
-while and lt tb2 ve ne get src tb2 9 bound 512
-tb2 = add tb2 1
-end
-vl = sub tb2 vs
+if eq core_tsv_nth_field rp_line ll 1 fOff fLen 1
+vs = get fOff 0
+vl = get fLen 0
 if gt vl 510
 vl = ulong 510
 end
 m = ulong 0
 while lt m vl bound 512
-put rp_val m get src add vs m
+put rp_val m get rp_line add vs m
 m = add m 1
 end
 put rp_val_n 0 vl
 ret 1
+end
+end
 end
 end
 end
@@ -359,7 +356,7 @@ if ne dupfd wfd 1 0 1
 exit 127
 end
 end
-dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+dn = fopen t_devnull 0 len t_devnull CORE_O_WRONLY 0
 if ge dn 0
 ign_d = dupfd int dn 2 0
 if ne int dn 2
@@ -495,7 +492,7 @@ end
 fn rp_scan_evidence to void
 put rp_fcnt 0 0
 rp_join t_ev_rel
-fdl = fopen rp_path 0 get rp_path_n 0 O_RDONLY 0
+fdl = fopen rp_path 0 get rp_path_n 0 CORE_O_RDONLY 0
 if lt fdl 0
 ret
 end
@@ -626,6 +623,8 @@ np = ulong 0
 nf = ulong 0
 nn = ulong 0
 nv = ulong 0
+fOff = new ulong 1 0
+fLen = new ulong 1 0
 p = ulong 0
 while lt p un bound 2048
 ls = p
@@ -636,37 +635,25 @@ le0 = p
 if lt p un
 p = add p 1
 end
-if and gt le0 ls eq get rp_buf sub le0 1 13
-le0 = sub le0 1
-end
-t1 = ls
-while and lt t1 le0 ne get rp_buf t1 9 bound 512
-t1 = add t1 1
-end
-if and eq rp_slice_eq rp_buf ls sub t1 ls t_k_case 1 lt add t1 1 le0
-t2 = add t1 1
-while and lt t2 le0 ne get rp_buf t2 9 bound 512
-t2 = add t2 1
-end
-if lt add t2 1 le0
-vs = add t2 1
-t3 = vs
-while and lt t3 le0 ne get rp_buf t3 9 bound 512
-t3 = add t3 1
-end
-vl = sub t3 vs
-if eq rp_slice_eq rp_buf vs vl t_v_pass 1
+ll = rp_copy_line rp_buf ls le0
+if eq core_tsv_nth_field rp_line ll 0 fOff fLen 1
+if eq rp_slice_eq rp_line get fOff 0 get fLen 0 t_k_case 1
+if eq core_tsv_nth_field rp_line ll 2 fOff fLen 1
+vs = get fOff 0
+vl = get fLen 0
+if eq rp_slice_eq rp_line vs vl t_v_pass 1
 np = add np 1
 end
-if eq rp_slice_eq rp_buf vs vl t_v_vv 1
+if eq rp_slice_eq rp_line vs vl t_v_vv 1
 np = add np 1
 nv = add nv 1
 end
-if eq rp_slice_eq rp_buf vs vl t_v_fail 1
+if eq rp_slice_eq rp_line vs vl t_v_fail 1
 nf = add nf 1
 end
-if eq rp_slice_eq rp_buf vs vl t_v_nr 1
+if eq rp_slice_eq rp_line vs vl t_v_nr 1
 nn = add nn 1
+end
 end
 end
 end

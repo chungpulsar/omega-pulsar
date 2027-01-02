@@ -13,6 +13,8 @@ const F3_DEPTH   ulong 5
 const F3_SDEPTH  ulong 28
 const F3_EPS     uint 0x358637bd
 const F3_SCALE   uint 0x3db504f3
+const F3_TYPE_FP8_E4M3  uint 108
+const F3_FA_SCRATCH_CAP ulong 1308622848
 
 note WORK arena offsets (in bytes, 256B aligned; supports up to 2048x2048 + 512 txt tokens inside 3.5 GiB WORK!)
 const F3_W_IMG   ulong 0x00000000
@@ -44,7 +46,8 @@ const F3_M_FINAL ulong 0xdd040000
 const F3_M_EIMG0 ulong 0xdd050000
 const F3_M_SIMG0 ulong 0xdd060000
 
-global f3Pipes ulong 19
+global f3Pipes ulong 23
+global f3UseFlashAttn ulong 1
 global f3TensorOff ulong 1024
 global f3TensorScaleOff ulong 1024
 global f3TensorArena ulong 1024
@@ -140,9 +143,65 @@ end
 ret true
 end
 
-note Compile all 11 Vulkan pipelines for FLUX.3 Klein:
+note Emit SPIR-V 1.3 head transpose kernel: [T, H, 128] <-> [H, T, 128] in VK_BUF_WORK
+note Push constants: pc[0]=offSrc, pc[1]=offDst, pc[2]=T, pc[3]=H, pc[4]=dir (0=TH->HT, 1=HT->TH)
+note LocalSize(128, 1, 1), dispatch gx=T, gy=H, gz=1
+fn f3_emit_head_xpose128 to ulong
+spv_preamble 90 128 1 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 7
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i4 65 24 43 33 27
+spv_i3 61 6 44 43
+spv_i4 65 24 45 34 27
+spv_i3 61 6 46 45
+spv_i4 65 24 47 34 28
+spv_i3 61 6 48 47
+spv_load_pc 49 50 27
+spv_load_pc 51 52 28
+spv_load_pc 53 54 30
+spv_load_pc 55 56 40
+spv_load_pc 57 58 41
+spv_i4 132 6 60 46 56
+spv_i4 128 6 61 60 48
+spv_i4 196 6 62 61 42
+spv_i4 128 6 63 62 44
+spv_i4 132 6 64 48 54
+spv_i4 128 6 65 64 46
+spv_i4 196 6 66 65 42
+spv_i4 128 6 67 66 44
+spv_i4 170 9 68 58 27
+spv_i5 169 6 69 68 63 67
+spv_i5 169 6 70 68 67 63
+spv_i4 128 6 71 50 69
+spv_i4 128 6 72 52 70
+spv_load_f32 15 73 74 75 71
+spv_store_f32 15 76 77 72 75
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+fn f3_set_flash_attn en ulong to void
+if ne en 0
+put f3UseFlashAttn 0 1
+else
+put f3UseFlashAttn 0 0
+end
+end
+
+fn f3_get_flash_attn to ulong
+ensures le result 1
+ret get f3UseFlashAttn 0
+end
+
+note Compile all 23 Vulkan pipelines for FLUX.3 Klein:
 note   0=Q8_0(WT0), 1=Q8_0(WT1), 2=BF16_GEMM, 3=CastBF16, 4=RMSNorm,
-note   5=AdaLN, 6=GateAdd, 7=RoPE128, 8=AttnHd128, 9=SwiGLU, 10=SiLU, 11=ResAdd
+note   5=AdaLN, 6=GateAdd, 7=RoPE128, 8=AttnHd128, 9=SwiGLU, 10=SiLU, 11=ResAdd,
+note   12..18=FusedQKNorm/ResGate/QKV/SplitQ8/RepackQ8,
+note   19=FlashAttn2(D=128 FP32), 20=HeadXpose128, 21=FP8_E4M3(WT0), 22=FP8_E4M3(WT1)
 fn f3_build_pipes to bool
 put f3Pipes 0 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
 put f3Pipes 1 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 17
@@ -163,7 +222,11 @@ put f3Pipes 15 vk_create_pipeline SPV_BASE emit_gguf_q8_0_split_gemm_buf 16
 put f3Pipes 16 vk_create_pipeline SPV_BASE emit_gguf_q8_0_split_gemm_buf 17
 put f3Pipes 17 vk_create_pipeline SPV_BASE emit_q8_repack_buf 16
 put f3Pipes 18 vk_create_pipeline SPV_BASE emit_q8_repack_buf 17
-for i ulong 19
+put f3Pipes 19 vk_create_pipeline SPV_BASE emit_flash_attn_f32_buf 15
+put f3Pipes 20 vk_create_pipeline SPV_BASE f3_emit_head_xpose128
+put f3Pipes 21 vk_create_pipeline SPV_BASE emit_fp8_e4m3_gemm_buf 16
+put f3Pipes 22 vk_create_pipeline SPV_BASE emit_fp8_e4m3_gemm_buf 17
+for i ulong 23
 if eq get f3Pipes i 0
 ret false
 end
@@ -955,13 +1018,242 @@ ign_lc = fclose fd
 ret true
 end
 
-note Linear layer supporting Q8_0 (WT0/WT1), BF16 (WT0/WT1), and optional LoRA residual add
+note Direct OCP FP8 (E4M3FN) GEMM dispatch via spv_fp8.om (zero host FP32 expansion).
+note Fail-closed on invalid dims, K % 4 != 0, unaligned offsets, or unsupported arena.
+fn f3_fp8_linear_direct M ulong N ulong K ulong offA ulong offB ulong offS ulong offC ulong ar ulong to bool
+if or eq M 0 or eq N 0 or eq K 0 ne rem K 4 0
+ret false
+end
+if or ne and offA 3 0 or ne and offB 3 0 or ne and offS 3 0 ne and offC 3 0
+ret false
+end
+pid = ulong 21
+if eq ar VK_BUF_LORA
+pid = ulong 22
+else
+if ne ar VK_BUF_WT
+ret false
+end
+end
+if eq get f3Pipes pid 0
+ret false
+end
+vk_w32 3072 uint M
+vk_w32 3076 uint N
+vk_w32 3080 uint shr K 2
+vk_w32 3084 uint shr offA 2
+vk_w32 3088 uint shr offB 2
+vk_w32 3092 uint shr offS 2
+vk_w32 3096 uint shr offC 2
+ret f3_disp pid 7 div add N 15 16 div add M 15 16 1
+end
+
+note Parse Safetensors F8_E4M3 weight tensor + optional F32 scale via fp8_loader.om,
+note upload packed B_u32[N, K/4] and S[N] to GPU arena with zero host FP32 expansion,
+note and register slot ti for live f3_linear dispatch. Fail-closed on invalid dtype/shape/scale.
+fn f3_register_fp8_tensor ti ulong st_buf view uchar * st_len ulong name view uchar * ar ulong to bool
+if or ge ti 1024 or le st_len 8 eq len name 0
+ret false
+end
+if and ne ar VK_BUF_WT ne ar VK_BUF_LORA
+ret false
+end
+if not fp8l_parse_safetensors st_buf st_len
+ret false
+end
+desc = new ulong 8 0
+if not fp8l_load_weight_desc st_buf st_len name len name desc
+ret false
+end
+n_rows = get desc 0
+k_cols = get desc 1
+data_off = get desc 3
+n_bytes = get desc 4
+if or eq n_rows 0 or gt n_rows 16384 or eq k_cols 0 ne rem k_cols 4 0
+ret false
+end
+scales = new f32 16384 0.0f32
+packed = new uint 8192 0
+if not fp8l_load_scale st_buf name n_rows scales 16384
+ret false
+end
+curPos = get f3WtPos0 0
+cap = get vkBufSz VK_BUF_WT
+if eq ar VK_BUF_LORA
+curPos = get f3WtPos1 0
+cap = get vkBufSz VK_BUF_LORA
+end
+offB = and add curPos 255 not ulong 255
+offS = and add add offB n_bytes 255 not ulong 255
+sBytes = mul n_rows 4
+endPos = add offS sBytes
+if gt endPos cap
+ret false
+end
+stg = add get vkState 14 16384
+n_u32 = shr n_bytes 2
+if le n_u32 8192
+if not fp8l_pack_u32_weights st_buf st_len desc packed 8192
+ret false
+end
+for wi ulong n_u32 bound 8192
+vk_w32 add 16384 mul wi 4 get packed wi
+end
+if not vk_upload ar offB stg n_bytes
+ret false
+end
+else
+wDone = ulong 0
+while lt wDone n_u32 bound 4096
+chW = sub n_u32 wDone
+if gt chW 8192
+chW = ulong 8192
+end
+for wi ulong chW bound 8192
+p = add data_off shl add wDone wi 2
+b0 = uint get st_buf p
+b1 = uint get st_buf add p 1
+b2 = uint get st_buf add p 2
+b3 = uint get st_buf add p 3
+vk_w32 add 16384 mul wi 4 or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+if not vk_upload ar add offB shl wDone 2 stg shl chW 2
+ret false
+end
+wDone = add wDone chW
+end
+end
+sDone = ulong 0
+while lt sDone n_rows bound 4
+chS = sub n_rows sDone
+if gt chS 8192
+chS = ulong 8192
+end
+for si ulong chS bound 8192
+vk_w32 add 16384 mul si 4 bitcast uint get scales add sDone si
+end
+if not vk_upload ar add offS shl sDone 2 stg shl chS 2
+ret false
+end
+sDone = add sDone chS
+end
+if eq ar VK_BUF_LORA
+put f3WtPos1 0 endPos
+else
+put f3WtPos0 0 endPos
+end
+put f3TensorType ti F3_TYPE_FP8_E4M3
+put f3TensorArena ti ar
+put f3TensorOff ti offB
+put f3TensorScaleOff ti offS
+put f3TenD0 ti k_cols
+put f3TenD1 ti n_rows
+ret true
+end
+
+note Attention D=128 dispatcher with live A/B toggle:
+note   f3UseFlashAttn == 0: HMMA emit_dit_attn_hd128 (f3Pipes[8])
+note   f3UseFlashAttn == 1: O(N) VRAM FP32 Tiled FlashAttention-2 (spv_flash_attn.om, f3Pipes[19])
+note Fail-closed on invalid head dim (D != 128), zero T/H, unaligned offsets, or scratch overflow.
+fn f3_attn_hd128 T ulong H ulong D ulong offQ ulong offK ulong offV ulong offO ulong scale_bits uint to bool
+if or eq T 0 or eq H 0 or gt H 64 ne D 128
+ret false
+end
+if or ne and offQ 3 0 or ne and offK 3 0 or ne and offV 3 0 ne and offO 3 0
+ret false
+end
+if eq get f3UseFlashAttn 0 0
+vk_w32 3072 uint shr offQ 2
+vk_w32 3076 uint shr offK 2
+vk_w32 3080 uint shr offV 2
+vk_w32 3084 uint shr offO 2
+vk_w32 3088 uint T
+vk_w32 3092 uint T
+vk_w32 3096 uint H
+vk_w32 3100 uint H
+vk_w32 3104 scale_bits
+ret f3_disp 8 9 div add T 63 64 H 1
+end
+oneElems = mul mul T H 128
+oneBytes = mul oneElems 4
+needBytes = mul oneBytes 4
+if gt needBytes F3_FA_SCRATCH_CAP
+ret false
+end
+sQ = F3_W_MLP1
+sK = add sQ oneBytes
+sV = add sK oneBytes
+sO = add sV oneBytes
+vk_w32 3072 uint shr offQ 2
+vk_w32 3076 uint shr sQ 2
+vk_w32 3080 uint T
+vk_w32 3084 uint H
+vk_w32 3088 0
+if not f3_disp 20 5 T H 1
+ret false
+end
+vk_cmd_nobar
+vk_w32 3072 uint shr offK 2
+vk_w32 3076 uint shr sK 2
+vk_w32 3080 uint T
+vk_w32 3084 uint H
+vk_w32 3088 0
+if not f3_disp 20 5 T H 1
+ret false
+end
+vk_cmd_nobar
+vk_w32 3072 uint shr offV 2
+vk_w32 3076 uint shr sV 2
+vk_w32 3080 uint T
+vk_w32 3084 uint H
+vk_w32 3088 0
+if not f3_disp 20 5 T H 1
+ret false
+end
+headElems = mul T 128
+sQ_e = shr sQ 2
+sK_e = shr sK 2
+sV_e = shr sV 2
+sO_e = shr sO 2
+for h ulong H bound 64
+hOff = mul h headElems
+if gt h 0
+vk_cmd_nobar
+end
+vk_w32 3072 uint add sQ_e hOff
+vk_w32 3076 uint add sK_e hOff
+vk_w32 3080 uint add sV_e hOff
+vk_w32 3084 uint add sO_e hOff
+vk_w32 3088 uint T
+vk_w32 3092 128
+vk_w32 3096 0
+vk_w32 3100 scale_bits
+if not f3_disp 19 8 T 1 1
+ret false
+end
+end
+vk_w32 3072 uint shr sO 2
+vk_w32 3076 uint shr offO 2
+vk_w32 3080 uint T
+vk_w32 3084 uint H
+vk_w32 3088 1
+ret f3_disp 20 5 T H 1
+end
+
+note Linear layer supporting Q8_0 (WT0/WT1), BF16 (WT0/WT1), FP8 E4M3 (WT0/WT1), and optional LoRA residual add
 fn f3_linear ti ulong M ulong offA ulong offC ulong to bool
 gty = get f3TensorType ti
 ar = get f3TensorArena ti
 K = get ggD0 ti
 N = get ggD1 ti
+if eq gty F3_TYPE_FP8_E4M3
+K = get f3TenD0 ti
+N = get f3TenD1 ti
+end
 ok = false
+if eq gty F3_TYPE_FP8_E4M3
+ok = f3_fp8_linear_direct M N K offA get f3TensorOff ti get f3TensorScaleOff ti offC ar
+else
 if eq gty GGML_TYPE_Q8_0
 nBlk = div K 32
 sOff = get f3TensorScaleOff ti
@@ -1020,6 +1312,7 @@ vk_w32 3104 0
 gx = div add N 63 64
 gy = div add M 63 64
 ok = f3_disp 2 9 gx gy 1
+end
 end
 end
 if not ok
@@ -1224,17 +1517,8 @@ ret false
 end
 end
 
-note 5. Full FlashAttention (hd=128, Hq=Hkv=24, Nkv=T)
-vk_w32 3072 uint shr F3_W_Q 2
-vk_w32 3076 uint shr F3_W_K 2
-vk_w32 3080 uint shr F3_W_V 2
-vk_w32 3084 uint shr F3_W_O 2
-vk_w32 3088 uint T
-vk_w32 3092 uint T
-vk_w32 3096 uint F3_HEADS
-vk_w32 3100 uint F3_HEADS
-vk_w32 3104 F3_SCALE
-if not f3_disp 8 9 div add T 63 64 F3_HEADS 1
+note 5. Full Attention (hd=128, Hq=Hkv=24, Nkv=T; HMMA default or spv_flash_attn.om via OMEGAPULSAR_FLASH_ATTN=1)
+if not f3_attn_hd128 T F3_HEADS F3_HD F3_W_Q F3_W_K F3_W_V F3_W_O F3_SCALE
 ret false
 end
 

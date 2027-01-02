@@ -275,6 +275,85 @@ fn main to int
     ret dtile_fail 64
   end
 
+  note =======================================================================
+  note Positive Test 5: Live Dirty Bounding Box & 4-State Zero-Wake Scheduler
+  note =======================================================================
+  box = new uint 4 0
+  if ne dtile_ensure 1280 800 DTILE_OK
+    ret dtile_fail 65
+  end
+  if ne dtile_clear DTILE_OK
+    ret dtile_fail 66
+  end
+  if ne dtile_dirty_bounds box 0
+    ret dtile_fail 67
+  end
+  if ne dtile_mark_rect 17 33 10 10 DTILE_OK
+    ret dtile_fail 68
+  end
+  if ne dtile_dirty_bounds box 1
+    ret dtile_fail 69
+  end
+  if or ne get box 0 16 ne get box 1 32
+    ret dtile_fail 70
+  end
+  if or ne get box 2 32 ne get box 3 48
+    ret dtile_fail 71
+  end
+  if ne dtile_clear DTILE_OK
+    ret dtile_fail 72
+  end
+
+  note 4-state zero-wake scheduler transitions: ACTIVE -> COOLDOWN(x4) -> IDLE(-1)
+  dtile_sched_reset
+  if ne dtile_sched_state DTILE_SCHED_IDLE
+    ret dtile_fail 73
+  end
+  if ne dtile_sched_timeout_ns DTILE_SCHED_IDLE -1
+    ret dtile_fail 74
+  end
+  if ne dtile_sched_step 1 0 0 DTILE_SCHED_ACTIVE
+    ret dtile_fail 75
+  end
+  if ne dtile_sched_timeout_ns DTILE_SCHED_ACTIVE 8000000
+    ret dtile_fail 76
+  end
+  if ne dtile_sched_step 0 1 0 DTILE_SCHED_ANIMATING
+    ret dtile_fail 77
+  end
+  if ne dtile_sched_timeout_ns DTILE_SCHED_ANIMATING 16000000
+    ret dtile_fail 78
+  end
+  note Drain 4 cooldown ticks then verify transition to zero-wake IDLE (-1)
+  cd_i = uint 0
+  while lt cd_i DTILE_COOLDOWN_FRAMES bound 8
+    if ne dtile_sched_step 0 0 0 DTILE_SCHED_COOLDOWN
+      ret dtile_fail 79
+    end
+    cd_i = add cd_i 1
+  end
+  if ne dtile_sched_step 0 0 0 DTILE_SCHED_IDLE
+    ret dtile_fail 80
+  end
+  if ne dtile_sched_timeout_ns dtile_sched_state -1
+    ret dtile_fail 81
+  end
+  if ne dtile_sched_clamp_ns -1 5000000 5000000
+    ret dtile_fail 82
+  end
+  if ne dtile_sched_clamp_ns -1 -1 -1
+    ret dtile_fail 83
+  end
+
+  note Negative-Control Mutants M13..M14: undersized box & invalid scheduler state
+  short_box = new uint 2 0
+  if ne dtile_dirty_bounds short_box DTILE_ERR_RECT
+    ret dtile_fail 84
+  end
+  if ne dtile_sched_timeout_ns 99 long DTILE_ERR_STATE
+    ret dtile_fail 85
+  end
+
   ign = write 1 t_pass 0 len t_pass
   ret 0
 end

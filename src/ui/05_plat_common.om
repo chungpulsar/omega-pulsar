@@ -44,11 +44,46 @@ note =========================================================================
 note Canonical Studio Keycodes (aligned with Linux evdev / sp_handle_key)
 note =========================================================================
 const PLATC_KEY_ESC         uint 1
+const PLATC_KEY_Q           uint 16
 const PLATC_KEY_I           uint 23
 const PLATC_KEY_ENTER       uint 28
+const PLATC_KEY_LCTRL       uint 29
+const PLATC_KEY_A           uint 30
 const PLATC_KEY_K           uint 37
+const PLATC_KEY_LSHIFT      uint 42
+const PLATC_KEY_X           uint 45
+const PLATC_KEY_C           uint 46
+const PLATC_KEY_V           uint 47
 const PLATC_KEY_SLASH       uint 53
+const PLATC_KEY_RSHIFT      uint 54
+const PLATC_KEY_LALT        uint 56
 const PLATC_KEY_SPACE       uint 57
+const PLATC_KEY_F4          uint 62
+const PLATC_KEY_RCTRL       uint 97
+const PLATC_KEY_RALT        uint 100
+
+note =========================================================================
+note Shared Dirty-Region Mode Constants (Wayland & DRM/KMS)
+note =========================================================================
+const PLATC_DIRTY_NONE      uint 0
+const PLATC_DIRTY_FULL      uint 1
+const PLATC_DIRTY_ED        uint 2
+const PLATC_DIRTY_STAT      uint 3
+const PLATC_DIRTY_CANVAS    uint 4
+const PLATC_DIRTY_MASK      uint 5
+const PLATC_DIRTY_CARD      uint 6
+const PLATC_DIRTY_INSP      uint 7
+const PLATC_DIRTY_BOTH      uint 8
+const PLATC_DIRTY_GAL       uint 9
+
+note =========================================================================
+note Shared Focused-Field Edit Shortcuts (Ctrl+A/C/X/V)
+note =========================================================================
+const PLATC_FEDIT_NONE      uint 0
+const PLATC_FEDIT_SEL_ALL   uint 1
+const PLATC_FEDIT_COPY      uint 2
+const PLATC_FEDIT_CUT       uint 3
+const PLATC_FEDIT_PASTE     uint 4
 
 note =========================================================================
 note Canonical Studio Keybinding Actions
@@ -252,4 +287,235 @@ fn platc_map_shortcut key uint mods uint to uint
     ret PLATC_ACT_NONE
   end
   ret PLATC_ACT_NONE
+end
+
+note =========================================================================
+note Shared Dirty-Mode Coalescing & UI Return-Code Normalization
+note =========================================================================
+fn platc_dirty_merge cur uint mode uint to uint
+  ensures le result PLATC_DIRTY_GAL
+  if eq mode PLATC_DIRTY_NONE
+    if gt cur PLATC_DIRTY_GAL
+      ret PLATC_DIRTY_FULL
+    end
+    ret cur
+  end
+  if gt mode PLATC_DIRTY_GAL
+    ret PLATC_DIRTY_FULL
+  end
+  if eq cur PLATC_DIRTY_NONE
+    ret mode
+  end
+  if and ne cur mode or eq cur PLATC_DIRTY_GAL eq mode PLATC_DIRTY_GAL
+    ret PLATC_DIRTY_FULL
+  end
+  if and ne cur mode or eq cur PLATC_DIRTY_INSP eq mode PLATC_DIRTY_INSP
+    if or or eq cur PLATC_DIRTY_INSP eq mode PLATC_DIRTY_INSP or eq cur PLATC_DIRTY_BOTH eq mode PLATC_DIRTY_BOTH
+      ret PLATC_DIRTY_FULL
+    end
+  end
+  if lt mode cur
+    ret mode
+  end
+  if gt cur PLATC_DIRTY_GAL
+    ret PLATC_DIRTY_FULL
+  end
+  ret cur
+end
+
+fn platc_dirty_from_ui_rc rc uint to uint
+  ensures le result PLATC_DIRTY_GAL
+  if eq rc 0
+    ret PLATC_DIRTY_NONE
+  end
+  if eq rc 2
+    ret PLATC_DIRTY_CANVAS
+  end
+  if eq rc 3
+    ret PLATC_DIRTY_MASK
+  end
+  if eq rc 6
+    ret PLATC_DIRTY_CARD
+  end
+  if eq rc 7
+    ret PLATC_DIRTY_INSP
+  end
+  if eq rc 8
+    ret PLATC_DIRTY_BOTH
+  end
+  if eq rc 9
+    ret PLATC_DIRTY_GAL
+  end
+  ret PLATC_DIRTY_FULL
+end
+
+note =========================================================================
+note Shared Keycode / Modifier / Focused-Field Shortcut Normalization
+note =========================================================================
+fn platc_key_mod_bit code uint to uint
+  ensures le result PLATC_MOD_ALT
+  if or eq code PLATC_KEY_LSHIFT eq code PLATC_KEY_RSHIFT
+    ret PLATC_MOD_SHIFT
+  end
+  if or eq code PLATC_KEY_LCTRL eq code PLATC_KEY_RCTRL
+    ret PLATC_MOD_CTRL
+  end
+  if or eq code PLATC_KEY_LALT eq code PLATC_KEY_RALT
+    ret PLATC_MOD_ALT
+  end
+  ret PLATC_MOD_NONE
+end
+
+fn platc_apply_mod mods uint code uint pressed uint to uint
+  ensures le result PLATC_MOD_KNOWN
+  m = and mods PLATC_MOD_KNOWN
+  bit = platc_key_mod_bit code
+  if eq bit PLATC_MOD_NONE
+    ret m
+  end
+  if ne pressed 0
+    ret and or m bit PLATC_MOD_KNOWN
+  end
+  ret and m xor PLATC_MOD_KNOWN bit
+end
+
+fn platc_norm_xkb_mods dep uint to uint
+  ensures le result PLATC_MOD_KNOWN
+  m = uint 0
+  if ne and dep PLATC_MOD_SHIFT 0
+    m = or m PLATC_MOD_SHIFT
+  end
+  if ne and dep PLATC_MOD_CTRL 0
+    m = or m PLATC_MOD_CTRL
+  end
+  if ne and dep PLATC_MOD_ALT 0
+    m = or m PLATC_MOD_ALT
+  end
+  ret m
+end
+
+fn platc_map_field_edit code uint mods uint to uint
+  ensures le result PLATC_FEDIT_PASTE
+  if eq and mods PLATC_MOD_CTRL 0
+    ret PLATC_FEDIT_NONE
+  end
+  if eq code PLATC_KEY_A
+    ret PLATC_FEDIT_SEL_ALL
+  end
+  if eq code PLATC_KEY_C
+    ret PLATC_FEDIT_COPY
+  end
+  if eq code PLATC_KEY_X
+    ret PLATC_FEDIT_CUT
+  end
+  if eq code PLATC_KEY_V
+    ret PLATC_FEDIT_PASTE
+  end
+  ret PLATC_FEDIT_NONE
+end
+
+fn platc_is_quit_chord code uint mods uint to bool
+  if and ne and mods PLATC_MOD_ALT 0 eq code PLATC_KEY_F4
+    ret true
+  end
+  if and ne and mods PLATC_MOD_CTRL 0 eq code PLATC_KEY_Q
+    ret true
+  end
+  ret false
+end
+
+note =========================================================================
+note Shared Coordinate Clamp, Fractional Scale & Key-Repeat Helpers
+note =========================================================================
+fn platc_clamp_coord v int limit uint to uint
+  if eq limit 0
+    ret 0
+  end
+  if lt v 0
+    ret 0
+  end
+  uv = uint v
+  if ge uv limit
+    ret sub limit 1
+  end
+  ret uv
+end
+
+fn platc_phys_dim logical uint scale_120 uint max_dim uint to uint
+  ensures le result max_dim
+  if or eq logical 0 eq max_dim 0
+    ret 0
+  end
+  sc = scale_120
+  if eq sc 0
+    sc = uint 120
+  end
+  pw = uint div add mul ulong logical ulong sc 60 120
+  if gt pw max_dim
+    ret max_dim
+  end
+  ret pw
+end
+
+fn platc_rep_clamp_rate rate int to uint
+  if le rate 0
+    ret 0
+  end
+  if lt rate 45
+    ret 45
+  end
+  ret uint rate
+end
+
+fn platc_rep_clamp_delay delay int to uint
+  ensures and ge result 50 le result 260
+  if lt delay 50
+    ret 50
+  end
+  if gt delay 260
+    ret 260
+  end
+  ret uint delay
+end
+
+fn platc_rep_next_due next_ns long now_ns long iv_ns long to long
+  if le iv_ns 0
+    ret now_ns
+  end
+  nx = add next_ns iv_ns
+  if le nx now_ns
+    ret add now_ns iv_ns
+  end
+  ret nx
+end
+
+note =========================================================================
+note Shared Pure pollfd Table Pack & Revents Decode (0 syscalls)
+note =========================================================================
+fn platc_poll_pack buf edit uchar * slot ulong fd int ev uint to ulong
+  off = mul slot 8
+  if gt add off 8 len buf
+    ret slot
+  end
+  ufd = uint 0xffffffff
+  if ge fd 0
+    ufd = uint fd
+  end
+  put buf off uchar and ufd 255
+  put buf add off 1 uchar and shr ufd 8 255
+  put buf add off 2 uchar and shr ufd 16 255
+  put buf add off 3 uchar and shr ufd 24 255
+  put buf add off 4 uchar and ev 255
+  put buf add off 5 uchar and shr ev 8 255
+  put buf add off 6 uchar 0
+  put buf add off 7 uchar 0
+  ret add slot 1
+end
+
+fn platc_poll_revents buf view uchar * slot ulong to uint
+  off = add mul slot 8 6
+  if gt add off 2 len buf
+    ret 0
+  end
+  ret or uint get buf off shl uint get buf add off 1 8
 end

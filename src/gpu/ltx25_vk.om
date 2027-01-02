@@ -1,3 +1,180 @@
+const LTX_FA_SCRATCH_CAP ulong 536870912
+
+global ltxUseFlashAttn ulong 1
+global ltxExtPipes     ulong 5
+
+fn ltx_set_flash_attn en ulong to void
+if ne en 0
+put ltxUseFlashAttn 0 1
+else
+put ltxUseFlashAttn 0 0
+end
+end
+
+fn ltx_get_flash_attn to ulong
+ensures le result 1
+ret get ltxUseFlashAttn 0
+end
+
+note Emit SPIR-V 1.3 head transpose kernel: [T, H, 128] <-> [H, T, 128] in VK_BUF_WORK
+fn ltx_emit_head_xpose128 to ulong
+spv_preamble 90 128 1 1
+spv_i3 43 6 40 3
+spv_i3 43 6 41 4
+spv_i3 43 6 42 7
+spv_i4 54 2 4 0 3
+spv_i1 248 5
+spv_i4 65 24 43 33 27
+spv_i3 61 6 44 43
+spv_i4 65 24 45 34 27
+spv_i3 61 6 46 45
+spv_i4 65 24 47 34 28
+spv_i3 61 6 48 47
+spv_load_pc 49 50 27
+spv_load_pc 51 52 28
+spv_load_pc 53 54 30
+spv_load_pc 55 56 40
+spv_load_pc 57 58 41
+spv_i4 132 6 60 46 56
+spv_i4 128 6 61 60 48
+spv_i4 196 6 62 61 42
+spv_i4 128 6 63 62 44
+spv_i4 132 6 64 48 54
+spv_i4 128 6 65 64 46
+spv_i4 196 6 66 65 42
+spv_i4 128 6 67 66 44
+spv_i4 170 9 68 58 27
+spv_i5 169 6 69 68 63 67
+spv_i5 169 6 70 68 67 63
+spv_i4 128 6 71 50 69
+spv_i4 128 6 72 52 70
+spv_load_f32 15 73 74 75 71
+spv_store_f32 15 76 77 72 75
+spv_op 1 253
+spv_op 1 56
+ret spv_bytes
+end
+
+fn ltx_ensure_ext_pipes to bool
+if ne get ltxExtPipes 4 0
+ret true
+end
+put ltxExtPipes 0 vk_create_pipeline SPV_BASE emit_flash_attn_f32_buf 15
+put ltxExtPipes 1 vk_create_pipeline SPV_BASE ltx_emit_head_xpose128
+put ltxExtPipes 2 vk_create_pipeline SPV_BASE emit_fp8_e4m3_gemm_buf 16
+put ltxExtPipes 3 vk_create_pipeline SPV_BASE emit_fp8_e4m3_gemm_buf 17
+for i ulong 4
+if eq get ltxExtPipes i 0
+ret false
+end
+end
+put ltxExtPipes 4 1
+ret true
+end
+
+note Direct OCP FP8 (E4M3FN) GEMM dispatch via spv_fp8.om for LTX-2.5 worker.
+fn ltx_fp8_linear_direct M ulong N ulong K ulong offA ulong offB ulong offS ulong offC ulong ar ulong to bool
+if or eq M 0 or eq N 0 or eq K 0 ne rem K 4 0
+ret false
+end
+if or ne and offA 3 0 or ne and offB 3 0 or ne and offS 3 0 ne and offC 3 0
+ret false
+end
+if not ltx_ensure_ext_pipes
+ret false
+end
+pSlot = ulong 2
+if eq ar VK_BUF_LORA
+pSlot = ulong 3
+else
+if ne ar VK_BUF_WT
+ret false
+end
+end
+vk_w32 3072 uint M
+vk_w32 3076 uint N
+vk_w32 3080 uint shr K 2
+vk_w32 3084 uint shr offA 2
+vk_w32 3088 uint shr offB 2
+vk_w32 3092 uint shr offS 2
+vk_w32 3096 uint shr offC 2
+ret vko_disp get ltxExtPipes pSlot 7 div add N 15 16 div add M 15 16 1
+end
+
+note LTX-2.5 D=128 Self-Attention with live A/B toggle (OMEGAPULSAR_FLASH_ATTN=1 -> spv_flash_attn.om FP32).
+fn ltx_flash_attn128 T ulong Nkv ulong nQh ulong nKVh ulong offV ulong to bool
+if or eq get ltxUseFlashAttn 0 0 or ne T Nkv or ne nQh nKVh or eq T 0 or eq nQh 0 gt nQh 64
+ret ltx_attn128 T Nkv nQh nKVh offV
+end
+oneElems = mul mul T nQh 128
+oneBytes = mul oneElems 4
+needBytes = mul oneBytes 4
+if gt needBytes LTX_FA_SCRATCH_CAP
+ret ltx_attn128 T Nkv nQh nKVh offV
+end
+if not ltx_ensure_ext_pipes
+ret false
+end
+sQ = LTX_W_FFN
+sK = add sQ oneBytes
+sV = add sK oneBytes
+sO = add sV oneBytes
+vk_w32 3072 uint shr LTX_W_Q 2
+vk_w32 3076 uint shr sQ 2
+vk_w32 3080 uint T
+vk_w32 3084 uint nQh
+vk_w32 3088 0
+if not vko_disp get ltxExtPipes 1 5 T nQh 1
+ret false
+end
+vk_cmd_nobar
+vk_w32 3072 uint shr LTX_W_K 2
+vk_w32 3076 uint shr sK 2
+vk_w32 3080 uint T
+vk_w32 3084 uint nQh
+vk_w32 3088 0
+if not vko_disp get ltxExtPipes 1 5 T nQh 1
+ret false
+end
+vk_cmd_nobar
+vk_w32 3072 uint shr offV 2
+vk_w32 3076 uint shr sV 2
+vk_w32 3080 uint T
+vk_w32 3084 uint nQh
+vk_w32 3088 0
+if not vko_disp get ltxExtPipes 1 5 T nQh 1
+ret false
+end
+headElems = mul T 128
+sQ_e = shr sQ 2
+sK_e = shr sK 2
+sV_e = shr sV 2
+sO_e = shr sO 2
+for h ulong nQh bound 64
+hOff = mul h headElems
+if gt h 0
+vk_cmd_nobar
+end
+vk_w32 3072 uint add sQ_e hOff
+vk_w32 3076 uint add sK_e hOff
+vk_w32 3080 uint add sV_e hOff
+vk_w32 3084 uint add sO_e hOff
+vk_w32 3088 uint T
+vk_w32 3092 128
+vk_w32 3096 0
+vk_w32 3100 LTX_SC128
+if not vko_disp get ltxExtPipes 0 8 T 1 1
+ret false
+end
+end
+vk_w32 3072 uint shr sO 2
+vk_w32 3076 uint shr LTX_W_O 2
+vk_w32 3080 uint T
+vk_w32 3084 uint nQh
+vk_w32 3088 1
+ret vko_disp get ltxExtPipes 1 5 T nQh 1
+end
+
 fn g4_embed_tokens toks view ulong * T ulong to bool
 fd = get ggFd 0
 emb_ti = vko_gguf_find_name g4Emb len g4Emb
@@ -506,7 +683,7 @@ end
 if or not ltx_rope128 LTX_W_Q T not ltx_rope128 LTX_W_K T
 ret 0
 end
-if not ltx_attn128 T T LTX_V_HEADS LTX_V_HEADS LTX_W_V
+if not ltx_flash_attn128 T T LTX_V_HEADS LTX_V_HEADS LTX_W_V
 ret 0
 end
 cgw = get vcBlkTi add bb 10
@@ -865,7 +1042,7 @@ vk_cmd_nobar
 if not ltx_rope128 LTX_W_K Tv
 ret false
 end
-if not ltx_attn128 Tv Tv LTX_V_HEADS LTX_V_HEADS LTX_W_V
+if not ltx_flash_attn128 Tv Tv LTX_V_HEADS LTX_V_HEADS LTX_W_V
 ret false
 end
 g1w = get ltxBlkTi add bb 10
