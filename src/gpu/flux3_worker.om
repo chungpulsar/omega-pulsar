@@ -26,6 +26,17 @@ text fwEnvNoPc  "OMEGAPULSAR_NO_PROMPT_CACHE="
 text fwEnvPc    "OMEGAPULSAR_PROMPT_CACHE="
 text fwEnvFa    "OMEGAPULSAR_FLASH_ATTN="
 text fwDbgFaOn  "[flux3] OMEGAPULSAR_FLASH_ATTN=1 (spv_flash_attn.om D=128 FP32 active)"
+text fwKVram    "--vram"
+text fwKVramEq  "--vram="
+text fwKVramBare "vram="
+text fwKSdmaEq  "--stream-dma="
+text fwKSdmaBare "stream_dma="
+text fwDbgSdmaOn "[flux3] stream_dma ACTIVE budget_mb="
+text fwDbgSdmaRes " res="
+text fwDbgSdmaStrm " strm="
+text fwDbgSdmaPeak " peak_mb="
+text fwDbgSdmaRing " ring_mb="
+text fwDbgSdmaOff "[flux3] stream_dma disabled (unconstrained VRAM or override=0)"
 text fwPcModelPos "flux3-klein-qwen3:pos"
 text fwPcModelNeg "flux3-klein-qwen3:neg"
 text fwCacheRoot  "cache"
@@ -87,6 +98,8 @@ global fwVaeOk   ulong 1
 global fwRefine2x ulong 1
 global fwPcEnabled ulong 1
 global fwPcLastRc  int 1
+global fwVramCliMb ulong 1
+global fwSdmaPolicy uint 1
 global fwRefEnv   uchar 64
 global fwRefSrc   uchar 7077888
 global fwRefStrip uchar 393216
@@ -306,6 +319,58 @@ end
 put fwVaeLen 0 vl
 end
 end
+if wio_starts fwArg 0 un fwKVramEq
+pl = len fwKVramEq
+vl = sub un pl
+vb = wio_parse_u64 fwArg pl vl
+if gt vb 0
+put fwVramCliMb 0 vb
+end
+end
+if wio_starts fwArg 0 un fwKVramBare
+pl = len fwKVramBare
+vl = sub un pl
+vb = wio_parse_u64 fwArg pl vl
+if gt vb 0
+put fwVramCliMb 0 vb
+end
+end
+if and eq un len fwKVram wio_starts fwArg 0 un fwKVram
+if lt add i 1 ac
+n2 = argread add i 1 fwArg 0 510
+if gt n2 0
+vb = wio_parse_u64 fwArg 0 ulong n2
+if gt vb 0
+put fwVramCliMb 0 vb
+end
+end
+i = add i 1
+end
+end
+if wio_starts fwArg 0 un fwKSdmaEq
+pl = len fwKSdmaEq
+if eq sub un pl 1
+ch = get fwArg pl
+if eq ch 49
+put fwSdmaPolicy 0 SDMA_POLICY_FORCE_ON
+end
+if eq ch 48
+put fwSdmaPolicy 0 SDMA_POLICY_FORCE_OFF
+end
+end
+end
+if wio_starts fwArg 0 un fwKSdmaBare
+pl = len fwKSdmaBare
+if eq sub un pl 1
+ch = get fwArg pl
+if eq ch 49
+put fwSdmaPolicy 0 SDMA_POLICY_FORCE_ON
+end
+if eq ch 48
+put fwSdmaPolicy 0 SDMA_POLICY_FORCE_OFF
+end
+end
+end
 end
 i = add i 1
 end
@@ -456,6 +521,9 @@ if not fw_upload_txt 0 T
 ret false
 end
 end
+if and ne sdma_active_enabled 0 gt sdma_plan_streamed_layers 0
+ign_sdp0 = sdma_schedule_pass sdma_plan_resident_layers sdma_plan_streamed_layers
+end
 if not f3_forward_step nImg nRef T
 ret false
 end
@@ -483,6 +551,9 @@ end
 if gt cfg 1.01f32
 if not fw_upload_txt 1 negT
 ret false
+end
+if and ne sdma_active_enabled 0 gt sdma_plan_streamed_layers 0
+ign_sdp1 = sdma_schedule_pass sdma_plan_resident_layers sdma_plan_streamed_layers
 end
 if not f3_forward_step nImg nRef negT
 ret false
@@ -878,6 +949,39 @@ i = add i 1
 end
 end
 
+fn fw_scan_stream_dma to void
+put fwVramCliMb 0 0
+put fwSdmaPolicy 0 sdma_scan_env_policy
+end
+
+fn fw_init_stream_dma to void
+vramMb = get fwVramCliMb 0
+if eq vramMb 0
+vramMb = div vk_vram_budget 1048576
+end
+rc = sdma_worker_configure get fwSdmaPolicy 0 vramMb 2048 33 256 SDMA_DEFAULT_SLOT_BYTES
+if and eq rc SDMA_OK ne sdma_active_enabled 0
+if ne get wioDebug 0 0
+wio_dbg_ts
+ign_sd0 = write 2 fwDbgSdmaOn 0 len fwDbgSdmaOn
+wio_putu_fd 2 sdma_active_budget_mb
+ign_sd1 = write 2 fwDbgSdmaRes 0 len fwDbgSdmaRes
+wio_putu_fd 2 sdma_plan_resident_layers
+ign_sd2 = write 2 fwDbgSdmaStrm 0 len fwDbgSdmaStrm
+wio_putu_fd 2 sdma_plan_streamed_layers
+ign_sd3 = write 2 fwDbgSdmaPeak 0 len fwDbgSdmaPeak
+wio_putu_fd 2 sdma_plan_peak_vram_mb
+ign_sd4 = write 2 fwDbgSdmaRing 0 len fwDbgSdmaRing
+wio_putu_fd 2 sdma_plan_ring_mb
+ign_sd5 = write 2 wioNl 0 1
+end
+else
+if ne get wioDebug 0 0
+wio_dbg fwDbgSdmaOff
+end
+end
+end
+
 fn fw_pc_make_key isNeg ulong to bool
 if eq isNeg 0
 rc0 = pc_key_begin fwPcModelPos len fwPcModelPos
@@ -1098,6 +1202,7 @@ ret 3
 end
 put fwGpuOk 0 1
 fw_emit_vram
+fw_init_stream_dma
 end
 stg = add get vkState 14 16384
 
@@ -1748,6 +1853,7 @@ wio_scan_debug
 f3w_scan_refine_2x
 fw_scan_prompt_cache
 fw_scan_flash_attn
+fw_scan_stream_dma
 if not fw_parse_args
 ret 1
 end

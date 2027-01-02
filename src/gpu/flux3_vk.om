@@ -46,8 +46,9 @@ const F3_M_FINAL ulong 0xdd040000
 const F3_M_EIMG0 ulong 0xdd050000
 const F3_M_SIMG0 ulong 0xdd060000
 
-global f3Pipes ulong 23
+global f3Pipes ulong 27
 global f3UseFlashAttn ulong 1
+global f3UseSharedDitOps ulong 1
 global f3TensorOff ulong 1024
 global f3TensorScaleOff ulong 1024
 global f3TensorArena ulong 1024
@@ -197,11 +198,25 @@ ensures le result 1
 ret get f3UseFlashAttn 0
 end
 
-note Compile all 23 Vulkan pipelines for FLUX.3 Klein:
+fn f3_set_shared_dit_ops en ulong to void
+if ne en 0
+put f3UseSharedDitOps 0 1
+else
+put f3UseSharedDitOps 0 0
+end
+end
+
+fn f3_get_shared_dit_ops to ulong
+ensures le result 1
+ret get f3UseSharedDitOps 0
+end
+
+note Compile all 27 Vulkan pipelines for FLUX.3 Klein:
 note   0=Q8_0(WT0), 1=Q8_0(WT1), 2=BF16_GEMM, 3=CastBF16, 4=RMSNorm,
 note   5=AdaLN, 6=GateAdd, 7=RoPE128, 8=AttnHd128, 9=SwiGLU, 10=SiLU, 11=ResAdd,
 note   12..18=FusedQKNorm/ResGate/QKV/SplitQ8/RepackQ8,
-note   19=FlashAttn2(D=128 FP32), 20=HeadXpose128, 21=FP8_E4M3(WT0), 22=FP8_E4M3(WT1)
+note   19=FlashAttn2(D=128 FP32), 20=HeadXpose128, 21=FP8_E4M3(WT0), 22=FP8_E4M3(WT1),
+note   23=SharedRMSNorm, 24=SharedRoPE, 25=SharedSwiGLU, 26=SharedAdaLNZero (spv_dit_ops.om)
 fn f3_build_pipes to bool
 put f3Pipes 0 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
 put f3Pipes 1 vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 17
@@ -226,7 +241,11 @@ put f3Pipes 19 vk_create_pipeline SPV_BASE emit_flash_attn_f32_buf 15
 put f3Pipes 20 vk_create_pipeline SPV_BASE f3_emit_head_xpose128
 put f3Pipes 21 vk_create_pipeline SPV_BASE emit_fp8_e4m3_gemm_buf 16
 put f3Pipes 22 vk_create_pipeline SPV_BASE emit_fp8_e4m3_gemm_buf 17
-for i ulong 23
+put f3Pipes 23 vk_create_pipeline SPV_BASE emit_ditop_rmsnorm_buf 15
+put f3Pipes 24 vk_create_pipeline SPV_BASE emit_ditop_rope_buf 15
+put f3Pipes 25 vk_create_pipeline SPV_BASE emit_ditop_swiglu_buf 15
+put f3Pipes 26 vk_create_pipeline SPV_BASE emit_ditop_adaln_zero_buf 15
+for i ulong 27
 if eq get f3Pipes i 0
 ret false
 end
@@ -1240,6 +1259,96 @@ vk_w32 3088 1
 ret f3_disp 20 5 T H 1
 end
 
+note Shared DiT RMSNorm dispatch via spv_dit_ops.om (f3Pipes[23], VK_BUF_WORK byte offsets).
+note Fail-closed on invalid rows/dim, non-positive/NaN eps, unaligned offsets, or unbuilt pipeline.
+fn f3_dit_rmsnorm offX ulong offW ulong offOut ulong rows ulong D ulong eps_bits uint to bool
+if or eq rows 0 or gt rows 65536 or eq D 0 gt D 65536
+ret false
+end
+if or ne and offX 3 0 or ne and offW 3 0 ne and offOut 3 0
+ret false
+end
+eps_f = bitcast f32 eps_bits
+if or eq and eps_bits 0x7f800000 0x7f800000 le eps_f 0.0f32
+ret false
+end
+if eq get f3Pipes 23 0
+ret false
+end
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr offW 2
+vk_w32 3080 uint shr offOut 2
+vk_w32 3084 uint rows
+vk_w32 3088 uint D
+vk_w32 3092 eps_bits
+ret f3_disp 23 6 rows 1 1
+end
+
+note Shared DiT Interleaved RoPE dispatch via spv_dit_ops.om (f3Pipes[24], VK_BUF_WORK byte offsets).
+note Fail-closed on invalid seq_len/head_dim, odd head_dim, unaligned offsets, or unbuilt pipeline.
+fn f3_dit_rope offIn ulong offCos ulong offSin ulong offOut ulong seq_len ulong head_dim ulong to bool
+if or eq seq_len 0 or gt seq_len 65536 or eq head_dim 0 or gt head_dim 512 ne rem head_dim 2 0
+ret false
+end
+if or ne and offIn 3 0 or ne and offCos 3 0 or ne and offSin 3 0 ne and offOut 3 0
+ret false
+end
+if eq get f3Pipes 24 0
+ret false
+end
+total_pairs = mul seq_len div head_dim 2
+vk_w32 3072 uint shr offIn 2
+vk_w32 3076 uint shr offCos 2
+vk_w32 3080 uint shr offSin 2
+vk_w32 3084 uint shr offOut 2
+vk_w32 3088 uint total_pairs
+ret f3_disp 24 5 div add total_pairs 63 64 1 1
+end
+
+note Shared DiT SwiGLU dispatch via spv_dit_ops.om (f3Pipes[25], VK_BUF_WORK byte offsets).
+note Fail-closed on invalid N, unaligned offsets, or unbuilt pipeline.
+fn f3_dit_swiglu offGate ulong offUp ulong offOut ulong N ulong to bool
+if or eq N 0 gt N 16777216
+ret false
+end
+if or ne and offGate 3 0 or ne and offUp 3 0 ne and offOut 3 0
+ret false
+end
+if eq get f3Pipes 25 0
+ret false
+end
+vk_w32 3072 uint shr offGate 2
+vk_w32 3076 uint shr offUp 2
+vk_w32 3080 uint shr offOut 2
+vk_w32 3084 uint N
+ret f3_disp 25 4 div add N 63 64 1 1
+end
+
+note Shared DiT AdaLN-Zero dispatch via spv_dit_ops.om (f3Pipes[26], VK_BUF_WORK byte offsets).
+note Fail-closed on invalid rows/dim, non-positive/NaN eps, unaligned offsets, or unbuilt pipeline.
+fn f3_dit_adaln_zero offX ulong offMod ulong offOut ulong rows ulong D ulong eps_bits uint to bool
+if or eq rows 0 or gt rows 65536 or eq D 0 gt D 65536
+ret false
+end
+if or ne and offX 3 0 or ne and offMod 3 0 ne and offOut 3 0
+ret false
+end
+eps_f = bitcast f32 eps_bits
+if or eq and eps_bits 0x7f800000 0x7f800000 le eps_f 0.0f32
+ret false
+end
+if eq get f3Pipes 26 0
+ret false
+end
+vk_w32 3072 uint shr offX 2
+vk_w32 3076 uint shr offMod 2
+vk_w32 3080 uint shr offOut 2
+vk_w32 3084 uint rows
+vk_w32 3088 uint D
+vk_w32 3092 eps_bits
+ret f3_disp 26 6 rows 1 1
+end
+
 note Linear layer supporting Q8_0 (WT0/WT1), BF16 (WT0/WT1), FP8 E4M3 (WT0/WT1), and optional LoRA residual add
 fn f3_linear ti ulong M ulong offA ulong offC ulong to bool
 gty = get f3TensorType ti
@@ -1530,6 +1639,11 @@ vk_cmd_nobar
 if not f3_linear t_m1 T F3_W_XMOD F3_W_MLP1
 ret false
 end
+if and ne get f3UseSharedDitOps 0 0 eq T 1
+if not f3_dit_swiglu F3_W_MLP1 add F3_W_MLP1 mul F3_MLP 4 F3_W_MLP2 F3_MLP
+ret false
+end
+else
 vk_w32 3072 uint shr F3_W_MLP1 2
 vk_w32 3076 uint add shr F3_W_MLP1 2 F3_MLP
 vk_w32 3080 uint shr F3_W_MLP2 2
@@ -1538,6 +1652,7 @@ vk_w32 3088 uint F3_MLP
 vk_w32 3092 uint F3_MLP2
 if not f3_disp 9 6 T div add F3_MLP 255 256 1
 ret false
+end
 end
 if not f3_linear t_m2 T F3_W_MLP2 F3_W_O
 ret false

@@ -92,6 +92,7 @@ put g_ag_wfd 0 -1
 put g_ag_busy 0 0
 put g_ag_scroll 0 0
 put g_ag_rlen 0 0
+pq_init
 ag_push_msg 2 t_ag_welcome 0 len t_ag_welcome
 end
 
@@ -407,4 +408,983 @@ end
 put g_ag_act_kind 0 0
 ign = sd_submit_job is_ed
 ret 1
+end
+
+note ============================================================
+note Human-Gated Proposal Queue (wired directly to bin/propose-edit)
+note Enforces INTELLIGENCE != AUTHORITY:
+note   - Never auto-applies any edit without explicit user Accept.
+note   - Reject strictly preserves the original image.
+note   - Any outside-mask pixel change is auto-rejected as FAILED.
+note ============================================================
+
+const PQ_MAX uint 32
+const PQ_ID_STRIDE ulong 64
+const PQ_PATH_STRIDE ulong 512
+const PQ_REG_STRIDE ulong 64
+const PQ_PR_STRIDE ulong 512
+const PQ_RSN_STRIDE ulong 256
+
+const PQ_ST_PENDING_MASK uint 0
+const PQ_ST_READY_REVIEW uint 1
+const PQ_ST_ACCEPTED uint 2
+const PQ_ST_REJECTED uint 3
+const PQ_ST_FAILED uint 4
+
+const PQ_MASK_UNKNOWN uint 0
+const PQ_MASK_CLEAN uint 1
+const PQ_MASK_VIOLATED uint 2
+
+const PQ_F_ID uint 0
+const PQ_F_ORIG uint 1
+const PQ_F_REG uint 2
+const PQ_F_PROP uint 3
+const PQ_F_PR uint 4
+const PQ_F_RSN uint 5
+
+global g_pq_cnt uint 1
+global g_pq_cur uint 1
+global g_pq_cmp_on uint 1
+
+global g_pq_id uchar 2048
+global g_pq_id_n ulong 32
+global g_pq_orig uchar 16384
+global g_pq_orig_n ulong 32
+global g_pq_reg uchar 2048
+global g_pq_reg_n ulong 32
+global g_pq_prop uchar 16384
+global g_pq_prop_n ulong 32
+global g_pq_pr uchar 16384
+global g_pq_pr_n ulong 32
+global g_pq_rsn uchar 8192
+global g_pq_rsn_n ulong 32
+global g_pq_st uint 32
+global g_pq_mask_ok uint 32
+global g_pq_diff_px ulong 32
+
+global g_pq_qpath uchar 1024
+global g_pq_qpath_n ulong 1
+global g_pq_bin uchar 1024
+global g_pq_bin_n ulong 1
+
+global g_pq_s_id uchar 64
+global g_pq_s_id_n ulong 1
+global g_pq_s_orig uchar 512
+global g_pq_s_orig_n ulong 1
+global g_pq_s_prop uchar 512
+global g_pq_s_prop_n ulong 1
+global g_pq_s_reg uchar 64
+global g_pq_s_reg_n ulong 1
+global g_pq_s_text uchar 512
+global g_pq_s_text_n ulong 1
+
+global g_pq_av uchar 4096
+global g_pq_av_n ulong 1
+global g_pq_av_c ulong 1
+global g_pq_pout uchar 8
+global g_pq_wst uchar 4
+global g_pq_out uchar 16384
+global g_pq_out_n ulong 1
+global g_pq_fbuf uchar 32768
+global g_pq_flen ulong 1
+global g_pq_path_tmp uchar 1024
+global g_pq_last_rc int 1
+
+text t_pq_bin_rel "/bin/propose-edit"
+text t_pq_bin_loc "./bin/propose-edit"
+text t_pq_q_rel "/proposals.tsv"
+text t_pq_q_loc "proposals.tsv"
+text t_pq_devnull "/dev/null"
+
+text t_pq_f_propose "--propose-mask"
+text t_pq_f_verify "--verify-proposal"
+text t_pq_f_accept "--accept"
+text t_pq_f_reject "--reject"
+text t_pq_f_id "--id"
+text t_pq_f_orig "--orig"
+text t_pq_f_prop "--prop"
+text t_pq_f_text "--text"
+text t_pq_f_region "--region"
+text t_pq_f_queue "--queue"
+
+text t_pq_st_pm "PENDING_MASK"
+text t_pq_st_pr "PENDING_REVIEW"
+text t_pq_st_rr "READY_REVIEW"
+text t_pq_st_ac "ACCEPTED"
+text t_pq_st_rj "REJECTED"
+text t_pq_st_ro "REJECTED_OUTSIDE_MASK"
+text t_pq_st_fl "FAILED"
+text t_pq_st_sb "STALE_BASE"
+text t_pq_k_diff "outside_diff_px "
+
+fn pq_init to void
+put g_pq_cnt 0 0
+put g_pq_cur 0 0
+put g_pq_cmp_on 0 0
+put g_pq_qpath_n 0 0
+put g_pq_bin_n 0 0
+put g_pq_s_id_n 0 0
+put g_pq_s_orig_n 0 0
+put g_pq_s_prop_n 0 0
+put g_pq_s_reg_n 0 0
+put g_pq_s_text_n 0 0
+put g_pq_out_n 0 0
+put g_pq_flen 0 0
+put g_pq_last_rc 0 0
+end
+
+fn pq_count to uint
+ensures le result PQ_MAX
+c = get g_pq_cnt 0
+if gt c PQ_MAX
+ret PQ_MAX
+end
+ret c
+end
+
+fn pq_cur_idx to uint
+ret get g_pq_cur 0
+end
+
+fn pq_has_active to uint
+ensures or eq result 0 eq result 1
+c = get g_pq_cnt 0
+if and gt c 0 lt get g_pq_cur 0 c
+ret 1
+end
+ret 0
+end
+
+fn pq_select idx uint to int
+ensures or eq result 0 eq result -1
+if ge idx get g_pq_cnt 0
+ret -1
+end
+put g_pq_cur 0 idx
+ret 0
+end
+
+fn pq_next to int
+c = get g_pq_cnt 0
+if eq c 0
+ret -1
+end
+nx = add get g_pq_cur 0 1
+if ge nx c
+nx = uint 0
+end
+put g_pq_cur 0 nx
+ret 0
+end
+
+fn pq_prev to int
+c = get g_pq_cnt 0
+if eq c 0
+ret -1
+end
+cur = get g_pq_cur 0
+if eq cur 0
+put g_pq_cur 0 sub c 1
+else
+put g_pq_cur 0 sub cur 1
+end
+ret 0
+end
+
+fn pq_toggle_compare to uint
+ensures or eq result 0 eq result 1
+if eq pq_has_active 0
+put g_pq_cmp_on 0 0
+ret 0
+end
+if eq get g_pq_cmp_on 0 0
+put g_pq_cmp_on 0 1
+put g_cmp_on 0 1
+ret 1
+end
+put g_pq_cmp_on 0 0
+put g_cmp_on 0 0
+ret 0
+end
+
+fn pq_status_at idx uint to uint
+if ge idx get g_pq_cnt 0
+ret PQ_ST_FAILED
+end
+ret get g_pq_st ulong idx
+end
+
+fn pq_mask_verdict_at idx uint to uint
+if ge idx get g_pq_cnt 0
+ret PQ_MASK_VIOLATED
+end
+ret get g_pq_mask_ok ulong idx
+end
+
+fn pq_diff_px_at idx uint to ulong
+if ge idx get g_pq_cnt 0
+ret 0
+end
+ret get g_pq_diff_px ulong idx
+end
+
+fn pq_set_queue_path buf view uchar * off ulong n ulong to int
+ensures or eq result 0 eq result -1
+if or eq n 0 gt n 1000
+ret -1
+end
+i = ulong 0
+while lt i n bound 1024
+put g_pq_qpath i get buf add off i
+i = add i 1
+end
+put g_pq_qpath_n 0 n
+ret 0
+end
+
+fn pq_set_bin_path buf view uchar * off ulong n ulong to int
+ensures or eq result 0 eq result -1
+if or eq n 0 gt n 1000
+ret -1
+end
+i = ulong 0
+while lt i n bound 1024
+put g_pq_bin i get buf add off i
+i = add i 1
+end
+put g_pq_bin_n 0 n
+ret 0
+end
+
+fn pq_stage_reset to void
+put g_pq_s_id_n 0 0
+put g_pq_s_orig_n 0 0
+put g_pq_s_prop_n 0 0
+put g_pq_s_reg_n 0 0
+put g_pq_s_text_n 0 0
+end
+
+fn pq_stage_id buf view uchar * off ulong n ulong to int
+if or eq n 0 gt n 60
+ret -1
+end
+i = ulong 0
+while lt i n bound 64
+c = get buf add off i
+if or lt c 33 gt c 126
+ret -1
+end
+put g_pq_s_id i c
+i = add i 1
+end
+put g_pq_s_id_n 0 n
+ret 0
+end
+
+fn pq_stage_orig buf view uchar * off ulong n ulong to int
+if or eq n 0 gt n 500
+ret -1
+end
+i = ulong 0
+while lt i n bound 512
+put g_pq_s_orig i get buf add off i
+i = add i 1
+end
+put g_pq_s_orig_n 0 n
+ret 0
+end
+
+fn pq_stage_prop buf view uchar * off ulong n ulong to int
+if or eq n 0 gt n 500
+ret -1
+end
+i = ulong 0
+while lt i n bound 512
+put g_pq_s_prop i get buf add off i
+i = add i 1
+end
+put g_pq_s_prop_n 0 n
+ret 0
+end
+
+fn pq_stage_reg buf view uchar * off ulong n ulong to int
+if gt n 60
+ret -1
+end
+i = ulong 0
+while lt i n bound 64
+put g_pq_s_reg i get buf add off i
+i = add i 1
+end
+put g_pq_s_reg_n 0 n
+ret 0
+end
+
+fn pq_stage_text buf view uchar * off ulong n ulong to int
+if or eq n 0 gt n 500
+ret -1
+end
+i = ulong 0
+while lt i n bound 512
+put g_pq_s_text i get buf add off i
+i = add i 1
+end
+put g_pq_s_text_n 0 n
+ret 0
+end
+
+fn pq_slice_eq_text buf view uchar * off ulong n ulong t view uchar * to uint
+if ne n len t
+ret 0
+end
+i = ulong 0
+while lt i n bound 64
+if ne get buf add off i get t i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn pq_parse_status buf view uchar * off ulong n ulong to uint
+if eq pq_slice_eq_text buf off n t_pq_st_pm 1
+ret PQ_ST_PENDING_MASK
+end
+if or eq pq_slice_eq_text buf off n t_pq_st_pr 1 eq pq_slice_eq_text buf off n t_pq_st_rr 1
+ret PQ_ST_READY_REVIEW
+end
+if eq pq_slice_eq_text buf off n t_pq_st_ac 1
+ret PQ_ST_ACCEPTED
+end
+if eq pq_slice_eq_text buf off n t_pq_st_rj 1
+ret PQ_ST_REJECTED
+end
+ret PQ_ST_FAILED
+end
+
+fn pq_put_fbyte f uint pos ulong c uchar to void
+if eq f PQ_F_ID
+put g_pq_id pos c
+else
+if eq f PQ_F_ORIG
+put g_pq_orig pos c
+else
+if eq f PQ_F_REG
+put g_pq_reg pos c
+else
+if eq f PQ_F_PROP
+put g_pq_prop pos c
+else
+if eq f PQ_F_PR
+put g_pq_pr pos c
+else
+put g_pq_rsn pos c
+end
+end
+end
+end
+end
+end
+
+fn pq_put_flen f uint idx ulong n ulong to void
+if eq f PQ_F_ID
+put g_pq_id_n idx n
+else
+if eq f PQ_F_ORIG
+put g_pq_orig_n idx n
+else
+if eq f PQ_F_REG
+put g_pq_reg_n idx n
+else
+if eq f PQ_F_PROP
+put g_pq_prop_n idx n
+else
+if eq f PQ_F_PR
+put g_pq_pr_n idx n
+else
+put g_pq_rsn_n idx n
+end
+end
+end
+end
+end
+end
+
+fn pq_fstride f uint to ulong
+if eq f PQ_F_ID
+ret PQ_ID_STRIDE
+end
+if eq f PQ_F_ORIG
+ret PQ_PATH_STRIDE
+end
+if eq f PQ_F_REG
+ret PQ_REG_STRIDE
+end
+if eq f PQ_F_PROP
+ret PQ_PATH_STRIDE
+end
+if eq f PQ_F_PR
+ret PQ_PR_STRIDE
+end
+ret PQ_RSN_STRIDE
+end
+
+fn pq_set_field idx ulong f uint off ulong n ulong to void
+st = pq_fstride f
+cn = n
+if gt cn st
+cn = st
+end
+base = mul idx st
+i = ulong 0
+while lt i cn bound 512
+pq_put_fbyte f add base i get g_pq_fbuf add off i
+i = add i 1
+end
+pq_put_flen f idx cn
+end
+
+fn pq_parse_tsv_buf tot ulong to int
+put g_pq_cnt 0 0
+pos = ulong 0
+while lt pos tot bound 256
+ls = pos
+while and lt pos tot ne get g_pq_fbuf pos 10 bound 2048
+pos = add pos 1
+end
+lend = pos
+if and gt lend ls eq get g_pq_fbuf sub lend 1 13
+lend = sub lend 1
+end
+if lt pos tot
+pos = add pos 1
+end
+if eq lend ls
+continue
+end
+if eq get g_pq_fbuf ls 35
+continue
+end
+c_s0 = ls
+c_e0 = ls
+c_s1 = ls
+c_e1 = ls
+c_s2 = ls
+c_e2 = ls
+c_s4 = ls
+c_e4 = ls
+c_s5 = ls
+c_e5 = ls
+c_s6 = ls
+c_e6 = ls
+c_s7 = ls
+c_e7 = lend
+col = ulong 0
+cs = ls
+p = ls
+while lt p lend bound 2048
+if eq get g_pq_fbuf p 9
+if eq col 0
+c_s0 = cs
+c_e0 = p
+else
+if eq col 1
+c_s1 = cs
+c_e1 = p
+else
+if eq col 2
+c_s2 = cs
+c_e2 = p
+else
+if eq col 4
+c_s4 = cs
+c_e4 = p
+else
+if eq col 5
+c_s5 = cs
+c_e5 = p
+else
+if eq col 6
+c_s6 = cs
+c_e6 = p
+end
+end
+end
+end
+end
+end
+col = add col 1
+cs = add p 1
+end
+p = add p 1
+end
+if eq col 7
+c_s7 = cs
+c_e7 = lend
+else
+continue
+end
+if and eq sub c_e0 c_s0 2 and eq get g_pq_fbuf c_s0 105 eq get g_pq_fbuf add c_s0 1 100
+continue
+end
+cnt = get g_pq_cnt 0
+if ge cnt PQ_MAX
+break
+end
+idx = ulong cnt
+pq_set_field idx PQ_F_ID c_s0 sub c_e0 c_s0
+st_l = sub c_e1 c_s1
+st_v = pq_parse_status g_pq_fbuf c_s1 st_l
+put g_pq_st idx st_v
+if eq pq_slice_eq_text g_pq_fbuf c_s1 st_l t_pq_st_ro 1
+put g_pq_mask_ok idx PQ_MASK_VIOLATED
+else
+if or eq st_v PQ_ST_READY_REVIEW eq st_v PQ_ST_ACCEPTED
+put g_pq_mask_ok idx PQ_MASK_CLEAN
+else
+put g_pq_mask_ok idx PQ_MASK_UNKNOWN
+end
+end
+put g_pq_diff_px idx 0
+pq_set_field idx PQ_F_ORIG c_s2 sub c_e2 c_s2
+pq_set_field idx PQ_F_REG c_s4 sub c_e4 c_s4
+pq_set_field idx PQ_F_PROP c_s5 sub c_e5 c_s5
+pq_set_field idx PQ_F_PR c_s6 sub c_e6 c_s6
+pq_set_field idx PQ_F_RSN c_s7 sub c_e7 c_s7
+put g_pq_cnt 0 add cnt 1
+end
+fc = get g_pq_cnt 0
+if eq fc 0
+put g_pq_cur 0 0
+put g_pq_cmp_on 0 0
+else
+if ge get g_pq_cur 0 fc
+put g_pq_cur 0 sub fc 1
+end
+end
+ret 0
+end
+
+fn pq_resolve_qpath to ulong
+qn = get g_pq_qpath_n 0
+if gt qn 0
+i = ulong 0
+while lt i qn bound 1024
+put g_pq_path_tmp i get g_pq_qpath i
+i = add i 1
+end
+ret qn
+end
+dl = get g_sd_dlen 0
+if gt dl 0
+p = ulong 0
+i = ulong 0
+while and lt i dl lt p 980 bound 1024
+put g_pq_path_tmp p get g_sd_dir i
+p = add p 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_pq_q_rel lt p 1010 bound 32
+put g_pq_path_tmp p get t_pq_q_rel j
+p = add p 1
+j = add j 1
+end
+ret p
+end
+k = ulong 0
+while lt k len t_pq_q_loc bound 32
+put g_pq_path_tmp k get t_pq_q_loc k
+k = add k 1
+end
+ret len t_pq_q_loc
+end
+
+fn pq_resolve_bin to ulong
+bn = get g_pq_bin_n 0
+if gt bn 0
+i = ulong 0
+while lt i bn bound 1024
+put g_pq_path_tmp i get g_pq_bin i
+i = add i 1
+end
+ret bn
+end
+dl = get g_sd_dlen 0
+if gt dl 0
+p = ulong 0
+i = ulong 0
+while and lt i dl lt p 980 bound 1024
+put g_pq_path_tmp p get g_sd_dir i
+p = add p 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_pq_bin_rel lt p 1010 bound 32
+put g_pq_path_tmp p get t_pq_bin_rel j
+p = add p 1
+j = add j 1
+end
+if eq faccess g_pq_path_tmp 0 p 1 0
+ret p
+end
+end
+k = ulong 0
+while lt k len t_pq_bin_loc bound 32
+put g_pq_path_tmp k get t_pq_bin_loc k
+k = add k 1
+end
+if eq faccess g_pq_path_tmp 0 len t_pq_bin_loc 1 0
+ret len t_pq_bin_loc
+end
+ret 0
+end
+
+fn pq_load_queue to int
+qn = pq_resolve_qpath
+if eq qn 0
+put g_pq_cnt 0 0
+ret -1
+end
+fdr = fopen g_pq_path_tmp 0 qn O_RDONLY 0
+if lt fdr 0
+put g_pq_cnt 0 0
+put g_pq_cur 0 0
+ret 0
+end
+fd = int fdr
+tot = ulong 0
+while lt tot 32760 bound 64
+r = read fd g_pq_fbuf tot sub 32760 tot
+if le r 0
+if eq r -4
+continue
+end
+break
+end
+tot = add tot ulong r
+end
+ign_c = fclose fd
+put g_pq_flen 0 tot
+ret pq_parse_tsv_buf tot
+end
+
+fn pq_av_reset to void
+put g_pq_av_n 0 2
+put g_pq_av_c 0 0
+end
+
+fn pq_av_push buf view uchar * off ulong n ulong to void
+p = get g_pq_av_n 0
+if gt add add p 2 n 4090
+ret
+end
+put g_pq_av p uchar and n 255
+put g_pq_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_pq_av add add p 2 i get buf add off i
+i = add i 1
+end
+put g_pq_av_n 0 add add p 2 n
+c = add get g_pq_av_c 0 1
+put g_pq_av_c 0 c
+put g_pq_av 0 uchar and c 255
+put g_pq_av 1 uchar and shr c 8 255
+end
+
+fn pq_spawn_sync to int
+put g_pq_out_n 0 0
+put g_pq_last_rc 0 -1
+if lt pipefds g_pq_pout 0 8 0 0
+ret -1
+end
+out_r = sd_fd_le g_pq_pout 0
+out_w = sd_fd_le g_pq_pout 4
+pid = fork
+if lt pid 0
+c0 = fclose out_r
+c1 = fclose out_w
+ret -1
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+ign_cw = fclose out_w
+end
+dn = fopen t_pq_devnull 0 len t_pq_devnull O_WRONLY 0
+if ge dn 0
+dn_i = int dn
+ign_de = dupfd dn_i 2 0
+ign_dc = fclose dn_i
+end
+ign_or = fclose out_r
+ex0 = execprog g_pq_av 0 get g_pq_av_n 0
+exit 127
+end
+ign_p = fclose out_w
+tot = ulong 0
+while lt tot 16380 bound 256
+r = read out_r g_pq_out tot sub 16380 tot
+if lt r 0
+if eq r -4
+continue
+end
+break
+end
+if eq r 0
+break
+end
+tot = add tot ulong r
+end
+ign_r = fclose out_r
+put g_pq_out_n 0 tot
+w = waitpid int pid g_pq_wst 0 4 0
+while eq w -4 bound 64
+w = waitpid int pid g_pq_wst 0 4 0
+end
+if ne w pid
+ret -2
+end
+if ne get g_pq_wst 0 0
+ret -3
+end
+rc = int get g_pq_wst 1
+put g_pq_last_rc 0 rc
+ret rc
+end
+
+fn pq_find_id buf view uchar * off ulong n ulong to int
+c = get g_pq_cnt 0
+i = uint 0
+while lt i c bound 32
+ui = ulong i
+il = get g_pq_id_n ui
+if eq il n
+eq_ok = uint 1
+j = ulong 0
+base = mul ui PQ_ID_STRIDE
+while lt j n bound 64
+if ne get g_pq_id add base j get buf add off j
+eq_ok = uint 0
+break
+end
+j = add j 1
+end
+if eq eq_ok 1
+ret int i
+end
+end
+i = add i 1
+end
+ret -1
+end
+
+fn pq_parse_out_diff to ulong
+n = get g_pq_out_n 0
+pl = len t_pq_k_diff
+if lt n pl
+ret 0
+end
+lim = add sub n pl 1
+i = ulong 0
+while lt i lim bound 16384
+ok = uint 1
+j = ulong 0
+while lt j pl bound 32
+if ne get g_pq_out add i j get t_pq_k_diff j
+ok = uint 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+v = ulong 0
+k = add i pl
+while lt k n bound 32
+ch = get g_pq_out k
+if or lt ch 48 gt ch 57
+break
+end
+v = add mul v 10 ulong sub ch 48
+k = add k 1
+end
+ret v
+end
+i = add i 1
+end
+ret 0
+end
+
+fn pq_run_propose to int
+idn = get g_pq_s_id_n 0
+on = get g_pq_s_orig_n 0
+tn = get g_pq_s_text_n 0
+if or eq idn 0 or eq on 0 eq tn 0
+ret -2
+end
+bn = pq_resolve_bin
+if eq bn 0
+ret -1
+end
+pq_av_reset
+pq_av_push g_pq_path_tmp 0 bn
+pq_av_push t_pq_f_propose 0 len t_pq_f_propose
+pq_av_push t_pq_f_id 0 len t_pq_f_id
+pq_av_push g_pq_s_id 0 idn
+pq_av_push t_pq_f_orig 0 len t_pq_f_orig
+pq_av_push g_pq_s_orig 0 on
+pq_av_push t_pq_f_text 0 len t_pq_f_text
+pq_av_push g_pq_s_text 0 tn
+rn = get g_pq_s_reg_n 0
+if gt rn 0
+pq_av_push t_pq_f_region 0 len t_pq_f_region
+pq_av_push g_pq_s_reg 0 rn
+end
+qn = pq_resolve_qpath
+if gt qn 0
+pq_av_push t_pq_f_queue 0 len t_pq_f_queue
+pq_av_push g_pq_path_tmp 0 qn
+end
+rc = pq_spawn_sync
+ign_l = pq_load_queue
+if ne rc 0
+ret -3
+end
+fi = pq_find_id g_pq_s_id 0 idn
+if ge fi 0
+put g_pq_cur 0 uint fi
+end
+ret 0
+end
+
+fn pq_run_verify to int
+idn = get g_pq_s_id_n 0
+on = get g_pq_s_orig_n 0
+pn = get g_pq_s_prop_n 0
+rn = get g_pq_s_reg_n 0
+if or eq idn 0 or eq on 0 or eq pn 0 eq rn 0
+ret -2
+end
+bn = pq_resolve_bin
+if eq bn 0
+ret -1
+end
+pq_av_reset
+pq_av_push g_pq_path_tmp 0 bn
+pq_av_push t_pq_f_verify 0 len t_pq_f_verify
+pq_av_push t_pq_f_id 0 len t_pq_f_id
+pq_av_push g_pq_s_id 0 idn
+pq_av_push t_pq_f_orig 0 len t_pq_f_orig
+pq_av_push g_pq_s_orig 0 on
+pq_av_push t_pq_f_prop 0 len t_pq_f_prop
+pq_av_push g_pq_s_prop 0 pn
+pq_av_push t_pq_f_region 0 len t_pq_f_region
+pq_av_push g_pq_s_reg 0 rn
+qn = pq_resolve_qpath
+if gt qn 0
+pq_av_push t_pq_f_queue 0 len t_pq_f_queue
+pq_av_push g_pq_path_tmp 0 qn
+end
+rc = pq_spawn_sync
+dpx = pq_parse_out_diff
+ign_l = pq_load_queue
+fi = pq_find_id g_pq_s_id 0 idn
+if ge fi 0
+ufi = ulong uint fi
+put g_pq_cur 0 uint fi
+put g_pq_diff_px ufi dpx
+if or ne rc 0 gt dpx 0
+put g_pq_st ufi PQ_ST_FAILED
+if gt dpx 0
+put g_pq_mask_ok ufi PQ_MASK_VIOLATED
+end
+ret -3
+end
+end
+if ne rc 0
+ret -3
+end
+ret 0
+end
+
+fn pq_accept_idx idx uint explicit_user_click uint to int
+if eq explicit_user_click 0
+ret -10
+end
+if ge idx get g_pq_cnt 0
+ret -11
+end
+ui = ulong idx
+if or ne get g_pq_st ui PQ_ST_READY_REVIEW ne get g_pq_mask_ok ui PQ_MASK_CLEAN
+ret -12
+end
+idn = get g_pq_id_n ui
+if eq idn 0
+ret -12
+end
+bn = pq_resolve_bin
+if eq bn 0
+ret -1
+end
+pq_av_reset
+pq_av_push g_pq_path_tmp 0 bn
+pq_av_push t_pq_f_accept 0 len t_pq_f_accept
+pq_av_push t_pq_f_id 0 len t_pq_f_id
+pq_av_push g_pq_id mul ui PQ_ID_STRIDE idn
+qn = pq_resolve_qpath
+if gt qn 0
+pq_av_push t_pq_f_queue 0 len t_pq_f_queue
+pq_av_push g_pq_path_tmp 0 qn
+end
+rc = pq_spawn_sync
+ign_l = pq_load_queue
+if ne rc 0
+if lt idx get g_pq_cnt 0
+put g_pq_st ui PQ_ST_FAILED
+end
+ret -13
+end
+put g_pq_cmp_on 0 0
+put g_cmp_on 0 0
+ret 0
+end
+
+fn pq_reject_idx idx uint explicit_user_click uint to int
+if eq explicit_user_click 0
+ret -10
+end
+if ge idx get g_pq_cnt 0
+ret -11
+end
+ui = ulong idx
+idn = get g_pq_id_n ui
+if eq idn 0
+ret -12
+end
+bn = pq_resolve_bin
+if eq bn 0
+ret -1
+end
+pq_av_reset
+pq_av_push g_pq_path_tmp 0 bn
+pq_av_push t_pq_f_reject 0 len t_pq_f_reject
+pq_av_push t_pq_f_id 0 len t_pq_f_id
+pq_av_push g_pq_id mul ui PQ_ID_STRIDE idn
+qn = pq_resolve_qpath
+if gt qn 0
+pq_av_push t_pq_f_queue 0 len t_pq_f_queue
+pq_av_push g_pq_path_tmp 0 qn
+end
+rc = pq_spawn_sync
+ign_l = pq_load_queue
+if ne rc 0
+ret -13
+end
+put g_pq_cmp_on 0 0
+put g_cmp_on 0 0
+ret 0
 end

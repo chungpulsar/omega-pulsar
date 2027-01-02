@@ -6,6 +6,19 @@ global g_hb_st1_x uint 1
 global g_hb_st1_w uint 1
 global g_hb_st2_x uint 1
 global g_hb_st2_w uint 1
+global g_hb_stg_pq_y uint 1
+global g_hb_stg_pq_cmp_x uint 1
+global g_hb_stg_pq_cmp_w uint 1
+global g_hb_stg_pq_acc_x uint 1
+global g_hb_stg_pq_acc_w uint 1
+global g_hb_stg_pq_rej_x uint 1
+global g_hb_stg_pq_rej_w uint 1
+
+text t_stg_pq_ba "Before/After"
+text t_stg_pq_acc "Accept"
+text t_stg_pq_rej "Reject"
+text t_stg_pq_lbl "Proposal #"
+text t_stg_pq_fail " (FAILED)"
 
 text t_st_lbl0 "Kyoto golden hour street (Image)"
 text t_st_lbl1 "Rainy neon street & solo piano (Video)"
@@ -750,12 +763,125 @@ put g_hb_meta_w 0 meta_w
 end
 end
 
+fn sp_emit_stage_proposal_bar sx uint sy uint sw uint sh uint to void
+put g_hb_stg_pq_y 0 0
+put g_hb_stg_pq_cmp_w 0 0
+put g_hb_stg_pq_acc_w 0 0
+put g_hb_stg_pq_rej_w 0 0
+if or eq pq_has_active 0 or lt sw 240 lt sh 120
+ret
+end
+pq_i = get g_pq_cur 0
+pq_ui = ulong pq_i
+pq_st = get g_pq_st pq_ui
+pq_mk = get g_pq_mask_ok pq_ui
+mx = get g_sp_mx 0
+my = get g_sp_my 0
+py = sub add sy sh 38
+bh = uint 26
+put g_hb_stg_pq_y 0 py
+
+tb_reset
+tb_app t_stg_pq_lbl
+idn = get g_pq_id_n pq_ui
+if gt idn 12
+idn = ulong 12
+end
+if gt idn 0
+tb_app_slice g_pq_id mul pq_ui PQ_ID_STRIDE idn
+end
+if eq pq_st PQ_ST_FAILED
+tb_app t_stg_pq_fail
+end
+lw_p = add fb_measure_utf8 g_tbuf 0 tb_len 11 16
+cw_p = add fb_measure_s t_stg_pq_ba 11 16
+aw_p = uint 0
+if and eq pq_st PQ_ST_READY_REVIEW eq pq_mk PQ_MASK_CLEAN
+aw_p = add fb_measure_s t_stg_pq_acc 11 16
+end
+rw_p = uint 0
+if or eq pq_st PQ_ST_PENDING_MASK eq pq_st PQ_ST_READY_REVIEW
+rw_p = add fb_measure_s t_stg_pq_rej 11 16
+end
+tot_w = add add lw_p cw_p 12
+if gt aw_p 0
+tot_w = add tot_w add aw_p 6
+end
+if gt rw_p 0
+tot_w = add tot_w add rw_p 6
+end
+if gt tot_w sub sw 24
+ret
+end
+bx = add sx div sub sw tot_w 2
+bdr_c = th_col TH_BORDER_HI
+if eq pq_st PQ_ST_FAILED
+bdr_c = th_col TH_BORDER_RED
+end
+dl_rrect bx py tot_w bh 13 th_col TH_TOAST
+dl_rstr bx py tot_w bh 13 1 bdr_c
+l_col = th_col TH_SUBTEXT
+if eq pq_st PQ_ST_FAILED
+l_col = th_col TH_RED
+end
+dl_text add bx 10 add py 7 11 l_col g_tbuf 0 tb_len
+cx = add bx lw_p
+cbg = th_col TH_CHIP
+cbdr = th_col TH_BORDER
+cfg = th_col TH_SUBTEXT
+if ne get g_pq_cmp_on 0 0
+cbg = th_col TH_THUMB
+cbdr = th_col TH_ACCENT_B
+cfg = th_col TH_WHITEHI
+else
+if ne ui_inrc mx my cx add py 3 cw_p 20 0
+cbg = th_col TH_CHIPHI
+cbdr = th_col TH_BORDER_HI
+cfg = th_col TH_WHITEHI
+end
+end
+dl_rrect cx add py 3 cw_p 20 10 cbg
+dl_rstr cx add py 3 cw_p 20 10 1 cbdr
+dl_text_s add cx 8 add py 7 11 cfg t_stg_pq_ba
+put g_hb_stg_pq_cmp_x 0 cx
+put g_hb_stg_pq_cmp_w 0 cw_p
+cx = add add cx cw_p 6
+if gt aw_p 0
+abg = th_col TH_THUMB
+abdr = th_col TH_ACCENT_B
+if ne ui_inrc mx my cx add py 3 aw_p 20 0
+abg = th_col TH_CHIPHI
+abdr = th_col TH_BORDER_HI
+end
+dl_rrect cx add py 3 aw_p 20 10 abg
+dl_rstr cx add py 3 aw_p 20 10 1 abdr
+dl_text_s add cx 8 add py 7 11 th_col TH_WHITEHI t_stg_pq_acc
+put g_hb_stg_pq_acc_x 0 cx
+put g_hb_stg_pq_acc_w 0 aw_p
+cx = add add cx aw_p 6
+end
+if gt rw_p 0
+rbg = th_col TH_CANCEL
+rbdr = th_col TH_BORDER_RED
+rfg = th_col TH_RED
+if ne ui_inrc mx my cx add py 3 rw_p 20 0
+rbg = th_col TH_CHIPHI
+rfg = th_col TH_WHITEHI
+end
+dl_rrect cx add py 3 rw_p 20 10 rbg
+dl_rstr cx add py 3 rw_p 20 10 1 rbdr
+dl_text_s add cx 8 add py 7 11 rfg t_stg_pq_rej
+put g_hb_stg_pq_rej_x 0 cx
+put g_hb_stg_pq_rej_w 0 rw_p
+end
+end
+
 fn sp_emit_frame lw uint lh uint to void
 put g_ui_lw 0 lw
 put g_sp_lw 0 lw
 sp_sync_flags
 cmp_act = uint 0
-if or ne get g_cmp_want 0 0 ne get g_cmp_on 0 0
+if or ne get g_cmp_want 0 0 or ne get g_cmp_on 0 0 and ne pq_has_active 0 ne get g_pq_cmp_on 0 0
 cmp_act = uint 1
 end
 cv_cmp_set cmp_act
@@ -792,6 +918,7 @@ dl_line add sx 16 sy sub add sx sw 16 sy th_col TH_CATCHLIGHT
 end
 sp_emit_quartz_corners sx sy sw sh
 sp_emit_stage_chrome sx sy sw sh cmp_act
+sp_emit_stage_proposal_bar sx sy sw sh
 if ne get g_sd_state 0 SD_ST_IDLE
 sp_emit_astrolabe sx sy sw sh
 end

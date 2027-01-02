@@ -53,6 +53,17 @@ const SDMA_ERR_RANGE          int 8
 const SDMA_ERR_SLOT_BUSY      int 9
 const SDMA_ERR_NOT_PREFETCHED int 10
 const SDMA_ERR_DUP_LAYER      int 11
+const SDMA_ERR_SLOT_INVALID   int 12
+const SDMA_ERR_ZERO_CAP       int 13
+const SDMA_ERR_OOB_TRANSFER   int 14
+
+note Runtime activation policy & auto-enable threshold
+const SDMA_POLICY_AUTO        uint 0
+const SDMA_POLICY_FORCE_OFF   uint 1
+const SDMA_POLICY_FORCE_ON    uint 2
+const SDMA_AUTO_VRAM_LIMIT_MB ulong 16384
+
+text sdmaEnvKey "OMEGAPULSAR_STREAM_DMA="
 
 note =========================================================================
 note Module State Globals
@@ -81,6 +92,11 @@ global sdmaLastConsumedFence  ulong 1
 global sdmaPrefetchCount      ulong 1
 global sdmaConsumeCount       ulong 1
 global sdmaOverlapCount       ulong 1
+global sdmaBytesTransferred   ulong 1
+global sdmaSwapsCompleted     ulong 1
+global sdmaActiveEnabled      uint 1
+global sdmaActiveBudgetMb     ulong 1
+global sdmaEnvBuf             uchar 64
 
 note Last budget plan outputs
 global sdmaPlanTier           uint 1
@@ -117,6 +133,8 @@ fn sdma_ring_reset to void
   put sdmaPrefetchCount 0 0
   put sdmaConsumeCount 0 0
   put sdmaOverlapCount 0 0
+  put sdmaBytesTransferred 0 0
+  put sdmaSwapsCompleted 0 0
 end
 
 fn sdma_ring_init slot_bytes ulong num_layers ulong layer_bytes ulong to int
@@ -500,4 +518,206 @@ end
 
 fn sdma_plan_ring_mb to ulong
   ret get sdmaPlanRingMb 0
+end
+
+note =========================================================================
+note 5. Runtime Activation Policy, Staging Ring Transfer & Worker Lifecycle
+note =========================================================================
+
+fn sdma_resolve_enable policy uint vram_budget_mb ulong to uint
+  ensures le result 1
+  if eq policy SDMA_POLICY_FORCE_OFF
+    ret 0
+  end
+  if eq policy SDMA_POLICY_FORCE_ON
+    ret 1
+  end
+  if and gt vram_budget_mb 0 le vram_budget_mb SDMA_AUTO_VRAM_LIMIT_MB
+    ret 1
+  end
+  ret 0
+end
+
+fn sdma_scan_env_policy to uint
+  ensures le result SDMA_POLICY_FORCE_ON
+  c = envcnt
+  kl = len sdmaEnvKey
+  i = ulong 0
+  while lt long i c bound 100000
+    k = envread i sdmaEnvBuf 0 63
+    if gt k long kl
+      uk = ulong k
+      ok = true
+      for j ulong kl bound 32
+        if ne get sdmaEnvBuf j get sdmaEnvKey j
+          ok = false
+          break
+        end
+      end
+      if ok
+        if eq sub uk kl 1
+          ch = get sdmaEnvBuf kl
+          if eq ch 49
+            ret SDMA_POLICY_FORCE_ON
+          end
+          if eq ch 48
+            ret SDMA_POLICY_FORCE_OFF
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret SDMA_POLICY_AUTO
+end
+
+fn sdma_validate_transfer slot ulong slot_cap ulong src_len ulong src_off ulong nbytes ulong to int
+  ensures and ge result SDMA_OK le result SDMA_ERR_OOB_TRANSFER
+  if ge slot SDMA_SLOTS
+    put sdmaLastErr 0 SDMA_ERR_SLOT_INVALID
+    ret SDMA_ERR_SLOT_INVALID
+  end
+  if or eq slot_cap 0 eq nbytes 0
+    put sdmaLastErr 0 SDMA_ERR_ZERO_CAP
+    ret SDMA_ERR_ZERO_CAP
+  end
+  if gt slot_cap div SDMA_U64_MAX SDMA_SLOTS
+    put sdmaLastErr 0 SDMA_ERR_OVERFLOW
+    ret SDMA_ERR_OVERFLOW
+  end
+  if gt nbytes slot_cap
+    put sdmaLastErr 0 SDMA_ERR_OOB_TRANSFER
+    ret SDMA_ERR_OOB_TRANSFER
+  end
+  if gt src_off src_len
+    put sdmaLastErr 0 SDMA_ERR_OOB_TRANSFER
+    ret SDMA_ERR_OOB_TRANSFER
+  end
+  if gt nbytes sub src_len src_off
+    put sdmaLastErr 0 SDMA_ERR_OOB_TRANSFER
+    ret SDMA_ERR_OOB_TRANSFER
+  end
+  if and ne get sdmaInit 0 0 ne get sdmaSlotState slot SDMA_SLOT_FREE
+    put sdmaLastErr 0 SDMA_ERR_SLOT_BUSY
+    ret SDMA_ERR_SLOT_BUSY
+  end
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+fn sdma_stage_transfer dst edit uchar * src view uchar * slot ulong slot_cap ulong src_off ulong nbytes ulong to int
+  ensures and ge result SDMA_OK le result SDMA_ERR_OOB_TRANSFER
+  vrc = sdma_validate_transfer slot slot_cap len src src_off nbytes
+  if ne vrc SDMA_OK
+    ret vrc
+  end
+  need_dst = mul SDMA_SLOTS slot_cap
+  if lt len dst need_dst
+    put sdmaLastErr 0 SDMA_ERR_OOB_TRANSFER
+    ret SDMA_ERR_OOB_TRANSFER
+  end
+  dst_base = mul slot slot_cap
+  for i ulong nbytes bound 67108864
+    put dst add dst_base i get src add src_off i
+  end
+  put sdmaBytesTransferred 0 add get sdmaBytesTransferred 0 nbytes
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+fn sdma_worker_configure policy uint vram_budget_mb ulong fixed_overhead_mb ulong num_layers ulong layer_mb ulong slot_bytes ulong to int
+  ensures and ge result SDMA_OK le result SDMA_ERR_OOB_TRANSFER
+  sdma_ring_reset
+  sdma_plan_reset
+  put sdmaActiveEnabled 0 0
+  put sdmaActiveBudgetMb 0 vram_budget_mb
+
+  en = sdma_resolve_enable policy vram_budget_mb
+  if eq en 0
+    put sdmaLastErr 0 SDMA_OK
+    ret SDMA_OK
+  end
+
+  if eq layer_mb 0
+    put sdmaLastErr 0 SDMA_ERR_LAYER_BYTES
+    ret SDMA_ERR_LAYER_BYTES
+  end
+  if gt layer_mb div SDMA_U64_MAX SDMA_MIB_BYTES
+    put sdmaLastErr 0 SDMA_ERR_OVERFLOW
+    ret SDMA_ERR_OVERFLOW
+  end
+  layer_bytes = mul layer_mb SDMA_MIB_BYTES
+
+  rc = sdma_ring_init slot_bytes num_layers layer_bytes
+  if ne rc SDMA_OK
+    ret rc
+  end
+
+  pk = sdma_plan_budget vram_budget_mb fixed_overhead_mb num_layers layer_mb
+  if eq pk 0
+    ret get sdmaLastErr 0
+  end
+
+  put sdmaActiveEnabled 0 1
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+fn sdma_schedule_pass start_layer ulong count ulong to int
+  ensures and ge result SDMA_OK le result SDMA_ERR_OOB_TRANSFER
+  if eq get sdmaActiveEnabled 0 0
+    ret SDMA_OK
+  end
+  if eq count 0
+    ret SDMA_OK
+  end
+  if eq get sdmaInit 0 0
+    put sdmaLastErr 0 SDMA_ERR_UNINIT
+    ret SDMA_ERR_UNINIT
+  end
+  nlay = get sdmaNumLayers 0
+  if or ge start_layer nlay gt count sub nlay start_layer
+    put sdmaLastErr 0 SDMA_ERR_RANGE
+    ret SDMA_ERR_RANGE
+  end
+
+  rc0 = sdma_step_prefetch start_layer
+  if ne rc0 SDMA_OK
+    ret rc0
+  end
+  k = ulong 0
+  while lt k count bound 1024
+    cur = add start_layer k
+    if lt add k 1 count
+      rcp = sdma_step_prefetch add cur 1
+      if ne rcp SDMA_OK
+        ret rcp
+      end
+    end
+    rcc = sdma_step_consume cur
+    if ne rcc SDMA_OK
+      ret rcc
+    end
+    put sdmaBytesTransferred 0 add get sdmaBytesTransferred 0 get sdmaLayerBytes 0
+    put sdmaSwapsCompleted 0 add get sdmaSwapsCompleted 0 1
+    k = add k 1
+  end
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+fn sdma_active_enabled to uint
+  ret get sdmaActiveEnabled 0
+end
+
+fn sdma_active_budget_mb to ulong
+  ret get sdmaActiveBudgetMb 0
+end
+
+fn sdma_bytes_transferred to ulong
+  ret get sdmaBytesTransferred 0
+end
+
+fn sdma_swaps_completed to ulong
+  ret get sdmaSwapsCompleted 0
 end

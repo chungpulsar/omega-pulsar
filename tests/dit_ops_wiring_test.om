@@ -1,0 +1,436 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Live RTX 4090 Shared DiT Ops Wiring Test (tests/dit_ops_wiring_test.om).
+note Verifies live flux3_vk.om dispatch of shared spv_dit_ops.om kernels on RTX 4090:
+note   1. f3_build_pipes compiles all 27 pipelines (including SharedRMSNorm/RoPE/SwiGLU/AdaLNZero).
+note   2. Safe A/B toggle f3_set_shared_dit_ops / f3_get_shared_dit_ops (default 0, toggles 1/0).
+note   3. Live GPU parity vs CPU dit_ops.om oracles (max_abs_err < 1e-5) + microsecond timings:
+note      - f3_dit_rmsnorm    (16 rows x 128 dim, eps=1e-5)
+note      - f3_dit_rope       (seq=32, head_dim=64, theta=10000)
+note      - f3_dit_swiglu     (2048 elements)
+note      - f3_dit_adaln_zero (16 rows x 128 dim, eps=1e-6)
+note   4. 6 fail-closed negative-control mutants (dim=0, odd RoPE dim, unaligned offset,
+note      out-of-range rows, NaN eps, N=0).
+
+const DOW_ROWS  ulong 16
+const DOW_DIM   ulong 128
+const DOW_ELEMS ulong 2048
+const DOW_SEQ   ulong 32
+const DOW_HD    ulong 64
+const DOW_PAIRS ulong 1024
+
+text dowPassRms   "DIT_OPS_WIRING_TEST PASS rms_err="
+text dowMidRope   " rope_err="
+text dowMidSwi    " swiglu_err="
+text dowMidAda    " adaln_err="
+text dowMidUs1    " rms_us="
+text dowMidUs2    " rope_us="
+text dowMidUs3    " swiglu_us="
+text dowMidUs4    " adaln_us="
+text dowPassEnd   " mutants=6/6\n"
+text dowFail      "DIT_OPS_WIRING_TEST FAIL step="
+
+global dowInA     f32 2048
+global dowInB     f32 2048
+global dowInC     f32 1024
+global dowGpu     f32 2048
+global dowRowIn   f32 128
+global dowW       f32 128
+global dowShift   f32 128
+global dowScale   f32 128
+global dowGate    f32 128
+global dowInvF    f64 64
+global dowNumBuf  uchar 32
+
+fn dow_die code ulong to void
+  ign1 = write 1 dowFail 0 len dowFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn dow_write_ulong v ulong to void
+  if eq v 0
+    put dowNumBuf 0 48
+    ign0 = write 1 dowNumBuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put dowNumBuf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 32
+    ign1 = write 1 dowNumBuf sub sub n 1 i 1
+  end
+end
+
+fn dow_write_f32 val f32 to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  if gt whole 9
+    whole = ulong 9
+  end
+  frac = sub v f64 whole
+  scaled = ulong add mul frac f64 100000000.0 f64 0.5
+  if ge scaled 100000000
+    scaled = ulong 99999999
+  end
+  put dowNumBuf 0 uchar add 48 whole
+  put dowNumBuf 1 46
+  divv = ulong 10000000
+  remv = scaled
+  for i ulong 8 bound 8
+    dig = div remv divv
+    remv = rem remv divv
+    put dowNumBuf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 dowNumBuf 0 10
+end
+
+fn dow_is_bad_f32 x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn dow_abs_f32 x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+fn dow_max_err a view f32 * b view f32 * n ulong to f32
+  m = 0.0f32
+  for i ulong n bound 4096
+    va = get a i
+    vb = get b i
+    if or dow_is_bad_f32 va dow_is_bad_f32 vb
+      ret 999.0f32
+    end
+    d = dow_abs_f32 sub va vb
+    if gt d m
+      m = d
+    end
+  end
+  ret m
+end
+
+fn dow_upload_work src view f32 * dst_bytes ulong n ulong stg ulong to bool
+  for i ulong n bound 4096
+    vk_w32 add 16384 mul i 4 bitcast uint get src i
+  end
+  ret vk_upload VK_BUF_WORK dst_bytes stg mul n 4
+end
+
+fn dow_download_work src_bytes ulong n ulong stg ulong to bool
+  if not vk_download stg VK_BUF_WORK src_bytes mul n 4
+    ret false
+  end
+  for i ulong n bound 4096
+    put dowGpu i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  ret true
+end
+
+fn dow_run_mutants to void
+  note Mutant 1: dim == 0 in f3_dit_rmsnorm MUST fail closed
+  if f3_dit_rmsnorm 0 8192 16384 DOW_ROWS 0 bitcast uint 0.00001f32
+    dow_die 61
+  end
+
+  note Mutant 2: odd head_dim == 63 in f3_dit_rope MUST fail closed
+  if f3_dit_rope 0 8192 12288 16384 DOW_SEQ 63
+    dow_die 62
+  end
+
+  note Mutant 3: unaligned offset offOut == 2 in f3_dit_swiglu MUST fail closed
+  if f3_dit_swiglu 0 8192 2 DOW_ELEMS
+    dow_die 63
+  end
+
+  note Mutant 4: out-of-range row count rows == 65537 in f3_dit_adaln_zero MUST fail closed
+  if f3_dit_adaln_zero 0 8192 16384 65537 DOW_DIM bitcast uint 0.000001f32
+    dow_die 64
+  end
+
+  note Mutant 5: NaN eps_bits in f3_dit_rmsnorm MUST fail closed
+  if f3_dit_rmsnorm 0 8192 16384 DOW_ROWS DOW_DIM uint 0x7fc00000
+    dow_die 65
+  end
+
+  note Mutant 6: N == 0 in f3_dit_swiglu MUST fail closed
+  if f3_dit_swiglu 0 8192 16384 0
+    dow_die 66
+  end
+end
+
+fn main to int
+  note 1. Init RTX 4090 direct SM_89 context & build all 27 FLUX.3 pipelines
+  if not vk_init 67108864 16777216 4194304 4194304
+    dow_die 1
+  end
+  if not f3_build_pipes
+    dow_die 2
+  end
+
+  note 2. Verify safe A/B toggle default=0 and round-trip 1 -> 0 -> 1
+  if ne f3_get_shared_dit_ops 0
+    dow_die 3
+  end
+  f3_set_shared_dit_ops 1
+  if ne f3_get_shared_dit_ops 1
+    dow_die 4
+  end
+  f3_set_shared_dit_ops 0
+  if ne f3_get_shared_dit_ops 0
+    dow_die 5
+  end
+  f3_set_shared_dit_ops 1
+
+  stg = add get vkState 14 16384
+  tol = 0.00001f32
+  dowRef = new f32 2048 0.0f32
+  dowRowOut = new f32 128 0.0f32
+  dowMod = new f32 384 0.0f32
+
+  note =======================================================================
+  note 3. Live GPU RMSNorm via f3_dit_rmsnorm (16 rows x 128 dim, eps=1e-5)
+  note =======================================================================
+  for i ulong DOW_ELEMS bound 2048
+    xi = sub long rem add mul i 19 7 29 14
+    put dowInA i mul f32 xi 0.13f32
+  end
+  for i ulong DOW_DIM bound 128
+    wi = add long rem add mul i 11 3 17 5
+    put dowW i mul f32 wi 0.09f32
+  end
+  if not dow_upload_work dowInA 0 DOW_ELEMS stg
+    dow_die 6
+  end
+  if not dow_upload_work dowW 8192 DOW_DIM stg
+    dow_die 7
+  end
+
+  rms_eps = 0.00001f32
+  rms_eps_u = bitcast uint rms_eps
+  if or not f3_dit_rmsnorm 0 8192 16384 DOW_ROWS DOW_DIM rms_eps_u not f3_flush
+    dow_die 8
+  end
+  t0_rms = monons
+  for it ulong 10 bound 10
+    if or not f3_dit_rmsnorm 0 8192 16384 DOW_ROWS DOW_DIM rms_eps_u not f3_flush
+      dow_die 9
+    end
+  end
+  t1_rms = monons
+  rms_us = div sub ulong t1_rms ulong t0_rms 10000
+
+  if not dow_download_work 16384 DOW_ELEMS stg
+    dow_die 10
+  end
+  for r ulong DOW_ROWS bound 16
+    roff = mul r DOW_DIM
+    for c ulong DOW_DIM bound 128
+      put dowRowIn c get dowInA add roff c
+    end
+    if ne ditop_rmsnorm_f32 dowRowOut dowRowIn dowW long DOW_DIM rms_eps DITOP_OK
+      dow_die 11
+    end
+    for c ulong DOW_DIM bound 128
+      put dowRef add roff c get dowRowOut c
+    end
+  end
+  err_rms = dow_max_err dowGpu dowRef DOW_ELEMS
+  if ge err_rms tol
+    dow_die 12
+  end
+
+  note =======================================================================
+  note 4. Live GPU RoPE via f3_dit_rope (seq=32, hd=64, theta=10000)
+  note =======================================================================
+  for i ulong DOW_ELEMS bound 2048
+    xi = sub long rem add mul i 23 5 31 15
+    v = mul f32 xi 0.11f32
+    put dowInA i v
+    put dowRef i v
+  end
+  theta = 10000.0f32
+  half = div DOW_HD 2
+  ln_th = ditop_ln_f64 f64 theta
+  for i ulong half bound 64
+    ex = neg mul ln_th div mul f64 2.0 f64 i f64 DOW_HD
+    put dowInvF i ditop_exp_f64 ex
+  end
+  for pos ulong DOW_SEQ bound 32
+    for i ulong half bound 64
+      ang = mul f64 pos get dowInvF i
+      idx = add mul pos half i
+      put dowInB idx f32 ditop_cos_f64 ang
+      put dowInC idx f32 ditop_sin_f64 ang
+    end
+  end
+  if not dow_upload_work dowInA 0 DOW_ELEMS stg
+    dow_die 13
+  end
+  if not dow_upload_work dowInB 8192 DOW_PAIRS stg
+    dow_die 14
+  end
+  if not dow_upload_work dowInC 12288 DOW_PAIRS stg
+    dow_die 15
+  end
+
+  if or not f3_dit_rope 0 8192 12288 16384 DOW_SEQ DOW_HD not f3_flush
+    dow_die 16
+  end
+  t0_rope = monons
+  for it ulong 10 bound 10
+    if or not f3_dit_rope 0 8192 12288 16384 DOW_SEQ DOW_HD not f3_flush
+      dow_die 17
+    end
+  end
+  t1_rope = monons
+  rope_us = div sub ulong t1_rope ulong t0_rope 10000
+
+  if not dow_download_work 16384 DOW_ELEMS stg
+    dow_die 18
+  end
+  if ne ditop_rope_apply_f32 dowRef long DOW_SEQ long DOW_HD theta DITOP_OK
+    dow_die 19
+  end
+  err_rope = dow_max_err dowGpu dowRef DOW_ELEMS
+  if ge err_rope tol
+    dow_die 20
+  end
+
+  note =======================================================================
+  note 5. Live GPU SwiGLU via f3_dit_swiglu (2048 elements)
+  note =======================================================================
+  for i ulong DOW_ELEMS bound 2048
+    gi = sub long rem add mul i 17 9 37 18
+    ui = sub long rem add mul i 13 3 23 11
+    put dowInA i mul f32 gi 0.15f32
+    put dowInB i mul f32 ui 0.12f32
+  end
+  if not dow_upload_work dowInA 0 DOW_ELEMS stg
+    dow_die 21
+  end
+  if not dow_upload_work dowInB 8192 DOW_ELEMS stg
+    dow_die 22
+  end
+
+  if or not f3_dit_swiglu 0 8192 16384 DOW_ELEMS not f3_flush
+    dow_die 23
+  end
+  t0_swi = monons
+  for it ulong 10 bound 10
+    if or not f3_dit_swiglu 0 8192 16384 DOW_ELEMS not f3_flush
+      dow_die 24
+    end
+  end
+  t1_swi = monons
+  swi_us = div sub ulong t1_swi ulong t0_swi 10000
+
+  if not dow_download_work 16384 DOW_ELEMS stg
+    dow_die 25
+  end
+  if ne ditop_swiglu_f32 dowRef dowInA dowInB long DOW_ELEMS DITOP_OK
+    dow_die 26
+  end
+  err_swi = dow_max_err dowGpu dowRef DOW_ELEMS
+  if ge err_swi tol
+    dow_die 27
+  end
+
+  note =======================================================================
+  note 6. Live GPU AdaLN-Zero via f3_dit_adaln_zero (16 rows x 128 dim, eps=1e-6)
+  note =======================================================================
+  for i ulong DOW_ELEMS bound 2048
+    xi = sub long rem add mul i 29 11 41 20
+    put dowInA i mul f32 xi 0.14f32
+  end
+  for i ulong DOW_DIM bound 128
+    shi = sub long rem add mul i 7 1 19 9
+    sci = sub long rem add mul i 11 5 23 11
+    gti = sub long rem add mul i 13 2 17 8
+    put dowShift i mul f32 shi 0.05f32
+    put dowScale i mul f32 sci 0.06f32
+    put dowGate i mul f32 gti 0.08f32
+  end
+  if ne ditop_pack_adaln_mod dowMod dowShift dowScale dowGate DITOP_OK
+    dow_die 28
+  end
+  if not dow_upload_work dowInA 0 DOW_ELEMS stg
+    dow_die 29
+  end
+  if not dow_upload_work dowMod 8192 384 stg
+    dow_die 30
+  end
+
+  ada_eps = 0.000001f32
+  ada_eps_u = bitcast uint ada_eps
+  if or not f3_dit_adaln_zero 0 8192 16384 DOW_ROWS DOW_DIM ada_eps_u not f3_flush
+    dow_die 31
+  end
+  t0_ada = monons
+  for it ulong 10 bound 10
+    if or not f3_dit_adaln_zero 0 8192 16384 DOW_ROWS DOW_DIM ada_eps_u not f3_flush
+      dow_die 32
+    end
+  end
+  t1_ada = monons
+  ada_us = div sub ulong t1_ada ulong t0_ada 10000
+
+  if not dow_download_work 16384 DOW_ELEMS stg
+    dow_die 33
+  end
+  for r ulong DOW_ROWS bound 16
+    roff = mul r DOW_DIM
+    for c ulong DOW_DIM bound 128
+      put dowRowIn c get dowInA add roff c
+    end
+    if ne ditop_adaln_zero_f32 dowRowOut dowRowIn dowMod long DOW_DIM DITOP_OK
+      dow_die 34
+    end
+    for c ulong DOW_DIM bound 128
+      put dowRef add roff c get dowRowOut c
+    end
+  end
+  err_ada = dow_max_err dowGpu dowRef DOW_ELEMS
+  if ge err_ada tol
+    dow_die 35
+  end
+
+  note 7. Negative-control mutants (6/6 must fail closed)
+  dow_run_mutants
+
+  note 8. Emit PASS summary
+  ign_1 = write 1 dowPassRms 0 len dowPassRms
+  dow_write_f32 err_rms
+  ign_2 = write 1 dowMidRope 0 len dowMidRope
+  dow_write_f32 err_rope
+  ign_3 = write 1 dowMidSwi 0 len dowMidSwi
+  dow_write_f32 err_swi
+  ign_4 = write 1 dowMidAda 0 len dowMidAda
+  dow_write_f32 err_ada
+  ign_5 = write 1 dowMidUs1 0 len dowMidUs1
+  dow_write_ulong rms_us
+  ign_6 = write 1 dowMidUs2 0 len dowMidUs2
+  dow_write_ulong rope_us
+  ign_7 = write 1 dowMidUs3 0 len dowMidUs3
+  dow_write_ulong swi_us
+  ign_8 = write 1 dowMidUs4 0 len dowMidUs4
+  dow_write_ulong ada_us
+  ign_9 = write 1 dowPassEnd 0 len dowPassEnd
+  ret 0
+end

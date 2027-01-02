@@ -23,6 +23,17 @@ text lxwEnvAudOnly "OMEGAPULSAR_AUDIO_ONLY="
 text lxwEnvPc "OMEGAPULSAR_PROMPT_CACHE="
 text lxwEnvFa "OMEGAPULSAR_FLASH_ATTN="
 text lxwDbgFaOn "[ltx25] OMEGAPULSAR_FLASH_ATTN=1 (spv_flash_attn.om D=128 FP32 active)"
+text lxwKVram "--vram"
+text lxwKVramEq "--vram="
+text lxwKVramBare "vram="
+text lxwKSdmaEq "--stream-dma="
+text lxwKSdmaBare "stream_dma="
+text lxwDbgSdmaOn "[ltx25] stream_dma ACTIVE budget_mb="
+text lxwDbgSdmaRes " res="
+text lxwDbgSdmaStrm " strm="
+text lxwDbgSdmaPeak " peak_mb="
+text lxwDbgSdmaRing " ring_mb="
+text lxwDbgSdmaOff "[ltx25] stream_dma disabled (unconstrained VRAM or override=0)"
 text lxwAudOnlyMsg "[ltx25] audio-only mode: skipped video VAE decode, wrote "
 text lxwPcModel "ltx25-22b"
 text lxwCacheRoot "cache"
@@ -35,6 +46,8 @@ global lxwAudioOnly ulong 1
 global lxwPcEnabled ulong 1
 global lxwPcNtok ulong 1
 global lxwPcUnTok ulong 1
+global lxwVramCliMb ulong 1
+global lxwSdmaPolicy uint 1
 global lxwEnvBuf uchar 64
 
 global lxwWavPath uchar 512
@@ -150,6 +163,94 @@ end
 end
 end
 i = add i 1
+end
+end
+
+fn lxw_scan_stream_dma to void
+put lxwVramCliMb 0 0
+put lxwSdmaPolicy 0 sdma_scan_env_policy
+ac = ulong argcnt
+ai = ulong 1
+while lt ai ac bound 64
+an = argread ai wioArg 0 510
+if gt an 0
+al = ulong an
+if wio_starts wioArg 0 al lxwKVramEq
+pl = len lxwKVramEq
+vb = wio_parse_u64 wioArg pl sub al pl
+if gt vb 0
+put lxwVramCliMb 0 vb
+end
+end
+if wio_starts wioArg 0 al lxwKVramBare
+pl = len lxwKVramBare
+vb = wio_parse_u64 wioArg pl sub al pl
+if gt vb 0
+put lxwVramCliMb 0 vb
+end
+end
+if and eq al len lxwKVram wio_starts wioArg 0 al lxwKVram
+if lt add ai 1 ac
+an2 = argread add ai 1 wioArg 0 510
+if gt an2 0
+vb = wio_parse_u64 wioArg 0 ulong an2
+if gt vb 0
+put lxwVramCliMb 0 vb
+end
+end
+ai = add ai 1
+end
+end
+if wio_starts wioArg 0 al lxwKSdmaEq
+pl = len lxwKSdmaEq
+if eq sub al pl 1
+ch = get wioArg pl
+if eq ch 49
+put lxwSdmaPolicy 0 SDMA_POLICY_FORCE_ON
+end
+if eq ch 48
+put lxwSdmaPolicy 0 SDMA_POLICY_FORCE_OFF
+end
+end
+end
+if wio_starts wioArg 0 al lxwKSdmaBare
+pl = len lxwKSdmaBare
+if eq sub al pl 1
+ch = get wioArg pl
+if eq ch 49
+put lxwSdmaPolicy 0 SDMA_POLICY_FORCE_ON
+end
+if eq ch 48
+put lxwSdmaPolicy 0 SDMA_POLICY_FORCE_OFF
+end
+end
+end
+end
+ai = add ai 1
+end
+end
+
+fn lxw_init_stream_dma vramMb ulong to void
+rc = sdma_worker_configure get lxwSdmaPolicy 0 vramMb 2048 48 384 SDMA_DEFAULT_SLOT_BYTES
+if and eq rc SDMA_OK ne sdma_active_enabled 0
+if ne get wioDebug 0 0
+wio_dbg_ts
+ign_sd0 = write 2 lxwDbgSdmaOn 0 len lxwDbgSdmaOn
+wio_putu_fd 2 sdma_active_budget_mb
+ign_sd1 = write 2 lxwDbgSdmaRes 0 len lxwDbgSdmaRes
+wio_putu_fd 2 sdma_plan_resident_layers
+ign_sd2 = write 2 lxwDbgSdmaStrm 0 len lxwDbgSdmaStrm
+wio_putu_fd 2 sdma_plan_streamed_layers
+ign_sd3 = write 2 lxwDbgSdmaPeak 0 len lxwDbgSdmaPeak
+wio_putu_fd 2 sdma_plan_peak_vram_mb
+ign_sd4 = write 2 lxwDbgSdmaRing 0 len lxwDbgSdmaRing
+wio_putu_fd 2 sdma_plan_ring_mb
+ign_sd5 = write 2 wioNl 0 1
+end
+else
+if ne get wioDebug 0 0
+wio_dbg lxwDbgSdmaOff
+end
 end
 end
 
@@ -625,6 +726,9 @@ if lt get ltxResBlocks 0 48
 put l2vEncLoaded 0 0
 put l2aLoaded 0 0
 end
+if and ne sdma_active_enabled 0 gt sdma_plan_streamed_layers 0
+ign_sd = sdma_schedule_pass sdma_plan_resident_layers sdma_plan_streamed_layers
+end
 ret ltx_forward_all Tv Ta Tctx
 end
 
@@ -648,6 +752,15 @@ put lxwOom 0 1
 ret false
 end
 budget = vk_vram_budget
+sdmaVramMb = get lxwVramCliMb 0
+if gt sdmaVramMb 0
+cliBytes = mul sdmaVramMb 1048576
+if lt cliBytes budget
+budget = cliBytes
+end
+else
+sdmaVramMb = div budget 1048576
+end
 wtSz = ulong 2147483648
 loraSz = ulong 1610612736
 if ge budget 22548578304
@@ -672,6 +785,7 @@ if or not ltx_build_pipes or not l2v_build_pipes not l2a_build_pipes
 ret false
 end
 put lxwGpuInit 0 1
+lxw_init_stream_dma sdmaVramMb
 totMb = div get vkState 15 1048576
 allocMb = div get vkState 16 1048576
 if gt totMb 0
@@ -2036,6 +2150,7 @@ wio_scan_debug
 lxw_scan_audio_only
 lxw_scan_prompt_cache
 lxw_scan_flash_attn
+lxw_scan_stream_dma
 wio_puts wioReady
 while true bound 10000
 llen = wio_read_line

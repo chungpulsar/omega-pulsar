@@ -1,0 +1,347 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + 5 negative-control mutants for:
+note   Live Stream-DMA worker wiring (src/gpu/stream_dma.om + flux3/ltx25 lifecycle)
+note Composes after: hdr om2 + src/gpu/stream_dma.om
+
+text t_sdmaw_pass "STREAM_DMA_WIRING_TEST PASS\n"
+text t_sdmaw_fail "STREAM_DMA_WIRING_TEST FAIL step="
+
+fn sdmaw_fail step ulong to int
+  ign = write 2 t_sdmaw_fail 0 len t_sdmaw_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+note =========================================================================
+note Positive Test 1: Env / VRAM Budget Activation Policy & Worker Configure
+note =========================================================================
+fn test_sdmaw_policy_and_lifecycle to int
+  note Auto-enable when constrained (<= 16384 MiB), disabled on 24 GB (24576 MiB)
+  if ne sdma_resolve_enable SDMA_POLICY_AUTO 8192 1
+    ret sdmaw_fail 1
+  end
+  if ne sdma_resolve_enable SDMA_POLICY_AUTO 12288 1
+    ret sdmaw_fail 2
+  end
+  if ne sdma_resolve_enable SDMA_POLICY_AUTO 16384 1
+    ret sdmaw_fail 3
+  end
+  if ne sdma_resolve_enable SDMA_POLICY_AUTO 24576 0
+    ret sdmaw_fail 4
+  end
+
+  note Explicit FORCE_ON (=1) enables even on 24 GB; FORCE_OFF (=0) disables even on 8 GB
+  if ne sdma_resolve_enable SDMA_POLICY_FORCE_ON 24576 1
+    ret sdmaw_fail 5
+  end
+  if ne sdma_resolve_enable SDMA_POLICY_FORCE_OFF 8192 0
+    ret sdmaw_fail 6
+  end
+  if ne sdma_resolve_enable SDMA_POLICY_FORCE_OFF 16384 0
+    ret sdmaw_fail 7
+  end
+
+  note Live env scanner returns expected policy (optional arg1: "1" -> FORCE_ON, "0" -> FORCE_OFF, "a" -> AUTO)
+  ab = new uchar 8 0
+  ep = sdma_scan_env_policy
+  if gt ep SDMA_POLICY_FORCE_ON
+    ret sdmaw_fail 8
+  end
+  ac = ulong argcnt
+  if gt ac 1
+    an = argread ulong 1 ab 0 7
+    if eq an 1
+      ch = get ab 0
+      if and eq ch 49 ne ep SDMA_POLICY_FORCE_ON
+        ret sdmaw_fail 9
+      end
+      if and eq ch 48 ne ep SDMA_POLICY_FORCE_OFF
+        ret sdmaw_fail 9
+      end
+      if and eq ch 97 ne ep SDMA_POLICY_AUTO
+        ret sdmaw_fail 9
+      end
+    end
+  end
+
+  note 24 GB RTX 4090 AUTO mode: cleanly disabled, zero overhead
+  rc = sdma_worker_configure SDMA_POLICY_AUTO 24576 2048 48 384 SDMA_DEFAULT_SLOT_BYTES
+  if ne rc SDMA_OK
+    ret sdmaw_fail 10
+  end
+  if ne sdma_active_enabled 0
+    ret sdmaw_fail 11
+  end
+  if ne sdma_schedule_pass 0 48 SDMA_OK
+    ret sdmaw_fail 12
+  end
+  if ne sdma_bytes_transferred 0
+    ret sdmaw_fail 13
+  end
+
+  note Force-OFF on 8 GB: cleanly disabled
+  rc = sdma_worker_configure SDMA_POLICY_FORCE_OFF 8192 2048 33 256 SDMA_DEFAULT_SLOT_BYTES
+  if ne rc SDMA_OK
+    ret sdmaw_fail 14
+  end
+  if ne sdma_active_enabled 0
+    ret sdmaw_fail 15
+  end
+
+  note FLUX.3 33-block DiT on 8 GB (8192 MiB) AUTO mode: active streaming
+  rc = sdma_worker_configure SDMA_POLICY_AUTO 8192 2048 33 256 SDMA_DEFAULT_SLOT_BYTES
+  if ne rc SDMA_OK
+    ret sdmaw_fail 20
+  end
+  if ne sdma_active_enabled 1
+    ret sdmaw_fail 21
+  end
+  if ne sdma_active_budget_mb 8192
+    ret sdmaw_fail 22
+  end
+  if ne sdma_plan_mode SDMA_MODE_STREAMING
+    ret sdmaw_fail 23
+  end
+  if gt sdma_plan_peak_vram_mb sdma_plan_usable_vram_mb
+    ret sdmaw_fail 24
+  end
+  f_res = sdma_plan_resident_layers
+  f_strm = sdma_plan_streamed_layers
+  if or eq f_strm 0 ne add f_res f_strm 33
+    ret sdmaw_fail 25
+  end
+  rc = sdma_schedule_pass f_res f_strm
+  if ne rc SDMA_OK
+    ret sdmaw_fail 26
+  end
+  if ne sdma_swaps_completed f_strm
+    ret sdmaw_fail 27
+  end
+  if ne sdma_bytes_transferred mul f_strm mul 256 SDMA_MIB_BYTES
+    ret sdmaw_fail 28
+  end
+  if ne sdma_overlap_count sub f_strm 1
+    ret sdmaw_fail 29
+  end
+
+  note LTX-2.5 48-block DiT on 16 GB (16384 MiB) AUTO mode: active streaming (35 res + 13 strm)
+  rc = sdma_worker_configure SDMA_POLICY_AUTO 16384 2048 48 384 SDMA_DEFAULT_SLOT_BYTES
+  if ne rc SDMA_OK
+    ret sdmaw_fail 30
+  end
+  if ne sdma_active_enabled 1
+    ret sdmaw_fail 31
+  end
+  if ne sdma_plan_resident_layers 35
+    ret sdmaw_fail 32
+  end
+  if ne sdma_plan_streamed_layers 13
+    ret sdmaw_fail 33
+  end
+  rc = sdma_schedule_pass 35 13
+  if ne rc SDMA_OK
+    ret sdmaw_fail 34
+  end
+  if ne sdma_swaps_completed 13
+    ret sdmaw_fail 35
+  end
+  if ne sdma_bytes_transferred mul 13 mul 384 SDMA_MIB_BYTES
+    ret sdmaw_fail 36
+  end
+  if ne sdma_overlap_count 12
+    ret sdmaw_fail 37
+  end
+  if or ne sdma_slot_state 0 SDMA_SLOT_FREE ne sdma_slot_state 1 SDMA_SLOT_FREE
+    ret sdmaw_fail 38
+  end
+
+  note Force-ON on 24 GB: active with RESIDENT mode (0 streamed layers)
+  rc = sdma_worker_configure SDMA_POLICY_FORCE_ON 24576 2048 48 384 SDMA_DEFAULT_SLOT_BYTES
+  if ne rc SDMA_OK
+    ret sdmaw_fail 39
+  end
+  if ne sdma_active_enabled 1
+    ret sdmaw_fail 40
+  end
+  if ne sdma_plan_mode SDMA_MODE_RESIDENT
+    ret sdmaw_fail 41
+  end
+  if ne sdma_plan_streamed_layers 0
+    ret sdmaw_fail 42
+  end
+  ret 0
+end
+
+note =========================================================================
+note Positive Test 2: Zero-Corruption Ping-Pong Payload Transfer & Accounting
+note =========================================================================
+fn test_sdmaw_pingpong_payload to int
+  nblk = ulong 16
+  blk_sz = ulong 4096
+  src_tot = mul nblk blk_sz
+  src = new uchar 65536 0
+  ring = new uchar 8192 0
+
+  note Populate deterministic per-block payload pattern
+  for b ulong nblk bound 16
+    base = mul b blk_sz
+    for j ulong blk_sz bound 4096
+      v = rem add add mul b 37 mul j 13 7 256
+      put src add base j uchar v
+    end
+  end
+
+  rc = sdma_ring_init SDMA_DEFAULT_SLOT_BYTES nblk blk_sz
+  if ne rc SDMA_OK
+    ret sdmaw_fail 50
+  end
+
+  note Prologue: stage block 0 into slot 0, then mark prefetched
+  rc = sdma_stage_transfer ring src 0 blk_sz 0 blk_sz
+  if ne rc SDMA_OK
+    ret sdmaw_fail 51
+  end
+  rc = sdma_step_prefetch 0
+  if ne rc SDMA_OK
+    ret sdmaw_fail 52
+  end
+
+  b = ulong 0
+  while lt b nblk bound 32
+    cur_slot = rem b 2
+    if lt add b 1 nblk
+      nxt = add b 1
+      nxt_slot = rem nxt 2
+      rc = sdma_stage_transfer ring src nxt_slot blk_sz mul nxt blk_sz blk_sz
+      if ne rc SDMA_OK
+        ret sdmaw_fail 53
+      end
+      rc = sdma_step_prefetch nxt
+      if ne rc SDMA_OK
+        ret sdmaw_fail 54
+      end
+    end
+
+    note Verify zero corruption in cur_slot BEFORE consuming
+    slot_base = mul cur_slot blk_sz
+    src_base = mul b blk_sz
+    for j ulong blk_sz bound 4096
+      if ne get ring add slot_base j get src add src_base j
+        ret sdmaw_fail 55
+      end
+    end
+
+    rc = sdma_step_consume b
+    if ne rc SDMA_OK
+      ret sdmaw_fail 56
+    end
+    if ne sdma_active_slot uint cur_slot
+      ret sdmaw_fail 57
+    end
+    b = add b 1
+  end
+
+  if ne sdma_bytes_transferred src_tot
+    ret sdmaw_fail 58
+  end
+  if ne sdma_prefetch_count nblk
+    ret sdmaw_fail 59
+  end
+  if ne sdma_consume_count nblk
+    ret sdmaw_fail 60
+  end
+  if ne sdma_overlap_count sub nblk 1
+    ret sdmaw_fail 61
+  end
+  if or ne sdma_slot_state 0 SDMA_SLOT_FREE ne sdma_slot_state 1 SDMA_SLOT_FREE
+    ret sdmaw_fail 62
+  end
+  ret 0
+end
+
+note =========================================================================
+note Negative-Control Mutants (5 Fail-Closed Checks)
+note =========================================================================
+fn test_sdmaw_negative_mutants to int
+  src = new uchar 8192 0
+  ring = new uchar 8192 0
+  small_ring = new uchar 4096 0
+
+  rc = sdma_ring_init SDMA_DEFAULT_SLOT_BYTES 16 4096
+  if ne rc SDMA_OK
+    ret sdmaw_fail 70
+  end
+
+  note Mutant 1: Invalid ring slot (>= SDMA_SLOTS) rejected fail-closed
+  if ne sdma_stage_transfer ring src 2 4096 0 4096 SDMA_ERR_SLOT_INVALID
+    ret sdmaw_fail 71
+  end
+  if ne sdma_validate_transfer 99 4096 8192 0 4096 SDMA_ERR_SLOT_INVALID
+    ret sdmaw_fail 72
+  end
+
+  note Mutant 2: Zero slot capacity or zero transfer length rejected fail-closed
+  if ne sdma_stage_transfer ring src 0 0 0 4096 SDMA_ERR_ZERO_CAP
+    ret sdmaw_fail 73
+  end
+  if ne sdma_stage_transfer ring src 0 4096 0 0 SDMA_ERR_ZERO_CAP
+    ret sdmaw_fail 74
+  end
+
+  note Mutant 3: OOB / overflowing DMA transfer rejected fail-closed
+  if ne sdma_stage_transfer ring src 0 4096 0 4097 SDMA_ERR_OOB_TRANSFER
+    ret sdmaw_fail 75
+  end
+  if ne sdma_stage_transfer ring src 0 4096 4097 4096 SDMA_ERR_OOB_TRANSFER
+    ret sdmaw_fail 76
+  end
+  if ne sdma_stage_transfer small_ring src 1 4096 0 4096 SDMA_ERR_OOB_TRANSFER
+    ret sdmaw_fail 77
+  end
+
+  note Mutant 4: Overlapping DMA transfer into busy/prefetched slot rejected fail-closed
+  if ne sdma_stage_transfer ring src 0 4096 0 4096 SDMA_OK
+    ret sdmaw_fail 78
+  end
+  if ne sdma_step_prefetch 0 SDMA_OK
+    ret sdmaw_fail 79
+  end
+  if ne sdma_stage_transfer ring src 0 4096 4096 4096 SDMA_ERR_SLOT_BUSY
+    ret sdmaw_fail 80
+  end
+
+  note Mutant 5: Out-of-range schedule pass rejected fail-closed
+  rc = sdma_worker_configure SDMA_POLICY_AUTO 8192 2048 33 256 SDMA_DEFAULT_SLOT_BYTES
+  if ne rc SDMA_OK
+    ret sdmaw_fail 81
+  end
+  if ne sdma_schedule_pass 33 1 SDMA_ERR_RANGE
+    ret sdmaw_fail 82
+  end
+  if ne sdma_schedule_pass 30 4 SDMA_ERR_RANGE
+    ret sdmaw_fail 83
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_sdmaw_policy_and_lifecycle
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_sdmaw_pingpong_payload
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_sdmaw_negative_mutants
+  if ne r2 0
+    ret r2
+  end
+  ign = write 1 t_sdmaw_pass 0 len t_sdmaw_pass
+  ret 0
+end

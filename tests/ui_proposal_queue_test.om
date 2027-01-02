@@ -1,0 +1,674 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Studio UI Human-Gated Proposal Queue test (positive + 5 negative-control mutants).
+
+global g_uipq_dir uchar 4096
+global g_uipq_buf uchar *
+global g_uipq_buf_n ulong 1
+global g_uipq_raw uchar *
+global g_uipq_crc uint 256
+global g_uipq_crc_ok ulong 1
+global g_uipq_ca uchar *
+global g_uipq_cb uchar *
+global g_uipq_can ulong 1
+global g_uipq_cbn ulong 1
+
+text t_uipq_q "/tmp/uipq_test_queue.tsv"
+text t_uipq_bin "./bin/propose-edit"
+text t_uipq_o1 "/tmp/uipq_orig1.png"
+text t_uipq_o1_bak "/tmp/uipq_orig1_bak.png"
+text t_uipq_o2 "/tmp/uipq_orig2.png"
+text t_uipq_o2_bak "/tmp/uipq_orig2_bak.png"
+text t_uipq_o3 "/tmp/uipq_orig3.png"
+text t_uipq_o3_bak "/tmp/uipq_orig3_bak.png"
+text t_uipq_o4 "/tmp/uipq_orig4.png"
+text t_uipq_o4_bak "/tmp/uipq_orig4_bak.png"
+text t_uipq_pin "/tmp/uipq_prop_in.png"
+text t_uipq_pout "/tmp/uipq_prop_out1.png"
+
+text t_uipq_id1 "note01"
+text t_uipq_id2 "note02"
+text t_uipq_id3 "note03"
+text t_uipq_id4 "note04"
+text t_uipq_reg "64,64,64,64"
+text t_uipq_reg_empty ""
+text t_uipq_pr "brighten masked patch"
+
+text t_uipq_ok "UI_PROPOSAL_QUEUE_TEST PASS\n"
+text t_uipq_fail "UI_PROPOSAL_QUEUE_TEST FAIL\n"
+
+fn uipq_render to void
+sp_emit_frame 1280 800
+ign = dl_replay_fb 1280 800 1280 800 120
+end
+
+fn uipq_fb_fnv64 to ulong
+n = mul mul ulong get g_fb_w 0 ulong get g_fb_h 0 4
+h = ulong 14695981039346656037
+i = ulong 0
+while lt i n bound 16777216
+b = ulong get g_fb i
+h = xor h b
+h = mul h 1099511628211
+i = add i 1
+end
+ret h
+end
+
+fn uipq_crc_init to void
+if ne get g_uipq_crc_ok 0 0
+ret
+end
+i = ulong 0
+while lt i 256 bound 256
+c = uint i
+k = ulong 0
+while lt k 8 bound 8
+if ne and c 1 0
+c = xor shr c 1 3988292384
+else
+c = shr c 1
+end
+k = add k 1
+end
+put g_uipq_crc i c
+i = add i 1
+end
+put g_uipq_crc_ok 0 1
+end
+
+fn uipq_crc32 start ulong n ulong to ulong
+uipq_crc_init
+c = uint 4294967295
+i = ulong 0
+while lt i n bound 524288
+b = uint get g_uipq_buf add start i
+idx = ulong and xor c b 255
+c = xor get g_uipq_crc idx shr c 8
+i = add i 1
+end
+ret ulong xor c 4294967295
+end
+
+fn uipq_b8 v ulong to void
+p = get g_uipq_buf_n 0
+put g_uipq_buf p uchar and v 255
+put g_uipq_buf_n 0 add p 1
+end
+
+fn uipq_b16le v ulong to void
+uipq_b8 and v 255
+uipq_b8 and shr v 8 255
+end
+
+fn uipq_b32be v ulong to void
+uipq_b8 and shr v 24 255
+uipq_b8 and shr v 16 255
+uipq_b8 and shr v 8 255
+uipq_b8 and v 255
+end
+
+fn uipq_write_png path view uchar * mode ulong to int
+w = ulong 256
+h = ulong 256
+row_bytes = add 1 mul w 3
+raw_len = mul h row_bytes
+er1 = enlarge g_uipq_raw raw_len
+if lt er1 0
+ret -1
+end
+er2 = enlarge g_uipq_buf add raw_len 1024
+if lt er2 0
+ret -1
+end
+s1 = ulong 1
+s2 = ulong 0
+ip = ulong 0
+y = ulong 0
+while lt y h bound 256
+put g_uipq_raw ip 0
+ip = add ip 1
+s2 = rem add s2 s1 65521
+x = ulong 0
+while lt x w bound 256
+v = uchar 44
+if ne and add x y 1 0
+v = uchar 216
+end
+if eq mode 1
+if and ge x 64 and lt x 128 and ge y 64 lt y 128
+v = uchar 180
+end
+else
+if eq mode 2
+if and ge x 64 and lt x 128 and ge y 64 lt y 128
+v = uchar 180
+end
+if and eq x 63 eq y 64
+v = uchar add ulong v 1
+end
+end
+end
+put g_uipq_raw ip v
+put g_uipq_raw add ip 1 v
+put g_uipq_raw add ip 2 v
+s1 = rem add s1 ulong v 65521
+s2 = rem add s2 s1 65521
+s1 = rem add s1 ulong v 65521
+s2 = rem add s2 s1 65521
+s1 = rem add s1 ulong v 65521
+s2 = rem add s2 s1 65521
+ip = add ip 3
+x = add x 1
+end
+y = add y 1
+end
+adler = or shl s2 16 s1
+nblk = div add raw_len 65534 65535
+idat_len = add add 6 raw_len mul nblk 5
+put g_uipq_buf_n 0 0
+uipq_b8 137
+uipq_b8 80
+uipq_b8 78
+uipq_b8 71
+uipq_b8 13
+uipq_b8 10
+uipq_b8 26
+uipq_b8 10
+uipq_b32be 13
+ihdr_s = get g_uipq_buf_n 0
+uipq_b32be 1229472850
+uipq_b32be w
+uipq_b32be h
+uipq_b8 8
+uipq_b8 2
+uipq_b8 0
+uipq_b8 0
+uipq_b8 0
+uipq_b32be uipq_crc32 ihdr_s 17
+uipq_b32be idat_len
+idat_s = get g_uipq_buf_n 0
+uipq_b32be 1229209940
+uipq_b8 120
+uipq_b8 1
+pos = ulong 0
+while lt pos raw_len bound 16
+rem_b = sub raw_len pos
+blen = rem_b
+if gt blen 65535
+blen = ulong 65535
+end
+bfinal = ulong 0
+if eq add pos blen raw_len
+bfinal = ulong 1
+end
+uipq_b8 bfinal
+uipq_b16le blen
+uipq_b16le xor blen 65535
+op = get g_uipq_buf_n 0
+k = ulong 0
+while lt k blen bound 65536
+put g_uipq_buf add op k get g_uipq_raw add pos k
+k = add k 1
+end
+put g_uipq_buf_n 0 add op blen
+pos = add pos blen
+end
+uipq_b32be adler
+uipq_b32be uipq_crc32 idat_s add idat_len 4
+uipq_b32be 0
+uipq_b32be 1229278788
+uipq_b32be 2923585666
+
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fdl = fopen path 0 len path fl MODE_0644
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+tot = get g_uipq_buf_n 0
+p = ulong 0
+while lt p tot bound 65536
+wr = write fd g_uipq_buf p sub tot p
+if le wr 0
+if eq wr -4
+continue
+end
+ign_c = fclose fd
+ret -1
+end
+p = add p ulong wr
+end
+ign_c2 = fclose fd
+ret 0
+end
+
+fn uipq_read_a path view uchar * to int
+fdl = fopen path 0 len path O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+sz = fseek fd 0 SEEK_END
+if lt sz 0
+ign = fclose fd
+ret -1
+end
+sk = fseek fd 0 SEEK_SET
+if lt sk 0
+ign = fclose fd
+ret -1
+end
+usz = ulong sz
+era = enlarge g_uipq_ca usz
+if lt era 0
+ign = fclose fd
+ret -1
+end
+p = ulong 0
+while lt p usz bound 1000000
+n = read fd g_uipq_ca p sub usz p
+if le n 0
+ign = fclose fd
+ret -1
+end
+p = add p ulong n
+end
+ign = fclose fd
+put g_uipq_can 0 usz
+ret 0
+end
+
+fn uipq_read_b path view uchar * to int
+fdl = fopen path 0 len path O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+sz = fseek fd 0 SEEK_END
+if lt sz 0
+ign = fclose fd
+ret -1
+end
+sk = fseek fd 0 SEEK_SET
+if lt sk 0
+ign = fclose fd
+ret -1
+end
+usz = ulong sz
+erb = enlarge g_uipq_cb usz
+if lt erb 0
+ign = fclose fd
+ret -1
+end
+p = ulong 0
+while lt p usz bound 1000000
+n = read fd g_uipq_cb p sub usz p
+if le n 0
+ign = fclose fd
+ret -1
+end
+p = add p ulong n
+end
+ign = fclose fd
+put g_uipq_cbn 0 usz
+ret 0
+end
+
+fn uipq_files_eq pa view uchar * pb view uchar * to int
+if lt uipq_read_a pa 0
+ret 0
+end
+if lt uipq_read_b pb 0
+ret 0
+end
+na = get g_uipq_can 0
+nb = get g_uipq_cbn 0
+if ne na nb
+ret 0
+end
+i = ulong 0
+while lt i na bound 4194304
+if ne get g_uipq_ca i get g_uipq_cb i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn uipq_cleanup to void
+ign0 = unlink t_uipq_q 0 len t_uipq_q
+ign1 = unlink t_uipq_o1 0 len t_uipq_o1
+ign2 = unlink t_uipq_o1_bak 0 len t_uipq_o1_bak
+ign3 = unlink t_uipq_o2 0 len t_uipq_o2
+ign4 = unlink t_uipq_o2_bak 0 len t_uipq_o2_bak
+ign5 = unlink t_uipq_o3 0 len t_uipq_o3
+ign6 = unlink t_uipq_o3_bak 0 len t_uipq_o3_bak
+ign7 = unlink t_uipq_o4 0 len t_uipq_o4
+ign8 = unlink t_uipq_o4_bak 0 len t_uipq_o4_bak
+ign9 = unlink t_uipq_pin 0 len t_uipq_pin
+ign10 = unlink t_uipq_pout 0 len t_uipq_pout
+end
+
+fn main to int
+ac = argcnt
+if lt ac 2
+ret 1
+end
+dn = argread 1 g_uipq_dir 0 4096
+if le dn 0
+ret 2
+end
+ign_f = ttf_load_default
+put g_win_w 0 1280
+put g_win_h 0 800
+put g_scale_120 0 120
+put g_scale 0 120
+ed_init
+cv_init
+sd_init
+ag_init
+sd_set_studio_dir g_uipq_dir 0 ulong dn
+if lt fb_ensure 1280 800 0
+ret 3
+end
+
+note 0. Verify empty proposal queue preserves exact default idle hash
+uipq_render
+h_idle = uipq_fb_fnv64
+if ne h_idle 216044363868063878
+put_t 2 t_uipq_fail
+ret 4
+end
+
+uipq_cleanup
+if lt uipq_write_png t_uipq_o1 0 0
+ret 5
+end
+if lt uipq_write_png t_uipq_o1_bak 0 0
+ret 5
+end
+if lt uipq_write_png t_uipq_o2 0 0
+ret 5
+end
+if lt uipq_write_png t_uipq_o2_bak 0 0
+ret 5
+end
+if lt uipq_write_png t_uipq_o3 0 0
+ret 5
+end
+if lt uipq_write_png t_uipq_o3_bak 0 0
+ret 5
+end
+if lt uipq_write_png t_uipq_o4 0 0
+ret 5
+end
+if lt uipq_write_png t_uipq_o4_bak 0 0
+ret 5
+end
+if lt uipq_write_png t_uipq_pin 1 0
+ret 5
+end
+if lt uipq_write_png t_uipq_pout 2 0
+ret 5
+end
+
+if lt pq_set_queue_path t_uipq_q 0 len t_uipq_q 0
+ret 6
+end
+if lt pq_set_bin_path t_uipq_bin 0 len t_uipq_bin 0
+ret 6
+end
+
+note 1. Positive: queue 3 notes -> PENDING_MASK, originals untouched
+pq_stage_reset
+ign = pq_stage_id t_uipq_id1 0 len t_uipq_id1
+ign = pq_stage_orig t_uipq_o1 0 len t_uipq_o1
+ign = pq_stage_reg t_uipq_reg 0 len t_uipq_reg
+ign = pq_stage_text t_uipq_pr 0 len t_uipq_pr
+if ne pq_run_propose 0
+uipq_cleanup
+ret 7
+end
+
+pq_stage_reset
+ign = pq_stage_id t_uipq_id2 0 len t_uipq_id2
+ign = pq_stage_orig t_uipq_o2 0 len t_uipq_o2
+ign = pq_stage_reg t_uipq_reg 0 len t_uipq_reg
+ign = pq_stage_text t_uipq_pr 0 len t_uipq_pr
+if ne pq_run_propose 0
+uipq_cleanup
+ret 8
+end
+
+pq_stage_reset
+ign = pq_stage_id t_uipq_id3 0 len t_uipq_id3
+ign = pq_stage_orig t_uipq_o3 0 len t_uipq_o3
+ign = pq_stage_reg t_uipq_reg 0 len t_uipq_reg
+ign = pq_stage_text t_uipq_pr 0 len t_uipq_pr
+if ne pq_run_propose 0
+uipq_cleanup
+ret 9
+end
+
+if ne pq_count 3
+uipq_cleanup
+ret 10
+end
+if or ne pq_status_at 0 PQ_ST_PENDING_MASK or ne pq_status_at 1 PQ_ST_PENDING_MASK ne pq_status_at 2 PQ_ST_PENDING_MASK
+uipq_cleanup
+ret 11
+end
+
+note Queue navigation: select, next, prev
+if ne pq_select 0 0
+uipq_cleanup
+ret 12
+end
+if ne pq_next 0
+uipq_cleanup
+ret 12
+end
+if ne pq_cur_idx 1
+uipq_cleanup
+ret 12
+end
+if ne pq_prev 0
+uipq_cleanup
+ret 12
+end
+if ne pq_cur_idx 0
+uipq_cleanup
+ret 12
+end
+
+note 2. Positive: verify note01 (clean inside mask) -> READY_REVIEW, orig1 still untouched
+pq_stage_reset
+ign = pq_stage_id t_uipq_id1 0 len t_uipq_id1
+ign = pq_stage_orig t_uipq_o1 0 len t_uipq_o1
+ign = pq_stage_prop t_uipq_pin 0 len t_uipq_pin
+ign = pq_stage_reg t_uipq_reg 0 len t_uipq_reg
+if ne pq_run_verify 0
+uipq_cleanup
+ret 13
+end
+if or ne pq_status_at 0 PQ_ST_READY_REVIEW ne pq_mask_verdict_at 0 PQ_MASK_CLEAN
+uipq_cleanup
+ret 14
+end
+if eq uipq_files_eq t_uipq_o1 t_uipq_o1_bak 0
+uipq_cleanup
+ret 15
+end
+
+note NC1: Auto-accept WITHOUT explicit user click MUST fail closed (-10), leaving orig1 untouched
+if ne pq_accept_idx 0 0 -10
+uipq_cleanup
+ret 16
+end
+if or ne pq_status_at 0 PQ_ST_READY_REVIEW eq uipq_files_eq t_uipq_o1 t_uipq_o1_bak 0
+uipq_cleanup
+ret 17
+end
+
+note NC2: Out-of-bounds queue index MUST fail closed
+if ge pq_select 99 0
+uipq_cleanup
+ret 18
+end
+if ne pq_accept_idx 99 1 -11
+uipq_cleanup
+ret 19
+end
+if ne pq_reject_idx 99 1 -11
+uipq_cleanup
+ret 20
+end
+if ne pq_status_at 99 PQ_ST_FAILED
+uipq_cleanup
+ret 21
+end
+
+note NC3: Missing mask/region on verify MUST fail closed (-2)
+pq_stage_reset
+ign = pq_stage_id t_uipq_id2 0 len t_uipq_id2
+ign = pq_stage_orig t_uipq_o2 0 len t_uipq_o2
+ign = pq_stage_prop t_uipq_pin 0 len t_uipq_pin
+ign = pq_stage_reg t_uipq_reg_empty 0 0
+if ne pq_run_verify -2
+uipq_cleanup
+ret 22
+end
+
+note 3. Positive: UI rendering + Before/After toggle + explicit user click Accept on note01
+ign = pq_select 0
+put g_sp_tuning 0 1
+put g_sp_adv 0 0
+put g_sp_tab 0 0
+uipq_render
+h_before = uipq_fb_fnv64
+if or eq get g_hb_acc_w 0 0 or eq get g_hb_rej_w 0 0 eq get g_hb_pq_cmp_w 0 0
+uipq_cleanup
+ret 23
+end
+if or eq get g_hb_stg_pq_cmp_w 0 0 or eq get g_hb_stg_pq_acc_w 0 0 eq get g_hb_stg_pq_rej_w 0 0
+uipq_cleanup
+ret 24
+end
+
+note Click stage Before/After compare toggle
+cmp_x = add get g_hb_stg_pq_cmp_x 0 6
+cmp_y = add get g_hb_stg_pq_y 0 10
+ign_u = sp_handle_btn 272 1 cmp_x cmp_y 1280 800 0
+ign_u = sp_handle_btn 272 0 cmp_x cmp_y 1280 800 0
+if or ne get g_pq_cmp_on 0 1 ne get g_cmp_on 0 1
+uipq_cleanup
+ret 25
+end
+uipq_render
+h_after = uipq_fb_fnv64
+if eq h_before h_after
+uipq_cleanup
+ret 26
+end
+if ne pq_toggle_compare 0
+uipq_cleanup
+ret 27
+end
+
+note Click Inspector Accept button (explicit user click!) -> note01 ACCEPTED, orig1 == prop_in
+acc_x = add get g_hb_acc_x 0 6
+acc_y = add get g_hb_acc_y 0 6
+ign_u = sp_handle_btn 272 1 acc_x acc_y 1280 800 0
+ign_u = sp_handle_btn 272 0 acc_x acc_y 1280 800 0
+if ne pq_status_at 0 PQ_ST_ACCEPTED
+uipq_cleanup
+ret 28
+end
+if eq uipq_files_eq t_uipq_o1 t_uipq_pin 0
+uipq_cleanup
+ret 29
+end
+
+note 4. Positive: verify note02 -> READY_REVIEW, then explicit user click Reject -> REJECTED, orig2 preserved
+pq_stage_reset
+ign = pq_stage_id t_uipq_id2 0 len t_uipq_id2
+ign = pq_stage_orig t_uipq_o2 0 len t_uipq_o2
+ign = pq_stage_prop t_uipq_pin 0 len t_uipq_pin
+ign = pq_stage_reg t_uipq_reg 0 len t_uipq_reg
+if ne pq_run_verify 0
+uipq_cleanup
+ret 30
+end
+ign = pq_select 1
+uipq_render
+if eq get g_hb_rej_w 0 0
+uipq_cleanup
+ret 31
+end
+rej_x = add get g_hb_rej_x 0 6
+rej_y = add get g_hb_rej_y 0 6
+ign_u = sp_handle_btn 272 1 rej_x rej_y 1280 800 0
+ign_u = sp_handle_btn 272 0 rej_x rej_y 1280 800 0
+if ne pq_status_at 1 PQ_ST_REJECTED
+uipq_cleanup
+ret 32
+end
+if eq uipq_files_eq t_uipq_o2 t_uipq_o2_bak 0
+uipq_cleanup
+ret 33
+end
+
+note 5. Positive + NC4: verify note03 with 1px outside-mask change -> auto-rejected as FAILED, Accept blocked
+pq_stage_reset
+ign = pq_stage_id t_uipq_id3 0 len t_uipq_id3
+ign = pq_stage_orig t_uipq_o3 0 len t_uipq_o3
+ign = pq_stage_prop t_uipq_pout 0 len t_uipq_pout
+ign = pq_stage_reg t_uipq_reg 0 len t_uipq_reg
+if ge pq_run_verify 0
+uipq_cleanup
+ret 34
+end
+if or ne pq_status_at 2 PQ_ST_FAILED or ne pq_mask_verdict_at 2 PQ_MASK_VIOLATED ne pq_diff_px_at 2 1
+uipq_cleanup
+ret 35
+end
+if eq uipq_files_eq t_uipq_o3 t_uipq_o3_bak 0
+uipq_cleanup
+ret 36
+end
+note NC4: Accepting a FAILED/outside-mask-violated proposal MUST fail closed (-12) and hide Accept button
+if ne pq_accept_idx 2 1 -12
+uipq_cleanup
+ret 37
+end
+ign = pq_select 2
+uipq_render
+if or ne get g_hb_acc_w 0 0 ne get g_hb_stg_pq_acc_w 0 0
+uipq_cleanup
+ret 38
+end
+
+note NC5: Accepting an unverified PENDING_MASK proposal MUST fail closed (-12)
+pq_stage_reset
+ign = pq_stage_id t_uipq_id4 0 len t_uipq_id4
+ign = pq_stage_orig t_uipq_o4 0 len t_uipq_o4
+ign = pq_stage_reg t_uipq_reg 0 len t_uipq_reg
+ign = pq_stage_text t_uipq_pr 0 len t_uipq_pr
+if ne pq_run_propose 0
+uipq_cleanup
+ret 39
+end
+if ne pq_accept_idx 3 1 -12
+uipq_cleanup
+ret 40
+end
+if eq uipq_files_eq t_uipq_o4 t_uipq_o4_bak 0
+uipq_cleanup
+ret 41
+end
+
+uipq_cleanup
+put_t 1 t_uipq_ok
+ret 0
+end

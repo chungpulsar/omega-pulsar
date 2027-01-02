@@ -16,6 +16,18 @@ global g_hb_rej_x uint 1
 global g_hb_rej_y uint 1
 global g_hb_rej_w uint 1
 global g_hb_rej_h uint 1
+global g_hb_pq_prev_x uint 1
+global g_hb_pq_prev_y uint 1
+global g_hb_pq_prev_w uint 1
+global g_hb_pq_prev_h uint 1
+global g_hb_pq_next_x uint 1
+global g_hb_pq_next_y uint 1
+global g_hb_pq_next_w uint 1
+global g_hb_pq_next_h uint 1
+global g_hb_pq_cmp_x uint 1
+global g_hb_pq_cmp_y uint 1
+global g_hb_pq_cmp_w uint 1
+global g_hb_pq_cmp_h uint 1
 
 text t_in_sh0 "Phone"
 text t_in_sh1 "Tall"
@@ -32,6 +44,16 @@ text t_in_ma_err "Aud ERR"
 text t_in_prop_lbl "Proposal #"
 text t_in_prop_acc "Accept"
 text t_in_prop_rej "Reject"
+text t_pq_ui_pm "MASK"
+text t_pq_ui_rr "REVIEW"
+text t_pq_ui_ac "APPLIED"
+text t_pq_ui_rj "REJECTED"
+text t_pq_ui_fl "FAILED"
+text t_pq_ui_ba "B/A"
+text t_pq_ui_lt "<"
+text t_pq_ui_gt ">"
+text t_pq_ui_sl "/"
+text t_pq_ui_sp " #"
 
 global g_sp_scrub_foc uint 1
 global g_sp_scrub_x0 int 1
@@ -779,6 +801,9 @@ put g_hb_at_w 0 0
 put g_hb_vc_w 0 0
 put g_hb_acc_w 0 0
 put g_hb_rej_w 0 0
+put g_hb_pq_prev_w 0 0
+put g_hb_pq_next_w 0 0
+put g_hb_pq_cmp_w 0 0
 sd_stop_gpu_mon
 ret
 end
@@ -1201,8 +1226,12 @@ pn = get g_cur_prompt_n 0
 y0 = y
 vh = int 0
 pr_res = uint 138
+if ne pq_has_active 0
+pr_res = uint 200
+else
 if ne get g_prop_pending 0 0
 pr_res = uint 174
+end
 end
 if gt lh add y pr_res
 vh = int sub lh add y pr_res
@@ -1280,6 +1309,188 @@ put g_hb_at_w 0 0
 put g_hb_vc_w 0 0
 put g_hb_acc_w 0 0
 put g_hb_rej_w 0 0
+put g_hb_pq_prev_w 0 0
+put g_hb_pq_next_w 0 0
+put g_hb_pq_cmp_w 0 0
+if and ne pq_has_active 0 gt lh 210
+pq_i = get g_pq_cur 0
+pq_ui = ulong pq_i
+pq_c = get g_pq_cnt 0
+pq_st = get g_pq_st pq_ui
+pq_mk = get g_pq_mask_ok pq_ui
+py_q = sub lh 190
+ph_q = uint 54
+dl_rrect x py_q w ph_q 9 th_col TH_INSPIN
+q_bdr = th_col TH_BORDER_HI
+if eq pq_st PQ_ST_FAILED
+q_bdr = th_col TH_BORDER_RED
+end
+dl_rstr x py_q w ph_q 9 1 q_bdr
+
+note Row 1: [<] 1/N #id [status] [>]
+r1y = add py_q 5
+rx_q = add x 6
+if gt pq_c 1
+p_bg = th_col TH_CHIP
+if ne ui_inrc mx my rx_q r1y 18 18 0
+p_bg = th_col TH_CHIPHI
+end
+dl_rrect rx_q r1y 18 18 6 p_bg
+dl_rstr rx_q r1y 18 18 6 1 th_col TH_BORDER
+dl_text_s add rx_q 6 add r1y 3 11 th_col TH_TEXT t_pq_ui_lt
+put g_hb_pq_prev_x 0 rx_q
+put g_hb_pq_prev_y 0 r1y
+put g_hb_pq_prev_w 0 18
+put g_hb_pq_prev_h 0 18
+rx_q = add rx_q 22
+end
+
+nx_lim = sub add x w 6
+if gt pq_c 1
+nx_x = sub nx_lim 18
+n_bg = th_col TH_CHIP
+if ne ui_inrc mx my nx_x r1y 18 18 0
+n_bg = th_col TH_CHIPHI
+end
+dl_rrect nx_x r1y 18 18 6 n_bg
+dl_rstr nx_x r1y 18 18 6 1 th_col TH_BORDER
+dl_text_s add nx_x 6 add r1y 3 11 th_col TH_TEXT t_pq_ui_gt
+put g_hb_pq_next_x 0 nx_x
+put g_hb_pq_next_y 0 r1y
+put g_hb_pq_next_w 0 18
+put g_hb_pq_next_h 0 18
+nx_lim = sub nx_x 4
+end
+
+st_fg = th_col TH_SUBTEXT
+st_w = fb_measure_s t_pq_ui_pm 10
+if eq pq_st PQ_ST_READY_REVIEW
+st_fg = th_col TH_ACCENT_B
+st_w = fb_measure_s t_pq_ui_rr 10
+end
+if eq pq_st PQ_ST_ACCEPTED
+st_fg = th_col TH_WHITEHI
+st_w = fb_measure_s t_pq_ui_ac 10
+end
+if eq pq_st PQ_ST_REJECTED
+st_fg = th_col TH_MUTED
+st_w = fb_measure_s t_pq_ui_rj 10
+end
+if eq pq_st PQ_ST_FAILED
+st_fg = th_col TH_RED
+st_w = fb_measure_s t_pq_ui_fl 10
+end
+st_x = sub nx_lim add st_w 4
+if gt st_x rx_q
+if eq pq_st PQ_ST_PENDING_MASK
+dl_text_s st_x add r1y 4 10 st_fg t_pq_ui_pm
+end
+if eq pq_st PQ_ST_READY_REVIEW
+dl_text_s st_x add r1y 4 10 st_fg t_pq_ui_rr
+end
+if eq pq_st PQ_ST_ACCEPTED
+dl_text_s st_x add r1y 4 10 st_fg t_pq_ui_ac
+end
+if eq pq_st PQ_ST_REJECTED
+dl_text_s st_x add r1y 4 10 st_fg t_pq_ui_rj
+end
+if eq pq_st PQ_ST_FAILED
+dl_text_s st_x add r1y 4 10 st_fg t_pq_ui_fl
+end
+end
+
+tb_reset
+tb_app_u32 add pq_i 1
+tb_app t_pq_ui_sl
+tb_app_u32 pq_c
+tb_app t_pq_ui_sp
+id_len_q = get g_pq_id_n pq_ui
+if gt id_len_q 12
+id_len_q = ulong 12
+end
+if gt id_len_q 0
+tb_app_slice g_pq_id mul pq_ui PQ_ID_STRIDE id_len_q
+end
+if gt st_x add rx_q 12
+dl_clip rx_q r1y sub st_x add rx_q 4 18
+dl_text rx_q add r1y 3 11 th_col TH_TEXT g_tbuf 0 tb_len
+dl_clip_reset
+end
+
+note Row 2: [B/A] compare toggle | [Accept] (only READY_REVIEW & clean) [Reject]
+r2y = add py_q 28
+r2h = uint 20
+ba_w = add fb_measure_s t_pq_ui_ba 11 14
+ba_x = add x 6
+ba_bg = th_col TH_CHIP
+ba_bdr = th_col TH_BORDER
+ba_fg = th_col TH_SUBTEXT
+if ne get g_pq_cmp_on 0 0
+ba_bg = th_col TH_THUMB
+ba_bdr = th_col TH_ACCENT_B
+ba_fg = th_col TH_WHITEHI
+else
+if ne ui_inrc mx my ba_x r2y ba_w r2h 0
+ba_bg = th_col TH_CHIPHI
+ba_bdr = th_col TH_BORDER_HI
+ba_fg = th_col TH_WHITEHI
+end
+end
+dl_rrect ba_x r2y ba_w r2h 9 ba_bg
+dl_rstr ba_x r2y ba_w r2h 9 1 ba_bdr
+dl_text_s add ba_x 7 add r2y 4 11 ba_fg t_pq_ui_ba
+put g_hb_pq_cmp_x 0 ba_x
+put g_hb_pq_cmp_y 0 r2y
+put g_hb_pq_cmp_w 0 ba_w
+put g_hb_pq_cmp_h 0 r2h
+
+can_acc = uint 0
+if and eq pq_st PQ_ST_READY_REVIEW eq pq_mk PQ_MASK_CLEAN
+can_acc = uint 1
+end
+can_rej = uint 0
+if or eq pq_st PQ_ST_PENDING_MASK eq pq_st PQ_ST_READY_REVIEW
+can_rej = uint 1
+end
+acc_w = add fb_measure_s t_in_prop_acc 11 16
+rej_w = add fb_measure_s t_in_prop_rej 11 16
+rej_x = sub add x w add rej_w 6
+if ne can_rej 0
+rej_bg = th_col TH_CANCEL
+rej_bdr = th_col TH_BORDER_RED
+rej_fg = th_col TH_RED
+if ne ui_inrc mx my rej_x r2y rej_w r2h 0
+rej_bg = th_col TH_CHIPHI
+rej_fg = th_col TH_WHITEHI
+end
+dl_rrect rej_x r2y rej_w r2h 9 rej_bg
+dl_rstr rej_x r2y rej_w r2h 9 1 rej_bdr
+dl_text_s add rej_x 8 add r2y 4 11 rej_fg t_in_prop_rej
+put g_hb_rej_x 0 rej_x
+put g_hb_rej_y 0 r2y
+put g_hb_rej_w 0 rej_w
+put g_hb_rej_h 0 r2h
+end
+if ne can_acc 0
+acc_x = sub rej_x add acc_w 6
+if ge acc_x add add ba_x ba_w 4
+acc_bg = th_col TH_THUMB
+acc_bdr = th_col TH_ACCENT_B
+acc_fg = th_col TH_WHITEHI
+if ne ui_inrc mx my acc_x r2y acc_w r2h 0
+acc_bg = th_col TH_CHIPHI
+acc_bdr = th_col TH_BORDER_HI
+end
+dl_rrect acc_x r2y acc_w r2h 9 acc_bg
+dl_rstr acc_x r2y acc_w r2h 9 1 acc_bdr
+dl_text_s add acc_x 8 add r2y 4 11 acc_fg t_in_prop_acc
+put g_hb_acc_x 0 acc_x
+put g_hb_acc_y 0 r2y
+put g_hb_acc_w 0 acc_w
+put g_hb_acc_h 0 r2h
+end
+end
+else
 if and ne get g_prop_pending 0 0 gt lh 184
 py_p = sub lh 164
 ph_p = uint 28
@@ -1332,6 +1543,7 @@ put g_hb_rej_x 0 rej_x
 put g_hb_rej_y 0 pb_y
 put g_hb_rej_w 0 rej_w
 put g_hb_rej_h 0 pb_h
+end
 end
 end
 end
