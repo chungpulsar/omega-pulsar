@@ -7,7 +7,6 @@ note   vk_diff_rt.om, flux2_vae.om, qwen3_vk.om, flux3_vk.om.
 
 text fwReady "READY\n"
 text fwOk "OK\n"
-text fwProgPfx "PROG "
 text fwVramPfx "VRAM "
 text fwErrParse "ERR parse\n"
 text fwErrDim "ERR invalid dimensions\n"
@@ -29,8 +28,6 @@ global fwLlmLen   ulong 1
 global fwVaePath  uchar 512
 global fwVaeLen   ulong 1
 global fwArg      uchar 512
-global fwLine     uchar 8192
-global fwByte     uchar 1
 global fwOutPath  uchar 512
 global fwOutLen   ulong 1
 global fwPrompt   uchar 4096
@@ -249,21 +246,6 @@ end
 ret vk_stage_batch_flush
 end
 
-fn fw_starts_with buf view uchar * blen ulong pfx view uchar * to bool
-pl = len pfx
-if lt blen pl
-ret false
-end
-i = ulong 0
-while lt i pl bound 64
-if ne get buf i get pfx i
-ret false
-end
-i = add i 1
-end
-ret true
-end
-
 fn fw_parse_args to bool
 ac = ulong argcnt
 i = ulong 1
@@ -271,7 +253,7 @@ while lt i ac bound 32
 n = argread i fwArg 0 510
 if gt n 0
 un = ulong n
-if fw_starts_with fwArg un fwKDiff
+if wio_starts fwArg 0 un fwKDiff
 pl = len fwKDiff
 vl = sub un pl
 if le vl 510
@@ -281,7 +263,7 @@ end
 put fwDiffLen 0 vl
 end
 end
-if fw_starts_with fwArg un fwKLlm
+if wio_starts fwArg 0 un fwKLlm
 pl = len fwKLlm
 vl = sub un pl
 if le vl 510
@@ -291,7 +273,7 @@ end
 put fwLlmLen 0 vl
 end
 end
-if fw_starts_with fwArg un fwKVae
+if wio_starts fwArg 0 un fwKVae
 pl = len fwKVae
 vl = sub un pl
 if le vl 510
@@ -307,61 +289,16 @@ end
 ret and gt get fwDiffLen 0 0 and gt get fwLlmLen 0 0 gt get fwVaeLen 0 0
 end
 
-fn fw_put_u64 v ulong to void
-buf = new uchar 24 0
-p = ulong 23
-if eq v 0
-put buf p 48
-ign = write 1 buf p 1
-ret
-end
-x = v
-while gt x 0 bound 24
-put buf p uchar add 48 rem x 10
-x = div x 10
-if eq p 0
-break
-end
-p = sub p 1
-end
-ign = write 1 buf add p 1 sub 23 p
-end
-
-fn fw_emit_prog cur ulong tot ulong to void
-ign1 = write 1 fwProgPfx 0 len fwProgPfx
-fw_put_u64 cur
-put fwByte 0 32
-ign2 = write 1 fwByte 0 1
-fw_put_u64 tot
-put fwByte 0 10
-ign3 = write 1 fwByte 0 1
-end
-
 fn fw_emit_vram to void
 allocMb = div get vkState 16 1048576
 totMb = div get vkState 15 1048576
 if gt totMb 0
-ign1 = write 1 fwVramPfx 0 len fwVramPfx
-fw_put_u64 allocMb
-put fwByte 0 32
-ign2 = write 1 fwByte 0 1
-fw_put_u64 totMb
-put fwByte 0 10
-ign3 = write 1 fwByte 0 1
+wio_puts fwVramPfx
+wio_putu allocMb
+wio_puts wioSp
+wio_putu totMb
+wio_puts wioNl
 end
-end
-
-fn fw_parse_u64 start ulong endp ulong to ulong
-v = ulong 0
-p = start
-while lt p endp bound 32
-c = get fwLine p
-if and ge c 48 le c 57
-v = add mul v 10 ulong sub c 48
-end
-p = add p 1
-end
-ret v
 end
 
 fn fw_parse_f32 start ulong endp ulong defv f32 to f32
@@ -374,7 +311,7 @@ sd = ulong 0
 any = ulong 0
 p = start
 while lt p endp bound 32
-ch = get fwLine p
+ch = get wioLine p
 if eq ch 46
 sd = ulong 1
 else
@@ -556,31 +493,6 @@ lDone = add lDone ch
 end
 end
 ret true
-end
-
-fn fw_readline to long
-n = ulong 0
-while lt n 8190 bound 8192
-r = read 0 fwByte 0 1
-if eq r -4
-continue
-end
-if le r 0
-if eq n 0
-ret -1
-end
-break
-end
-b = get fwByte 0
-if eq b 10
-break
-end
-if ne b 13
-put fwLine n b
-n = add n 1
-end
-end
-ret long n
 end
 
 fn fw_fnv64 buf view uchar * n ulong to ulong
@@ -956,7 +868,7 @@ if not qw_load_weights
 gguf_close
 ret 5
 end
-embIdx = qw_find_name qwTokEmb len qwTokEmb
+embIdx = vko_gguf_find_name qwTokEmb len qwTokEmb
 if lt embIdx 0
 gguf_close
 ret 6
@@ -1212,7 +1124,7 @@ end
 end
 end
 st = add st 1
-fw_emit_prog st steps
+wio_prog st steps
 end
 
 note 3. Flux2 VAE BatchNorm + 2x2 Unpatchify + GPU Decode -> PNG (stays warm in VRAM!)
@@ -1481,7 +1393,7 @@ note Main TSV loop: out\tw\th\tsteps\tcfg\tseed\tsampler\tref\tneg\tprompt[\tlor
 cs = new ulong 16 0
 ce = new ulong 16 0
 while true bound 100000
-ln = fw_readline
+ln = wio_read_line
 if lt ln 0
 break
 end
@@ -1489,7 +1401,7 @@ if eq ln 0
 continue
 end
 note Check "quit"
-if and eq ln 4 and eq get fwLine 0 113 and eq get fwLine 1 117 and eq get fwLine 2 105 eq get fwLine 3 116
+if and eq ln 4 and eq get wioLine 0 113 and eq get wioLine 1 117 and eq get wioLine 2 105 eq get wioLine 3 116
 break
 end
 note Split by tab into up to 16 columns
@@ -1498,7 +1410,7 @@ p = ulong 0
 uln = ulong ln
 while lt nc 16 bound 16
 put cs nc p
-while and lt p uln ne get fwLine p 9 bound 8192
+while and lt p uln ne get wioLine p 9 bound 8192
 p = add p 1
 end
 put ce nc p
@@ -1520,17 +1432,17 @@ ign_ep0 = write 1 fwErrParse 0 len fwErrParse
 continue
 end
 for j ulong ol bound 510
-put fwOutPath j get fwLine add get cs 0 j
+put fwOutPath j get wioLine add get cs 0 j
 end
 put fwOutLen 0 ol
-W = fw_parse_u64 get cs 1 get ce 1
-H = fw_parse_u64 get cs 2 get ce 2
-steps = fw_parse_u64 get cs 3 get ce 3
+W = wio_parse_u64 wioLine get cs 1 sub get ce 1 get cs 1
+H = wio_parse_u64 wioLine get cs 2 sub get ce 2 get cs 2
+steps = wio_parse_u64 wioLine get cs 3 sub get ce 3 get cs 3
 if or lt steps 1 gt steps 100
 ign_ep1 = write 1 fwErrParse 0 len fwErrParse
 continue
 end
-if and lt get cs 4 get ce 4 eq get fwLine get cs 4 45
+if and lt get cs 4 get ce 4 eq get wioLine get cs 4 45
 ign_ep1b = write 1 fwErrParse 0 len fwErrParse
 continue
 end
@@ -1539,16 +1451,16 @@ if or lt cfgVal 0.0f32 gt cfgVal 30.0f32
 ign_ep1c = write 1 fwErrParse 0 len fwErrParse
 continue
 end
-seed = fw_parse_u64 get cs 5 get ce 5
+seed = wio_parse_u64 wioLine get cs 5 sub get ce 5 get cs 5
 put fwHeun 0 0
 if ge nc 7
 sal = sub get ce 6 get cs 6
 if ge sal 4
 sa0 = get cs 6
-if and eq get fwLine sa0 104 and eq get fwLine add sa0 1 101 and eq get fwLine add sa0 2 117 eq get fwLine add sa0 3 110
+if and eq get wioLine sa0 104 and eq get wioLine add sa0 1 101 and eq get wioLine add sa0 2 117 eq get wioLine add sa0 3 110
 put fwHeun 0 1
 end
-if and eq get fwLine sa0 100 and eq get fwLine add sa0 1 112 eq get fwLine add sa0 2 109
+if and eq get wioLine sa0 100 and eq get wioLine add sa0 1 112 eq get wioLine add sa0 2 109
 put fwHeun 0 2
 end
 end
@@ -1564,7 +1476,7 @@ ign_epn = write 1 fwErrParse 0 len fwErrParse
 continue
 end
 for j ulong nl bound 4094
-put fwNeg j get fwLine add get cs 8 j
+put fwNeg j get wioLine add get cs 8 j
 end
 put fwNegLen 0 nl
 end
@@ -1578,7 +1490,7 @@ ign_epp = write 1 fwErrParse 0 len fwErrParse
 continue
 end
 for j ulong pl bound 4094
-put fwPrompt j get fwLine add get cs pcol j
+put fwPrompt j get wioLine add get cs pcol j
 end
 put fwPromptLen 0 pl
 
@@ -1593,21 +1505,21 @@ end
 if gt ll 0
 lcol = ll
 for j ulong ll bound 510
-if eq get fwLine add get cs 10 j 58
+if eq get wioLine add get cs 10 j 58
 lcol = j
 break
 end
 end
 hasSlash = false
 for j ulong lcol bound 510
-if eq get fwLine add get cs 10 j 47
+if eq get wioLine add get cs 10 j 47
 hasSlash = true
 break
 end
 end
 if hasSlash
 for j ulong lcol bound 510
-put fwLoraPath j get fwLine add get cs 10 j
+put fwLoraPath j get wioLine add get cs 10 j
 end
 put fwLoraLen 0 lcol
 else
@@ -1617,10 +1529,10 @@ for j ulong pLen bound 32
 put fwLoraPath j get fwLoraPfx j
 end
 for j ulong lcol bound 460
-put fwLoraPath add pLen j get fwLine add get cs 10 j
+put fwLoraPath add pLen j get wioLine add get cs 10 j
 end
 outL = add pLen lcol
-hasExt = and ge lcol sLen eq get fwLine add get cs 10 sub lcol 1 115
+hasExt = and ge lcol sLen eq get wioLine add get cs 10 sub lcol 1 115
 if not hasExt
 for j ulong sLen bound 32
 put fwLoraPath add outL j get fwLoraSuf j
@@ -1634,7 +1546,7 @@ sv2 = f32 0.0
 sf2 = f32 0.1
 sd2 = ulong 0
 for j ulong sub sub ll lcol 1 bound 16
-ch2 = get fwLine add add get cs 10 add lcol 1 j
+ch2 = get wioLine add add get cs 10 add lcol 1 j
 if eq ch2 46
 sd2 = ulong 1
 else
@@ -1663,7 +1575,7 @@ ign_epr = write 1 fwErrParse 0 len fwErrParse
 continue
 end
 for j ulong rl bound 510
-put meRefPath j get fwLine add get cs 7 j
+put meRefPath j get wioLine add get cs 7 j
 end
 put meRefLen 0 rl
 end
@@ -1674,7 +1586,7 @@ ign_epi = write 1 fwErrParse 0 len fwErrParse
 continue
 end
 for j ulong il bound 510
-put meInitPath j get fwLine add get cs 11 j
+put meInitPath j get wioLine add get cs 11 j
 end
 put meInitLen 0 il
 end
@@ -1685,7 +1597,7 @@ ign_epm = write 1 fwErrParse 0 len fwErrParse
 continue
 end
 for j ulong ml bound 510
-put meMaskPath j get fwLine add get cs 12 j
+put meMaskPath j get wioLine add get cs 12 j
 end
 put meMaskLen 0 ml
 end
@@ -1700,7 +1612,7 @@ sv = f32 0.0
 sf = f32 0.1
 sd = ulong 0
 for j ulong sl bound 16
-ch = get fwLine add get cs 13 j
+ch = get wioLine add get cs 13 j
 if eq ch 46
 sd = ulong 1
 else

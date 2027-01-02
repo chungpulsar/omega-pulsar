@@ -1,0 +1,469 @@
+fn sc_can_alias_var var_id uint idx ulong lu ulong icnt ulong to bool
+  if or le lu idx ge lu icnt
+    ret false
+  end
+  k = add idx 1
+  while le k lu bound 4096
+    kp = get scInstOff k
+    kop = and get scW kp 65535
+    if and eq kop 62 eq get scW add kp 1 var_id
+      ret false
+    end
+    if and eq kop 12 and ge get scW add kp 4 206 eq get scW add kp 5 var_id
+      ret false
+    end
+    if eq kop 249
+      tl = ulong get scW add kp 1
+      if and lt tl 2048 le get scLblIdx tl uint idx
+        ret false
+      end
+    end
+    if eq kop 250
+      tl1 = ulong get scW add kp 2
+      tl2 = ulong get scW add kp 3
+      if or and lt tl1 2048 le get scLblIdx tl1 uint idx and lt tl2 2048 le get scLblIdx tl2 uint idx
+        ret false
+      end
+    end
+    k = add k 1
+  end
+  ret true
+end
+
+fn sc_pick_free_reg to uint
+  r0 = get scFirstReg 0
+  cur_max = get scMaxReg 0
+  if lt cur_max r0
+    cur_max = r0
+  end
+  cur_regs = add cur_max 3
+  if lt cur_regs 16
+    cur_regs = uint 16
+  end
+  if and ne get scHasHmma 0 0 lt cur_regs 64
+    cur_regs = uint 64
+  end
+  cur_regs = mul div add cur_regs 7 8 8
+  qcap = sub cur_regs 3
+  if gt qcap 249
+    qcap = uint 249
+  end
+  cyc = get scCyc 0
+  best_r = uint 255
+  best_pen = uint 1000000
+  span = add sub qcap r0 1
+  rot = get scAllocRot 0
+  if or ne get scHasHmma 0 0 or lt rot r0 gt rot qcap
+    rot = r0
+  end
+  for step ulong ulong span bound 248
+    r = add rot uint step
+    if gt r qcap
+      r = sub r span
+    end
+    if eq get scRegOwn ulong r 0
+      pen = uint 0
+      if gt r cur_max
+        pen = uint 1
+      end
+      if ne get scHasHmma 0 0
+        qb = and r 0xfffffffc
+        if le add qb 3 qcap
+          if and eq get scRegOwn ulong qb 0 and eq get scRegOwn ulong add qb 1 0 and eq get scRegOwn ulong add qb 2 0 eq get scRegOwn ulong add qb 3 0
+            pen = add pen 16
+          end
+        end
+      end
+      if ne get scBarWr ulong r 0
+        pen = add pen 10000
+      end
+      if ne get scBarRd ulong r 0
+        pen = add pen 2000
+      end
+      rdy = get scRegRdy ulong r
+      if gt rdy cyc
+        pen = add pen mul sub rdy cyc 32
+      end
+      if lt pen best_pen
+        best_pen = pen
+        best_r = r
+        if eq pen 0
+          break
+        end
+      end
+    end
+  end
+  if eq best_r 255
+    r = add qcap 1
+    while lt r 250 bound 248
+      if eq get scRegOwn ulong r 0
+        best_r = r
+        break
+      end
+      r = add r 1
+    end
+  end
+  if eq best_r 255
+    best_r = uint 249
+  end
+  put scAllocRot 0 add best_r 1
+  if gt best_r get scMaxReg 0
+    put scMaxReg 0 best_r
+  end
+  ret best_r
+end
+
+fn sc_alloc_reg id uint to uint
+  r = sc_pick_free_reg
+  put scRegOwn ulong r id
+  put scReg ulong id r
+  ret r
+end
+
+fn sc_alloc_quad id uint to uint
+  rq = sc_pick_free_quad
+  for k uint 4
+    put scRegOwn ulong add rq k id
+  end
+  put scReg ulong id rq
+  put scIsQuad ulong id 1
+  ret rq
+end
+
+fn sc_ensure_var_reg vid uint to uint
+  vr = get scVarReg ulong vid
+  if eq vr 0
+    if ne get scIsQuad ulong vid 0
+      vr = sc_alloc_quad vid
+    else
+      vr = sc_alloc_reg vid
+    end
+    put scVarReg ulong vid vr
+  end
+  ret vr
+end
+
+fn sc_pick_free_quad to uint
+  r0 = mul div add get scFirstReg 0 3 4 4
+  cur_max = get scMaxReg 0
+  if lt cur_max add r0 3
+    cur_max = add r0 3
+  end
+  cur_regs = add cur_max 3
+  if lt cur_regs 16
+    cur_regs = uint 16
+  end
+  if and ne get scHasHmma 0 0 lt cur_regs 64
+    cur_regs = uint 64
+  end
+  cur_regs = mul div add cur_regs 7 8 8
+  qcap = sub cur_regs 3
+  if gt qcap 247
+    qcap = uint 247
+  end
+  cyc = get scCyc 0
+  best_r = uint 255
+  best_pen = uint 1000000
+  r = r0
+  while le add r 3 qcap bound 64
+    if and eq get scRegOwn ulong r 0 and eq get scRegOwn ulong add r 1 0 and eq get scRegOwn ulong add r 2 0 eq get scRegOwn ulong add r 3 0
+      pen = uint 0
+      if gt add r 3 cur_max
+        pen = uint 1
+      end
+      for k uint 4
+        rk = add r k
+        if ne get scBarWr ulong rk 0
+          pen = add pen 10000
+        end
+        if ne get scBarRd ulong rk 0
+          pen = add pen 2000
+        end
+        rdy = get scRegRdy ulong rk
+        if gt rdy cyc
+          pen = add pen mul sub rdy cyc 32
+        end
+      end
+      if lt pen best_pen
+        best_pen = pen
+        best_r = r
+        if eq pen 0
+          break
+        end
+      end
+    end
+    r = add r 4
+  end
+  if eq best_r 255
+    r = r0
+    while le add r 3 247 bound 64
+      if and eq get scRegOwn ulong r 0 and eq get scRegOwn ulong add r 1 0 and eq get scRegOwn ulong add r 2 0 eq get scRegOwn ulong add r 3 0
+        best_r = r
+        break
+      end
+      r = add r 4
+    end
+  end
+  if eq best_r 255
+    best_r = uint 244
+  end
+  if gt add best_r 3 get scMaxReg 0
+    put scMaxReg 0 add best_r 3
+  end
+  ret best_r
+end
+
+fn sc_kill_op id uint cur_idx ulong to void
+  if and gt id 0 lt id 2048
+    if and eq get scVarCls ulong id 0 and eq get scIsConst ulong id 0 eq get scRematKind ulong id 0
+      if eq get scLastUse ulong id uint cur_idx
+        r = get scReg ulong id
+        if ne get scIsQuad ulong id 0
+          for qk uint 4
+            rqk = add r qk
+            if and ge rqk get scFirstReg 0 and lt rqk 250 eq get scRegOwn ulong rqk id
+              put scRegOwn ulong rqk 0
+            end
+          end
+        else
+          if and ge r get scFirstReg 0 and lt r 250 eq get scRegOwn ulong r id
+            put scRegOwn ulong r 0
+          end
+        end
+      end
+    end
+  end
+end
+
+fn sc_direct_store_reg rid uint idx ulong icnt ulong to uint
+  if and lt add idx 1 icnt eq get scSkipIdx add idx 1 0
+    np = get scInstOff add idx 1
+    if eq and get scW np 65535 62
+      sptr = get scW add np 1
+      sval = get scW add np 2
+      if and lt sptr 2048 and eq get scVarCls ulong sptr 7 and eq sval rid eq get scLastUse ulong rid uint add idx 1
+        put scSkipIdx add idx 1 1
+        ret sc_ensure_var_reg sptr
+      end
+    end
+  end
+  ret sc_alloc_reg rid
+end
+
+fn sc_get_reg id uint tmp uint to uint
+  if ge id 2048
+    ret 255
+  end
+  if ne get scIsConst ulong id 0
+    v = get scConstVal ulong id
+    if eq v 0
+      ret 255
+    end
+    sc_mov_imm tmp v
+    ret tmp
+  end
+  rk = get scRematKind ulong id
+  if eq rk 1
+    sc_mov_cb tmp get scRematA ulong id
+    ret tmp
+  end
+  if eq rk 2
+    ra = get scReg ulong get scRematA ulong id
+    sc_iadd3_imm tmp ra get scRematB ulong id
+    ret tmp
+  end
+  if eq rk 3
+    rca = sc_get_reg get scRematA ulong id 0
+    rcb = sc_get_reg get scRematB ulong id 1
+    sc_isetp rca rcb uint get scRematOp ulong id 0
+    sc_mov_imm tmp 1
+    sc_sel tmp tmp 255
+    ret tmp
+  end
+  if eq rk 4
+    b_bi = get scRematA ulong id
+    c_bi = get scRematB ulong id
+    if eq b_bi 33
+      sc_s2r tmp add 0x21 c_bi
+      ret tmp
+    end
+    if eq b_bi 34
+      sc_s2r tmp add 0x25 c_bi
+      ret tmp
+    end
+    dim_bi = get scLx 0
+    if eq c_bi 1
+      dim_bi = get scLy 0
+    end
+    if eq c_bi 2
+      dim_bi = get scLz 0
+    end
+    if eq dim_bi 1
+      sc_s2r tmp add 0x25 c_bi
+      ret tmp
+    end
+    t_bi = uint 0
+    if eq tmp 0
+      t_bi = uint 1
+    end
+    if eq tmp 1
+      t_bi = uint 5
+    end
+    sc_s2r tmp add 0x25 c_bi
+    sc_s2r t_bi add 0x21 c_bi
+    sc_imad_imm tmp tmp dim_bi t_bi
+    ret tmp
+  end
+  ret get scReg ulong id
+end
+
+fn sc_use_id id uint idx ulong to void
+  if or eq id 0 ge id 2048
+    ret
+  end
+  if ne get scIsConst ulong id 0
+    ret
+  end
+  rk = get scRematKind ulong id
+  if or eq rk 1 eq rk 4
+    ret
+  end
+  if eq rk 2
+    sc_use_id get scRematA ulong id idx
+    ret
+  end
+  if eq rk 3
+    sc_use_id get scRematA ulong id idx
+    sc_use_id get scRematB ulong id idx
+    ret
+  end
+  if gt uint idx get scLastUse ulong id
+    put scLastUse ulong id uint idx
+  end
+  note Keep indirect AccessChain index & UnpackHalf2x16 source live until load/store/extract!
+  if ne get scAcIdx ulong id 0
+    sc_use_id get scAcIdx ulong id idx
+  end
+  if ne get scUnpackSrc ulong id 0
+    sc_use_id get scUnpackSrc ulong id idx
+  end
+end
+
+fn sc_stat_use id uint idx ulong to void
+  if or eq id 0 ge id 2048
+    ret
+  end
+  if ne get scIsConst ulong id 0
+    ret
+  end
+  put scUseCnt ulong id add get scUseCnt ulong id 1
+  dp = get scLoopDepth idx
+  if gt dp get scUseMaxDepth ulong id
+    put scUseMaxDepth ulong id dp
+  end
+  if gt dp 0
+    put scUseLoopCnt ulong id add get scUseLoopCnt ulong id 1
+  end
+  if gt uint idx get scLastUse ulong id
+    put scLastUse ulong id uint idx
+  end
+  if ne get scAcIdx ulong id 0
+    sc_stat_use get scAcIdx ulong id idx
+  end
+  if ne get scUnpackSrc ulong id 0
+    sc_stat_use get scUnpackSrc ulong id idx
+  end
+end
+
+fn sc_touch_var vid uint op uint idx ulong to void
+  if or eq vid 0 ge vid 2048
+    ret
+  end
+  if eq get scVarCls ulong vid 7
+    if eq get scVarHasTouch ulong vid 0
+      put scDefIdx ulong vid uint idx
+      put scVarFirstOp ulong vid uchar op
+      put scVarHasTouch ulong vid 1
+    end
+    if gt uint idx get scLastUse ulong vid
+      put scLastUse ulong vid uint idx
+    end
+  end
+end
+
+note Emit exact 32-bit unsigned division/modulo into dst (is_mod=0 -> quot, 1 -> rem)
+fn sc_emit_udiv_mod dst uint a_id uint b_id uint is_mod uint to void
+  note Fast path for power-of-2 constant divisor
+  if and lt b_id 2048 ne get scIsConst ulong b_id 0
+    bv = get scConstVal ulong b_id
+    if and gt bv 0 eq and bv sub bv 1 0
+      ra = sc_get_reg a_id 2
+      if ne is_mod 0
+        if eq bv 1
+          sc_mov_imm dst 0
+        else
+          sc_lop3_imm dst ra sub bv 1 0xc0
+        end
+      else
+        sh = uint 0
+        t = bv
+        while gt t 1 bound 32
+          t = shr t 1
+          sh = add sh 1
+        end
+        if eq sh 0
+          sc_mov_reg dst ra
+        else
+          sc_shf_r_imm dst ra sh 0
+        end
+      end
+      ret
+    end
+  end
+  note Exact 32-bit runtime UDiv/UMod using 2-step FP32 reciprocal + integer fixup (zero loops!)
+  ra = sc_get_reg a_id 2
+  if ne ra 2
+    sc_mov_reg 2 ra
+  end
+  rb = sc_get_reg b_id 3
+  if ne rb 3
+    sc_mov_reg 3 rb
+  end
+  sc_i2f 4 3 0
+  sc_mufu 5 4 4
+  sc_mov_imm 6 0x3f800000
+  sc_ffma 6 4 5 6 1
+  sc_ffma 5 5 6 5 0
+  sc_iadd3_imm 5 5 4294967294
+  sc_i2f 4 2 0
+  sc_fmul 4 4 5
+  sc_f2i_u32_rz 6 4
+  sc_imad 7 6 3 255
+  sc_isetp 2 7 1 0
+  sc_iadd3_imm 4 6 4294967295
+  sc_sel 6 4 6
+  sc_imad 7 6 3 255
+  sc_iadd3 7 2 7 1
+  sc_i2f 4 7 0
+  sc_fmul 4 4 5
+  sc_f2i_u32_rz 4 4
+  sc_imad 0 4 3 255
+  sc_isetp 7 0 1 0
+  sc_iadd3_imm 1 4 4294967295
+  sc_sel 4 1 4
+  sc_iadd3 6 6 4 0
+  sc_imad 0 4 3 255
+  sc_iadd3 7 7 0 1
+  for fx ulong 2
+    sc_isetp 7 3 6 0
+    sc_iadd3_imm 4 6 1
+    sc_sel 6 4 6
+    sc_iadd3 4 7 3 1
+    sc_sel 7 4 7
+  end
+  if ne is_mod 0
+    sc_mov_reg dst 7
+  else
+    sc_mov_reg dst 6
+  end
+end

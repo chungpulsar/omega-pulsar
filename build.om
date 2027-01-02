@@ -139,6 +139,7 @@ text t_cmd_media "media"
 text t_cmd_f3 "flux3-worker"
 text t_cmd_lx "ltx25-worker"
 text t_cmd_gpu "gpu-workers"
+text t_cmd_vkw "vk-workers"
 text t_cmd_omav "omav-tool"
 text t_cmd_tools "tools"
 text t_cmd_test "test"
@@ -167,6 +168,8 @@ text t_g_spvo "src/gpu/spv_out.om"
 text t_g_vko "src/gpu/vk_ops.om"
 text t_g_gtok "src/gpu/gguf_tok.om"
 text t_g_dm "src/gpu/dit_math.om"
+text t_g_sltx "src/gpu/spv_ltx25.om"
+text t_g_lxdit "src/gpu/ltx25_dit.om"
 text t_g_lxv "src/gpu/ltx25_vk.om"
 text t_g_lxve "src/gpu/ltx25_vae.om"
 text t_g_lxa "src/gpu/ltx25_audio.om"
@@ -174,11 +177,20 @@ text t_g_lxw "src/gpu/ltx25_worker.om"
 text t_rel_cmd "rm -rf /tmp/sp_rel && mkdir -p /tmp/sp_rel/omegapulsar/bin /tmp/sp_rel/omegapulsar/models /tmp/sp_rel/omegapulsar/src/ui dist && cp omegapulsar omegapulsar-ui omegapulsar-drm omegapulsar-rec README.md LICENSE AGENTS.md /tmp/sp_rel/omegapulsar/ && cp bin/spv2mp4 bin/om-media bin/omega-flux3-worker bin/omega-ltx25-worker /tmp/sp_rel/omegapulsar/bin/ && cp models/*.tsv /tmp/sp_rel/omegapulsar/models/ && cp src/ui/icon.png /tmp/sp_rel/omegapulsar/src/ui/ && chmod 0755 /tmp/sp_rel/omegapulsar/omegapulsar /tmp/sp_rel/omegapulsar/omegapulsar-ui /tmp/sp_rel/omegapulsar/omegapulsar-drm /tmp/sp_rel/omegapulsar/omegapulsar-rec /tmp/sp_rel/omegapulsar/bin/* && tar -C /tmp/sp_rel --sort=name --owner=0 --group=0 --numeric-owner --mtime='UTC 2026-01-01' -cf - omegapulsar | gzip -n -9 > dist/omegapulsar-linux-x86_64.tar.gz && (cd dist && sha256sum omegapulsar-linux-x86_64.tar.gz > omegapulsar-linux-x86_64.tar.gz.sha256) && rm -rf /tmp/sp_rel"
 text t_libvk "/dev/nvidiactl"
 text t_g_link "src/gpu/vk_link.om"
+text t_g_links "src/gpu/vk_link_std.om"
+text t_g_rts "src/gpu/vk_rt_std.om"
+text t_tmp_vkls "/tmp/sp_vk_link_std"
+text t_tmp_f3vkr "/tmp/sp_flux3_vk_raw"
+text t_tmp_lxvkr "/tmp/sp_ltx25_vk_raw"
+text t_out_f3vk "bin/omega-flux3-vk-worker"
+text t_out_lxvk "bin/omega-ltx25-vk-worker"
 text t_g_slot "src/gpu/vk_slot.om"
 text t_g_abi "src/gpu/gpu_abi.om"
 text t_g_spvvk "src/gpu/spv_vk_lower.om"
 text t_g_nvrm "src/gpu/nvrm_ctx.om"
 text t_g_sm89 "src/gpu/sm89_enc.om"
+text t_g_s89ra "src/gpu/sm89_regalloc.om"
+text t_g_s89sc "src/gpu/sm89_sched.om"
 text t_g_spvcc "src/gpu/spv_sm89_cc.om"
 text t_g_qmd "src/gpu/qmd_v3.om"
 text t_g_spv "src/gpu/spv_asm.om"
@@ -1257,6 +1269,12 @@ end
 if lt tmp_append t_g_sm89 0
 ret -1
 end
+if lt tmp_append t_g_s89ra 0
+ret -1
+end
+if lt tmp_append t_g_s89sc 0
+ret -1
+end
 if lt tmp_append t_g_spvcc 0
 ret -1
 end
@@ -1302,6 +1320,12 @@ end
 if lt tmp_append t_g_me 0
 ret -1
 end
+if lt tmp_append t_g_vko 0
+ret -1
+end
+if lt tmp_append t_g_wio 0
+ret -1
+end
 if lt tmp_append t_g_vdr 0
 ret -1
 end
@@ -1344,6 +1368,12 @@ if lt tmp_append t_g_nvrm 0
 ret -1
 end
 if lt tmp_append t_g_sm89 0
+ret -1
+end
+if lt tmp_append t_g_s89ra 0
+ret -1
+end
+if lt tmp_append t_g_s89sc 0
 ret -1
 end
 if lt tmp_append t_g_spvcc 0
@@ -1400,6 +1430,12 @@ end
 if lt tmp_append t_g_dm 0
 ret -1
 end
+if lt tmp_append t_g_sltx 0
+ret -1
+end
+if lt tmp_append t_g_lxdit 0
+ret -1
+end
 if lt tmp_append t_g_lxv 0
 ret -1
 end
@@ -1413,6 +1449,233 @@ if lt tmp_append t_g_lxw 0
 ret -1
 end
 if ne tmp_compile t_out_lx 0
+put_s 2 t_m_fail
+ret -1
+end
+put_s 1 t_m_ok
+ret 0
+end
+
+fn vk_link_std_file raw view uchar * dst view uchar * to int
+if lt tmp_begin 0
+ret -1
+end
+if lt tmp_append t_g_links 0
+ret -1
+end
+if ne tmp_compile t_tmp_vkls 0
+ret -1
+end
+fi = fopen raw 0 len raw O_RDONLY 0
+if lt fi 0
+z_l0 = unlink t_tmp_vkls 0 len t_tmp_vkls
+ret -1
+end
+fo = fopen dst 0 len dst or or O_WRONLY O_CREAT O_TRUNC MODE_0755
+if lt fo 0
+ign_c0 = fclose int fi
+z_l1 = unlink t_tmp_vkls 0 len t_tmp_vkls
+ret -1
+end
+av_reset
+av_push_t t_tmp_vkls
+rc_l = spawn_cmd int fi int fo
+ign_c1 = fclose int fi
+ign_c2 = fclose int fo
+z_l2 = unlink t_tmp_vkls 0 len t_tmp_vkls
+z_l3 = unlink raw 0 len raw
+if ne rc_l 0
+z_l4 = unlink dst 0 len dst
+ret -1
+end
+ret 0
+end
+
+fn build_f3_vk_worker to int
+ensure_bin
+put_s 1 t_m_bld
+put_s 1 t_out_f3vk
+put_s 1 t_sp
+if lt tmp_begin 0
+put_s 2 t_m_fail
+ret -1
+end
+if lt tmp_append t_g_slot 0
+ret -1
+end
+if lt tmp_append t_g_abi 0
+ret -1
+end
+if lt tmp_append t_g_spv 0
+ret -1
+end
+if lt tmp_append t_g_spvvk 0
+ret -1
+end
+if lt tmp_append t_g_rts 0
+ret -1
+end
+if lt tmp_append t_g_da 0
+ret -1
+end
+if lt tmp_append t_g_db 0
+ret -1
+end
+if lt tmp_append t_g_gguf 0
+ret -1
+end
+if lt tmp_append t_g_dit 0
+ret -1
+end
+if lt tmp_append t_g_gg 0
+ret -1
+end
+if lt tmp_append t_g_qbpe 0
+ret -1
+end
+if lt tmp_append t_g_st 0
+ret -1
+end
+if lt tmp_append t_g_png 0
+ret -1
+end
+if lt tmp_append_skip2 t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_g_me 0
+ret -1
+end
+if lt tmp_append t_g_vko 0
+ret -1
+end
+if lt tmp_append t_g_wio 0
+ret -1
+end
+if lt tmp_append t_g_vdr 0
+ret -1
+end
+if lt tmp_append t_g_f2v 0
+ret -1
+end
+if lt tmp_append t_g_q3 0
+ret -1
+end
+if lt tmp_append t_g_f3v 0
+ret -1
+end
+if lt tmp_append t_g_f3w 0
+ret -1
+end
+if ne tmp_compile t_tmp_f3vkr 0
+put_s 2 t_m_fail
+ret -1
+end
+if ne vk_link_std_file t_tmp_f3vkr t_out_f3vk 0
+put_s 2 t_m_fail
+ret -1
+end
+put_s 1 t_m_ok
+ret 0
+end
+
+fn build_lx_vk_worker to int
+ensure_bin
+put_s 1 t_m_bld
+put_s 1 t_out_lxvk
+put_s 1 t_sp
+if lt tmp_begin 0
+put_s 2 t_m_fail
+ret -1
+end
+if lt tmp_append t_g_slot 0
+ret -1
+end
+if lt tmp_append t_g_abi 0
+ret -1
+end
+if lt tmp_append t_g_spv 0
+ret -1
+end
+if lt tmp_append t_g_spvvk 0
+ret -1
+end
+if lt tmp_append t_g_rts 0
+ret -1
+end
+if lt tmp_append t_g_da 0
+ret -1
+end
+if lt tmp_append t_g_db 0
+ret -1
+end
+if lt tmp_append t_g_gguf 0
+ret -1
+end
+if lt tmp_append t_g_dit 0
+ret -1
+end
+if lt tmp_append t_g_c3d 0
+ret -1
+end
+if lt tmp_append t_g_gg 0
+ret -1
+end
+if lt tmp_append t_g_st 0
+ret -1
+end
+if lt tmp_append_skip2 t_i_01 0
+ret -1
+end
+if lt tmp_append t_i_02 0
+ret -1
+end
+if lt tmp_append t_i_03 0
+ret -1
+end
+if lt tmp_append t_g_spvo 0
+ret -1
+end
+if lt tmp_append t_g_vko 0
+ret -1
+end
+if lt tmp_append t_g_wio 0
+ret -1
+end
+if lt tmp_append t_g_gtok 0
+ret -1
+end
+if lt tmp_append t_g_dm 0
+ret -1
+end
+if lt tmp_append t_g_sltx 0
+ret -1
+end
+if lt tmp_append t_g_lxdit 0
+ret -1
+end
+if lt tmp_append t_g_lxv 0
+ret -1
+end
+if lt tmp_append t_g_lxve 0
+ret -1
+end
+if lt tmp_append t_g_lxa 0
+ret -1
+end
+if lt tmp_append t_g_lxw 0
+ret -1
+end
+if ne tmp_compile t_tmp_lxvkr 0
+put_s 2 t_m_fail
+ret -1
+end
+if ne vk_link_std_file t_tmp_lxvkr t_out_lxvk 0
 put_s 2 t_m_fail
 ret -1
 end
@@ -2243,6 +2506,12 @@ end
 if lt tmp_append t_g_sm89 0
 ret -1
 end
+if lt tmp_append t_g_s89ra 0
+ret -1
+end
+if lt tmp_append t_g_s89sc 0
+ret -1
+end
 if lt tmp_append t_g_spvcc 0
 ret -1
 end
@@ -2324,6 +2593,12 @@ end
 if lt tmp_append t_g_sm89 0
 ret -1
 end
+if lt tmp_append t_g_s89ra 0
+ret -1
+end
+if lt tmp_append t_g_s89sc 0
+ret -1
+end
 if lt tmp_append t_g_spvcc 0
 ret -1
 end
@@ -2360,6 +2635,12 @@ if lt tmp_append t_g_nvrm 0
 ret -1
 end
 if lt tmp_append t_g_sm89 0
+ret -1
+end
+if lt tmp_append t_g_s89ra 0
+ret -1
+end
+if lt tmp_append t_g_s89sc 0
 ret -1
 end
 if lt tmp_append t_g_spvcc 0
@@ -2491,6 +2772,15 @@ if lt build_f3_worker 0
 ret 1
 end
 if lt build_lx_worker 0
+ret 1
+end
+ret 0
+end
+if eq str_eq_arg t_cmd_vkw 1
+if lt build_f3_vk_worker 0
+ret 1
+end
+if lt build_lx_vk_worker 0
 ret 1
 end
 ret 0

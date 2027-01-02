@@ -38,8 +38,6 @@ global qwIoBuf uchar 1048576
 global qwEmbRow f32 2560
 global qwHostBuf f32 32768
 global qwFlux3Out f32 10485760
-global qwNb uchar 128
-global qwNbLen ulong 1
 
 text qwPfxBlk "blk."
 text qwSufAn ".attn_norm.weight"
@@ -55,84 +53,6 @@ text qwSufFu ".ffn_up.weight"
 text qwSufFd ".ffn_down.weight"
 text qwTokEmb "token_embd.weight"
 text qwOutNorm "output_norm.weight"
-
-fn qw_nb_reset to void
-put qwNbLen 0 0
-end
-
-fn qw_nb_app s view uchar * to void
-p = get qwNbLen 0
-for i ulong len s bound 64
-put qwNb add p i get s i
-end
-put qwNbLen 0 add p len s
-end
-
-fn qw_nb_app_u v ulong to void
-p = get qwNbLen 0
-if ge v 10
-put qwNb p uchar add 48 div v 10
-p = add p 1
-end
-put qwNb p uchar add 48 rem v 10
-put qwNbLen 0 add p 1
-end
-
-fn qw_find_name name view uchar * nlen ulong to long
-nt = get ggTensorCount 0
-i = ulong 0
-while lt i nt bound 8192
-if eq get ggNameLen i nlen
-off = get ggNameOff i
-ok = true
-j = ulong 0
-while lt j nlen bound 128
-if ne get ggNames add off j get name j
-ok = false
-break
-end
-j = add j 1
-end
-if ok
-ret long i
-end
-end
-i = add i 1
-end
-ret -1
-end
-
-fn qw_find_blk lay ulong suf view uchar * to long
-qw_nb_reset
-qw_nb_app qwPfxBlk
-qw_nb_app_u lay
-qw_nb_app suf
-ret qw_find_name qwNb get qwNbLen 0
-end
-
-fn qw_tensor_bytes ti ulong to ulong
-gty = get ggType ti
-nel = mul mul get ggD0 ti get ggD1 ti mul get ggD2 ti get ggD3 ti
-if eq gty GGML_TYPE_F32
-ret mul nel 4
-end
-if eq gty GGML_TYPE_F16
-ret mul nel 2
-end
-if eq gty GGML_TYPE_BF16
-ret mul nel 2
-end
-if eq gty GGML_TYPE_Q8_0
-ret mul div nel 32 34
-end
-if eq gty GGML_TYPE_Q4_K
-ret mul div nel 256 144
-end
-if eq gty GGML_TYPE_Q6_K
-ret mul div nel 256 210
-end
-ret 0
-end
 
 fn qw_fp16 h uint to f32
 s = shl and h 0x8000 16
@@ -269,7 +189,7 @@ skip_t = true
 end
 end
 if not skip_t
-nb = qw_tensor_bytes ti
+nb = gguf_tensor_bytes ti
 pos = and add get qwWtPos 0 255 not ulong 255
 if gt add pos nb wtCap
 vk_stage_batch_reset
@@ -293,7 +213,7 @@ ret false
 end
 fd = get ggFd 0
 db = get ggDataBase 0
-nb = qw_tensor_bytes ti
+nb = gguf_tensor_bytes ti
 pos = and add get qwWtPos 0 255 not ulong 255
 if gt add pos nb get vkBufSz VK_BUF_WT
 ret false
@@ -312,7 +232,7 @@ ret false
 end
 put qwWtPos 0 0
 vk_stage_batch_reset
-if or not qw_stream_append ulong qw_find_blk lay qwSufAn or not qw_stream_append ulong qw_find_blk lay qwSufAq or not qw_stream_append ulong qw_find_blk lay qwSufAk or not qw_stream_append ulong qw_find_blk lay qwSufAv or not qw_stream_append ulong qw_find_blk lay qwSufAqn or not qw_stream_append ulong qw_find_blk lay qwSufAkn or not qw_stream_append ulong qw_find_blk lay qwSufAo or not qw_stream_append ulong qw_find_blk lay qwSufFn or not qw_stream_append ulong qw_find_blk lay qwSufFg or not qw_stream_append ulong qw_find_blk lay qwSufFu not qw_stream_append ulong qw_find_blk lay qwSufFd
+if or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufAn or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufAq or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufAk or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufAv or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufAqn or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufAkn or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufAo or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufFn or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufFg or not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufFu not qw_stream_append vko_gguf_find_blk qwPfxBlk lay qwSufFd
 vk_stage_batch_reset
 ret false
 end
@@ -466,17 +386,17 @@ if not qw_stream_layer lay
 ret false
 end
 end
-t_an = ulong qw_find_blk lay qwSufAn
-t_aq = ulong qw_find_blk lay qwSufAq
-t_ak = ulong qw_find_blk lay qwSufAk
-t_av = ulong qw_find_blk lay qwSufAv
-t_aqn = ulong qw_find_blk lay qwSufAqn
-t_akn = ulong qw_find_blk lay qwSufAkn
-t_ao = ulong qw_find_blk lay qwSufAo
-t_fn = ulong qw_find_blk lay qwSufFn
-t_fg = ulong qw_find_blk lay qwSufFg
-t_fu = ulong qw_find_blk lay qwSufFu
-t_fd = ulong qw_find_blk lay qwSufFd
+t_an = vko_gguf_find_blk qwPfxBlk lay qwSufAn
+t_aq = vko_gguf_find_blk qwPfxBlk lay qwSufAq
+t_ak = vko_gguf_find_blk qwPfxBlk lay qwSufAk
+t_av = vko_gguf_find_blk qwPfxBlk lay qwSufAv
+t_aqn = vko_gguf_find_blk qwPfxBlk lay qwSufAqn
+t_akn = vko_gguf_find_blk qwPfxBlk lay qwSufAkn
+t_ao = vko_gguf_find_blk qwPfxBlk lay qwSufAo
+t_fn = vko_gguf_find_blk qwPfxBlk lay qwSufFn
+t_fg = vko_gguf_find_blk qwPfxBlk lay qwSufFg
+t_fu = vko_gguf_find_blk qwPfxBlk lay qwSufFu
+t_fd = vko_gguf_find_blk qwPfxBlk lay qwSufFd
 
 if not qw_rmsnorm QW_W_X t_an QW_W_XN T QW_DIM
 ret false
@@ -590,17 +510,17 @@ if not qw_stream_layer lay
 ret false
 end
 end
-t_an = ulong qw_find_blk lay qwSufAn
-t_aq = ulong qw_find_blk lay qwSufAq
-t_ak = ulong qw_find_blk lay qwSufAk
-t_av = ulong qw_find_blk lay qwSufAv
-t_aqn = ulong qw_find_blk lay qwSufAqn
-t_akn = ulong qw_find_blk lay qwSufAkn
-t_ao = ulong qw_find_blk lay qwSufAo
-t_fn = ulong qw_find_blk lay qwSufFn
-t_fg = ulong qw_find_blk lay qwSufFg
-t_fu = ulong qw_find_blk lay qwSufFu
-t_fd = ulong qw_find_blk lay qwSufFd
+t_an = vko_gguf_find_blk qwPfxBlk lay qwSufAn
+t_aq = vko_gguf_find_blk qwPfxBlk lay qwSufAq
+t_ak = vko_gguf_find_blk qwPfxBlk lay qwSufAk
+t_av = vko_gguf_find_blk qwPfxBlk lay qwSufAv
+t_aqn = vko_gguf_find_blk qwPfxBlk lay qwSufAqn
+t_akn = vko_gguf_find_blk qwPfxBlk lay qwSufAkn
+t_ao = vko_gguf_find_blk qwPfxBlk lay qwSufAo
+t_fn = vko_gguf_find_blk qwPfxBlk lay qwSufFn
+t_fg = vko_gguf_find_blk qwPfxBlk lay qwSufFg
+t_fu = vko_gguf_find_blk qwPfxBlk lay qwSufFu
+t_fd = vko_gguf_find_blk qwPfxBlk lay qwSufFd
 
 note 1. Pre-attn RMSNorm: X -> XN
 if not qw_rmsnorm QW_W_X t_an QW_W_XN T QW_DIM
@@ -694,7 +614,7 @@ lay = add lay 1
 end
 
 note Final output RMSNorm: X -> OUT
-t_on = ulong qw_find_name qwOutNorm len qwOutNorm
+t_on = ulong vko_gguf_find_name qwOutNorm len qwOutNorm
 if ne get qwStreamMode 0 0
 if not qw_flush
 ret false

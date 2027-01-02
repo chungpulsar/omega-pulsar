@@ -5,6 +5,7 @@ note with O(1) streaming buffer (64 KiB) even across 256K-token vocabulary array
 const GG_MAX_TENSORS ulong 8192
 const GG_BUF_SZ ulong 65536
 const GG_NAMES_CAP ulong 524288
+const GG_MAX_ELEMS ulong 17179869184
 
 note GGML quantization types
 const GGML_TYPE_F32  uint 0
@@ -25,6 +26,7 @@ global ggAlignment ulong 1
 global ggTensorCount ulong 1
 global ggKvCount ulong 1
 global ggDataBase ulong 1
+global ggFileSize ulong 1
 
 global ggNames uchar 524288
 global ggNamesPos ulong 1
@@ -196,6 +198,7 @@ fsize = fseek int fdl 0 2
 if lt fsize 24
 ret gg_fail
 end
+put ggFileSize 0 ulong fsize
 put ggBufPos 0 0
 put ggBufLen 0 0
 put ggFilePos 0 0
@@ -355,26 +358,25 @@ put ggOff ti get ggVal 0
 ti = add ti 1
 end
 
-note Align data base to ggAlignment (default 32) and verify against actual file size
+note Align data base to ggAlignment (default 32) and validate all tensor bounds against file size
 al = get ggAlignment 0
 cur = gg_cur_off
-rem_a = rem cur al
-if ne rem_a 0
-cur = add cur sub al rem_a
-end
-ufsz = ulong fsize
+ufsz = get ggFileSize 0
 if gt cur ufsz
 ret gg_fail
 end
-avail = sub ufsz cur
-vi = ulong 0
-while lt vi nt bound 8192
-if gt get ggOff vi avail
+rem_a = rem cur al
+if ne rem_a 0
+pad = sub al rem_a
+if gt pad sub ufsz cur
 ret gg_fail
 end
-vi = add vi 1
+cur = add cur pad
 end
 put ggDataBase 0 cur
+if not gguf_validate_bounds
+ret gg_fail
+end
 ret true
 end
 
@@ -384,6 +386,7 @@ if ge fd 0
 ign = fclose fd
 put ggFd 0 -1
 end
+put ggFileSize 0 0
 end
 
 note Find first 2D tensor with given GGML type and dims[0] <= maxK, dims[1] <= maxN
@@ -401,4 +404,93 @@ end
 i = add i 1
 end
 ret -1
+end
+
+note Compute packed byte size of tensor ti from GGUF metadata (F32/F16/BF16/Q8_0/Q4_K/Q6_K)
+note Fails closed (returns 0) on invalid index, ndims==0 or >4, zero dim, overflow (>16G elems), unaligned quant blocks, or unknown type.
+fn gguf_tensor_bytes ti ulong to ulong
+if ge ti get ggTensorCount 0
+ret 0
+end
+nd = get ggNdims ti
+if or eq nd 0 gt nd 4
+ret 0
+end
+d0 = get ggD0 ti
+d1 = get ggD1 ti
+d2 = get ggD2 ti
+d3 = get ggD3 ti
+if or eq d0 0 or eq d1 0 or eq d2 0 eq d3 0
+ret 0
+end
+if gt d0 GG_MAX_ELEMS
+ret 0
+end
+if gt d1 div GG_MAX_ELEMS d0
+ret 0
+end
+nel = mul d0 d1
+if gt d2 div GG_MAX_ELEMS nel
+ret 0
+end
+nel = mul nel d2
+if gt d3 div GG_MAX_ELEMS nel
+ret 0
+end
+nel = mul nel d3
+gty = get ggType ti
+if eq gty GGML_TYPE_F32
+ret mul nel 4
+end
+if eq gty GGML_TYPE_F16
+ret mul nel 2
+end
+if eq gty GGML_TYPE_BF16
+ret mul nel 2
+end
+if eq gty GGML_TYPE_Q8_0
+if ne rem nel 32 0
+ret 0
+end
+ret mul div nel 32 34
+end
+if eq gty GGML_TYPE_Q4_K
+if ne rem nel 256 0
+ret 0
+end
+ret mul div nel 256 144
+end
+if eq gty GGML_TYPE_Q6_K
+if ne rem nel 256 0
+ret 0
+end
+ret mul div nel 256 210
+end
+ret 0
+end
+
+note Overflow-safe validation that ggDataBase and every tensor range [ggOff, ggOff+nb) fit inside ggFileSize.
+fn gguf_validate_bounds to bool
+db = get ggDataBase 0
+fsz = get ggFileSize 0
+if gt db fsz
+ret false
+end
+avail = sub fsz db
+nt = get ggTensorCount 0
+vi = ulong 0
+while lt vi nt bound 8192
+off = get ggOff vi
+if gt off avail
+ret false
+end
+nb = gguf_tensor_bytes vi
+if gt nb 0
+if gt nb sub avail off
+ret false
+end
+end
+vi = add vi 1
+end
+ret true
 end
