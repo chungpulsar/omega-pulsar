@@ -1,0 +1,269 @@
+note SPDX-License-Identifier: MIT
+note om-ui 05b_dirty_tile.om: 16x16 Dirty-Tile Damage Tracker (DEC-08) &
+note 4-State Zero-Wake Power Scheduler (DEC-09).
+note Compact 4050-byte bitset covering up to 3840x2160 (240x135 = 32400 tiles).
+note Uses DTILE_ / dtile_ / g_dtile_ prefixes for zero symbol collisions.
+
+note =========================================================================
+note Error & Status Codes
+note =========================================================================
+const DTILE_OK                    int 0
+const DTILE_ERR_DIM               int -1
+const DTILE_ERR_STATE             int -2
+const DTILE_ERR_UNINIT            int -3
+const DTILE_ERR_RECT              int -4
+const DTILE_ERR_OOB               int -5
+
+note =========================================================================
+note 16x16 Dirty-Tile Grid Geometry Constants (max 3840x2160 = 240x135 tiles)
+note =========================================================================
+const DTILE_TILE_SIZE             uint 16
+const DTILE_MAX_W                 uint 3840
+const DTILE_MAX_H                 uint 2160
+const DTILE_MAX_COLS              uint 240
+const DTILE_MAX_ROWS              uint 135
+const DTILE_MAX_TILES             ulong 32400
+const DTILE_BITSET_BYTES          ulong 4050
+
+note =========================================================================
+note 4-State Zero-Wake Power Scheduler Constants (DEC-09)
+note =========================================================================
+const DTILE_PWR_IDLE              int 0
+const DTILE_PWR_INTERACTIVE       int 1
+const DTILE_PWR_STREAMING         int 2
+const DTILE_PWR_BACKGROUND        int 3
+
+const DTILE_TIMEOUT_INFINITE      int -1
+const DTILE_TIMEOUT_INTERACTIVE   int 8
+const DTILE_TIMEOUT_STREAMING     int 33
+
+note =========================================================================
+note Static Compact Bitset State (0 heap allocations)
+note =========================================================================
+global g_dtile_init               uint 1
+global g_dtile_w                  uint 1
+global g_dtile_h                  uint 1
+global g_dtile_cols               uint 1
+global g_dtile_rows               uint 1
+global g_dtile_dirty_cnt          ulong 1
+global g_dtile_bits               uchar 4050
+
+note =========================================================================
+note Internal Helpers
+note =========================================================================
+fn dtile_zero_bits to void
+  i = ulong 0
+  while lt i DTILE_BITSET_BYTES bound 4050
+    put g_dtile_bits i 0
+    i = add i 1
+  end
+  put g_dtile_dirty_cnt 0 0
+end
+
+note =========================================================================
+note 16x16 Dirty-Tile Grid API (DEC-08)
+note =========================================================================
+fn dtile_init w uint h uint to int
+  ensures and ge result DTILE_ERR_DIM le result DTILE_OK
+  if or eq w 0 eq h 0
+    ret DTILE_ERR_DIM
+  end
+  if or gt w DTILE_MAX_W gt h DTILE_MAX_H
+    ret DTILE_ERR_DIM
+  end
+  cols = div add w sub DTILE_TILE_SIZE 1 DTILE_TILE_SIZE
+  rows = div add h sub DTILE_TILE_SIZE 1 DTILE_TILE_SIZE
+  if or gt cols DTILE_MAX_COLS gt rows DTILE_MAX_ROWS
+    ret DTILE_ERR_DIM
+  end
+  dtile_zero_bits
+  put g_dtile_w 0 w
+  put g_dtile_h 0 h
+  put g_dtile_cols 0 cols
+  put g_dtile_rows 0 rows
+  put g_dtile_init 0 1
+  ret DTILE_OK
+end
+
+fn dtile_cols to uint
+  ensures le result DTILE_MAX_COLS
+  if eq get g_dtile_init 0 0
+    ret 0
+  end
+  c = get g_dtile_cols 0
+  if gt c DTILE_MAX_COLS
+    ret DTILE_MAX_COLS
+  end
+  ret c
+end
+
+fn dtile_rows to uint
+  ensures le result DTILE_MAX_ROWS
+  if eq get g_dtile_init 0 0
+    ret 0
+  end
+  r = get g_dtile_rows 0
+  if gt r DTILE_MAX_ROWS
+    ret DTILE_MAX_ROWS
+  end
+  ret r
+end
+
+fn dtile_clear to int
+  ensures and ge result DTILE_ERR_UNINIT le result DTILE_OK
+  if eq get g_dtile_init 0 0
+    ret DTILE_ERR_UNINIT
+  end
+  dtile_zero_bits
+  ret DTILE_OK
+end
+
+fn dtile_mark_all to int
+  ensures and ge result DTILE_ERR_UNINIT le result DTILE_OK
+  if eq get g_dtile_init 0 0
+    ret DTILE_ERR_UNINIT
+  end
+  cols = ulong get g_dtile_cols 0
+  rows = ulong get g_dtile_rows 0
+  total = mul cols rows
+  if gt total DTILE_MAX_TILES
+    total = DTILE_MAX_TILES
+  end
+  full_bytes = div total 8
+  rem_bits = rem total 8
+  i = ulong 0
+  while lt i full_bytes bound 4050
+    put g_dtile_bits i 255
+    i = add i 1
+  end
+  if gt rem_bits 0
+    mask = uint 0
+    b = ulong 0
+    while lt b rem_bits bound 8
+      mask = or mask shl uint 1 uint b
+      b = add b 1
+    end
+    put g_dtile_bits full_bytes uchar mask
+    i = add full_bytes 1
+  end
+  while lt i DTILE_BITSET_BYTES bound 4050
+    put g_dtile_bits i 0
+    i = add i 1
+  end
+  put g_dtile_dirty_cnt 0 total
+  ret DTILE_OK
+end
+
+fn dtile_mark_rect x int y int rw uint rh uint to int
+  ensures and ge result DTILE_ERR_RECT le result DTILE_OK
+  if eq get g_dtile_init 0 0
+    ret DTILE_ERR_UNINIT
+  end
+  if or eq rw 0 eq rh 0
+    ret DTILE_ERR_RECT
+  end
+  wl = long get g_dtile_w 0
+  hl = long get g_dtile_h 0
+  x0 = long x
+  y0 = long y
+  x1 = add x0 long rw
+  y1 = add y0 long rh
+  if or le x1 0 ge x0 wl
+    ret DTILE_OK
+  end
+  if or le y1 0 ge y0 hl
+    ret DTILE_OK
+  end
+  if lt x0 0
+    x0 = 0
+  end
+  if lt y0 0
+    y0 = 0
+  end
+  if gt x1 wl
+    x1 = wl
+  end
+  if gt y1 hl
+    y1 = hl
+  end
+  tx0 = ulong div x0 16
+  ty0 = ulong div y0 16
+  tx1 = ulong div sub x1 1 16
+  ty1 = ulong div sub y1 1 16
+  cols = ulong get g_dtile_cols 0
+  cnt = get g_dtile_dirty_cnt 0
+  ty = ty0
+  while le ty ty1 bound 135
+    row_base = mul ty cols
+    tx = tx0
+    while le tx tx1 bound 240
+      idx = add row_base tx
+      bi = div idx 8
+      bit = shl uint 1 uint rem idx 8
+      cur = uint get g_dtile_bits bi
+      if eq and cur bit 0
+        put g_dtile_bits bi uchar or cur bit
+        cnt = add cnt 1
+      end
+      tx = add tx 1
+    end
+    ty = add ty 1
+  end
+  if gt cnt DTILE_MAX_TILES
+    cnt = DTILE_MAX_TILES
+  end
+  put g_dtile_dirty_cnt 0 cnt
+  ret DTILE_OK
+end
+
+fn dtile_is_dirty tx uint ty uint to int
+  ensures and ge result DTILE_ERR_OOB le result 1
+  if eq get g_dtile_init 0 0
+    ret DTILE_ERR_UNINIT
+  end
+  cols = get g_dtile_cols 0
+  rows = get g_dtile_rows 0
+  if or ge tx cols ge ty rows
+    ret DTILE_ERR_OOB
+  end
+  idx = add mul ulong ty ulong cols ulong tx
+  bi = div idx 8
+  bit = shl uint 1 uint rem idx 8
+  cur = uint get g_dtile_bits bi
+  if ne and cur bit 0
+    ret 1
+  end
+  ret 0
+end
+
+fn dtile_dirty_count to ulong
+  ensures le result DTILE_MAX_TILES
+  if eq get g_dtile_init 0 0
+    ret 0
+  end
+  c = get g_dtile_dirty_cnt 0
+  if gt c DTILE_MAX_TILES
+    ret DTILE_MAX_TILES
+  end
+  ret c
+end
+
+note =========================================================================
+note 4-State Zero-Wake Power Scheduler (DEC-09)
+note =========================================================================
+fn dtile_power_timeout_ms state int to int
+  ensures and ge result DTILE_ERR_STATE le result DTILE_TIMEOUT_STREAMING
+  if eq state DTILE_PWR_IDLE
+    ret DTILE_TIMEOUT_INFINITE
+  end
+  if eq state DTILE_PWR_INTERACTIVE
+    ret DTILE_TIMEOUT_INTERACTIVE
+  end
+  if eq state DTILE_PWR_STREAMING
+    ret DTILE_TIMEOUT_STREAMING
+  end
+  if eq state DTILE_PWR_BACKGROUND
+    ret DTILE_TIMEOUT_INFINITE
+  end
+  ret DTILE_ERR_STATE
+end

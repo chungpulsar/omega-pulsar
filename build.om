@@ -37,6 +37,9 @@ global g_man_n ulong 1
 global g_col ulong 6
 global g_tgt_out uchar 512
 global g_tgt_out_n ulong 1
+global g_new_out uchar 520
+global g_new_out_n ulong 1
+global g_ren_pkt uchar 1088
 global g_tgt_bin ulong 1
 global g_tgt_post ulong 1
 global g_tn_off ulong 128
@@ -755,6 +758,83 @@ z1 = fclose int fd
 ret 0
 end
 
+fn make_new_path dst view uchar * off ulong dlen ulong to int
+if or eq dlen 0 gt dlen 512
+ret -1
+end
+if gt add off dlen len dst
+ret -1
+end
+i = ulong 0
+while lt i dlen bound 512
+put g_new_out i get dst add off i
+i = add i 1
+end
+put g_new_out dlen uchar 46
+put g_new_out add dlen 1 uchar 110
+put g_new_out add dlen 2 uchar 101
+put g_new_out add dlen 3 uchar 119
+put g_new_out_n 0 add dlen 4
+ret 0
+end
+
+fn cleanup_new_path to void
+nl = get g_new_out_n 0
+if and gt nl 0 le nl 520
+z_u = unlink g_new_out 0 nl
+end
+put g_new_out_n 0 0
+end
+
+fn atomic_install_new dst view uchar * off ulong dlen ulong to int
+nl = get g_new_out_n 0
+if or eq nl 0 gt nl 516
+cleanup_new_path
+ret -1
+end
+if or eq dlen 0 gt dlen 512
+cleanup_new_path
+ret -1
+end
+if gt add off dlen len dst
+cleanup_new_path
+ret -1
+end
+if lt chmod g_new_out 0 nl MODE_0755 0
+cleanup_new_path
+ret -1
+end
+pkt_len = add add 6 nl dlen
+if gt pkt_len 1088
+cleanup_new_path
+ret -1
+end
+put g_ren_pkt 0 uchar 2
+put g_ren_pkt 1 uchar 0
+put g_ren_pkt 2 uchar and nl 255
+put g_ren_pkt 3 uchar and shr nl 8 255
+i = ulong 0
+while lt i nl bound 516
+put g_ren_pkt add 4 i get g_new_out i
+i = add i 1
+end
+off2 = add 4 nl
+put g_ren_pkt off2 uchar and dlen 255
+put g_ren_pkt add off2 1 uchar and shr dlen 8 255
+j = ulong 0
+while lt j dlen bound 512
+put g_ren_pkt add add off2 2 j get dst add off j
+j = add j 1
+end
+rc_r = renames g_ren_pkt 0 pkt_len 0
+if lt rc_r 0
+cleanup_new_path
+ret -1
+end
+put g_new_out_n 0 0
+ret 0
+end
+
 fn tmp_compile_target_at dst view uchar * off ulong dlen ulong to int
 z0 = fclose get g_tmp_fd 0
 if lt patch_tmp_src_target 0
@@ -792,15 +872,18 @@ z2b = fclose int rr
 end
 z2c = unlink t_tmp_rcpt 0 len t_tmp_rcpt
 if ne rc 0
+z_f0 = unlink dst off dlen
 if gt rn 0
 ign_e = write 2 g_io 0 ulong rn
 end
 ret rc
 end
 if le rn 0
+z_f1 = unlink dst off dlen
 ret -1
 end
 if eq buf_has_text g_io ulong rn t_rcpt_pfx 0
+z_f2 = unlink dst off dlen
 ret -1
 end
 put_s 1 t_m_ok
@@ -809,6 +892,9 @@ ret 0
 end
 rc = spawn_cmd_env int ifd -1 -1 1
 z2 = unlink t_tmp_src 0 len t_tmp_src
+if ne rc 0
+z_f3 = unlink dst off dlen
+end
 ret rc
 end
 
@@ -842,9 +928,14 @@ end
 
 fn tmp_compile_at dst view uchar * off ulong dlen ulong to int
 z0 = fclose get g_tmp_fd 0
+if lt make_new_path dst off dlen 0
+z1_m = unlink t_tmp_src 0 len t_tmp_src
+ret -1
+end
 ifd = fopen t_tmp_src 0 len t_tmp_src O_RDONLY 0
 if lt ifd 0
 z1 = unlink t_tmp_src 0 len t_tmp_src
+put g_new_out_n 0 0
 ret -1
 end
 av_reset
@@ -852,10 +943,17 @@ av_push g_omc get g_omc_n 0
 av_push_t t_f_tgt
 av_push_t t_t_x86
 av_push_t t_f_out
-av_push_at dst off dlen
+av_push g_new_out get g_new_out_n 0
 rc = spawn_cmd int ifd -1
 z2 = unlink t_tmp_src 0 len t_tmp_src
+if ne rc 0
+cleanup_new_path
 ret rc
+end
+if lt atomic_install_new dst off dlen 0
+ret -1
+end
+ret 0
 end
 
 fn tmp_compile dst view uchar * to int
@@ -1156,15 +1254,21 @@ end
 if ne tmp_compile t_tmp_vkls 0
 ret -1
 end
+if lt make_new_path dst off dlen 0
+z_l0m = unlink t_tmp_vkls 0 len t_tmp_vkls
+ret -1
+end
 fi = fopen raw 0 len raw O_RDONLY 0
 if lt fi 0
 z_l0 = unlink t_tmp_vkls 0 len t_tmp_vkls
+put g_new_out_n 0 0
 ret -1
 end
-fo = fopen dst off dlen or or O_WRONLY O_CREAT O_TRUNC MODE_0755
+fo = fopen g_new_out 0 get g_new_out_n 0 or or O_WRONLY O_CREAT O_TRUNC MODE_0755
 if lt fo 0
 ign_c0 = fclose int fi
 z_l1 = unlink t_tmp_vkls 0 len t_tmp_vkls
+put g_new_out_n 0 0
 ret -1
 end
 av_reset
@@ -1175,7 +1279,10 @@ ign_c2 = fclose int fo
 z_l2 = unlink t_tmp_vkls 0 len t_tmp_vkls
 z_l3 = unlink raw 0 len raw
 if ne rc_l 0
-z_l4 = unlink dst off dlen
+cleanup_new_path
+ret -1
+end
+if lt atomic_install_new dst off dlen 0
 ret -1
 end
 ret 0
@@ -1288,16 +1395,25 @@ put_s 2 t_m_fail
 ret -1
 end
 else
-if ne tmp_compile_target_at g_tgt_out 0 get g_tgt_out_n 0 0
+if lt make_new_path g_tgt_out 0 get g_tgt_out_n 0 0
+put_s 2 t_m_fail
+ret -1
+end
+if ne tmp_compile_target_at g_new_out 0 get g_new_out_n 0 0
+cleanup_new_path
 put_s 2 t_m_fail
 ret -1
 end
 if eq get g_tgt_post 0 1
-if lt patch_kioctl_at g_tgt_out 0 get g_tgt_out_n 0 0
-z_rm = unlink g_tgt_out 0 get g_tgt_out_n 0
+if lt patch_kioctl_at g_new_out 0 get g_new_out_n 0 0
+cleanup_new_path
 put_s 2 t_m_fail
 ret -1
 end
+end
+if lt atomic_install_new g_tgt_out 0 get g_tgt_out_n 0 0
+put_s 2 t_m_fail
+ret -1
 end
 end
 if eq get g_receipt_mode 0 0
@@ -1463,6 +1579,10 @@ ensure_bin
 put_s 1 t_m_bld
 put_s 1 dst
 put_s 1 t_sp
+if lt make_new_path dst 0 len dst 0
+put_s 2 t_m_fail
+ret -1
+end
 av_reset
 av_push g_omc get g_omc_n 0
 av_push_t t_f_bapp
@@ -1470,8 +1590,13 @@ av_push_t app
 av_push_t t_f_tgt
 av_push_sel_target
 av_push_t t_f_out
-av_push_t dst
+av_push g_new_out get g_new_out_n 0
 if ne spawn_cmd -1 -1 0
+cleanup_new_path
+put_s 2 t_m_fail
+ret -1
+end
+if lt atomic_install_new dst 0 len dst 0
 put_s 2 t_m_fail
 ret -1
 end

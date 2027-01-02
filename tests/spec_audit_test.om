@@ -1,0 +1,367 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note tests/spec_audit_test.om: Pure-Omega 1:1 Requirement <-> Gate <-> Mutant Bijection Auditor.
+note Validates spec/REQS.tsv (exact 7-column header, >= 20 rows, strict 6-word verdict vocabulary,
+note every PASS backed by non-empty positive_gate AND non-empty negative_mutant, zero duplicate req_id)
+note plus 7 fail-closed in-memory negative-control mutants.
+
+const O_RDONLY int 0
+
+const AUDIT_OK              int 0
+const AUDIT_ERR_EMPTY       int 1
+const AUDIT_ERR_HEADER      int 2
+const AUDIT_ERR_COLS        int 3
+const AUDIT_ERR_EMPTY_FIELD int 4
+const AUDIT_ERR_VERDICT     int 5
+const AUDIT_ERR_UNBACKED    int 6
+const AUDIT_ERR_DUP_ID      int 7
+const AUDIT_ERR_TOO_FEW     int 8
+const AUDIT_ERR_OVERFLOW    int 9
+
+const MAX_FILE_BYTES ulong 65536
+const MAX_ROWS       ulong 256
+
+global g_file    uchar 65536
+global g_id_off  ulong 256
+global g_id_len  ulong 256
+global g_col_off ulong 8
+global g_col_len ulong 8
+
+text t_spec_path "spec/REQS.tsv"
+text t_hdr       "req_id\tcategory\tversion\tcontract\tpositive_gate\tnegative_mutant\tverdict"
+
+text t_v_pass    "PASS"
+text t_v_fail    "FAIL"
+text t_v_notrun  "NOT_RUN"
+text t_v_bhw     "BLOCKED_HARDWARE"
+text t_v_bop     "BLOCKED_OPERATOR"
+text t_v_miss    "MISSING_IMPLEMENTATION"
+
+text t_pass_pfx  "SPEC_AUDIT_TEST PASS rows="
+text t_fail_pfx  "SPEC_AUDIT_TEST FAIL step="
+text t_code_mid  " code="
+text t_nl        "\n"
+
+note Negative-control mutant TSV buffers (all must fail closed with exact error codes)
+text t_mut_unbacked_mut "req_id\tcategory\tversion\tcontract\tpositive_gate\tnegative_mutant\tverdict\nREQ-M-01\tPURE\t1.0.0\tContract\tRELEASE_GATE\t\tPASS\n"
+text t_mut_unbacked_gate "req_id\tcategory\tversion\tcontract\tpositive_gate\tnegative_mutant\tverdict\nREQ-M-01\tPURE\t1.0.0\tContract\t\tsome_mutant\tPASS\n"
+text t_mut_bad_verdict  "req_id\tcategory\tversion\tcontract\tpositive_gate\tnegative_mutant\tverdict\nREQ-M-01\tPURE\t1.0.0\tContract\tRELEASE_GATE\tmut1\tMOSTLY_OK\n"
+text t_mut_dup_id       "req_id\tcategory\tversion\tcontract\tpositive_gate\tnegative_mutant\tverdict\nREQ-M-01\tPURE\t1.0.0\tContract A\tRELEASE_GATE\tmut1\tPASS\nREQ-M-01\tGPU\t1.0.0\tContract B\tvk_gemm_test\tmut2\tPASS\n"
+text t_mut_bad_cols     "req_id\tcategory\tversion\tcontract\tpositive_gate\tnegative_mutant\tverdict\nREQ-M-01\tPURE\t1.0.0\tContract\tRELEASE_GATE\tPASS\n"
+text t_mut_bad_hdr      "id\tcategory\tversion\tcontract\tpositive_gate\tnegative_mutant\tverdict\nREQ-M-01\tPURE\t1.0.0\tContract\tRELEASE_GATE\tmut1\tPASS\n"
+text t_mut_too_few      "req_id\tcategory\tversion\tcontract\tpositive_gate\tnegative_mutant\tverdict\nREQ-M-01\tPURE\t1.0.0\tContract\tRELEASE_GATE\tmut1\tPASS\n"
+
+fn put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn put_u64 fd int val ulong to void
+  b = new uchar 24 0
+  if eq val 0
+    put b 0 48
+    ign0 = write fd b 0 1
+    ret
+  end
+  v = val
+  n = ulong 0
+  while gt v 0 bound 24
+    put b n uchar add 48 rem v 10
+    v = div v 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i n bound 24
+    ign1 = write fd b sub sub n 1 i 1
+    i = add i 1
+  end
+end
+
+fn fail_step step ulong code int to int
+  ensures eq result 1
+  put_s 2 t_fail_pfx
+  put_u64 2 step
+  put_s 2 t_code_mid
+  put_u64 2 ulong code
+  put_s 2 t_nl
+  ret 1
+end
+
+fn slice_eq_text buf view uchar * off ulong n ulong pat view uchar * to int
+  requires le off len buf
+  ensures or eq result 0 eq result 1
+  if ne n len pat
+    ret 0
+  end
+  if gt n sub len buf off
+    ret 0
+  end
+  i = ulong 0
+  while lt i n bound 512
+    if ne get buf add off i get pat i
+      ret 0
+    end
+    i = add i 1
+  end
+  ret 1
+end
+
+fn slice_eq_slice buf view uchar * a_off ulong a_len ulong b_off ulong b_len ulong to int
+  requires le a_off len buf
+  requires le b_off len buf
+  ensures or eq result 0 eq result 1
+  if ne a_len b_len
+    ret 0
+  end
+  if gt a_len sub len buf a_off
+    ret 0
+  end
+  if gt b_len sub len buf b_off
+    ret 0
+  end
+  i = ulong 0
+  while lt i a_len bound 256
+    if ne get buf add a_off i get buf add b_off i
+      ret 0
+    end
+    i = add i 1
+  end
+  ret 1
+end
+
+fn is_valid_verdict buf view uchar * off ulong n ulong to int
+  requires le off len buf
+  ensures or eq result 0 eq result 1
+  if eq slice_eq_text buf off n t_v_pass 1
+    ret 1
+  end
+  if eq slice_eq_text buf off n t_v_fail 1
+    ret 1
+  end
+  if eq slice_eq_text buf off n t_v_notrun 1
+    ret 1
+  end
+  if eq slice_eq_text buf off n t_v_bhw 1
+    ret 1
+  end
+  if eq slice_eq_text buf off n t_v_bop 1
+    ret 1
+  end
+  if eq slice_eq_text buf off n t_v_miss 1
+    ret 1
+  end
+  ret 0
+end
+
+fn split_7_cols buf view uchar * line_off ulong line_len ulong to int
+  requires le line_off len buf
+  ensures or eq result 0 eq result 1
+  col = ulong 0
+  start = line_off
+  i = ulong 0
+  while lt i line_len bound 4096
+    c = get buf add line_off i
+    if eq c 9
+      if ge col 6
+        ret 0
+      end
+      put g_col_off col start
+      put g_col_len col sub add line_off i start
+      col = add col 1
+      start = add add line_off i 1
+    end
+    i = add i 1
+  end
+  if ne col 6
+    ret 0
+  end
+  put g_col_off 6 start
+  put g_col_len 6 sub add line_off line_len start
+  ret 1
+end
+
+fn audit_reqs_tsv buf view uchar * n ulong min_rows ulong out_rows edit ulong * to int
+  requires le n len buf
+  requires ge len out_rows 1
+  ensures ge result 0
+  ensures le result 9
+
+  put out_rows 0 0
+  if eq n 0
+    ret AUDIT_ERR_EMPTY
+  end
+
+  pos = ulong 0
+  line_no = ulong 0
+  rows = ulong 0
+
+  while lt pos n bound 512
+    line_start = pos
+    while lt pos n bound 4096
+      if eq get buf pos 10
+        break
+      end
+      pos = add pos 1
+    end
+    line_end = pos
+    if lt pos n
+      pos = add pos 1
+    end
+    if and gt line_end line_start eq get buf sub line_end 1 13
+      line_end = sub line_end 1
+    end
+    line_len = sub line_end line_start
+
+    if eq line_no 0
+      if ne slice_eq_text buf line_start line_len t_hdr 1
+        ret AUDIT_ERR_HEADER
+      end
+    else
+      if eq line_len 0
+        ret AUDIT_ERR_COLS
+      end
+      if ge rows MAX_ROWS
+        ret AUDIT_ERR_OVERFLOW
+      end
+      if ne split_7_cols buf line_start line_len 1
+        ret AUDIT_ERR_COLS
+      end
+
+      id_off = get g_col_off 0
+      id_len = get g_col_len 0
+      cat_len = get g_col_len 1
+      ver_len = get g_col_len 2
+      con_len = get g_col_len 3
+      gate_len = get g_col_len 4
+      mut_len = get g_col_len 5
+      verd_off = get g_col_off 6
+      verd_len = get g_col_len 6
+
+      if or or or eq id_len 0 eq cat_len 0 eq ver_len 0 eq con_len 0
+        ret AUDIT_ERR_EMPTY_FIELD
+      end
+
+      if ne is_valid_verdict buf verd_off verd_len 1
+        ret AUDIT_ERR_VERDICT
+      end
+
+      if eq slice_eq_text buf verd_off verd_len t_v_pass 1
+        if or eq gate_len 0 eq mut_len 0
+          ret AUDIT_ERR_UNBACKED
+        end
+      end
+
+      j = ulong 0
+      while lt j rows bound 256
+        if eq slice_eq_slice buf id_off id_len get g_id_off j get g_id_len j 1
+          ret AUDIT_ERR_DUP_ID
+        end
+        j = add j 1
+      end
+
+      put g_id_off rows id_off
+      put g_id_len rows id_len
+      rows = add rows 1
+    end
+    line_no = add line_no 1
+  end
+
+  put out_rows 0 rows
+  if lt rows min_rows
+    ret AUDIT_ERR_TOO_FEW
+  end
+  ret AUDIT_OK
+end
+
+fn read_spec_file path view uchar * to long
+  fdl = fopen path 0 len path O_RDONLY 0
+  if lt fdl 0
+    ret -1
+  end
+  fd = int fdl
+  tot = ulong 0
+  while lt tot MAX_FILE_BYTES bound 1024
+    r = read fd g_file tot sub MAX_FILE_BYTES tot
+    if lt r 0
+      ign0 = fclose fd
+      ret -2
+    end
+    if eq r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  ign1 = fclose fd
+  ret long tot
+end
+
+fn main to int
+  rows_out = new ulong 1 0
+
+  note =======================================================================
+  note Positive Test: Audit real spec/REQS.tsv (>= 20 rows, 1:1 bijection)
+  note =======================================================================
+  n_read = read_spec_file t_spec_path
+  if le n_read 0
+    ret fail_step 1 1
+  end
+  rc = audit_reqs_tsv g_file ulong n_read 20 rows_out
+  if ne rc AUDIT_OK
+    ret fail_step 2 rc
+  end
+  real_rows = get rows_out 0
+  if lt real_rows 20
+    ret fail_step 3 AUDIT_ERR_TOO_FEW
+  end
+
+  note =======================================================================
+  note Negative Control Mutants (all 7 must fail closed with exact error codes)
+  note =======================================================================
+  note NC1: Unbacked PASS with empty negative_mutant
+  rc = audit_reqs_tsv t_mut_unbacked_mut len t_mut_unbacked_mut 1 rows_out
+  if ne rc AUDIT_ERR_UNBACKED
+    ret fail_step 11 rc
+  end
+
+  note NC2: Unbacked PASS with empty positive_gate
+  rc = audit_reqs_tsv t_mut_unbacked_gate len t_mut_unbacked_gate 1 rows_out
+  if ne rc AUDIT_ERR_UNBACKED
+    ret fail_step 12 rc
+  end
+
+  note NC3: Invalid verdict word "MOSTLY_OK"
+  rc = audit_reqs_tsv t_mut_bad_verdict len t_mut_bad_verdict 1 rows_out
+  if ne rc AUDIT_ERR_VERDICT
+    ret fail_step 13 rc
+  end
+
+  note NC4: Duplicate req_id
+  rc = audit_reqs_tsv t_mut_dup_id len t_mut_dup_id 1 rows_out
+  if ne rc AUDIT_ERR_DUP_ID
+    ret fail_step 14 rc
+  end
+
+  note NC5: Wrong column count (6 columns instead of 7)
+  rc = audit_reqs_tsv t_mut_bad_cols len t_mut_bad_cols 1 rows_out
+  if ne rc AUDIT_ERR_COLS
+    ret fail_step 15 rc
+  end
+
+  note NC6: Invalid 7-column header
+  rc = audit_reqs_tsv t_mut_bad_hdr len t_mut_bad_hdr 1 rows_out
+  if ne rc AUDIT_ERR_HEADER
+    ret fail_step 16 rc
+  end
+
+  note NC7: Fewer than 20 rows when min_rows=20
+  rc = audit_reqs_tsv t_mut_too_few len t_mut_too_few 20 rows_out
+  if ne rc AUDIT_ERR_TOO_FEW
+    ret fail_step 17 rc
+  end
+
+  put_s 1 t_pass_pfx
+  put_u64 1 real_rows
+  put_s 1 t_nl
+  ret 0
+end

@@ -1,0 +1,280 @@
+note SPDX-License-Identifier: MIT
+note Host unit test + 12 negative-control mutants for src/ui/05b_dirty_tile.om.
+
+text t_pass "DIRTY_TILE_TEST PASS\n"
+text t_fail "DIRTY_TILE_TEST FAIL step="
+
+fn dtile_fail step ulong to int
+  ign = write 2 t_fail 0 len t_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 10 10
+  put b 1 uchar add 48 rem step 10
+  put b 2 10
+  ign2 = write 2 b 0 3
+  ret 1
+end
+
+fn main to int
+  note =======================================================================
+  note Pre-init Negative-Control Mutants (M1..M3)
+  note =======================================================================
+  note M1: dtile_mark_rect before init must fail closed
+  if ne dtile_mark_rect 0 0 16 16 DTILE_ERR_UNINIT
+    ret dtile_fail 1
+  end
+
+  note M2: dtile_mark_all before init must fail closed
+  if ne dtile_mark_all DTILE_ERR_UNINIT
+    ret dtile_fail 2
+  end
+
+  note M3: dtile_clear before init must fail closed
+  if ne dtile_clear DTILE_ERR_UNINIT
+    ret dtile_fail 3
+  end
+
+  if ne dtile_dirty_count 0
+    ret dtile_fail 4
+  end
+
+  note =======================================================================
+  note Init Negative-Control Mutants (M4..M7)
+  note =======================================================================
+  note M4: w=0 must fail closed
+  if ne dtile_init 0 800 DTILE_ERR_DIM
+    ret dtile_fail 5
+  end
+
+  note M5: h=0 must fail closed
+  if ne dtile_init 1280 0 DTILE_ERR_DIM
+    ret dtile_fail 6
+  end
+
+  note M6: w=4096 > 3840 must fail closed
+  if ne dtile_init 4096 800 DTILE_ERR_DIM
+    ret dtile_fail 7
+  end
+
+  note M7: h=2400 > 2160 must fail closed
+  if ne dtile_init 1280 2400 DTILE_ERR_DIM
+    ret dtile_fail 8
+  end
+
+  note Still uninitialized after failed inits
+  if ne dtile_is_dirty 0 0 DTILE_ERR_UNINIT
+    ret dtile_fail 9
+  end
+
+  note =======================================================================
+  note Positive Test 1: 1280x800 (80x50 = 4000 tiles) rect marking
+  note =======================================================================
+  if ne dtile_init 1280 800 DTILE_OK
+    ret dtile_fail 10
+  end
+  if or ne dtile_cols 80 ne dtile_rows 50
+    ret dtile_fail 11
+  end
+  if ne dtile_dirty_count 0
+    ret dtile_fail 12
+  end
+
+  note Single tile rect: [16..32, 32..48) -> tile (1, 2) only
+  if ne dtile_mark_rect 16 32 16 16 DTILE_OK
+    ret dtile_fail 13
+  end
+  if ne dtile_dirty_count 1
+    ret dtile_fail 14
+  end
+  if ne dtile_is_dirty 1 2 1
+    ret dtile_fail 15
+  end
+  if ne dtile_is_dirty 0 2 0
+    ret dtile_fail 16
+  end
+  if ne dtile_is_dirty 2 2 0
+    ret dtile_fail 17
+  end
+
+  note Re-marking same tile must not double-count
+  if ne dtile_mark_rect 20 36 4 4 DTILE_OK
+    ret dtile_fail 18
+  end
+  if ne dtile_dirty_count 1
+    ret dtile_fail 19
+  end
+
+  note Clear and verify count=0
+  if ne dtile_clear DTILE_OK
+    ret dtile_fail 20
+  end
+  if ne dtile_dirty_count 0
+    ret dtile_fail 21
+  end
+  if ne dtile_is_dirty 1 2 0
+    ret dtile_fail 22
+  end
+
+  note Straddling 4 tiles: x=15, y=15, rw=2, rh=2 -> tiles (0,0),(1,0),(0,1),(1,1)
+  if ne dtile_mark_rect 15 15 2 2 DTILE_OK
+    ret dtile_fail 23
+  end
+  if ne dtile_dirty_count 4
+    ret dtile_fail 24
+  end
+  if ne dtile_is_dirty 0 0 1
+    ret dtile_fail 25
+  end
+  if ne dtile_is_dirty 1 0 1
+    ret dtile_fail 26
+  end
+  if ne dtile_is_dirty 0 1 1
+    ret dtile_fail 27
+  end
+  if ne dtile_is_dirty 1 1 1
+    ret dtile_fail 28
+  end
+  if ne dtile_is_dirty 2 0 0
+    ret dtile_fail 29
+  end
+
+  note Clipped bottom-right edge rect: x=1270, y=790, rw=50, rh=50 -> tile (79, 49)
+  if ne dtile_clear DTILE_OK
+    ret dtile_fail 30
+  end
+  if ne dtile_mark_rect 1270 790 50 50 DTILE_OK
+    ret dtile_fail 31
+  end
+  if ne dtile_dirty_count 1
+    ret dtile_fail 32
+  end
+  if ne dtile_is_dirty 79 49 1
+    ret dtile_fail 33
+  end
+  if ne dtile_is_dirty 78 49 0
+    ret dtile_fail 34
+  end
+
+  note Clipped negative top-left edge rect: x=-10, y=-10, rw=20, rh=20 -> tile (0, 0)
+  if ne dtile_mark_rect -10 -10 20 20 DTILE_OK
+    ret dtile_fail 35
+  end
+  if ne dtile_dirty_count 2
+    ret dtile_fail 36
+  end
+  if ne dtile_is_dirty 0 0 1
+    ret dtile_fail 37
+  end
+
+  note Completely out-of-bounds rect clips to 0 tiles safely
+  if ne dtile_mark_rect 1280 800 64 64 DTILE_OK
+    ret dtile_fail 38
+  end
+  if ne dtile_dirty_count 2
+    ret dtile_fail 39
+  end
+
+  note =======================================================================
+  note Positive Test 2: dtile_mark_all (4000 tiles) & dtile_clear (0)
+  note =======================================================================
+  if ne dtile_mark_all DTILE_OK
+    ret dtile_fail 40
+  end
+  if ne dtile_dirty_count 4000
+    ret dtile_fail 41
+  end
+  if ne dtile_is_dirty 0 0 1
+    ret dtile_fail 42
+  end
+  if ne dtile_is_dirty 79 49 1
+    ret dtile_fail 43
+  end
+  if ne dtile_clear DTILE_OK
+    ret dtile_fail 44
+  end
+  if ne dtile_dirty_count 0
+    ret dtile_fail 45
+  end
+  if ne dtile_is_dirty 79 49 0
+    ret dtile_fail 46
+  end
+
+  note =======================================================================
+  note Positive Test 3: Max 4K 3840x2160 (240x135 = 32400 tiles)
+  note =======================================================================
+  if ne dtile_init 3840 2160 DTILE_OK
+    ret dtile_fail 47
+  end
+  if or ne dtile_cols 240 ne dtile_rows 135
+    ret dtile_fail 48
+  end
+  if ne dtile_mark_all DTILE_OK
+    ret dtile_fail 49
+  end
+  if ne dtile_dirty_count 32400
+    ret dtile_fail 50
+  end
+  if ne dtile_is_dirty 239 134 1
+    ret dtile_fail 51
+  end
+  if ne dtile_clear DTILE_OK
+    ret dtile_fail 52
+  end
+  if ne dtile_dirty_count 0
+    ret dtile_fail 53
+  end
+
+  note Re-init to 1280x800 for remaining negative-control mutants
+  if ne dtile_init 1280 800 DTILE_OK
+    ret dtile_fail 54
+  end
+
+  note =======================================================================
+  note Positive Test 4: 4-State Zero-Wake Power Scheduler (DEC-09)
+  note =======================================================================
+  if ne dtile_power_timeout_ms DTILE_PWR_IDLE -1
+    ret dtile_fail 55
+  end
+  if ne dtile_power_timeout_ms DTILE_PWR_INTERACTIVE 8
+    ret dtile_fail 56
+  end
+  if ne dtile_power_timeout_ms DTILE_PWR_STREAMING 33
+    ret dtile_fail 57
+  end
+  if ne dtile_power_timeout_ms DTILE_PWR_BACKGROUND -1
+    ret dtile_fail 58
+  end
+
+  note =======================================================================
+  note Post-init Negative-Control Mutants (M8..M12)
+  note =======================================================================
+  note M8: rw=0 must fail closed
+  if ne dtile_mark_rect 16 16 0 16 DTILE_ERR_RECT
+    ret dtile_fail 59
+  end
+
+  note M9: rh=0 must fail closed
+  if ne dtile_mark_rect 16 16 16 0 DTILE_ERR_RECT
+    ret dtile_fail 60
+  end
+
+  note M10: out-of-bounds tx >= cols (tx=80 on 80x50 grid) must fail closed
+  if ne dtile_is_dirty 80 0 DTILE_ERR_OOB
+    ret dtile_fail 61
+  end
+
+  note M11: out-of-bounds ty >= rows (ty=50 on 80x50 grid) must fail closed
+  if ne dtile_is_dirty 0 50 DTILE_ERR_OOB
+    ret dtile_fail 62
+  end
+
+  note M12: unknown power state 99 (and -1) must fail closed with -2
+  if ne dtile_power_timeout_ms 99 DTILE_ERR_STATE
+    ret dtile_fail 63
+  end
+  if ne dtile_power_timeout_ms -1 DTILE_ERR_STATE
+    ret dtile_fail 64
+  end
+
+  ign = write 1 t_pass 0 len t_pass
+  ret 0
+end
