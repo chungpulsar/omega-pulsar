@@ -1,0 +1,259 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Direct SM_89 SPIR-V 1.3 OCP FP8 (E4M3FN) Live RTX 4090 GEMM Parity Test.
+note Verifies live GPU execution of M=64, N=64, K=128 FP8 E4M3FN GEMM covering positive,
+note negative, +/-0.0, all subnormals (0x01..0x07, 0x81..0x87), all 254 finite E4M3FN codes,
+note and per-row FP32 scales against exact CPU fp8_e4m3_decode_f32 reference + 1-byte mutant!
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note                 sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, fp8_nvfp4.om, spv_fp8.om.
+
+text fp8tPassPre "PURE_OMEGA_VK_FP8 PASS max_abs_err="
+text fp8tPassPost " verified on GPU!\n"
+text fp8tFail "PURE_OMEGA_VK_FP8 FAIL step="
+
+global fp8tA f32 8192
+global fp8tB uchar 8192
+global fp8tS f32 64
+global fp8tC f32 4096
+
+fn fp8t_die code ulong to void
+  ign1 = write 1 fp8tFail 0 len fp8tFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn fp8t_is_nan_or_inf x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn fp8t_cpu_ref r ulong c ulong K ulong to f32
+  acc = 0.0f32
+  rowA = mul r K
+  rowB = mul c K
+  for k ulong K bound 128
+    a = get fp8tA add rowA k
+    w = fp8_e4m3_decode_f32 get fp8tB add rowB k
+    acc = add acc mul a w
+  end
+  ret mul acc get fp8tS c
+end
+
+fn fp8t_write_err err f32 to void
+  note Format err as 0.XXXXXX (6 decimal digits)
+  scaled = ulong mul err 1000000.0f32
+  if gt scaled 999999
+    scaled = ulong 999999
+  end
+  buf = new uchar 8 0
+  put buf 0 48
+  put buf 1 46
+  divv = ulong 100000
+  for i ulong 6 bound 6
+    dig = div scaled divv
+    scaled = rem scaled divv
+    put buf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 buf 0 8
+end
+
+fn fp8t_upload_b stg ulong nbytes ulong to bool
+  for i ulong nbytes bound 8192
+    put vkIo add 16384 i get fp8tB i
+  end
+  ret vk_upload VK_BUF_WT 0 stg nbytes
+end
+
+fn main to int
+  if not vk_init 16777216 16777216 1048576 4194304
+    fp8t_die 1
+  end
+
+  spv_sz = emit_fp8_e4m3_gemm
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    fp8t_die 2
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+
+  note ===== TEST 1: Live RTX 4090 FP8 E4M3FN GEMM (M=64, N=64, K=128) =====
+  M = ulong 64
+  N = ulong 64
+  K = ulong 128
+  K4 = ulong 32
+
+  note Fill activations A[64, 128] with small signed exact dyadic floats in [-0.5, 0.5]
+  for i ulong mul M K bound 8192
+    v = sub long rem add mul i 13 5 17 8
+    if eq v 0
+      v = long 1
+    end
+    put fp8tA i mul f32 v 0.0625f32
+  end
+
+  note Fill weights B[64, 128] covering:
+  note   - Row 0..1: ALL 254 finite OCP E4M3FN byte codes (0x00..0x7e and 0x80..0xfe),
+  note     explicitly testing +0.0, -0.0, all 14 subnormals (0x01..0x07, 0x81..0x87),
+  note     all normal exponents (e=1..15), and +/-448.0 (0x7e, 0xfe)!
+  note   - Row 2..63: deterministic FP32 values encoded via fp8_e4m3_encode_f32
+  for k ulong K bound 128
+    code0 = uchar k
+    if eq k 127
+      code0 = uchar 0x00
+    end
+    put fp8tB k code0
+
+    code1 = uchar add 128 k
+    if eq k 127
+      code1 = uchar 0x80
+    end
+    put fp8tB add K k code1
+  end
+  for c ulong sub N 2 bound 62
+    row = add c 2
+    for k ulong K bound 128
+      idx = add mul row K k
+      sv = sub long rem add mul row 17 mul k 11 31 15
+      wf = mul f32 sv 0.125f32
+      if eq rem k 11 0
+        note Force subnormal range (+/- m * 2^-9) through fp8_e4m3_encode_f32
+        wf = mul f32 sub long rem add row k 7 3 0.001953125f32
+      end
+      if eq rem k 13 0
+        wf = 0.0f32
+      end
+      put fp8tB idx fp8_e4m3_encode_f32 wf
+    end
+  end
+
+  note Ensure B[0, 0] is non-zero (+1.0 = 0x38) so 1-byte negative control has clear delta,
+  note while keeping +0.0 tested at B[0, 127] and -0.0 at B[1, 127]
+  put fp8tB 0 FP8_E4M3_ONE
+
+  note Fill per-row FP32 scales S[64] (positive and negative non-trivial scales)
+  for c ulong N bound 64
+    sv = sub long rem add mul c 7 3 13 6
+    if eq sv 0
+      sv = long 2
+    end
+    sc = mul f32 sv 0.125f32
+    if lt c 2
+      note Keep rows 0..1 (which include +/-448.0) well-scaled so F32 sum stays ultra-accurate
+      sc = 0.0625f32
+    end
+    put fp8tS c sc
+  end
+
+  note Upload A (8192 f32 = 32768 bytes) -> WORK[0]
+  for i ulong 8192 bound 8192
+    vk_w32 add 16384 mul i 4 bitcast uint get fp8tA i
+  end
+  if not vk_upload VK_BUF_WORK 0 stg 32768
+    fp8t_die 3
+  end
+
+  note Upload packed FP8 B (8192 bytes = 2048 u32) -> WT[0]
+  if not fp8t_upload_b stg 8192
+    fp8t_die 4
+  end
+
+  note Upload per-row scale S (64 f32 = 256 bytes) -> WT[8192] (u32 offset 2048)
+  for i ulong 64 bound 64
+    vk_w32 add 16384 mul i 4 bitcast uint get fp8tS i
+  end
+  if not vk_upload VK_BUF_WT 8192 stg 256
+    fp8t_die 5
+  end
+
+  note Dispatch FP8 E4M3FN GEMM -> C at WORK[8192] (byte offset 32768)
+  vk_w32 3072 uint M
+  vk_w32 3076 uint N
+  vk_w32 3080 uint K4
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 2048
+  vk_w32 3096 8192
+  if not vk_cmd_begin
+    fp8t_die 6
+  end
+  vk_cmd_dispatch pipe 3072 SPVFP8_PC_BYTES div add N 15 16 div add M 15 16 1
+  if not vk_cmd_submit_wait
+    fp8t_die 7
+  end
+
+  note Download C (4096 f32 = 16384 bytes) from WORK[32768]
+  if not vk_download stg VK_BUF_WORK 32768 16384
+    fp8t_die 8
+  end
+  for i ulong 4096 bound 4096
+    put fp8tC i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+
+  note Verify ALL 4096 outputs against exact CPU fp8_e4m3_decode_f32 reference!
+  maxErr = 0.0f32
+  for r ulong M bound 64
+    for c ulong N bound 64
+      got = get fp8tC add mul r N c
+      if fp8t_is_nan_or_inf got
+        fp8t_die 9
+      end
+      ref = fp8t_cpu_ref r c K
+      err = fp8_abs_f32 sub got ref
+      if gt err maxErr
+        maxErr = err
+      end
+      if gt err 0.0001f32
+        fp8t_die 10
+      end
+    end
+  end
+
+  note ===== NEGATIVE CONTROL: Corrupt 1 FP8 weight byte B[0, 0] (+1.0 -> -1.0) =====
+  orig00 = get fp8tC 0
+  orig01 = get fp8tC 1
+  put fp8tB 0 xor get fp8tB 0 0x80
+  if not fp8t_upload_b stg 8192
+    fp8t_die 11
+  end
+  if not vk_cmd_begin
+    fp8t_die 12
+  end
+  vk_cmd_dispatch pipe 3072 SPVFP8_PC_BYTES div add N 15 16 div add M 15 16 1
+  if not vk_cmd_submit_wait
+    fp8t_die 13
+  end
+  if not vk_download stg VK_BUF_WORK 32768 16384
+    fp8t_die 14
+  end
+  mut00 = bitcast f32 vk_r32 16384
+  mut01 = bitcast f32 vk_r32 16388
+  if fp8t_is_nan_or_inf mut00
+    fp8t_die 15
+  end
+  note Oracle MUST catch the 1-byte weight corruption (> 0.01 delta vs unmutated C[0,0])!
+  if le fp8_abs_f32 sub mut00 orig00 0.01f32
+    fp8t_die 16
+  end
+  note Mutated GPU output MUST match mutated CPU reference within 1e-4!
+  ref_mut00 = fp8t_cpu_ref 0 0 K
+  if gt fp8_abs_f32 sub mut00 ref_mut00 0.0001f32
+    fp8t_die 17
+  end
+  note Neighboring column C[0,1] MUST remain unchanged!
+  if gt fp8_abs_f32 sub mut01 orig01 0.000001f32
+    fp8t_die 18
+  end
+
+  ign_a = write 1 fp8tPassPre 0 len fp8tPassPre
+  fp8t_write_err maxErr
+  ign_b = write 1 fp8tPassPost 0 len fp8tPassPost
+  ret 0
+end

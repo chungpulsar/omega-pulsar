@@ -21,6 +21,16 @@ text fwLoraSuf ".safetensors"
 text fwBnM   "bn.running_mean"
 text fwBnV   "bn.running_var"
 text fwEnvRef2x "OMEGAPULSAR_REFINE_2X="
+text fwEnvNoPc  "OMEGAPULSAR_NO_PROMPT_CACHE="
+text fwEnvPc    "OMEGAPULSAR_PROMPT_CACHE="
+text fwPcModelPos "flux3-klein-qwen3:pos"
+text fwPcModelNeg "flux3-klein-qwen3:neg"
+text fwCacheRoot  "cache"
+text fwCacheDir   "cache/prompts"
+text fwDbgPcHitP  "[flux3] prompt cache HIT (pos, skipped Qwen3)"
+text fwDbgPcHitN  "[flux3] prompt cache HIT (neg, skipped Qwen3)"
+text fwDbgPcBadP  "[flux3] prompt cache INVALID/CORRUPT (pos, fallback to Qwen3)"
+text fwDbgPcBadN  "[flux3] prompt cache INVALID/CORRUPT (neg, fallback to Qwen3)"
 text fwRef2xDbg "[flux3] refine-2x: upscaled "
 text fwRef2xX   "x"
 text fwRef2xArr " -> "
@@ -72,6 +82,8 @@ global fwLastNegT ulong 1
 global fwDitOk   ulong 1
 global fwVaeOk   ulong 1
 global fwRefine2x ulong 1
+global fwPcEnabled ulong 1
+global fwPcLastRc  int 1
 global fwRefEnv   uchar 64
 global fwRefSrc   uchar 7077888
 global fwRefStrip uchar 393216
@@ -811,6 +823,112 @@ i = add i 1
 end
 end
 
+fn fw_scan_prompt_cache to void
+put fwPcEnabled 0 1
+c = envcnt
+i = ulong 0
+kl0 = len fwEnvNoPc
+kl1 = len fwEnvPc
+while lt long i c bound 100000
+k = envread i fwRefEnv 0 63
+if gt k 0
+uk = ulong k
+if wio_starts fwRefEnv 0 uk fwEnvNoPc
+if and eq sub uk kl0 1 eq get fwRefEnv kl0 49
+put fwPcEnabled 0 0
+ret
+end
+end
+if wio_starts fwRefEnv 0 uk fwEnvPc
+if and eq sub uk kl1 1 eq get fwRefEnv kl1 48
+put fwPcEnabled 0 0
+ret
+end
+end
+end
+i = add i 1
+end
+end
+
+fn fw_pc_make_key isNeg ulong to bool
+if eq isNeg 0
+rc0 = pc_key_begin fwPcModelPos len fwPcModelPos
+if ne rc0 PC_OK
+ret false
+end
+rc1 = pc_key_prompt fwPrompt get fwPromptLen 0
+if ne rc1 PC_OK
+ret false
+end
+else
+rc0 = pc_key_begin fwPcModelNeg len fwPcModelNeg
+if ne rc0 PC_OK
+ret false
+end
+rc1 = pc_key_prompt fwNeg get fwNegLen 0
+if ne rc1 PC_OK
+ret false
+end
+end
+rc2 = pc_key_finish fwLlmPath get fwLlmLen 0
+ret eq rc2 PC_OK
+end
+
+fn fw_pc_try_load isNeg ulong to ulong
+put fwPcLastRc 0 PC_ERR_ARGS
+if not fw_pc_make_key isNeg
+ret 0
+end
+pcBuf = new uchar 4194304 0
+pcRc = pc_read_entry fwCacheDir len fwCacheDir pcBuf 4194304
+put fwPcLastRc 0 pcRc
+if ne pcRc PC_OK
+ret 0
+end
+cDim = pc_last_dim
+cSeq = ulong pc_last_seq_len
+expB = mul cSeq 81920
+if not and eq cDim 20480 and ge cSeq 1 and le cSeq 51 eq pc_last_payload_bytes expB
+put fwPcLastRc 0 PC_ERR_SIZE
+ret 0
+end
+txtN = mul cSeq 20480
+if eq isNeg 0
+for i ulong txtN bound 10485760
+put fwPosTxt i bitcast f32 pc_get_u32_le pcBuf mul i 4
+end
+else
+for i ulong txtN bound 10485760
+put fwNegTxt i bitcast f32 pc_get_u32_le pcBuf mul i 4
+end
+end
+ret cSeq
+end
+
+fn fw_pc_save isNeg ulong nTok ulong to void
+if or eq nTok 0 gt nTok 51
+ret
+end
+if not fw_pc_make_key isNeg
+ret
+end
+ign_md0 = makedir fwCacheRoot 0 len fwCacheRoot 493
+ign_md1 = makedir fwCacheDir 0 len fwCacheDir 493
+txtN = mul nTok 20480
+needB = mul nTok 81920
+pcBuf = new uchar 4194304 0
+if eq isNeg 0
+for i ulong txtN bound 10485760
+pc_put_u32_le pcBuf mul i 4 bitcast uint get fwPosTxt i
+end
+else
+for i ulong txtN bound 10485760
+pc_put_u32_le pcBuf mul i 4 bitcast uint get fwNegTxt i
+end
+end
+ign_pcw = pc_write_entry fwCacheDir len fwCacheDir 20480 uint nTok pcBuf needB
+end
+
 fn fw_refine_2x_png_raw W ulong H ulong to bool
 w2 = mul W 2
 h2 = mul H 2
@@ -975,7 +1093,7 @@ put meRefNative 0 1
 end
 end
 
-note 1. Tokenize prompt (& optional neg prompt when CFG > 1.01) & run Qwen3-VL 4B (cached!)
+note 1. Tokenize prompt (& optional neg prompt when CFG > 1.01) & run Qwen3-VL 4B (RAM + SHA-256 disk cache!)
 cfg = get fwCfg 0
 prH = fw_fnv64 fwPrompt get fwPromptLen 0
 T = get fwLastT 0
@@ -986,6 +1104,40 @@ negH = fw_fnv64 fwNeg get fwNegLen 0
 end
 negT = get fwLastNegT 0
 needNeg = and gt cfg 1.01f32 or ne negH get fwLastNegH 0 eq negT 0
+savePos = false
+saveNeg = false
+if ne get fwPcEnabled 0 0
+if needPos
+cT = fw_pc_try_load 0
+if gt cT 0
+T = cT
+put fwLastPrH 0 prH
+put fwLastT 0 T
+needPos = false
+wio_dbg fwDbgPcHitP
+else
+if ne get fwPcLastRc 0 PC_MISS
+wio_dbg fwDbgPcBadP
+end
+savePos = true
+end
+end
+if needNeg
+cNT = fw_pc_try_load 1
+if gt cNT 0
+negT = cNT
+put fwLastNegH 0 negH
+put fwLastNegT 0 negT
+needNeg = false
+wio_dbg fwDbgPcHitN
+else
+if ne get fwPcLastRc 0 PC_MISS
+wio_dbg fwDbgPcBadN
+end
+saveNeg = true
+end
+end
+end
 if or needPos needNeg
 put fwDitOk 0 0
 put fwVaeOk 0 0
@@ -1009,6 +1161,9 @@ ret 11
 end
 put fwLastPrH 0 prH
 put fwLastT 0 T
+if savePos
+fw_pc_save 0 T
+end
 end
 if needNeg
 negT = fw_encode_qwen3_one fwNeg get fwNegLen 0 ulong embIdx 1
@@ -1018,6 +1173,9 @@ ret 11
 end
 put fwLastNegH 0 negH
 put fwLastNegT 0 negT
+if saveNeg
+fw_pc_save 1 negT
+end
 end
 gguf_close
 end
@@ -1531,6 +1689,7 @@ fn main to int
 put dfLogFd 0 2
 wio_scan_debug
 f3w_scan_refine_2x
+fw_scan_prompt_cache
 if not fw_parse_args
 ret 1
 end

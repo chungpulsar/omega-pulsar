@@ -1,0 +1,271 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SPIR-V 1.3 Tiled FlashAttention-2 (O(N) VRAM, Online Softmax) Compute Shader
+note (src/gpu/spv_flash_attn.om, ISS-26 Live GPU FlashAttention-2 Qualification).
+note Composes after: vk_slot.om, spv_asm.om (and compiles via spv_sm89_cc.om on RTX 4090).
+note Unique symbol prefixes: SPVFA_, spv_fa_, emit_flash_attn_.
+note
+note Algorithm:
+note   Computes O[N, D] = softmax(Q[N, D] * K[N, D]^T * scale) * V[N, D] in FP32 with ZERO
+note   N x N global score matrix (O(N) VRAM, 4 KiB Workgroup SMEM for K/V tiles of Bc=16).
+note   1 Workgroup = 1 warp (LocalSize = 32, 1, 1) handles 1 query row q = WorkgroupId.x.
+note   Lane tid = LocalInvocationId.x (0..31) owns head dimension d = tid (supports 1 <= D <= 32).
+note   Streams K/V in Bc=16 tiles through Workgroup SMEM (shK[512], shV[512]) with BAR.SYNC,
+note   computes Q*K^T via 5x OpGroupNonUniformShuffleXor butterfly reduction, and maintains
+note   running row max m_i, running sum l_i, and rescaled output accumulator o_i via online softmax:
+note     m_new = fmax(m_i, s)
+note     alpha = exp(m_i - m_new)
+note     p     = exp(s - m_new)
+note     l_i   = l_i * alpha + p
+note     o_i   = o_i * alpha + p * v_val
+note   Supports both non-causal (causal=0) and causal (causal=1, k <= q with tile skip).
+note
+note Push constants (uint[16]):
+note   pc[0] = offQ      (f32 element offset in spv_buf)
+note   pc[1] = offK      (f32 element offset in spv_buf)
+note   pc[2] = offV      (f32 element offset in spv_buf)
+note   pc[3] = offO      (f32 element offset in spv_buf)
+note   pc[4] = N         (sequence length)
+note   pc[5] = D         (head dimension, 1..32)
+note   pc[6] = causal    (0 = non-causal, 1 = causal k <= q)
+note   pc[7] = scaleBits (IEEE-754 f32 bits of 1.0 / sqrt(D))
+note Dispatch: gx = N, gy = 1, gz = 1; LocalSize = (32, 1, 1).
+
+const SPVFA_TILE_BC uint 16
+const SPVFA_LOCAL_X uint 32
+const SPVFA_SHMEM_ELEMS uint 512
+
+fn emit_flash_attn_f32_buf spv_buf uint to ulong
+  spv_preamble 220 SPVFA_LOCAL_X 1 1
+
+  note Workgroup shared memory: shK[16*32] (%44) and shV[16*32] (%45) = 4 KiB total SMEM
+  spv_i3 43 6 40 SPVFA_SHMEM_ELEMS
+  spv_i3 28 41 8 40
+  spv_i3 32 42 4 41
+  spv_i3 32 43 4 8
+  spv_i3 59 42 44 4
+  spv_i3 59 42 45 4
+
+  note Extra uint constants: %46=3, %47=4, %48=5, %49=6, %50=7, %51=8, %52=32
+  spv_i3 43 6 46 3
+  spv_i3 43 6 47 4
+  spv_i3 43 6 48 5
+  spv_i3 43 6 49 6
+  spv_i3 43 6 50 7
+  spv_i3 43 6 51 8
+  spv_i3 43 6 52 32
+  note %53 = float -1e30f (0xf149f2ca) for online-softmax running max init
+  spv_i3 43 8 53 0xf149f2ca
+
+  note Function %4 (main)
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+
+  note Local variables (MUST be first in entry block %5):
+  note   %55 = m_i (float), %56 = l_i (float), %57 = o_acc (float)
+  note   %58 = k0 (uint, outer KV tile start), %59 = j (uint, inner tile index)
+  spv_i3 59 37 55 7
+  spv_i3 59 37 56 7
+  spv_i3 59 37 57 7
+  spv_i3 59 38 58 7
+  spv_i3 59 38 59 7
+
+  note tid = LocalInvocationId.x (%61), q = WorkgroupId.x (%63)
+  spv_i4 65 24 60 33 27
+  spv_i3 61 6 61 60
+  spv_i4 65 24 62 34 27
+  spv_i3 61 6 63 62
+
+  note Load push constants:
+  note   offQ=%65, offK=%67, offV=%69, offO=%71, N=%73, D=%75, causal=%77, scaleU=%79, scale=%80
+  spv_load_pc 64 65 27
+  spv_load_pc 66 67 28
+  spv_load_pc 68 69 30
+  spv_load_pc 70 71 46
+  spv_load_pc 72 73 47
+  spv_load_pc 74 75 48
+  spv_load_pc 76 77 49
+  spv_load_pc 78 79 50
+  spv_i3 124 8 80 79
+
+  note Warp-uniform bounds check: if (q < N) -> %82 else %210
+  spv_i4 176 9 81 63 73
+  spv_i2 247 210 0
+  spv_i3 250 81 82 210
+
+  note %82 = valid query row q < N
+  spv_i1 248 82
+  note k_limit = (causal != 0) ? (q + 1) : N (%85)
+  spv_i4 171 9 83 77 27
+  spv_i4 128 6 84 63 28
+  spv_i5 169 6 85 83 84 73
+
+  note in_d = (tid < D) (%86), d_safe = in_d ? tid : 0 (%87)
+  spv_i4 176 9 86 61 75
+  spv_i5 169 6 87 86 61 27
+
+  note Load Q[q, d_safe] and zero-mask lanes tid >= D -> q_val (%94)
+  spv_i4 132 6 88 63 75
+  spv_i4 128 6 89 88 87
+  spv_i4 128 6 90 65 89
+  spv_load_f32 spv_buf 91 92 93 90
+  spv_i5 169 8 94 86 93 31
+
+  note Initialize online-softmax accumulators: m_i=-1e30f, l_i=0.0f, o_acc=0.0f, k0=0
+  spv_i2 62 55 53
+  spv_i2 62 56 31
+  spv_i2 62 57 31
+  spv_i2 62 58 27
+  spv_i1 249 100
+
+  note Outer KV tile loop: k0 = 0, 16, 32, ... while k0 < k_limit
+  spv_i1 248 100
+  spv_i3 246 198 195 0
+  spv_i1 249 101
+
+  spv_i1 248 101
+  spv_i3 61 6 103 58
+  spv_i4 176 9 104 103 85
+  spv_i3 250 104 102 198
+
+  note %102 = tile body: tile_len = min(16, k_limit - k0) (%107)
+  spv_i1 248 102
+  spv_i4 130 6 105 85 103
+  spv_i4 176 9 106 105 29
+  spv_i5 169 6 107 106 105 29
+
+  note Stage 1: Cooperatively load K[k0..k0+tile_len-1, :] and V[k0..k0+tile_len-1, :] into shK, shV
+  spv_i2 62 59 27
+  spv_i1 249 110
+
+  spv_i1 248 110
+  spv_i3 246 132 130 0
+  spv_i1 249 111
+
+  spv_i1 248 111
+  spv_i3 61 6 113 59
+  spv_i4 176 9 114 113 107
+  spv_i3 250 114 112 132
+
+  spv_i1 248 112
+  spv_i4 128 6 115 103 113
+  spv_i4 132 6 116 115 75
+  spv_i4 128 6 117 116 87
+  spv_i4 128 6 118 67 117
+  spv_load_f32 spv_buf 119 120 121 118
+  spv_i4 128 6 122 69 117
+  spv_load_f32 spv_buf 123 124 125 122
+  spv_i4 132 6 126 113 52
+  spv_i4 128 6 127 126 61
+  spv_i4 65 43 128 44 127
+  spv_i2 62 128 121
+  spv_i4 65 43 129 45 127
+  spv_i2 62 129 125
+  spv_i1 249 130
+
+  spv_i1 248 130
+  spv_i4 128 6 131 113 28
+  spv_i2 62 59 131
+  spv_i1 249 110
+
+  note %132 = barrier after staging K/V tile into SMEM
+  spv_i1 248 132
+  spv_wg_barrier
+
+  note Stage 2: Online softmax over j = 0 .. tile_len-1 from shK, shV
+  spv_i2 62 59 27
+  spv_i1 249 140
+
+  spv_i1 248 140
+  spv_i3 246 192 190 0
+  spv_i1 249 141
+
+  spv_i1 248 141
+  spv_i3 61 6 143 59
+  spv_i4 176 9 144 143 107
+  spv_i3 250 144 142 192
+
+  spv_i1 248 142
+  spv_i4 132 6 145 143 52
+  spv_i4 128 6 146 145 61
+  spv_i4 65 43 147 44 146
+  spv_i3 61 8 148 147
+  spv_i4 65 43 149 45 146
+  spv_i3 61 8 150 149
+
+  note Warp butterfly dot product: dot = sum_{d=0..D-1} q_val * k_val (%161)
+  spv_i4 133 8 151 94 148
+  spv_shfl_xor 8 152 46 151 29
+  spv_i4 129 8 153 151 152
+  spv_shfl_xor 8 154 46 153 51
+  spv_i4 129 8 155 153 154
+  spv_shfl_xor 8 156 46 155 47
+  spv_i4 129 8 157 155 156
+  spv_shfl_xor 8 158 46 157 30
+  spv_i4 129 8 159 157 158
+  spv_shfl_xor 8 160 46 159 28
+  spv_i4 129 8 161 159 160
+
+  note Scaled score s = dot * scale (%162)
+  spv_i4 133 8 162 161 80
+
+  note Online softmax update: m_new, alpha=exp(m_old-m_new), p=exp(s-m_new), l_new, o_new
+  spv_i3 61 8 163 55
+  spv_i3 61 8 164 56
+  spv_i3 61 8 165 57
+  spv_glsl2 166 40 163 162
+  spv_i4 131 8 167 163 166
+  spv_glsl1 168 27 167
+  spv_i4 131 8 169 162 166
+  spv_glsl1 170 27 169
+  spv_i4 133 8 171 164 168
+  spv_i4 129 8 172 171 170
+  spv_i4 133 8 173 165 168
+  spv_i4 133 8 174 170 150
+  spv_i4 129 8 175 173 174
+  spv_i2 62 55 166
+  spv_i2 62 56 172
+  spv_i2 62 57 175
+  spv_i1 249 190
+
+  spv_i1 248 190
+  spv_i4 128 6 191 143 28
+  spv_i2 62 59 191
+  spv_i1 249 140
+
+  note %192 = barrier before next KV tile overwrites shK/shV
+  spv_i1 248 192
+  spv_wg_barrier
+  spv_i1 249 195
+
+  note %195 = outer tile loop continue: k0 += 16
+  spv_i1 248 195
+  spv_i4 128 6 196 103 29
+  spv_i2 62 58 196
+  spv_i1 249 100
+
+  note %198 = normalize O[q, tid] = o_acc / l_i and store if tid < D
+  spv_i1 248 198
+  spv_i2 247 208 0
+  spv_i3 250 86 199 208
+
+  spv_i1 248 199
+  spv_i3 61 8 200 57
+  spv_i3 61 8 201 56
+  spv_i4 136 8 202 200 201
+  spv_i4 128 6 203 71 89
+  spv_store_f32 spv_buf 204 205 203 202
+  spv_i1 249 208
+
+  spv_i1 248 208
+  spv_i1 249 210
+
+  note %210 = return merge
+  spv_i1 248 210
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+fn emit_flash_attn_f32 to ulong
+  ret emit_flash_attn_f32_buf 15
+end

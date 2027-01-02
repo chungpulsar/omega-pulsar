@@ -1,0 +1,189 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SPIR-V 1.3 OCP FP8 (E4M3FN) Direct SM_89 GEMM Kernel.
+note Reads FP32 activations A[M, K], packed FP8 E4M3FN weights B_u32[N, K/4] (4 bytes/u32),
+note and per-row FP32 scale S[N]; decodes E4M3FN in-register (sign + 4-bit exp bias 7 +
+note 3-bit mantissa, exact zero/subnormal/normal/NaN handling, zero branches), computes
+note C[M, N] = (A @ B^T) * S[n], and writes FP32 C.
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note                 sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om.
+note Uses SPVFP8_ / spv_fp8_ / emit_fp8_ prefixes for zero collision with spv_gguf.om & fp8_nvfp4.om.
+
+const SPVFP8_LOCAL_X uint 16
+const SPVFP8_LOCAL_Y uint 16
+const SPVFP8_PC_BYTES ulong 28
+
+note Emit branchless in-register OCP FP8 E4M3FN -> FP32 decode + FFMA accumulate for 1 lane.
+note Uses IDs [id0 .. id0+17]; writes updated FP32 accumulator to (id0 + 17).
+note Inputs:
+note   w_id     = packed u32 containing 4 FP8 bytes
+note   shift_id = 0 for lane 0 (no shift), or constant ID for shift 8 (%44), 16 (%29), 24 (%46)
+note   a_id     = FP32 activation for this k lane
+note   acc_in   = FP32 accumulator input ID
+fn spv_fp8_emit_decode_lane id0 uint w_id uint shift_id uint a_id uint acc_in uint to void
+  b_id = w_id
+  if ne shift_id 0
+    spv_i4 194 6 id0 w_id shift_id
+    b_id = id0
+  end
+  note sign_b = b & 0x80 (%48); sign_u = sign_b << 24 (%46)
+  spv_i4 199 6 add id0 1 b_id 48
+  spv_i4 196 6 add id0 2 add id0 1 46
+  note mag = b & 0x7f (%47); mag_shl = mag << 20 (%45)
+  spv_i4 199 6 add id0 3 b_id 47
+  spv_i4 196 6 add id0 4 add id0 3 45
+  note Normal path: norm_u = mag_shl + 0x3c000000 (%49)
+  spv_i4 128 6 add id0 5 add id0 4 49
+  note Subnormal & zero path (mag in 0..7): sub_f = f32(mag_shl | 0x3c800000) - 2^-6
+  spv_i4 197 6 add id0 6 add id0 4 50
+  spv_i3 124 8 add id0 7 add id0 6
+  spv_i4 131 8 add id0 8 add id0 7 51
+  spv_i3 124 6 add id0 9 add id0 8
+  note Select subnormal/zero when mag < 8 (%44)
+  spv_i4 176 9 add id0 10 add id0 3 44
+  spv_i5 169 6 add id0 11 add id0 10 add id0 9 add id0 5
+  note Select canonical qNaN (0x7fc00000 = %52) when mag == 0x7f (%47)
+  spv_i4 170 9 add id0 12 add id0 3 47
+  spv_i5 169 6 add id0 13 add id0 12 52 add id0 11
+  note Apply sign bit and bitcast to f32
+  spv_i4 197 6 add id0 14 add id0 13 add id0 2
+  spv_i3 124 8 add id0 15 add id0 14
+  note Adjacent FMUL + FADD -> fused into SM_89 FFMA by spv_sm89_cc.om!
+  spv_i4 133 8 add id0 16 a_id add id0 15
+  spv_i4 129 8 add id0 17 acc_in add id0 16
+end
+
+note Emit SPIR-V 1.3 OCP FP8 E4M3FN GEMM shader using weight buffer buf_var (16=WT, 17=LORA):
+note   C[row, col] = (sum_{k=0..K-1} A[row*K + k] * decode_e4m3(B[col*K + k])) * S[col]
+note Push constants (uint[16], 28 bytes):
+note   pc[0] = M (rows of A and C)
+note   pc[1] = N (cols of C, rows of B)
+note   pc[2] = K4 = K / 4 (packed u32 words per row of B; K must be a multiple of 4)
+note   pc[3] = offA (f32 element offset of A in WORK)
+note   pc[4] = offB_u32 (u32 word offset of packed FP8 weights B in buf_var)
+note   pc[5] = offScale (f32 element offset of per-row scale S[N] in buf_var)
+note   pc[6] = offC (f32 element offset of C in WORK)
+note LocalSize(16, 16, 1): gid.x = col (0..N-1), gid.y = row (0..M-1)
+note Dispatch: gx = (N + 15) / 16, gy = (M + 15) / 16, gz = 1
+fn emit_fp8_e4m3_gemm_buf buf_var uint to ulong
+  spv_preamble 310 SPVFP8_LOCAL_X SPVFP8_LOCAL_Y 1
+
+  note Constants (%40 .. %52)
+  spv_i3 43 6 40 3
+  spv_i3 43 6 41 4
+  spv_i3 43 6 42 5
+  spv_i3 43 6 43 6
+  spv_i3 43 6 44 8
+  spv_i3 43 6 45 20
+  spv_i3 43 6 46 24
+  spv_i3 43 6 47 0x7f
+  spv_i3 43 6 48 0x80
+  spv_i3 43 6 49 0x3c000000
+  spv_i3 43 6 50 0x3c800000
+  spv_i3 43 8 51 0x3c800000
+  spv_i3 43 6 52 0x7fc00000
+
+  note Function %4 (main)
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  note Locals: %55 = float acc, %56 = uint k4
+  spv_i3 59 37 55 7
+  spv_i3 59 38 56 7
+
+  note col = gid.x (%61), row = gid.y (%63)
+  spv_i4 65 24 60 25 27
+  spv_i3 61 6 61 60
+  spv_i4 65 24 62 25 28
+  spv_i3 61 6 63 62
+
+  note Load push constants pc[0..6]: M=%65, N=%67, K4=%69, offA=%71, offB=%73, offScale=%75, offC=%77
+  spv_load_pc 64 65 27
+  spv_load_pc 66 67 28
+  spv_load_pc 68 69 30
+  spv_load_pc 70 71 40
+  spv_load_pc 72 73 41
+  spv_load_pc 74 75 42
+  spv_load_pc 76 77 43
+
+  note Bounds check: if (row < M && col < N) -> %81 else %299
+  spv_i4 176 9 78 63 65
+  spv_i4 176 9 79 61 67
+  spv_i4 167 9 80 78 79
+  spv_i2 247 299 0
+  spv_i3 250 80 81 299
+
+  note %81 = compute body
+  spv_i1 248 81
+  spv_i2 62 55 31
+  spv_i2 62 56 27
+  note K = K4 << 2 (%82), baseA = offA + row * K (%84), baseB = offB + col * K4 (%86)
+  spv_i4 196 6 82 69 30
+  spv_i4 132 6 83 63 82
+  spv_i4 128 6 84 71 83
+  spv_i4 132 6 85 61 69
+  spv_i4 128 6 86 73 85
+  spv_i1 249 90
+
+  note %90 = loop header
+  spv_i1 248 90
+  spv_i3 246 280 270 0
+  spv_i1 249 91
+
+  note %91 = loop condition (k4 < K4)
+  spv_i1 248 91
+  spv_i3 61 6 92 56
+  spv_i4 176 9 93 92 69
+  spv_i3 250 93 94 280
+
+  note %94 = loop body: load 1 packed u32 (4 FP8 weights) + 4 contiguous f32 activations
+  spv_i1 248 94
+  spv_i4 128 6 95 86 92
+  spv_load_u32 buf_var 96 97 95
+  spv_i4 196 6 98 92 30
+  spv_i4 128 6 99 84 98
+  spv_i4 128 6 100 99 28
+  spv_i4 128 6 101 99 30
+  spv_i4 128 6 102 99 40
+  spv_load_f32_a16 15 103 104 105 99
+  spv_load_f32 15 106 107 108 100
+  spv_load_f32 15 109 110 111 101
+  spv_load_f32 15 112 113 114 102
+  spv_i3 61 8 115 55
+
+  note Unrolled 4-lane FP8 E4M3FN decode + FFMA accumulate (%120 .. %209)
+  spv_fp8_emit_decode_lane 120 97 0 105 115
+  spv_fp8_emit_decode_lane 144 97 44 108 137
+  spv_fp8_emit_decode_lane 168 97 29 111 161
+  spv_fp8_emit_decode_lane 192 97 46 114 185
+
+  spv_i2 62 55 209
+  spv_i1 249 270
+
+  note %270 = loop continue: k4 = k4 + 1
+  spv_i1 248 270
+  spv_i4 128 6 271 92 28
+  spv_i2 62 56 271
+  spv_i1 249 90
+
+  note %280 = loop merge: multiply by per-row scale S[col] and store C[offC + row*N + col]
+  spv_i1 248 280
+  spv_i4 128 6 281 75 61
+  spv_load_f32 buf_var 282 283 284 281
+  spv_i3 61 8 285 55
+  spv_i4 133 8 286 285 284
+  spv_i4 132 6 287 63 67
+  spv_i4 128 6 288 287 61
+  spv_i4 128 6 289 77 288
+  spv_store_f32 15 290 291 289 286
+  spv_i1 249 299
+
+  note %299 = return merge
+  spv_i1 248 299
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+note Default convenience wrapper: FP8 E4M3FN weights & scales in binding 1 (WT = %16)
+fn emit_fp8_e4m3_gemm to ulong
+  ret emit_fp8_e4m3_gemm_buf 16
+end

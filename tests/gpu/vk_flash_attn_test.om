@@ -1,0 +1,239 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Live RTX 4090 GPU Tiled FlashAttention-2 (O(N) VRAM) Parity Test
+note (tests/gpu/vk_flash_attn_test.om, ISS-26 Live GPU FlashAttention-2 Qualification).
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, spv_flash_attn.om, dit_ops.om.
+note
+note Verifies live GPU execution of emit_flash_attn_f32_buf(15) for:
+note   1. Non-causal FlashAttention-2 (N=64, D=32, causal=0) vs ditop_flash_attn_f32 CPU oracle
+note   2. Causal FlashAttention-2     (N=64, D=32, causal=1) vs ditop_flash_attn_f32 CPU oracle
+note   3. Negative-control mutants (causal GPU vs non-causal oracle, and 1-element perturbation)
+note      must both fail closed!
+
+const FAT_SEQ ulong 64
+const FAT_HD ulong 32
+const FAT_ELEMS ulong 2048
+
+text fatPassPre "PURE_OMEGA_VK_FLASH_ATTN PASS noncausal_err="
+text fatPassMid " causal_err="
+text fatPassEnd " verified on GPU!\n"
+text fatFail "PURE_OMEGA_VK_FLASH_ATTN FAIL step="
+
+global fatNumBuf uchar 32
+
+fn fat_die code ulong to void
+  ign1 = write 1 fatFail 0 len fatFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn fat_is_nan_or_inf x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn fat_abs_f32 x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+note Compare two [FAT_ELEMS] f32 buffers; returns max_abs_err, or 999.0f32 on NaN/Inf.
+fn fat_max_abs_err a view f32 * b view f32 * n ulong to f32
+  m = 0.0f32
+  for i ulong n bound 4096
+    va = get a i
+    vb = get b i
+    if or fat_is_nan_or_inf va fat_is_nan_or_inf vb
+      ret 999.0f32
+    end
+    d = fat_abs_f32 sub va vb
+    if gt d m
+      m = d
+    end
+  end
+  ret m
+end
+
+note Format non-negative f32 as "0.XXXXXXXX" (8 fractional digits) into fatNumBuf and write to stdout.
+fn fat_write_f32 val f32 to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  if gt whole 9
+    whole = ulong 9
+  end
+  frac = sub v f64 whole
+  scaled = ulong add mul frac f64 100000000.0 f64 0.5
+  if ge scaled 100000000
+    scaled = ulong 99999999
+  end
+  put fatNumBuf 0 uchar add 48 whole
+  put fatNumBuf 1 46
+  divv = ulong 10000000
+  remv = scaled
+  for i ulong 8 bound 8
+    dig = div remv divv
+    remv = rem remv divv
+    put fatNumBuf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 fatNumBuf 0 10
+end
+
+note Upload FAT_ELEMS f32s from host buffer into VK_BUF_WORK at element offset dst_elem.
+fn fat_upload_f32 src view f32 * dst_elem ulong stg ulong to bool
+  for i ulong FAT_ELEMS bound 2048
+    vk_w32 add 16384 mul i 4 bitcast uint get src i
+  end
+  ret vk_upload VK_BUF_WORK mul dst_elem 4 stg mul FAT_ELEMS 4
+end
+
+note Download FAT_ELEMS f32s from VK_BUF_WORK at element offset src_elem into host buffer.
+fn fat_download_f32 dst edit f32 * src_elem ulong stg ulong to bool
+  if not vk_download stg VK_BUF_WORK mul src_elem 4 mul FAT_ELEMS 4
+    ret false
+  end
+  for i ulong FAT_ELEMS bound 2048
+    put dst i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  ret true
+end
+
+note Dispatch FlashAttention-2 shader on GPU for [FAT_SEQ, FAT_HD] with causal flag.
+fn fat_dispatch pipe ulong off_q ulong off_k ulong off_v ulong off_o ulong causal uint scale_bits uint to bool
+  vk_w32 3072 uint off_q
+  vk_w32 3076 uint off_k
+  vk_w32 3080 uint off_v
+  vk_w32 3084 uint off_o
+  vk_w32 3088 uint FAT_SEQ
+  vk_w32 3092 uint FAT_HD
+  vk_w32 3096 causal
+  vk_w32 3100 scale_bits
+  if not vk_cmd_begin
+    ret false
+  end
+  vk_cmd_dispatch pipe 3072 32 FAT_SEQ 1 1
+  ret vk_cmd_submit_wait
+end
+
+fn main to int
+  note 1. Initialize direct SM_89 GPU context
+  if not vk_init 16777216 16777216 1048576 4194304
+    fat_die 1
+  end
+
+  note 2. Emit & compile SPIR-V 1.3 Tiled FlashAttention-2 shader through spv_sm89_cc.om
+  spv_sz = emit_flash_attn_f32_buf 15
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    fat_die 2
+  end
+
+  note 3. Allocate local buffers & populate deterministic non-trivial Q, K, V [64, 32] in [-1.0, 1.0]
+  fatQ = new f32 2048 0.0f32
+  fatK = new f32 2048 0.0f32
+  fatV = new f32 2048 0.0f32
+  fatGpuNC = new f32 2048 0.0f32
+  fatGpuCA = new f32 2048 0.0f32
+  fatRefNC = new f32 2048 0.0f32
+  fatRefCA = new f32 2048 0.0f32
+  for i ulong FAT_ELEMS bound 2048
+    q_i = sub long rem add mul i 17 5 23 11
+    k_i = sub long rem add mul i 31 11 29 14
+    v_i = sub long rem add mul i 13 7 19 9
+    put fatQ i mul f32 q_i 0.08f32
+    put fatK i mul f32 k_i 0.07f32
+    put fatV i mul f32 v_i 0.11f32
+  end
+
+  note 4. Upload Q (off=0), K (off=2048), V (off=4096) into VK_BUF_WORK
+  base = get vkState 14
+  stg = add base 16384
+  if not fat_upload_f32 fatQ 0 stg
+    fat_die 3
+  end
+  if not fat_upload_f32 fatK 2048 stg
+    fat_die 4
+  end
+  if not fat_upload_f32 fatV 4096 stg
+    fat_die 5
+  end
+
+  note Compute scale = 1.0 / sqrt(32.0) = 0.176776695f32
+  scale_f32 = f32 div f64 1.0 ditop_sqrt_f64 f64 FAT_HD
+  scale_bits = bitcast uint scale_f32
+
+  note 5. Run LIVE on RTX 4090: Non-causal FlashAttention-2 (N=64, D=32, causal=0)
+  if not fat_dispatch pipe 0 2048 4096 6144 0 scale_bits
+    fat_die 6
+  end
+  if not fat_download_f32 fatGpuNC 6144 stg
+    fat_die 7
+  end
+
+  note 6. Run LIVE on RTX 4090: Causal FlashAttention-2 (N=64, D=32, causal=1)
+  if not fat_dispatch pipe 0 2048 4096 8192 1 scale_bits
+    fat_die 8
+  end
+  if not fat_download_f32 fatGpuCA 8192 stg
+    fat_die 9
+  end
+
+  note 7. Compute CPU reference oracle via ditop_flash_attn_f32 for both modes
+  if ne ditop_flash_config long FAT_SEQ long FAT_HD 16 16 0 DITOP_OK
+    fat_die 10
+  end
+  if ne ditop_flash_attn_f32 fatRefNC fatQ fatK fatV DITOP_OK
+    fat_die 11
+  end
+  if ne ditop_flash_config long FAT_SEQ long FAT_HD 16 16 1 DITOP_OK
+    fat_die 12
+  end
+  if ne ditop_flash_attn_f32 fatRefCA fatQ fatK fatV DITOP_OK
+    fat_die 13
+  end
+
+  note 8. Verify max_abs_err < 1e-4 for BOTH non-causal and causal outputs
+  tol = 0.0001f32
+  err_nc = fat_max_abs_err fatGpuNC fatRefNC FAT_ELEMS
+  if ge err_nc tol
+    fat_die 14
+  end
+  err_ca = fat_max_abs_err fatGpuCA fatRefCA FAT_ELEMS
+  if ge err_ca tol
+    fat_die 15
+  end
+
+  note 9. Negative-control mutant A: causal GPU output vs non-causal CPU oracle MUST fail closed
+  err_cross = fat_max_abs_err fatGpuCA fatRefNC FAT_ELEMS
+  if lt err_cross tol
+    fat_die 16
+  end
+
+  note 10. Negative-control mutant B: perturb 1 element (+0.01f32) MUST fail closed
+  saved = get fatGpuNC 777
+  put fatGpuNC 777 add saved 0.01f32
+  err_mut = fat_max_abs_err fatGpuNC fatRefNC FAT_ELEMS
+  put fatGpuNC 777 saved
+  if lt err_mut tol
+    fat_die 17
+  end
+
+  note 11. Emit PASS summary with live GPU max_abs_err for both modes
+  ign_a = write 1 fatPassPre 0 len fatPassPre
+  fat_write_f32 err_nc
+  ign_b = write 1 fatPassMid 0 len fatPassMid
+  fat_write_f32 err_ca
+  ign_c = write 1 fatPassEnd 0 len fatPassEnd
+  ret 0
+end
