@@ -32,11 +32,15 @@ git clone https://github.com/chungpulsar/omega-pulsar.git && cd omega-pulsar
 ./omegapulsar --model ltx25-22b --vram 8192 --size 512x320 --frames 9 --audio "rain on neon asphalt"
 ```
 
-Optional: if you built the Vulkan 1.1 bridge workers, test them with `--backend vk`:
+Optional: build and test the opt-in Vulkan 1.1 bridge workers (`bin/omega-flux3-vk-worker` and `bin/omega-ltx25-vk-worker`, verified live on RTX 4090 Vulkan ICD with `flux3-klein` 8 GB bit-exact and `ltx25-22b` 25f + stereo audio; AMD RADV / Intel ANV / RTX 3000 / RTX 5000 hardware `BLOCKED_HARDWARE`). With `--backend auto` (default), OmegaPulsar automatically uses `./bin/omega-*-vk-worker` on AMD/Intel or when direct Ada is absent:
 
 ```bash
+./build vk-workers
 ./omegapulsar --backend vk --model flux3-klein --size 512x512 "a red fox in snow"
+./omegapulsar --backend vk --model ltx25-22b --size 512x320 --frames 25 --audio "rain on neon asphalt"
 ```
+
+> Safety note: automatic GGUF file-bounds validation is active on load, and preset `worker=` entries are strictly restricted to `bin/omega-*` (no absolute paths or `..` traversal).
 
 ---
 

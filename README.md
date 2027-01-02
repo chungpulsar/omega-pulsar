@@ -93,7 +93,7 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 | **NVIDIA Blackwell (`sm_120`: RTX 5070–5090)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `bw_arch.om` + `sm120_enc.om` + `qmd_v5.om` + `spv_sm120_cc.om` (`BW_ARCH`/`SM120`/`SPV_SM120` `PASS`) — hardware testers welcome! |
 | **AMD RDNA 3/4 (RX 7000 / 9000)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `/dev/kfd` HSA AQL + `rdna3_arch.om` + `rdna3_enc.om` (`RDNA3_TEST PASS`) — hardware testers welcome! |
 | **Intel Arc (Alchemist / Battlemage)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `DRM_IOCTL_XE_*` `COMPUTE_WALKER` + `xe2_arch.om` + `xe2_enc.om` (`XE2_TEST PASS`) — hardware testers welcome! |
-| **Opt-in Universal Vulkan 1.1 Bridge (`--backend vk`)** | **`PASS` / `VISUALLY_VERIFIED`** *(flux3-klein)* | `vk_link_std.om` + `vk_rt_std.om` + `spv_vk_lower.om` (`VK_STD_TEST PASS`, live `flux3-klein` `VISUALLY_VERIFIED`) |
+| **Opt-in Universal Vulkan 1.1 Bridge (`./build vk-workers`, `--backend auto\|vk`)** | **`PASS` / `VISUALLY_VERIFIED`** *(RTX 4090 Vulkan ICD)* | `vk_link_std.om` + `vk_rt_std.om` + `spv_vk_lower.om` (`VK_STD_TEST PASS`, 34/34 `spirv-val PASS`): **both `flux3-klein` (8 GB bit-exact) and `ltx25-22b` (25f + stereo audio) are live `VISUALLY_VERIFIED`**; AMD RADV / Intel ANV / RTX 3000 / RTX 5000 hardware `BLOCKED_HARDWARE` |
 
 We are actively porting, testing, and supporting all major GPUs and OSes (macOS / Windows) **100% open-source under MIT** — community hardware testers and PR contributors are warmly welcome!
 
@@ -161,7 +161,7 @@ Layout: `models/{diffusion,llm,vae,ltx2.5,lora}` for local weights, plus `.tsv` 
 | **16 GB** | `11296 MiB` full-resident · bit-exact SHA-256 | `13440 MiB` partial resident + rolling block streaming + stereo audio |
 | **24 GB** | `11296 MiB` full-resident · bit-exact SHA-256 (`0.66 s` warm `512²`) | `20585 MiB` full-resident + stereo audio (`2.21 s` warm video) |
 
-- **CLI controls:** `--vram <MiB>` (`2048..131072`, overrides live NVRM detection and forwards `OMEGAPULSAR_VRAM_MB=<N>`), `--backend <ada|vk>` (`ada` default direct `sm_89` workers; opt-in `vk` selects `bin/omega-{flux3,ltx25}-vk-worker` when built, or set `OMEGAPULSAR_BACKEND=vk`).
+- **CLI controls:** `--vram <MiB>` (`2048..131072`, overrides live NVRM detection and forwards `OMEGAPULSAR_VRAM_MB=<N>`), `--backend <auto|ada|vk>` (`auto` default: uses direct zero-lib Ada on NVIDIA, auto-falls back to `./bin/omega-*-vk-worker` on AMD/Intel or when direct Ada is absent; honors `OMEGAPULSAR_BACKEND=ada|vk`).
 - **Studio UI controls:** clickable `VRAM: Auto / 16 GB / 12 GB / 8 GB` cap cycler with `Resident / Streamed` badge, and universal `Export MP4` routed through `bin/om-media encode` (CAVLC H.264 + AAC-LC).
 
 ### What's Coming (`1.2.0` / `1.3.0+`)
@@ -172,7 +172,7 @@ Layout: `models/{diffusion,llm,vae,ltx2.5,lora}` for local weights, plus `.tsv` 
   - `bin/om-media` (`svg2png`, `fit`, `overlay`, `drawtext`, `png2spv`, `spv-edit`, `encode`).
 - **Coming Next (In Progress / Community PRs):**
   - New models via PR #3 (`HyperExtendedReality`, pending `uvmctl 34` fix & `0 Python` cleanup) + `worker=` plugin presets: **MiniMax H3**, **ANIMA**, **MOSS-Image**, and **face/body refiners** (`kind=refine` already supported in Studio UI).
-  - Direct-to-silicon hardware qualification (`./build test-gpu`) for **RTX 3060–3090 (`sm_86`)**, **RTX 5070–5090 (`sm_120`)**, **AMD RDNA 3/4**, and **Intel Arc Xe2**, plus opt-in **Vulkan 1.1 (`--backend vk`)** universal bridge.
+  - Direct-to-silicon hardware qualification (`./build test-gpu`) for **RTX 3060–3090 (`sm_86`)**, **RTX 5070–5090 (`sm_120`)**, **AMD RDNA 3/4**, and **Intel Arc Xe2**, plus non-4090 Vulkan ICD qualification (`./build vk-workers`, `--backend auto|vk`).
   - Standalone `omega-ui` extraction + macOS & Windows backends.
 
 ## Samples
@@ -223,7 +223,7 @@ UI shortcuts: `Ctrl+L` focuses the prompt, `Ctrl+Enter` manifests/runs, `Ctrl+B`
 <summary>CLI options and interactive commands (frozen per ADR-0007)</summary>
 
 ```
-Usage: ./omegapulsar [--model <name-or-path>] [--worker <path>] [--cfg <float>] [--size WxH] [--steps N] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <image>] [--vram <MiB>] [--backend <ada|vk>] [--check] [--debug] [--version] ["<prompt>"]
+Usage: ./omegapulsar [--model <name-or-path>] [--worker <path>] [--cfg <float>] [--size WxH] [--steps N] [--seed N] [--n N] [--neg <text>] [--lora <name[:weight]>] [--ref <image>] [--vram <MiB>] [--backend <auto|ada|vk>] [--check] [--debug] [--version] ["<prompt>"]
 ```
 With a prompt, OmegaPulsar runs one generation, prints `out/NNNN.png (X.XXs)` (or `.spv`), appends `recipes.tsv`, and exits `0`. Without a prompt, it starts interactive warm-VRAM REPL mode.
 
@@ -245,7 +245,7 @@ With a prompt, OmegaPulsar runs one generation, prints `out/NNNN.png (X.XXs)` (o
 | `--video` / `--frames N` / `--fps N` / `--audio` | Video (`1..256` frames, `1..60` fps) and stereo 24 kHz `.wav` output (`ltx25-22b`). |
 | `--models` | Emit available presets from `models/*.tsv` and exit `0`. |
 | `--vram <MiB>` | Cap worker VRAM budget (`2048..131072`; forwards `OMEGAPULSAR_VRAM_MB=<N>`). |
-| `--backend <ada\|vk>` | Select worker backend (`ada` default direct `sm_89`; opt-in `vk` for Vulkan 1.1; honors `OMEGAPULSAR_BACKEND=vk`). |
+| `--backend <auto\|ada\|vk>` | Select worker backend (`auto` default: direct zero-lib Ada on NVIDIA, auto-falls back to `./bin/omega-*-vk-worker` on AMD/Intel or when direct Ada is absent; explicit `ada` or `vk`; honors `OMEGAPULSAR_BACKEND=ada\|vk`). |
 | `--check` | Offline preflight check of NVIDIA device nodes, Pure-Omega binaries, and `models/*.tsv` weights (`exit 0`). |
 | `--recipe <id\|last>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md` & [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). |
@@ -265,7 +265,7 @@ omega-pulsar/
   build.om              100% Pure-Omega self-hosted build, test, and release coordinator
   AGENTS.md             Agent-first CLI workflow & pinned omc SHA-256
   release/CURRENT.tsv   Pinned release version, omc 2.1.7 & LICENSE SHA-256
-  src/UNITS.tsv         1:1 registry of all 92 Pure-Omega source modules & owning gates
+  src/UNITS.tsv         1:1 registry of all 96 Pure-Omega source modules & owning gates
   src/*.om              Core CLI, REPL, presets, recipes, and --agent/--pipe/--daemon IPC
   src/os/00_linux.om    Raw Linux x86-64 syscall layer
   src/gpu/              Direct-to-silicon Ada SM_89 NVRM/UVM/QMDv3/DMA + SPIR-V -> SASS compiler
@@ -291,7 +291,7 @@ omega-pulsar/
 - **`0.7.0` – `0.8.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — Two-model distilled roster (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K`), zero userspace shared libraries (`not a dynamic executable`), direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00 runtime + in-memory SPIR-V 1.3 → 128-bit `SM_89` Tensor-Core SASS compiler (`143.24 TFLOPs`).
 - **`1.0.0`** *(per [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md))* — Lunar Bokeh & Darkroom Studio UI + 5-metric local GPU monitor drawer, `2×16 MiB` async `STAGE` DMA (`flux3-klein` `512²` `0.94s` warm / `3.02s` cold, `1024²` `2.99s` warm), full-VRAM `ltx25-22b` DiT+VAE residency (`3.41s` warm / `10.75s` cold with stereo audio), 100% offline binaries (`--pull` & all URLs removed), zero-socket Linux DRM/KMS + raw ALSA backend (`omegapulsar-drm`), Pure-Omega ITU-T H.264 + ISO AAC-LC scripted recorder (`omegapulsar-rec`), Pure-Omega media CLI (`bin/om-media`), 100% Pure-Omega report/gate toolchain, 127-check fail-closed `UB_AUDIT_TEST`, and frozen `1.0.0` CLI/IPC/TSV schemas across all `8/8` static ELFs.
 - **`1.1.0`** — Omega `2.1.7` toolchain upgrade, `flux3-klein` `0.66s` warm (`512²`) / `2.45s` (`1024²`) + persistent `--daemon` mode, `ltx25-22b` `2.21s` warm video / `4.57s` + BigVGAN stereo audio (including audio connector BF16 fix, >6 s scratch fix, and RFC 9639 24 kHz FLAC rate fix), `THEME_PULSAR` relativistic cosmic UI theme, V1b SVG brand kit (`docs/BRAND-AND-LOGO.md`), and Pure-Omega `bin/om-media` vector & video suite (`fit`, `overlay`, `svg2png`, `png2spv`, `spv-edit`, `encode`) + `omegapulsar-rec --spv`.
-- **`1.2.0`** — 8–24 GB VRAM tiers (`flux3-klein` bit-exact SHA-256 & `ltx25-22b` + stereo audio on RTX 4090), live NVRM `vramFree` auto-fallback, `--vram <MiB>`, `--check` (devices + binaries + preset weights), `--backend <ada|vk>`, `worker=` custom preset plugins, Studio UI VRAM cap cycler + `Resident / Streamed` badge + `kind=refine` + universal `om-media` Export MP4, seamless `>5 s` video (MultiDiffusion & HD cross-fade), canonical `gpu_abi.om` + modularized UI, direct-to-silicon foundations (`sm_86`, `sm_120`, AMD RDNA 3/4, Intel Arc Xe2 — host `PASS`, silicon `BLOCKED_HARDWARE`) + opt-in Vulkan 1.1 backend, and plain-English guides (`ARCHITECTURE.md`, `GETTING-STARTED.md`, `AGENT-STUDIO.md`, `CONTRIBUTING.md`).
+- **`1.2.0`** — 8–24 GB VRAM tiers (`flux3-klein` bit-exact SHA-256 & `ltx25-22b` + stereo audio on RTX 4090), live NVRM `vramFree` auto-fallback, `--vram <MiB>`, `--check` (devices + binaries + preset weights), `--backend <auto|ada|vk>`, `worker=` hardened (`bin/omega-*` only) custom preset plugins + GGUF file-bounds checks, Studio UI VRAM cap cycler + `Resident / Streamed` badge + `kind=refine` + universal `om-media` Export MP4, seamless `>5 s` video (MultiDiffusion & HD cross-fade), canonical `gpu_abi.om` + modularized UI, direct-to-silicon foundations (`sm_86`, `sm_120`, AMD RDNA 3/4, Intel Arc Xe2 — host `PASS`, silicon `BLOCKED_HARDWARE`) + opt-in Vulkan 1.1 `./build vk-workers` (both `flux3-klein` 8 GB bit-exact & `ltx25-22b` 25f+audio live `VISUALLY_VERIFIED` on RTX 4090 Vulkan ICD), and plain-English guides (`ARCHITECTURE.md`, `GETTING-STARTED.md`, `HARDWARE-TESTING.md`, `AGENT-STUDIO.md`, `CONTRIBUTING.md`, `docs/README.md`).
 
 ## Help Build & Test OmegaPulsar
 
