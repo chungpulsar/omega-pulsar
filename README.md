@@ -6,7 +6,7 @@
 
 ### **0 Python. 0 PyTorch. 0 C/C++. 0 Rust. 0 CUDA. 0 Vulkan. 0 libc. 0 FFmpeg. 0 `.sh`. 0 `Makefile`.**
 
-*A local AI image & 22B video/audio studio (`8–24 GB VRAM`) in `1.6 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.*
+*A local AI image, video, audio studio in `1.6 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.*
 
 <p>
   <img alt="OmegaPulsar 1.7.0 Badges: Pure Omega 2.1.7, MIT License, Zero Dependencies, RTX 4090 143.24 TFLOPs, Formats, GPUs, and OS Targets" src="docs/badges-bar.svg" width="100%">
