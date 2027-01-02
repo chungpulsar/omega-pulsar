@@ -268,9 +268,8 @@ end
 end
 
 fn reap_pid pid long to void
-wr = os_waitpid_st int pid 0
-while eq wr -4 bound 1000
-wr = os_waitpid_st int pid 0
+if gt pid 0
+ign = psup_terminate_child int pid uint 500
 end
 end
 
@@ -813,6 +812,7 @@ ign1 = write 2 t_nl 0 1
 end
 
 fn stop_wrk to void
+st = new int 1 0
 if eq get g_use_dmn 0 1
 put g_use_dmn 0 0
 ret
@@ -823,33 +823,33 @@ ign = fclose wfd
 put g_wfd 0 -1
 end
 pid = get g_wpid 0
+if gt pid 0
+reaped = int 0
 i = ulong 0
-while lt i 40 bound 64
-wr = os_waitpid_st int pid WNOHANG
-if eq wr pid
+while lt i 5 bound 8
+pr = psup_poll_reap int pid st
+if eq pr PSUP_EXITED
+reaped = 1
+break
+end
+if lt pr 0
+reaped = 1
+break
+end
+sl = sleepns PSUP_POLL_SLICE_NS
+i = add i 1
+end
+if eq reaped 0
+ign_t = psup_terminate_child int pid 500
+end
+put g_st 0 get psupWaitStatus 0
+put g_st 1 get psupWaitStatus 1
 dbg_worker_status
 put g_wpid 0 0
+end
 rfd = get g_rfd 0
 if ge rfd 0
 ign2 = fclose rfd
-put g_rfd 0 -1
-end
-ret
-end
-if lt wr 0
-if ne wr -4
-break
-end
-end
-sl = sleepns NS_50MS
-i = add i 1
-end
-ignk = killpid int pid SIGKILL
-reap_pid pid
-put g_wpid 0 0
-rfd2 = get g_rfd 0
-if ge rfd2 0
-ign3 = fclose rfd2
 put g_rfd 0 -1
 end
 end
@@ -1322,6 +1322,7 @@ stop_wrk
 ret 0
 end
 if eq hc 2
+stop_wrk
 ret 1
 end
 continue
@@ -1342,6 +1343,7 @@ put g_initn 0 0
 put g_maskn 0 0
 put g_strn 0 0
 if ne hp 0
+stop_wrk
 ret hp
 end
 end

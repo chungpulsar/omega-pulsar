@@ -216,9 +216,23 @@ text t_out_mp4 "bin/spv2mp4"
 text t_out_media "bin/om-media"
 text t_out_omav "bin/omav-tool"
 
-text t_sh "/bin/sh"
-text t_sh_c "-c"
-text t_rel_cmd "rm -rf /tmp/sp_rel && mkdir -p /tmp/sp_rel/omegapulsar/bin /tmp/sp_rel/omegapulsar/models /tmp/sp_rel/omegapulsar/src/ui dist && cp omegapulsar omegapulsar-ui omegapulsar-drm omegapulsar-rec README.md LICENSE AGENTS.md /tmp/sp_rel/omegapulsar/ && cp bin/spv2mp4 bin/om-media bin/omega-flux3-worker bin/omega-ltx25-worker /tmp/sp_rel/omegapulsar/bin/ && cp models/*.tsv /tmp/sp_rel/omegapulsar/models/ && cp src/ui/icon.png /tmp/sp_rel/omegapulsar/src/ui/ && chmod 0755 /tmp/sp_rel/omegapulsar/omegapulsar /tmp/sp_rel/omegapulsar/omegapulsar-ui /tmp/sp_rel/omegapulsar/omegapulsar-drm /tmp/sp_rel/omegapulsar/omegapulsar-rec /tmp/sp_rel/omegapulsar/bin/* && tar -C /tmp/sp_rel --sort=name --owner=0 --group=0 --numeric-owner --mtime='UTC 2026-01-01' -cf - omegapulsar | gzip -n -9 > dist/omegapulsar-linux-x86_64.tar.gz && (cd dist && sha256sum omegapulsar-linux-x86_64.tar.gz > omegapulsar-linux-x86_64.tar.gz.sha256) && rm -rf /tmp/sp_rel"
+text t_dist "dist"
+text t_out_ptar "./bin/pack-tar"
+text t_gzip "/usr/bin/gzip"
+text t_gz_n "-n"
+text t_gz_9 "-9"
+text t_gz_c "-c"
+text t_rel_tar "dist/omegapulsar-linux-x86_64.tar"
+text t_rel_tgz "dist/omegapulsar-linux-x86_64.tar.gz"
+text t_rel_lic "LICENSE"
+text t_rel_rdm "README.md"
+text t_rel_cmp "docs/COMPATIBILITY.md"
+text t_rel_rmp "docs/ROADMAP-1.0.md"
+text t_rel_cur "release/CURRENT.tsv"
+text t_rel_mf3 "models/flux3-klein.tsv"
+text t_rel_mlx "models/ltx25-22b.tsv"
+text t_out_f3 "bin/omega-flux3-worker"
+text t_out_lx "bin/omega-ltx25-worker"
 
 text t_m_bld "BUILD "
 text t_m_chk "CHECK "
@@ -787,7 +801,7 @@ end
 put g_new_out_n 0 0
 end
 
-fn atomic_install_new dst view uchar * off ulong dlen ulong to int
+fn atomic_rename_new dst view uchar * off ulong dlen ulong to int
 nl = get g_new_out_n 0
 if or eq nl 0 gt nl 516
 cleanup_new_path
@@ -798,10 +812,6 @@ cleanup_new_path
 ret -1
 end
 if gt add off dlen len dst
-cleanup_new_path
-ret -1
-end
-if lt chmod g_new_out 0 nl MODE_0755 0
 cleanup_new_path
 ret -1
 end
@@ -834,6 +844,19 @@ ret -1
 end
 put g_new_out_n 0 0
 ret 0
+end
+
+fn atomic_install_new dst view uchar * off ulong dlen ulong to int
+nl = get g_new_out_n 0
+if or eq nl 0 gt nl 516
+cleanup_new_path
+ret -1
+end
+if lt chmod g_new_out 0 nl MODE_0755 0
+cleanup_new_path
+ret -1
+end
+ret atomic_rename_new dst off dlen
 end
 
 fn tmp_compile_target_at dst view uchar * off ulong dlen ulong to int
@@ -2209,6 +2232,68 @@ put_s 1 t_m_tpass
 ret 0
 end
 
+fn pack_release_tarball to int
+md = makedir t_dist 0 len t_dist MODE_0755
+if and lt md 0 ne md -17
+ret -1
+end
+if lt build_target t_tgt_ptar 0
+ret -1
+end
+av_reset
+av_push_t t_out_ptar
+av_push_t t_f_out
+av_push_t t_rel_tar
+av_push_t t_rel_lic
+av_push_t t_rel_rdm
+av_push_t t_rel_cmp
+av_push_t t_rel_rmp
+av_push_t t_rel_cur
+av_push_t t_rel_mf3
+av_push_t t_rel_mlx
+av_push_t t_out_cli
+av_push_t t_out_ui
+av_push_t t_out_uidrm
+av_push_t t_out_uirec
+av_push_t t_out_mp4
+av_push_t t_out_media
+av_push_t t_out_f3
+av_push_t t_out_lx
+if ne spawn_cmd -1 -1 0
+z_pt = unlink t_rel_tar 0 len t_rel_tar
+ret -1
+end
+if lt make_new_path t_rel_tgz 0 len t_rel_tgz 0
+z_t0 = unlink t_rel_tar 0 len t_rel_tar
+ret -1
+end
+ifd = fopen t_rel_tar 0 len t_rel_tar O_RDONLY 0
+if lt ifd 0
+z_t1 = unlink t_rel_tar 0 len t_rel_tar
+cleanup_new_path
+ret -1
+end
+ofd = fopen g_new_out 0 get g_new_out_n 0 or or O_WRONLY O_CREAT O_TRUNC MODE_0644
+if lt ofd 0
+z_c0 = fclose int ifd
+z_t2 = unlink t_rel_tar 0 len t_rel_tar
+cleanup_new_path
+ret -1
+end
+av_reset
+av_push_t t_gzip
+av_push_t t_gz_n
+av_push_t t_gz_9
+av_push_t t_gz_c
+rc_gz = spawn_cmd int ifd int ofd
+z_t3 = unlink t_rel_tar 0 len t_rel_tar
+if ne rc_gz 0
+cleanup_new_path
+ret -1
+end
+ret atomic_rename_new t_rel_tgz 0 len t_rel_tgz
+end
+
 fn build_default to int
 if lt build_target t_cmd_cli 0
 ret -1
@@ -2396,11 +2481,7 @@ end
 if lt run_tests 0
 ret 1
 end
-av_reset
-av_push_t t_sh
-av_push_t t_sh_c
-av_push_t t_rel_cmd
-if ne spawn_cmd -1 -1 0
+if lt pack_release_tarball 0
 ret 1
 end
 put_s 1 t_m_relok
