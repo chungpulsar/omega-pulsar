@@ -2,6 +2,7 @@ note SPDX-License-Identifier: MIT
 note Shared stereo 16-bit PCM WAV buffer, writer, and Pure-Omega DSP mastering pass.
 
 global wav_pcm uchar *
+global wav_resamp_tmp uchar *
 
 fn wav_rd_s16 off ulong to long
 u = or ulong get wav_pcm off shl ulong get wav_pcm add off 1 8
@@ -65,6 +66,171 @@ if ne is_neg 0
 ret sub 0 mag
 end
 ret mag
+end
+
+fn wav_rd_s16_tmp off ulong to long
+u = or ulong get wav_resamp_tmp off shl ulong get wav_resamp_tmp add off 1 8
+if ge u 32768
+ret sub long u 65536
+end
+ret long u
+end
+
+fn wav_clamp_idx idx long max_idx ulong to ulong
+if lt idx 0
+ret 0
+end
+u = ulong idx
+if gt u max_idx
+ret max_idx
+end
+ret u
+end
+
+fn wav_div_round_q15 acc long to long
+if ge acc 0
+ret div add acc 16384 32768
+end
+ret sub 0 div add sub 0 acc 16384 32768
+end
+
+note Pure-Omega 2x stereo upsampler (e.g. 24000 Hz -> 48000 Hz) on wav_pcm.
+note Uses exact sample preservation on even outputs and an 8-tap symmetric Hann-windowed
+note sinc half-band FIR (Q15 weights: +20006, -4793, +1284, -113; sum = 16384 -> 2*sum = 32768)
+note on odd outputs for crisp anti-imaging interpolation with saturation clamping to [-32768, 32767].
+note Returns new frame count (2 * nsamp) on success, -1 on error.
+fn wav_upsample_2x_stereo nsamp ulong to long
+if or eq nsamp 0 gt nsamp 33554432
+ret -1
+end
+src_bytes = mul nsamp 4
+out_nsamp = mul nsamp 2
+dst_bytes = mul out_nsamp 4
+er1 = enlarge wav_resamp_tmp src_bytes
+if lt er1 0
+ret -1
+end
+k = ulong 0
+while lt k src_bytes bound 134217728
+put wav_resamp_tmp k get wav_pcm k
+k = add k 1
+end
+er2 = enlarge wav_pcm dst_bytes
+if lt er2 0
+ret -1
+end
+
+last_i = sub nsamp 1
+i = ulong 0
+while lt i nsamp bound 33554432
+soff = mul i 4
+doff_e = mul i 8
+put wav_pcm doff_e get wav_resamp_tmp soff
+put wav_pcm add doff_e 1 get wav_resamp_tmp add soff 1
+put wav_pcm add doff_e 2 get wav_resamp_tmp add soff 2
+put wav_pcm add doff_e 3 get wav_resamp_tmp add soff 3
+
+li = long i
+im3 = mul wav_clamp_idx sub li 3 last_i 4
+im2 = mul wav_clamp_idx sub li 2 last_i 4
+im1 = mul wav_clamp_idx sub li 1 last_i 4
+i0 = soff
+ip1 = mul wav_clamp_idx add li 1 last_i 4
+ip2 = mul wav_clamp_idx add li 2 last_i 4
+ip3 = mul wav_clamp_idx add li 3 last_i 4
+ip4 = mul wav_clamp_idx add li 4 last_i 4
+
+s0 = add wav_rd_s16_tmp i0 wav_rd_s16_tmp ip1
+s1 = add wav_rd_s16_tmp im1 wav_rd_s16_tmp ip2
+s2 = add wav_rd_s16_tmp im2 wav_rd_s16_tmp ip3
+s3 = add wav_rd_s16_tmp im3 wav_rd_s16_tmp ip4
+accl = sub add mul s0 20006 mul s2 1284 add mul s1 4793 mul s3 113
+vl = wav_div_round_q15 accl
+
+r0 = add wav_rd_s16_tmp add i0 2 wav_rd_s16_tmp add ip1 2
+r1 = add wav_rd_s16_tmp add im1 2 wav_rd_s16_tmp add ip2 2
+r2 = add wav_rd_s16_tmp add im2 2 wav_rd_s16_tmp add ip3 2
+r3 = add wav_rd_s16_tmp add im3 2 wav_rd_s16_tmp add ip4 2
+accr = sub add mul r0 20006 mul r2 1284 add mul r1 4793 mul r3 113
+vr = wav_div_round_q15 accr
+
+doff_o = add doff_e 4
+wav_wr_s16 doff_o vl
+wav_wr_s16 add doff_o 2 vr
+i = add i 1
+end
+ret long out_nsamp
+end
+
+fn wav_catmull_rom x0 long x1 long x2 long x3 long frac long to long
+a = add sub mul 3 sub x1 x2 x0 x3
+b = sub add sub mul 2 x0 mul 5 x1 mul 4 x2 x3
+c = sub x2 x0
+t1 = div mul a frac 4096
+t2 = div mul add b t1 frac 4096
+t3 = div mul add c t2 frac 8192
+ret add x1 t3
+end
+
+note General stereo PCM16 resampler on wav_pcm (in_sr -> out_sr).
+note 1:1 passthrough when in_sr == out_sr; 8-tap windowed-sinc FIR when out_sr == 2*in_sr;
+note Catmull-Rom cubic interpolation for general ratios. Returns new frame count or -1.
+fn wav_resample_stereo nsamp ulong in_sr ulong out_sr ulong to long
+if or eq nsamp 0 gt nsamp 67108864
+ret -1
+end
+if or lt in_sr 8000 gt in_sr 192000
+ret -1
+end
+if or lt out_sr 8000 gt out_sr 192000
+ret -1
+end
+if eq in_sr out_sr
+ret long nsamp
+end
+if eq out_sr mul in_sr 2
+ret wav_upsample_2x_stereo nsamp
+end
+
+out_nsamp = div mul nsamp out_sr in_sr
+if or eq out_nsamp 0 gt out_nsamp 67108864
+ret -1
+end
+src_bytes = mul nsamp 4
+dst_bytes = mul out_nsamp 4
+er1 = enlarge wav_resamp_tmp src_bytes
+if lt er1 0
+ret -1
+end
+k = ulong 0
+while lt k src_bytes bound 268435456
+put wav_resamp_tmp k get wav_pcm k
+k = add k 1
+end
+er2 = enlarge wav_pcm dst_bytes
+if lt er2 0
+ret -1
+end
+
+last_s = sub nsamp 1
+d = ulong 0
+while lt d out_nsamp bound 67108864
+pos_fp = div shl mul d in_sr 12 out_sr
+s1 = shr pos_fp 12
+frac = long and pos_fp 4095
+ls1 = long s1
+o0 = mul wav_clamp_idx sub ls1 1 last_s 4
+o1 = mul wav_clamp_idx ls1 last_s 4
+o2 = mul wav_clamp_idx add ls1 1 last_s 4
+o3 = mul wav_clamp_idx add ls1 2 last_s 4
+vl = wav_catmull_rom wav_rd_s16_tmp o0 wav_rd_s16_tmp o1 wav_rd_s16_tmp o2 wav_rd_s16_tmp o3 frac
+vr = wav_catmull_rom wav_rd_s16_tmp add o0 2 wav_rd_s16_tmp add o1 2 wav_rd_s16_tmp add o2 2 wav_rd_s16_tmp add o3 2 frac
+doff = mul d 4
+wav_wr_s16 doff vl
+wav_wr_s16 add doff 2 vr
+d = add d 1
+end
+ret long out_nsamp
 end
 
 note Pure-Omega in-place studio DSP mastering on stereo 16-bit PCM in wav_pcm.

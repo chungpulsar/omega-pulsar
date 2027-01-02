@@ -1,0 +1,998 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SPIR-V 1.3 -> Apple Silicon AGX (G13/G14/G15/G16: M1/M2/M3/M4) Compute Compiler.
+note Targets src/gpu/agx_enc.om (agxe_*) and src/gpu/agx_arch.om (agx_*).
+note Uses AGXCC_ / agxcc_ prefixes for zero collision with agx_arch.om, agx_enc.om, agx_ctx.om, spv_asm.om.
+note Fail-closed on corrupt magic, bad version, truncated/oversized binaries, out-of-bounds SSA IDs,
+note non-GLCompute entry points, invalid LocalSize/TG memory, unsupported opcodes, missing stop return,
+note or output buffer overflow.
+note Live Apple Silicon GPU execution is BLOCKED_HARDWARE on non-Apple-Silicon hosts.
+
+const AGXCC_SPV_MAGIC  uint 0x07230203
+const AGXCC_MAX_WORDS  ulong 16384
+const AGXCC_MAX_IDS    ulong 2048
+const AGXCC_MAX_REGS   uint 128
+const AGXCC_MAX_INSNS  ulong 4096
+
+const AGXCC_ERR_NONE        uint 0
+const AGXCC_ERR_MAGIC       uint 1
+const AGXCC_ERR_VERSION     uint 2
+const AGXCC_ERR_SIZE        uint 3
+const AGXCC_ERR_TRUNC       uint 4
+const AGXCC_ERR_UNSUPPORTED uint 5
+const AGXCC_ERR_BOUND       uint 6
+const AGXCC_ERR_REG         uint 7
+const AGXCC_ERR_ENC         uint 8
+const AGXCC_ERR_META        uint 9
+
+note Extended AGX primary opcodes (non-colliding with AGXE_OP_* in src/gpu/agx_enc.om)
+const AGXCC_OP_MOV32    uint 0x02
+const AGXCC_OP_ISUB32   uint 0x1e
+const AGXCC_OP_IMUL32   uint 0x2e
+const AGXCC_OP_WAIT     uint 0x38
+const AGXCC_OP_SHL32    uint 0x4e
+const AGXCC_OP_SHR32    uint 0x5e
+const AGXCC_OP_TG_LOAD  uint 0x69
+const AGXCC_OP_TG_STORE uint 0x6b
+const AGXCC_OP_ASR32    uint 0x6e
+const AGXCC_OP_AND32    uint 0x7e
+const AGXCC_OP_OR32     uint 0x8e
+const AGXCC_OP_XOR32    uint 0x9e
+
+note Variable classes (agxccVarCls)
+const AGXCC_VC_VAL      uchar 0
+const AGXCC_VC_BI_GID   uchar 1
+const AGXCC_VC_BI_LID   uchar 2
+const AGXCC_VC_BI_WGID  uchar 3
+const AGXCC_VC_SSBO     uchar 4
+const AGXCC_VC_PUSH     uchar 5
+const AGXCC_VC_WG       uchar 6
+const AGXCC_VC_FUNC     uchar 7
+const AGXCC_VC_AC_SSBO  uchar 8
+const AGXCC_VC_AC_PUSH  uchar 9
+const AGXCC_VC_AC_BI    uchar 10
+const AGXCC_VC_AC_WG    uchar 11
+
+note Reserved AGX registers (r0..r127):
+note   r0 = scratch temp 0 (index / src0)
+note   r1 = scratch temp 1 (value / src1)
+note   r2 = scratch temp 2 (const / src2)
+note   r3..r127 = allocatable SSA registers
+const AGXCC_REG_TMP0  uint 0
+const AGXCC_REG_TMP1  uint 1
+const AGXCC_REG_TMP2  uint 2
+const AGXCC_FIRST_REG uint 3
+const AGXCC_PUSH_UREG uint 254
+
+note Compiler state
+global agxccW          uint 16384
+global agxccNW         ulong 1
+global agxccBound      uint 1
+global agxccErr        uint 1
+global agxccLx         uint 1
+global agxccLy         uint 1
+global agxccLz         uint 1
+global agxccTgMemBytes uint 1
+global agxccBindings   uint 1
+global agxccNextReg    uint 1
+global agxccMaxReg     uint 1
+global agxccHasEntry   uchar 1
+global agxccHasExit    uchar 1
+
+global agxccInsnOff    ulong 4096
+global agxccInsnLen    uchar 4096
+global agxccInsnCnt    ulong 1
+
+global agxccTypeKind   uchar 2048
+global agxccTypeElem   uint 2048
+global agxccTypeStor   uint 2048
+global agxccTypeLen    uint 2048
+global agxccConstVal   uint 2048
+global agxccIsConst    uchar 2048
+global agxccVarCls     uchar 2048
+global agxccVarBind    uint 2048
+global agxccVarBi      uint 2048
+global agxccVarShOff   uint 2048
+global agxccVarReg     uint 2048
+global agxccAcBase     uint 2048
+global agxccAcIdx      uint 2048
+global agxccAcComp     uint 2048
+
+fn agxcc_set_err code uint to bool
+  if eq get agxccErr 0 AGXCC_ERR_NONE
+    put agxccErr 0 code
+  end
+  ret false
+end
+
+fn agxcc_get_err to uint
+  ret get agxccErr 0
+end
+
+fn agxcc_get_lx to uint
+  ret get agxccLx 0
+end
+
+fn agxcc_get_ly to uint
+  ret get agxccLy 0
+end
+
+fn agxcc_get_lz to uint
+  ret get agxccLz 0
+end
+
+fn agxcc_get_tg_mem_bytes to uint
+  ret get agxccTgMemBytes 0
+end
+
+fn agxcc_get_bindings to uint
+  ret get agxccBindings 0
+end
+
+fn agxcc_get_insns to ulong
+  ret agxe_get_insns
+end
+
+fn agxcc_get_code_bytes to ulong
+  ret agxe_get_bytes
+end
+
+fn agxcc_get_regs to uint
+  r = add get agxccMaxReg 0 1
+  if lt r 4
+    r = uint 4
+  end
+  if gt r AGXCC_MAX_REGS
+    r = AGXCC_MAX_REGS
+  end
+  ret r
+end
+
+fn agxcc_padded_code_bytes to ulong
+  raw = agxe_get_bytes
+  if eq raw 0
+    ret 0
+  end
+  ret mul div add raw sub AGX_KERNEL_ALIGN 1 AGX_KERNEL_ALIGN AGX_KERNEL_ALIGN
+end
+
+fn agxcc_insn_off idx ulong to ulong
+  if ge idx get agxccInsnCnt 0
+    ret 0
+  end
+  ret get agxccInsnOff idx
+end
+
+fn agxcc_insn_len idx ulong to uint
+  if ge idx get agxccInsnCnt 0
+    ret 0
+  end
+  ret uint get agxccInsnLen idx
+end
+
+fn agxcc_insn_op idx ulong to uint
+  if ge idx get agxccInsnCnt 0
+    ret 0
+  end
+  off = get agxccInsnOff idx
+  ret uint agxe_get_byte off
+end
+
+fn agxcc_copy_code dst edit uchar * cap ulong to ulong
+  if ne get agxccErr 0 AGXCC_ERR_NONE
+    ret 0
+  end
+  raw = agxe_get_bytes
+  if or eq raw 0 or eq cap 0 gt raw cap
+    ign = agxcc_set_err AGXCC_ERR_SIZE
+    ret 0
+  end
+  got = agxe_copy_code dst cap
+  if ne got raw
+    ign = agxcc_set_err AGXCC_ERR_ENC
+    ret 0
+  end
+  ret raw
+end
+
+fn agxcc_copy_padded_code dst edit uchar * cap ulong to ulong
+  if ne get agxccErr 0 AGXCC_ERR_NONE
+    ret 0
+  end
+  raw = agxe_get_bytes
+  pad = agxcc_padded_code_bytes
+  if or eq raw 0 or eq cap 0 gt pad cap
+    ign = agxcc_set_err AGXCC_ERR_SIZE
+    ret 0
+  end
+  got = agxe_copy_code dst cap
+  if ne got raw
+    ign = agxcc_set_err AGXCC_ERR_ENC
+    ret 0
+  end
+  i = raw
+  while lt i pad bound 65536
+    put dst i 0
+    i = add i 1
+  end
+  ret pad
+end
+
+fn agxcc_emit_mtlb_header buf edit uchar * cap ulong fn_count uint to ulong
+  if or ne get agxccErr 0 AGXCC_ERR_NONE eq agxe_get_bytes 0
+    ign = agxcc_set_err AGXCC_ERR_META
+    ret 0
+  end
+  ret agx_mtlb_emit_header buf cap agxcc_padded_code_bytes fn_count
+end
+
+fn agxcc_reset to void
+  agxe_reset
+  put agxccErr 0 AGXCC_ERR_NONE
+  put agxccNW 0 0
+  put agxccBound 0 0
+  put agxccLx 0 1
+  put agxccLy 0 1
+  put agxccLz 0 1
+  put agxccTgMemBytes 0 0
+  put agxccBindings 0 0
+  put agxccNextReg 0 AGXCC_FIRST_REG
+  put agxccMaxReg 0 AGXCC_FIRST_REG
+  put agxccHasEntry 0 0
+  put agxccHasExit 0 0
+  put agxccInsnCnt 0 0
+  for i ulong AGXCC_MAX_IDS bound 2048
+    put agxccTypeKind i 0
+    put agxccTypeElem i 0
+    put agxccTypeStor i 0
+    put agxccTypeLen i 0
+    put agxccConstVal i 0
+    put agxccIsConst i 0
+    put agxccVarCls i 0
+    put agxccVarBind i 0
+    put agxccVarBi i 0
+    put agxccVarShOff i 0
+    put agxccVarReg i 0
+    put agxccAcBase i 0
+    put agxccAcIdx i 0
+    put agxccAcComp i 0
+  end
+end
+
+fn agxcc_chk_id id uint to bool
+  bnd = get agxccBound 0
+  if or eq id 0 or ge id bnd ge ulong id AGXCC_MAX_IDS
+    ret agxcc_set_err AGXCC_ERR_BOUND
+  end
+  ret true
+end
+
+fn agxcc_rec_insn start_off ulong ok bool to bool
+  if not ok
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  cnt = get agxccInsnCnt 0
+  if ge cnt AGXCC_MAX_INSNS
+    ret agxcc_set_err AGXCC_ERR_SIZE
+  end
+  end_off = agxe_get_bytes
+  if le end_off start_off
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  put agxccInsnOff cnt start_off
+  put agxccInsnLen cnt uchar sub end_off start_off
+  put agxccInsnCnt 0 add cnt 1
+  ret true
+end
+
+fn agxcc_emit_stop to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_stop
+end
+
+fn agxcc_emit_tg_barrier scope uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_threadgroup_barrier scope
+end
+
+fn agxcc_emit_wait slot uint to bool
+  if gt slot 7
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  off = agxe_get_bytes
+  w0 = or AGXCC_OP_WAIT shl slot 8
+  ret agxcc_rec_insn off agxe_emit32 w0
+end
+
+fn agxcc_emit_get_sr dst uint sr uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_get_sr dst sr
+end
+
+fn agxcc_emit_mov_imm dst uint imm32 uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_mov_imm dst imm32
+end
+
+fn agxcc_emit_fadd32 dst uint s0 uint s1 uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_fadd32 dst s0 s1
+end
+
+fn agxcc_emit_fmul32 dst uint s0 uint s1 uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_fmul32 dst s0 s1
+end
+
+fn agxcc_emit_ffma32 dst uint s0 uint s1 uint s2 uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_ffma32 dst s0 s1 s2
+end
+
+fn agxcc_emit_iadd32 dst uint s0 uint s1 uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_iadd32 dst s0 s1
+end
+
+fn agxcc_emit_alu2 op uint dst uint s0 uint s1 uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_alu2_48 op dst s0 s1
+end
+
+fn agxcc_emit_dev_load dst uint base_u uint idx_r uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_device_load dst base_u idx_r AGXE_FMT_I32 1 2
+end
+
+fn agxcc_emit_dev_store data_r uint base_u uint idx_r uint to bool
+  off = agxe_get_bytes
+  ret agxcc_rec_insn off agxe_device_store data_r base_u idx_r AGXE_FMT_I32 1 2
+end
+
+fn agxcc_emit_tg_load dst uint idx_r uint base_off uint to bool
+  if or not agxe_chk_reg dst not agxe_chk_reg idx_r
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  if gt base_off AGX_TG_MEM_BYTES
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  off = agxe_get_bytes
+  w0 = or or AGXCC_OP_TG_LOAD shl dst 8 or shl uint 1 15 shl idx_r 16
+  w1 = or and base_off 65535 shl AGXE_FMT_I32 16
+  ret agxcc_rec_insn off agxe_emit64 w0 w1
+end
+
+fn agxcc_emit_tg_store data_r uint idx_r uint base_off uint to bool
+  if or not agxe_chk_reg data_r not agxe_chk_reg idx_r
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  if gt base_off AGX_TG_MEM_BYTES
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  off = agxe_get_bytes
+  w0 = or or AGXCC_OP_TG_STORE shl data_r 8 or shl uint 1 15 shl idx_r 16
+  w1 = or and base_off 65535 shl AGXE_FMT_I32 16
+  ret agxcc_rec_insn off agxe_emit64 w0 w1
+end
+
+fn agxcc_alloc_reg id uint to uint
+  r = get agxccNextReg 0
+  if ge r AGXCC_MAX_REGS
+    ign = agxcc_set_err AGXCC_ERR_REG
+    ret 0
+  end
+  put agxccNextReg 0 add r 1
+  if gt r get agxccMaxReg 0
+    put agxccMaxReg 0 r
+  end
+  if lt ulong id AGXCC_MAX_IDS
+    put agxccVarReg ulong id r
+  end
+  ret r
+end
+
+fn agxcc_mat_reg id uint scratch uint to uint
+  if not agxcc_chk_id id
+    ret 0
+  end
+  if ne get agxccIsConst ulong id 0
+    if not agxcc_emit_mov_imm scratch get agxccConstVal ulong id
+      ret 0
+    end
+    ret scratch
+  end
+  r = get agxccVarReg ulong id
+  if eq r 0
+    r = agxcc_alloc_reg id
+  end
+  ret r
+end
+
+fn agxcc_exec_load pos ulong wc uint to bool
+  if lt wc 4
+    ret agxcc_set_err AGXCC_ERR_TRUNC
+  end
+  rid = get agxccW add pos 2
+  pid = get agxccW add pos 3
+  if or not agxcc_chk_id rid not agxcc_chk_id pid
+    ret false
+  end
+  dst = agxcc_alloc_reg rid
+  if ne get agxccErr 0 AGXCC_ERR_NONE
+    ret false
+  end
+  cls = get agxccVarCls ulong pid
+  if eq cls AGXCC_VC_AC_BI
+    bi = get agxccAcBase ulong pid
+    comp = get agxccAcComp ulong pid
+    if gt comp 2
+      ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+    end
+    if eq bi 28
+      ret agxcc_emit_get_sr dst add AGXE_SR_THREAD_POS_IN_GRID_X comp
+    end
+    if eq bi 27
+      ret agxcc_emit_get_sr dst add AGXE_SR_THREAD_POS_IN_TG_X comp
+    end
+    if eq bi 26
+      ret agxcc_emit_get_sr dst add AGXE_SR_TG_POS_IN_GRID_X comp
+    end
+    ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+  end
+  if eq cls AGXCC_VC_AC_SSBO
+    bslot = get agxccAcBase ulong pid
+    if gt bslot 126
+      ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+    end
+    idx_id = get agxccAcIdx ulong pid
+    ri = agxcc_mat_reg idx_id AGXCC_REG_TMP0
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    ret agxcc_emit_dev_load dst mul bslot 2 ri
+  end
+  if eq cls AGXCC_VC_AC_PUSH
+    idx_id = get agxccAcIdx ulong pid
+    ri = agxcc_mat_reg idx_id AGXCC_REG_TMP0
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    ret agxcc_emit_dev_load dst AGXCC_PUSH_UREG ri
+  end
+  if eq cls AGXCC_VC_AC_WG
+    sh_base = get agxccAcBase ulong pid
+    idx_id = get agxccAcIdx ulong pid
+    ri = agxcc_mat_reg idx_id AGXCC_REG_TMP0
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    ret agxcc_emit_tg_load dst ri sh_base
+  end
+  if eq cls AGXCC_VC_FUNC
+    vr = get agxccVarReg ulong pid
+    if eq vr 0
+      vr = agxcc_alloc_reg pid
+      if ne get agxccErr 0 AGXCC_ERR_NONE
+        ret false
+      end
+    end
+    ret agxcc_emit_alu2 AGXCC_OP_MOV32 dst vr vr
+  end
+  ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+end
+
+fn agxcc_exec_store pos ulong wc uint to bool
+  if lt wc 3
+    ret agxcc_set_err AGXCC_ERR_TRUNC
+  end
+  pid = get agxccW add pos 1
+  vid = get agxccW add pos 2
+  if or not agxcc_chk_id pid not agxcc_chk_id vid
+    ret false
+  end
+  cls = get agxccVarCls ulong pid
+  if eq cls AGXCC_VC_AC_SSBO
+    bslot = get agxccAcBase ulong pid
+    if gt bslot 126
+      ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+    end
+    idx_id = get agxccAcIdx ulong pid
+    ri = agxcc_mat_reg idx_id AGXCC_REG_TMP0
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    rv = agxcc_mat_reg vid AGXCC_REG_TMP1
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    ret agxcc_emit_dev_store rv mul bslot 2 ri
+  end
+  if eq cls AGXCC_VC_AC_WG
+    sh_base = get agxccAcBase ulong pid
+    idx_id = get agxccAcIdx ulong pid
+    ri = agxcc_mat_reg idx_id AGXCC_REG_TMP0
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    rv = agxcc_mat_reg vid AGXCC_REG_TMP1
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    ret agxcc_emit_tg_store rv ri sh_base
+  end
+  if eq cls AGXCC_VC_FUNC
+    rv = agxcc_mat_reg vid AGXCC_REG_TMP0
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    vr = get agxccVarReg ulong pid
+    if eq vr 0
+      vr = agxcc_alloc_reg pid
+      if ne get agxccErr 0 AGXCC_ERR_NONE
+        ret false
+      end
+    end
+    ret agxcc_emit_alu2 AGXCC_OP_MOV32 vr rv rv
+  end
+  ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+end
+
+fn agxcc_exec_ext pos ulong wc uint to bool
+  if lt wc 6
+    ret agxcc_set_err AGXCC_ERR_TRUNC
+  end
+  rid = get agxccW add pos 2
+  ext_op = get agxccW add pos 4
+  if not agxcc_chk_id rid
+    ret false
+  end
+  dst = agxcc_alloc_reg rid
+  if ne get agxccErr 0 AGXCC_ERR_NONE
+    ret false
+  end
+  note GLSL.std.450 Fma (50) -> AGX ffma32
+  if eq ext_op 50
+    if lt wc 8
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    ra = agxcc_mat_reg get agxccW add pos 5 AGXCC_REG_TMP0
+    rb = agxcc_mat_reg get agxccW add pos 6 AGXCC_REG_TMP1
+    rc = agxcc_mat_reg get agxccW add pos 7 AGXCC_REG_TMP2
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    ret agxcc_emit_ffma32 dst ra rb rc
+  end
+  ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+end
+
+fn agxcc_exec_alu op uint pos ulong wc uint to bool
+  is_u = eq op 124
+  is_b = false
+  if or eq op 128 or eq op 129 or eq op 130 or eq op 131 or eq op 132 eq op 133
+    is_b = true
+  end
+  if or eq op 194 or eq op 195 or eq op 196 or eq op 197 or eq op 198 eq op 199
+    is_b = true
+  end
+  if and not is_u not is_b
+    ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+  end
+  if lt wc 4
+    ret agxcc_set_err AGXCC_ERR_TRUNC
+  end
+  rid = get agxccW add pos 2
+  if not agxcc_chk_id rid
+    ret false
+  end
+  dst = agxcc_alloc_reg rid
+  if ne get agxccErr 0 AGXCC_ERR_NONE
+    ret false
+  end
+  if eq op 124
+    rs = agxcc_mat_reg get agxccW add pos 3 AGXCC_REG_TMP0
+    if ne get agxccErr 0 AGXCC_ERR_NONE
+      ret false
+    end
+    ret agxcc_emit_alu2 AGXCC_OP_MOV32 dst rs rs
+  end
+  if lt wc 5
+    ret agxcc_set_err AGXCC_ERR_TRUNC
+  end
+  ra = agxcc_mat_reg get agxccW add pos 3 AGXCC_REG_TMP0
+  rb = agxcc_mat_reg get agxccW add pos 4 AGXCC_REG_TMP1
+  if ne get agxccErr 0 AGXCC_ERR_NONE
+    ret false
+  end
+  if eq op 128
+    ret agxcc_emit_iadd32 dst ra rb
+  end
+  if eq op 130
+    ret agxcc_emit_alu2 AGXCC_OP_ISUB32 dst ra rb
+  end
+  if eq op 132
+    ret agxcc_emit_alu2 AGXCC_OP_IMUL32 dst ra rb
+  end
+  if eq op 129
+    ret agxcc_emit_fadd32 dst ra rb
+  end
+  if eq op 131
+    if not agxcc_emit_mov_imm AGXCC_REG_TMP2 0xbf800000
+      ret false
+    end
+    ret agxcc_emit_ffma32 dst rb AGXCC_REG_TMP2 ra
+  end
+  if eq op 133
+    ret agxcc_emit_fmul32 dst ra rb
+  end
+  if eq op 194
+    ret agxcc_emit_alu2 AGXCC_OP_SHR32 dst ra rb
+  end
+  if eq op 195
+    ret agxcc_emit_alu2 AGXCC_OP_ASR32 dst ra rb
+  end
+  if eq op 196
+    ret agxcc_emit_alu2 AGXCC_OP_SHL32 dst ra rb
+  end
+  if eq op 197
+    ret agxcc_emit_alu2 AGXCC_OP_OR32 dst ra rb
+  end
+  if eq op 198
+    ret agxcc_emit_alu2 AGXCC_OP_XOR32 dst ra rb
+  end
+  if eq op 199
+    ret agxcc_emit_alu2 AGXCC_OP_AND32 dst ra rb
+  end
+  ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+end
+
+fn agxcc_exec_inst pos ulong wc uint op uint to bool
+  if or eq op 0 or eq op 5 or eq op 6 or eq op 11 eq op 14
+    ret true
+  end
+  if or eq op 17 or eq op 54 or eq op 56 eq op 72
+    ret true
+  end
+  if eq op 248
+    if lt wc 2
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    ret agxcc_chk_id get agxccW add pos 1
+  end
+  if eq op 15
+    if lt wc 4
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    emodel = get agxccW add pos 1
+    if ne emodel 5
+      ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+    end
+    eid = get agxccW add pos 2
+    if not agxcc_chk_id eid
+      ret false
+    end
+    put agxccHasEntry 0 1
+    ret true
+  end
+  if eq op 16
+    if lt wc 3
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    if not agxcc_chk_id get agxccW add pos 1
+      ret false
+    end
+    if ge wc 6
+      if eq get agxccW add pos 2 17
+        lx = get agxccW add pos 3
+        ly = get agxccW add pos 4
+        lz = get agxccW add pos 5
+        if or eq lx 0 or eq ly 0 eq lz 0
+          ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+        end
+        if gt mul mul ulong lx ulong ly ulong lz ulong AGX_MAX_TG_THREADS
+          ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+        end
+        put agxccLx 0 lx
+        put agxccLy 0 ly
+        put agxccLz 0 lz
+      end
+    end
+    ret true
+  end
+  if eq op 71
+    if lt wc 3
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    tid = get agxccW add pos 1
+    dec = get agxccW add pos 2
+    if not agxcc_chk_id tid
+      ret false
+    end
+    if and eq dec 11 ge wc 4
+      put agxccVarBi ulong tid get agxccW add pos 3
+    end
+    if and eq dec 33 ge wc 4
+      put agxccVarBind ulong tid get agxccW add pos 3
+    end
+    ret true
+  end
+  is_ty = false
+  if or eq op 19 or eq op 20 or eq op 21 eq op 22
+    is_ty = true
+  end
+  if or eq op 23 or eq op 29 or eq op 30 eq op 33
+    is_ty = true
+  end
+  if is_ty
+    if lt wc 2
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    tid = get agxccW add pos 1
+    if not agxcc_chk_id tid
+      ret false
+    end
+    put agxccTypeKind ulong tid uchar op
+    ret true
+  end
+  if eq op 28
+    if lt wc 4
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    tid = get agxccW add pos 1
+    cid = get agxccW add pos 3
+    if or not agxcc_chk_id tid not agxcc_chk_id cid
+      ret false
+    end
+    put agxccTypeKind ulong tid 28
+    put agxccTypeLen ulong tid get agxccConstVal ulong cid
+    ret true
+  end
+  if eq op 32
+    if lt wc 4
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    tid = get agxccW add pos 1
+    stor = get agxccW add pos 2
+    elem = get agxccW add pos 3
+    if or not agxcc_chk_id tid not agxcc_chk_id elem
+      ret false
+    end
+    put agxccTypeKind ulong tid 32
+    put agxccTypeStor ulong tid stor
+    put agxccTypeElem ulong tid elem
+    ret true
+  end
+  if eq op 43
+    if lt wc 4
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    cid = get agxccW add pos 2
+    if not agxcc_chk_id cid
+      ret false
+    end
+    put agxccConstVal ulong cid get agxccW add pos 3
+    put agxccIsConst ulong cid 1
+    ret true
+  end
+  if eq op 59
+    if lt wc 4
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    pty = get agxccW add pos 1
+    vid = get agxccW add pos 2
+    stor = get agxccW add pos 3
+    if or not agxcc_chk_id pty not agxcc_chk_id vid
+      ret false
+    end
+    if eq stor 1
+      bi = get agxccVarBi ulong vid
+      if eq bi 28
+        put agxccVarCls ulong vid AGXCC_VC_BI_GID
+      end
+      if eq bi 27
+        put agxccVarCls ulong vid AGXCC_VC_BI_LID
+      end
+      if eq bi 26
+        put agxccVarCls ulong vid AGXCC_VC_BI_WGID
+      end
+      ret true
+    end
+    if eq stor 12
+      if gt get agxccVarBind ulong vid 126
+        ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+      end
+      put agxccVarCls ulong vid AGXCC_VC_SSBO
+      put agxccBindings 0 add get agxccBindings 0 1
+      ret true
+    end
+    if eq stor 9
+      put agxccVarCls ulong vid AGXCC_VC_PUSH
+      ret true
+    end
+    if eq stor 4
+      put agxccVarCls ulong vid AGXCC_VC_WG
+      ety = get agxccTypeElem ulong pty
+      alen = uint 1
+      if and lt ulong ety AGXCC_MAX_IDS gt get agxccTypeLen ulong ety 0
+        alen = get agxccTypeLen ulong ety
+      end
+      off = mul div add get agxccTgMemBytes 0 15 16 16
+      need = mul alen 4
+      if gt add off need AGX_TG_MEM_BYTES
+        ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+      end
+      put agxccVarShOff ulong vid off
+      put agxccTgMemBytes 0 add off need
+      ret true
+    end
+    if eq stor 7
+      put agxccVarCls ulong vid AGXCC_VC_FUNC
+      vr = agxcc_alloc_reg vid
+      ret eq get agxccErr 0 AGXCC_ERR_NONE
+    end
+    ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+  end
+  if eq op 65
+    if lt wc 5
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    rid = get agxccW add pos 2
+    base = get agxccW add pos 3
+    if or not agxcc_chk_id rid not agxcc_chk_id base
+      ret false
+    end
+    bcls = get agxccVarCls ulong base
+    if or eq bcls AGXCC_VC_BI_GID or eq bcls AGXCC_VC_BI_LID eq bcls AGXCC_VC_BI_WGID
+      cidx = get agxccW add pos 4
+      if not agxcc_chk_id cidx
+        ret false
+      end
+      put agxccVarCls ulong rid AGXCC_VC_AC_BI
+      put agxccAcBase ulong rid get agxccVarBi ulong base
+      put agxccAcComp ulong rid get agxccConstVal ulong cidx
+      ret true
+    end
+    if eq bcls AGXCC_VC_SSBO
+      idx_pos = add pos 4
+      if ge wc 6
+        idx_pos = add pos 5
+      end
+      idx_id = get agxccW idx_pos
+      if not agxcc_chk_id idx_id
+        ret false
+      end
+      put agxccVarCls ulong rid AGXCC_VC_AC_SSBO
+      put agxccAcBase ulong rid get agxccVarBind ulong base
+      put agxccAcIdx ulong rid idx_id
+      ret true
+    end
+    if eq bcls AGXCC_VC_PUSH
+      idx_pos = add pos 4
+      if ge wc 6
+        idx_pos = add pos 5
+      end
+      idx_id = get agxccW idx_pos
+      if not agxcc_chk_id idx_id
+        ret false
+      end
+      put agxccVarCls ulong rid AGXCC_VC_AC_PUSH
+      put agxccAcIdx ulong rid idx_id
+      ret true
+    end
+    if eq bcls AGXCC_VC_WG
+      idx_id = get agxccW add pos 4
+      if not agxcc_chk_id idx_id
+        ret false
+      end
+      put agxccVarCls ulong rid AGXCC_VC_AC_WG
+      put agxccAcBase ulong rid get agxccVarShOff ulong base
+      put agxccAcIdx ulong rid idx_id
+      ret true
+    end
+    ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+  end
+  if eq op 61
+    ret agxcc_exec_load pos wc
+  end
+  if eq op 62
+    ret agxcc_exec_store pos wc
+  end
+  if eq op 12
+    ret agxcc_exec_ext pos wc
+  end
+  if eq op 224
+    if not agxcc_emit_tg_barrier AGXE_BAR_TG_MEM
+      ret false
+    end
+    ret agxcc_emit_wait 0
+  end
+  if eq op 253
+    if not agxcc_emit_stop
+      ret false
+    end
+    put agxccHasExit 0 1
+    ret true
+  end
+  ret agxcc_exec_alu op pos wc
+end
+
+fn agxcc_compile_loaded nw ulong to bool
+  if lt nw 5
+    ret agxcc_set_err AGXCC_ERR_SIZE
+  end
+  if ne get agxccW 0 AGXCC_SPV_MAGIC
+    ret agxcc_set_err AGXCC_ERR_MAGIC
+  end
+  ver = get agxccW 1
+  maj = and shr ver 16 255
+  min = and shr ver 8 255
+  if or eq ver 0 or ne maj 1 gt min 6
+    ret agxcc_set_err AGXCC_ERR_VERSION
+  end
+  bnd = get agxccW 3
+  if or eq bnd 0 gt ulong bnd AGXCC_MAX_IDS
+    ret agxcc_set_err AGXCC_ERR_BOUND
+  end
+  put agxccBound 0 bnd
+  put agxccNW 0 nw
+  pos = ulong 5
+  while lt pos nw bound 16384
+    hdr = get agxccW pos
+    wc = shr hdr 16
+    op = and hdr 65535
+    if or eq wc 0 gt add pos ulong wc nw
+      ret agxcc_set_err AGXCC_ERR_TRUNC
+    end
+    if not agxcc_exec_inst pos wc op
+      ret false
+    end
+    pos = add pos ulong wc
+  end
+  if or eq get agxccHasEntry 0 0 or eq get agxccHasExit 0 0 eq agxe_get_insns 0
+    ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+  end
+  if not agx_dispatch_dims_ok AGX_SIMD_WIDTH get agxccLx 0 get agxccLy 0 get agxccLz 0 get agxccTgMemBytes 0
+    ret agxcc_set_err AGXCC_ERR_META
+  end
+  nbytes = agxe_get_bytes
+  if lt nbytes 4
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  if ne agxe_get_u32 sub nbytes 4 AGXE_OP_STOP
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  if ne agxe_get_err AGXE_ERR_NONE
+    ret agxcc_set_err AGXCC_ERR_ENC
+  end
+  ret true
+end
+
+fn agxcc_compile_bytes spv view uchar * nbytes ulong to bool
+  agxcc_reset
+  if or eq nbytes 0 or lt nbytes 20 ne and nbytes 3 0
+    ret agxcc_set_err AGXCC_ERR_SIZE
+  end
+  nw = div nbytes 4
+  if gt nw AGXCC_MAX_WORDS
+    ret agxcc_set_err AGXCC_ERR_SIZE
+  end
+  for i ulong nw bound 16384
+    bo = mul i 4
+    w0 = uint get spv bo
+    w1 = shl uint get spv add bo 1 8
+    w2 = shl uint get spv add bo 2 16
+    w3 = shl uint get spv add bo 3 24
+    put agxccW i or or w0 w1 or w2 w3
+  end
+  ret agxcc_compile_loaded nw
+end
+
+fn agxcc_compile_u32 words view uint * nw ulong to bool
+  agxcc_reset
+  if or lt nw 5 gt nw AGXCC_MAX_WORDS
+    ret agxcc_set_err AGXCC_ERR_SIZE
+  end
+  for i ulong nw bound 16384
+    put agxccW i get words i
+  end
+  ret agxcc_compile_loaded nw
+end

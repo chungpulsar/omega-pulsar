@@ -48,6 +48,7 @@ global g_om_wav_cnt ulong 1
 
 global g_om_wav_cap ulong 1
 global g_om_aud_nsamp ulong 1
+global g_om_aud_sr ulong 1
 global g_om_has_audio uint 1
 global g_om_fit_buf uchar *
 global g_om_ov_buf uchar *
@@ -62,7 +63,7 @@ global g_om_trim_e uint 1
 global g_om_trim_he uint 1
 
 text t_om_ver_out "om-media 1.2.0\n"
-text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media audio <in.wav> --out <out.m4a>\n  om-media master <in.wav> --out <out.wav|out.m4a>\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n  om-media overlay <base.png|base.spv> <mark.png> <out.png|out.spv> [--x <px>] [--y <px>] [--opacity <0..100>] [--fps <1..120>]\n  om-media svg2png <in.svg> <out.png> [--size <WxH>] [--bg <RRGGBB>]\n"
+text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media audio <in.wav> --out <out.m4a>\n  om-media master <in.wav> --out <out.wav|out.m4a> [--sr <24000|48000>]\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n  om-media overlay <base.png|base.spv> <mark.png> <out.png|out.spv> [--x <px>] [--y <px>] [--opacity <0..100>] [--fps <1..120>]\n  om-media svg2png <in.svg> <out.png> [--size <WxH>] [--bg <RRGGBB>]\n"
 
 text t_om_f_ver "--version"
 text t_om_f_vers "-V"
@@ -88,6 +89,7 @@ text t_om_f_shadow "--shadow"
 text t_om_f_center "--center"
 
 text t_om_f_out "--out"
+text t_om_f_sr "--sr"
 text t_om_f_fps "--fps"
 text t_om_f_audio "--audio"
 text t_om_f_noaud "--no-audio"
@@ -2419,8 +2421,138 @@ end
 ret 1
 end
 
+note Load 16-bit PCM RIFF WAVE into wav_pcm at its native sample rate (mono duplicated to stereo).
+note Sets g_om_aud_nsamp and g_om_aud_sr. Returns 1 on success, -1 on missing or malformed WAV.
+fn om_load_wav_raw path view uchar * off ulong plen ulong to int
+if eq plen 0
+ret -1
+end
+fdl = fopen path off plen O_RDONLY 0
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+sz = fseek fd 0 SEEK_END
+if or le sz 44 gt sz 268435456
+ign0 = fclose fd
+ret -1
+end
+if lt fseek fd 0 SEEK_SET 0
+ign1 = fclose fd
+ret -1
+end
+n = ulong sz
+er = enlarge g_in n
+if lt er 0
+ign2 = fclose fd
+ret -1
+end
+got = ulong 0
+while lt got n bound 10000000
+rn = read fd g_in got sub n got
+if le rn 0
+ign3 = fclose fd
+ret -1
+end
+got = add got ulong rn
+end
+ign4 = fclose fd
+put g_in_len 0 n
+
+if or or ne get g_in 0 82 ne get g_in 1 73 or ne get g_in 2 70 ne get g_in 3 70
+ret -1
+end
+if or or ne get g_in 8 87 ne get g_in 9 65 or ne get g_in 10 86 ne get g_in 11 69
+ret -1
+end
+
+fmt_ok = ulong 0
+data_ok = ulong 0
+ch = ulong 0
+sr = ulong 0
+data_off = ulong 0
+data_sz = ulong 0
+cpos = ulong 12
+while le add cpos 8 n bound 256
+c0 = ulong get g_in cpos
+c1 = ulong get g_in add cpos 1
+c2 = ulong get g_in add cpos 2
+c3 = ulong get g_in add cpos 3
+csz = rd_u32_le add cpos 4
+if gt csz sub n add cpos 8
+ret -1
+end
+if and and eq c0 102 eq c1 109 and eq c2 116 eq c3 32
+if lt csz 16
+ret -1
+end
+ftag = rd_u16_le add cpos 8
+ch = rd_u16_le add cpos 10
+sr = rd_u32_le add cpos 12
+bps = rd_u16_le add cpos 22
+if or ne ftag 1 ne bps 16
+ret -1
+end
+if or lt ch 1 gt ch 2
+ret -1
+end
+if or lt sr 8000 gt sr 192000
+ret -1
+end
+fmt_ok = ulong 1
+end
+if and and eq c0 100 eq c1 97 and eq c2 116 eq c3 97
+data_off = add cpos 8
+data_sz = csz
+data_ok = ulong 1
+end
+nxt = add add cpos 8 csz
+if ne and csz 1 0
+nxt = add nxt 1
+end
+cpos = nxt
+end
+
+if or eq fmt_ok 0 eq data_ok 0
+ret -1
+end
+bpf = mul ch 2
+if lt data_sz bpf
+ret -1
+end
+src_nsamp = div data_sz bpf
+if or eq src_nsamp 0 gt src_nsamp 67108864
+ret -1
+end
+if lt om_ens_wav mul src_nsamp 4 0
+ret -1
+end
+
+d = ulong 0
+while lt d src_nsamp bound 67108864
+soff = add data_off mul d bpf
+doff = mul d 4
+b0 = get g_in soff
+b1 = get g_in add soff 1
+put wav_pcm doff b0
+put wav_pcm add doff 1 b1
+if eq ch 2
+put wav_pcm add doff 2 get g_in add soff 2
+put wav_pcm add doff 3 get g_in add soff 3
+else
+put wav_pcm add doff 2 b0
+put wav_pcm add doff 3 b1
+end
+d = add d 1
+end
+
+put g_om_aud_nsamp 0 src_nsamp
+put g_om_aud_sr 0 sr
+ret 1
+end
+
 fn om_cmd_master ac ulong to int
-if ne ac 5
+if or lt ac 5 gt ac 7
 put_t 2 t_om_e_arg
 ret 2
 end
@@ -2428,6 +2560,8 @@ put g_om_in_n 0 0
 put g_om_out_n 0 0
 has_in = uint 0
 has_out = uint 0
+has_sr = uint 0
+req_sr = ulong 0
 
 ai = ulong 2
 while lt ai ac bound 16
@@ -2458,8 +2592,32 @@ put g_om_out_n 0 uon
 has_out = uint 1
 ai = add ai 2
 else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_sr 1
+if or ne has_sr 0 ge add ai 1 ac
 put_t 2 t_om_e_arg
 ret 2
+end
+sn = om_arg_read add ai 1
+if le sn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+if eq om_parse_u32_strict g_om_arg 0 ulong sn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+srv = ulong get g_om_u32_out 0
+if and ne srv 24000 ne srv 48000
+put_t 2 t_om_e_arg
+ret 2
+end
+req_sr = srv
+has_sr = uint 1
+ai = add ai 2
+else
+put_t 2 t_om_e_arg
+ret 2
+end
 end
 else
 if or ne has_in 0 gt uan 4090
@@ -2484,24 +2642,63 @@ end
 
 mp4_reset
 put g_om_aud_nsamp 0 0
+put g_om_aud_sr 0 0
 put g_om_has_audio 0 0
 
-if le om_load_wav_at g_om_in 0 get g_om_in_n 0 0 1 0
+if le om_load_wav_raw g_om_in 0 get g_om_in_n 0 0
 put_t 2 t_om_e_wav
 ret 1
 end
 nsamp = get g_om_aud_nsamp 0
-if eq nsamp 0
+src_sr = get g_om_aud_sr 0
+if or eq nsamp 0 eq src_sr 0
 put_t 2 t_om_e_wav
 ret 1
 end
+
+out_n = get g_om_out_n 0
+is_m4a = om_is_m4a_out out_n
+target_sr = src_sr
+if ne has_sr 0
+target_sr = req_sr
+else
+if ne is_m4a 0
+target_sr = AAC_SR
+end
+end
+
+if ne src_sr target_sr
+new_ns = wav_resample_stereo nsamp src_sr target_sr
+if le new_ns 0
+put_t 2 t_om_e_wav
+ret 1
+end
+nsamp = ulong new_ns
+put g_om_aud_nsamp 0 nsamp
+put g_om_aud_sr 0 target_sr
+if gt mul nsamp 4 get g_om_wav_cap 0
+put g_om_wav_cap 0 mul nsamp 4
+end
+end
+
 if lt wav_master_pcm16 nsamp 0
 put_t 2 t_om_e_mst
 ret 1
 end
 
-out_n = get g_om_out_n 0
-if ne om_is_m4a_out out_n 0
+if ne is_m4a 0
+if ne target_sr AAC_SR
+aac_ns = wav_resample_stereo nsamp target_sr AAC_SR
+if le aac_ns 0
+put_t 2 t_om_e_aud
+ret 1
+end
+nsamp = ulong aac_ns
+put g_om_aud_nsamp 0 nsamp
+if gt mul nsamp 4 get g_om_wav_cap 0
+put g_om_wav_cap 0 mul nsamp 4
+end
+end
 if lt aac_push_audio_from_wav_pcm nsamp 0
 put_t 2 t_om_e_aud
 ret 1
@@ -2511,7 +2708,7 @@ put_t 2 t_om_e_mout
 ret 1
 end
 else
-if lt wav_write_pcm16 g_om_out 0 out_n nsamp AAC_SR 0
+if lt wav_write_pcm16 g_om_out 0 out_n nsamp target_sr 0
 put_t 2 t_om_e_wout
 ret 1
 end

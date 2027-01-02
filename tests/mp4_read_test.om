@@ -34,6 +34,17 @@ text t_mr_swav "/tmp/mrt_silent.wav"
 text t_mr_sowav "/tmp/mrt_silent_out.wav"
 text t_mr_mcwav "/tmp/mrt_corrupt.wav"
 text t_mr_mcowav "/tmp/mrt_corrupt_out.wav"
+text t_mr_sr "--sr"
+text t_mr_sr48 "48000"
+text t_mr_sr0 "0"
+text t_mr_sr999 "999999"
+text t_mr_srabc "abc"
+text t_mr_srm1 "-1"
+text t_mr_in24 "/tmp/mrt_in24.wav"
+text t_mr_out24 "/tmp/mrt_out24.wav"
+text t_mr_out48 "/tmp/mrt_out48.wav"
+text t_mr_out48m4a "/tmp/mrt_out48.m4a"
+text t_mr_badsr "/tmp/mrt_bad_sr.wav"
 
 fn mrt_av_reset to void
 put g_mrt_av 0 uchar 0
@@ -639,6 +650,330 @@ end
 ret 0
 end
 
+fn mrt_sin_q14 phase ulong to long
+p = and phase 4095
+is_neg = int 0
+if ge p 2048
+p = sub p 2048
+is_neg = int 1
+end
+prod = mul p sub 2048 p
+num = mul 16 mul prod 10000
+den = sub 20971520 mul 4 prod
+v = long div num den
+if ne is_neg 0
+ret sub 0 v
+end
+ret v
+end
+
+fn mrt_write_sine24_wav path view uchar * nsamp ulong amp long to int
+data_sz = mul nsamp 4
+tot = add 44 data_sz
+er = enlarge g_out tot
+if lt er 0
+ret -1
+end
+put g_out 0 82
+put g_out 1 73
+put g_out 2 70
+put g_out 3 70
+mrt_put_u32_le 4 add 36 data_sz
+put g_out 8 87
+put g_out 9 65
+put g_out 10 86
+put g_out 11 69
+put g_out 12 102
+put g_out 13 109
+put g_out 14 116
+put g_out 15 32
+mrt_put_u32_le 16 16
+mrt_put_u16_le 20 1
+mrt_put_u16_le 22 2
+mrt_put_u32_le 24 24000
+mrt_put_u32_le 28 96000
+mrt_put_u16_le 32 4
+mrt_put_u16_le 34 16
+put g_out 36 100
+put g_out 37 97
+put g_out 38 116
+put g_out 39 97
+mrt_put_u32_le 40 data_sz
+i = ulong 0
+while lt i nsamp bound 65536
+note L = 1000 Hz sine (24 samples/cycle), R = 500 Hz sine (48 samples/cycle) at 24 kHz
+ph_l = div mul rem i 24 4096 24
+ph_r = div mul rem i 48 4096 48
+sl = div mul mrt_sin_q14 ph_l amp 10000
+sr = div mul mrt_sin_q14 ph_r amp 10000
+if lt sl 0
+sl = add sl 65536
+end
+if lt sr 0
+sr = add sr 65536
+end
+o = add 44 mul i 4
+mrt_put_u16_le o and ulong sl 65535
+mrt_put_u16_le add o 2 and ulong sr 65535
+i = add i 1
+end
+put g_out_len 0 tot
+n = len path
+k = ulong 0
+while lt k n bound 256
+put g_path2 k get path k
+k = add k 1
+end
+put g_path2_n 0 n
+ret file_write_all 2
+end
+
+fn mrt_test_upsample48 to int
+note Generate 0.2s 24 kHz stereo sine WAV (4800 frames = 19244 bytes)
+if lt mrt_write_sine24_wav t_mr_in24 4800 8000 0
+ret 70
+end
+
+note Positive test 1: omitting --sr preserves source sample rate (24000 Hz, 4800 frames)
+z0 = unlink t_mr_out24 0 len t_mr_out24
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_in24
+mrt_av_push t_mr_out
+mrt_av_push t_mr_out24
+rc0 = mrt_run_quiet
+if ne rc0 0
+z1 = unlink t_mr_in24 0 len t_mr_in24
+z2 = unlink t_mr_out24 0 len t_mr_out24
+ret 71
+end
+n0 = len t_mr_out24
+k0 = ulong 0
+while lt k0 n0 bound 256
+put g_path1 k0 get t_mr_out24 k0
+k0 = add k0 1
+end
+put g_path1_n 0 n0
+if lt file_read_all 1 0
+z3 = unlink t_mr_in24 0 len t_mr_in24
+z4 = unlink t_mr_out24 0 len t_mr_out24
+ret 72
+end
+z5 = unlink t_mr_out24 0 len t_mr_out24
+if or ne get g_in_len 0 19244 or ne rd_u32_le 24 24000 ne rd_u16_le 22 2
+z6 = unlink t_mr_in24 0 len t_mr_in24
+ret 73
+end
+
+note Positive test 2: 24 kHz -> 48 kHz windowed-sinc upsample + master (--sr 48000)
+z7 = unlink t_mr_out48 0 len t_mr_out48
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_in24
+mrt_av_push t_mr_out
+mrt_av_push t_mr_out48
+mrt_av_push t_mr_sr
+mrt_av_push t_mr_sr48
+rc1 = mrt_run_quiet
+if ne rc1 0
+z8 = unlink t_mr_in24 0 len t_mr_in24
+z9 = unlink t_mr_out48 0 len t_mr_out48
+ret 74
+end
+
+n1 = len t_mr_out48
+k1 = ulong 0
+while lt k1 n1 bound 256
+put g_path1 k1 get t_mr_out48 k1
+k1 = add k1 1
+end
+put g_path1_n 0 n1
+if lt file_read_all 1 0
+z10 = unlink t_mr_in24 0 len t_mr_in24
+z11 = unlink t_mr_out48 0 len t_mr_out48
+ret 75
+end
+
+note Verify WAV header: 48000 Hz, 2 channels, 16-bit PCM, 9600 frames (2 * 4800), 38444 bytes
+if ne get g_in_len 0 38444
+z12 = unlink t_mr_in24 0 len t_mr_in24
+z13 = unlink t_mr_out48 0 len t_mr_out48
+ret 76
+end
+if or ne rd_u16_le 20 1 or ne rd_u16_le 22 2 or ne rd_u32_le 24 48000 or ne rd_u32_le 28 192000 or ne rd_u16_le 34 16 ne rd_u32_le 40 38400
+z14 = unlink t_mr_in24 0 len t_mr_in24
+z15 = unlink t_mr_out48 0 len t_mr_out48
+ret 77
+end
+
+note Verify smooth non-clipped waveform and zero staircasing on odd samples
+peak = ulong 0
+sum_odd_diff = ulong 0
+sum_smooth_err = ulong 0
+i = ulong 16
+while lt i 9580 bound 16384
+off0 = add 44 mul i 4
+off1 = add 44 mul add i 1 4
+off2 = add 44 mul add i 2 4
+l0 = mrt_rd_s16_in off0
+l1 = mrt_rd_s16_in off1
+l2 = mrt_rd_s16_in off2
+r0 = mrt_rd_s16_in add off0 2
+r1 = mrt_rd_s16_in add off1 2
+al = l1
+if lt al 0
+al = sub 0 al
+end
+ar = r1
+if lt ar 0
+ar = sub 0 ar
+end
+if gt ulong al peak
+peak = ulong al
+end
+if gt ulong ar peak
+peak = ulong ar
+end
+d_step = sub l1 l0
+if lt d_step 0
+d_step = sub 0 d_step
+end
+sum_odd_diff = add sum_odd_diff ulong d_step
+mid = div add l0 l2 2
+d_mid = sub l1 mid
+if lt d_mid 0
+d_mid = sub 0 d_mid
+end
+sum_smooth_err = add sum_smooth_err ulong d_mid
+i = add i 2
+end
+if or le peak 4000 gt peak 29500
+z16 = unlink t_mr_in24 0 len t_mr_in24
+z17 = unlink t_mr_out48 0 len t_mr_out48
+ret 78
+end
+note Odd samples must not be zero-held (sum_odd_diff > 1000000) and must interpolate smoothly (sum_smooth_err * 4 < sum_odd_diff)
+if or le sum_odd_diff 1000000 ge mul sum_smooth_err 4 sum_odd_diff
+z18 = unlink t_mr_in24 0 len t_mr_in24
+z19 = unlink t_mr_out48 0 len t_mr_out48
+ret 79
+end
+
+note Positive test 3: om-media audio encodes 48 kHz mastered WAV cleanly to M4A + spv2mp4 --verify
+z20 = unlink t_mr_out48m4a 0 len t_mr_out48m4a
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_aud
+mrt_av_push t_mr_out48
+mrt_av_push t_mr_out
+mrt_av_push t_mr_out48m4a
+rc2 = mrt_run_quiet
+z21 = unlink t_mr_out48 0 len t_mr_out48
+if ne rc2 0
+z22 = unlink t_mr_in24 0 len t_mr_in24
+z23 = unlink t_mr_out48m4a 0 len t_mr_out48m4a
+ret 80
+end
+mrt_av_reset
+mrt_av_push t_mr_spv
+mrt_av_push t_mr_ver
+mrt_av_push t_mr_out48m4a
+rc_v = mrt_run_quiet
+z24 = unlink t_mr_out48m4a 0 len t_mr_out48m4a
+if ne rc_v 0
+z25 = unlink t_mr_in24 0 len t_mr_in24
+ret 81
+end
+
+note Negative-control mutant A: --sr 0 must fail closed with zero output file
+z26 = unlink t_mr_badsr 0 len t_mr_badsr
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_in24
+mrt_av_push t_mr_out
+mrt_av_push t_mr_badsr
+mrt_av_push t_mr_sr
+mrt_av_push t_mr_sr0
+rc_nc1 = mrt_run_quiet
+if or eq rc_nc1 0 ne mrt_exists t_mr_badsr 0
+z27 = unlink t_mr_in24 0 len t_mr_in24
+z28 = unlink t_mr_badsr 0 len t_mr_badsr
+ret 82
+end
+
+note Negative-control mutant B: --sr 999999 must fail closed with zero output file
+z29 = unlink t_mr_badsr 0 len t_mr_badsr
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_in24
+mrt_av_push t_mr_out
+mrt_av_push t_mr_badsr
+mrt_av_push t_mr_sr
+mrt_av_push t_mr_sr999
+rc_nc2 = mrt_run_quiet
+if or eq rc_nc2 0 ne mrt_exists t_mr_badsr 0
+z30 = unlink t_mr_in24 0 len t_mr_in24
+z31 = unlink t_mr_badsr 0 len t_mr_badsr
+ret 83
+end
+
+note Negative-control mutant C: --sr abc must fail closed with zero output file
+z32 = unlink t_mr_badsr 0 len t_mr_badsr
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_in24
+mrt_av_push t_mr_out
+mrt_av_push t_mr_badsr
+mrt_av_push t_mr_sr
+mrt_av_push t_mr_srabc
+rc_nc3 = mrt_run_quiet
+if or eq rc_nc3 0 ne mrt_exists t_mr_badsr 0
+z33 = unlink t_mr_in24 0 len t_mr_in24
+z34 = unlink t_mr_badsr 0 len t_mr_badsr
+ret 84
+end
+
+note Negative-control mutant D: --sr -1 must fail closed with zero output file
+z35 = unlink t_mr_badsr 0 len t_mr_badsr
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_in24
+mrt_av_push t_mr_out
+mrt_av_push t_mr_badsr
+mrt_av_push t_mr_sr
+mrt_av_push t_mr_srm1
+rc_nc4 = mrt_run_quiet
+if or eq rc_nc4 0 ne mrt_exists t_mr_badsr 0
+z36 = unlink t_mr_in24 0 len t_mr_in24
+z37 = unlink t_mr_badsr 0 len t_mr_badsr
+ret 85
+end
+
+note Negative-control mutant E: missing arg after --sr must fail closed with zero output file
+z38 = unlink t_mr_badsr 0 len t_mr_badsr
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_mst
+mrt_av_push t_mr_in24
+mrt_av_push t_mr_out
+mrt_av_push t_mr_badsr
+mrt_av_push t_mr_sr
+rc_nc5 = mrt_run_quiet
+z39 = unlink t_mr_in24 0 len t_mr_in24
+if or eq rc_nc5 0 ne mrt_exists t_mr_badsr 0
+z40 = unlink t_mr_badsr 0 len t_mr_badsr
+ret 86
+end
+
+ret 0
+end
+
 fn main to int
 crc32_init
 ac = argcnt
@@ -685,6 +1020,10 @@ end
 mst_rc = mrt_test_master
 if ne mst_rc 0
 ret mst_rc
+end
+up_rc = mrt_test_upsample48
+if ne up_rc 0
+ret up_rc
 end
 put_t 1 t_mr_ok
 ret 0
