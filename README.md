@@ -70,7 +70,7 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 - **Direct `/dev/nvidia*` `SM_89` Compiler:** Compiles ~35 SPIR-V shaders in `~4 ms` to Ada Tensor-Core SASS (`HMMA`, FlashAttention-2, full-VRAM `ltx25-22b`).
 - **Dual Zero-VRAM Studio UIs:** Wayland (`omegapulsar-ui`) + **zero-socket** bare-metal Linux DRM/KMS + raw ALSA (`omegapulsar-drm`), with 4 built-in themes (`Lunar`, `Pulsar`, `Darkroom`, `Daylight`).
 - **Pure-Omega Media, Audio & Auto-Tune Stack:** Clean-room H.264 + AAC-LC `.mp4` / lossless `.spv` recorder (`omegapulsar-rec`), all-in-one PNG/SVG/SPV1/WAV media CLI (`bin/om-media`: `drawtext`, `fit`, `overlay`, `svg2png`, `png2spv`, `spv-edit`, `encode`, `audio` `.m4a`, `master` DSP + 24→48 kHz stereo upsampler), closed-loop quality analyzer (`bin/auto-tune`), and `oMGa` verifier (`bin/spv2mp4`).
-- **6/6 Drake's Laws `PASS`:** 100% offline, zero `make`, `127/127` fail-closed `UB_AUDIT_TEST`, `17/17` + `16/16` mutant `RELEASE_GATE`, frozen `1.0.0` schemas ([ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). See [GPU & Architecture Status](#gpu--architecture-status) and [COMPATIBILITY.md](docs/COMPATIBILITY.md).
+- **6/6 Drake's Laws `PASS`:** 100% offline, zero `make`, `127/127` fail-closed `UB_AUDIT_TEST`, `18/18` + `17/17` mutant `RELEASE_GATE`, frozen `1.0.0` schemas ([ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). See [GPU & Architecture Status](#gpu--architecture-status) and [COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 | Binary | Size | Role |
 |---|---:|---|
