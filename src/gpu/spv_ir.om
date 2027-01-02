@@ -1,0 +1,269 @@
+note SPDX-License-Identifier: MIT
+note Shared Pure-Omega SPIR-V 1.3 Front-End Decoder & Validator (src/gpu/spv_ir.om).
+note Provides bounded, fail-closed SPIR-V header/instruction decoding, capability/opcode
+note extraction, and multi-backend compatibility validation across SM_89, SM_120, RDNA3,
+note Xe2, AGX, and standard Vulkan 1.1.
+note Unique symbol prefixes: SPVIR_, spvir_ (zero collisions with src/gpu/spv_*.om).
+
+const SPVIR_MAGIC uint 0x07230203
+const SPVIR_VER_MIN uint 0x00010000
+const SPVIR_VER_MAX uint 0x00010600
+const SPVIR_MAX_BOUND uint 65536
+const SPVIR_MAX_WORDS ulong 65536
+const SPVIR_META_LEN ulong 8
+
+note Metadata array layout: out_meta[0..7]
+const SPVIR_META_VERSION    ulong 0
+const SPVIR_META_BOUND      ulong 1
+const SPVIR_META_INSN_COUNT ulong 2
+const SPVIR_META_LOCAL_X    ulong 3
+const SPVIR_META_LOCAL_Y    ulong 4
+const SPVIR_META_LOCAL_Z    ulong 5
+const SPVIR_META_CAP_FLAGS  ulong 6
+const SPVIR_META_FN_COUNT   ulong 7
+
+note SPIR-V opcodes & operands
+const SPVIR_OP_EXT_INST       uint 12
+const SPVIR_OP_MEMORY_MODEL   uint 14
+const SPVIR_OP_ENTRY_POINT    uint 15
+const SPVIR_OP_EXECUTION_MODE uint 16
+const SPVIR_OP_CAPABILITY     uint 17
+const SPVIR_OP_FUNCTION       uint 54
+const SPVIR_OP_SHUFFLE_XOR    uint 346
+
+const SPVIR_EXEC_GLCOMPUTE       uint 5
+const SPVIR_EXEC_LOCAL_SIZE      uint 17
+const SPVIR_CAP_SHADER           uint 1
+const SPVIR_CAP_GROUP_SHUFFLE    uint 65
+const SPVIR_CAP_PHYS_STORAGE_BUF uint 5347
+const SPVIR_ADDR_PHYS_STORAGE64  uint 5348
+const SPVIR_ADA_EXT_MIN          uint 200
+const SPVIR_ADA_EXT_MAX          uint 213
+
+note Capability / feature bitflags stored in out_meta[SPVIR_META_CAP_FLAGS]
+const SPVIR_FLAG_SHADER        ulong 1
+const SPVIR_FLAG_ENTRY_COMPUTE ulong 2
+const SPVIR_FLAG_LOCAL_SIZE    ulong 4
+const SPVIR_FLAG_PHYS_STORAGE  ulong 8
+const SPVIR_FLAG_ADA_EXT       ulong 16
+const SPVIR_FLAG_GROUP_SHUFFLE ulong 32
+const SPVIR_FLAG_USES_SHUFFLE  ulong 64
+const SPVIR_FLAG_ENTRY_POINT   ulong 128
+
+note Target backend identifiers
+const SPVIR_BE_SM89  uint 1
+const SPVIR_BE_SM120 uint 2
+const SPVIR_BE_RDNA3 uint 3
+const SPVIR_BE_XE2   uint 4
+const SPVIR_BE_AGX   uint 5
+const SPVIR_BE_VK11  uint 6
+
+note Status / error codes (0 = OK, >0 = fail-closed error)
+const SPVIR_OK                    int 0
+const SPVIR_ERR_TRUNC             int 1
+const SPVIR_ERR_MAGIC             int 2
+const SPVIR_ERR_VERSION           int 3
+const SPVIR_ERR_BOUND             int 4
+const SPVIR_ERR_SCHEMA            int 5
+const SPVIR_ERR_INSN_ZERO         int 6
+const SPVIR_ERR_INSN_EOF          int 7
+const SPVIR_ERR_BACKEND           int 8
+const SPVIR_ERR_INCOMPAT_ADA_EXT  int 9
+const SPVIR_ERR_INCOMPAT_PHYS_BUF int 10
+const SPVIR_ERR_INCOMPAT_META     int 11
+
+fn spvir_is_valid_backend backend_id uint to bool
+  if and ge backend_id SPVIR_BE_SM89 le backend_id SPVIR_BE_VK11
+    ret true
+  end
+  ret false
+end
+
+fn spvir_has_flag meta view ulong * flag ulong to bool
+  if lt len meta SPVIR_META_LEN
+    ret false
+  end
+  if ne and get meta SPVIR_META_CAP_FLAGS flag 0
+    ret true
+  end
+  ret false
+end
+
+note Decode and validate a SPIR-V 1.3+ word stream into out_meta[0..7]:
+note   [version, bound, insn_count, local_x, local_y, local_z, cap_flags, fn_count]
+fn spvir_parse_module words view uint * nwords ulong out_meta edit ulong * to int
+  ensures and ge result SPVIR_OK le result SPVIR_ERR_INSN_EOF
+  if lt len out_meta SPVIR_META_LEN
+    ret SPVIR_ERR_TRUNC
+  end
+  for z ulong SPVIR_META_LEN bound 8
+    put out_meta z 0
+  end
+
+  if or lt nwords 5 or gt nwords SPVIR_MAX_WORDS lt len words nwords
+    ret SPVIR_ERR_TRUNC
+  end
+
+  magic = get words 0
+  if ne magic SPVIR_MAGIC
+    ret SPVIR_ERR_MAGIC
+  end
+
+  version = get words 1
+  if or lt version SPVIR_VER_MIN gt version SPVIR_VER_MAX
+    ret SPVIR_ERR_VERSION
+  end
+
+  bound_id = get words 3
+  if or eq bound_id 0 gt bound_id SPVIR_MAX_BOUND
+    ret SPVIR_ERR_BOUND
+  end
+
+  schema = get words 4
+  if ne schema 0
+    ret SPVIR_ERR_SCHEMA
+  end
+
+  insn_count = ulong 0
+  local_x = ulong 1
+  local_y = ulong 1
+  local_z = ulong 1
+  cap_flags = ulong 0
+  fn_count = ulong 0
+
+  pos = ulong 5
+  while lt pos nwords bound 65536
+    hdr = get words pos
+    wc = ulong shr hdr 16
+    op = and hdr 65535
+
+    if eq wc 0
+      ret SPVIR_ERR_INSN_ZERO
+    end
+    if gt add pos wc nwords
+      ret SPVIR_ERR_INSN_EOF
+    end
+
+    insn_count = add insn_count 1
+
+    if and eq op SPVIR_OP_CAPABILITY ge wc 2
+      cap = get words add pos 1
+      if eq cap SPVIR_CAP_SHADER
+        cap_flags = or cap_flags SPVIR_FLAG_SHADER
+      end
+      if eq cap SPVIR_CAP_GROUP_SHUFFLE
+        cap_flags = or cap_flags SPVIR_FLAG_GROUP_SHUFFLE
+      end
+      if eq cap SPVIR_CAP_PHYS_STORAGE_BUF
+        cap_flags = or cap_flags SPVIR_FLAG_PHYS_STORAGE
+      end
+    end
+
+    if and eq op SPVIR_OP_MEMORY_MODEL ge wc 3
+      addr_model = get words add pos 1
+      if eq addr_model SPVIR_ADDR_PHYS_STORAGE64
+        cap_flags = or cap_flags SPVIR_FLAG_PHYS_STORAGE
+      end
+    end
+
+    if and eq op SPVIR_OP_ENTRY_POINT ge wc 3
+      cap_flags = or cap_flags SPVIR_FLAG_ENTRY_POINT
+      if eq get words add pos 1 SPVIR_EXEC_GLCOMPUTE
+        cap_flags = or cap_flags SPVIR_FLAG_ENTRY_COMPUTE
+      end
+    end
+
+    if and eq op SPVIR_OP_EXECUTION_MODE ge wc 6
+      if eq get words add pos 2 SPVIR_EXEC_LOCAL_SIZE
+        local_x = ulong get words add pos 3
+        local_y = ulong get words add pos 4
+        local_z = ulong get words add pos 5
+        cap_flags = or cap_flags SPVIR_FLAG_LOCAL_SIZE
+      end
+    end
+
+    if and eq op SPVIR_OP_FUNCTION ge wc 5
+      fn_count = add fn_count 1
+    end
+
+    if and eq op SPVIR_OP_EXT_INST ge wc 5
+      if eq get words add pos 3 1
+        ext_op = get words add pos 4
+        if and ge ext_op SPVIR_ADA_EXT_MIN le ext_op SPVIR_ADA_EXT_MAX
+          cap_flags = or cap_flags SPVIR_FLAG_ADA_EXT
+        end
+      end
+    end
+
+    if eq op SPVIR_OP_SHUFFLE_XOR
+      cap_flags = or cap_flags SPVIR_FLAG_USES_SHUFFLE
+    end
+
+    pos = add pos wc
+  end
+
+  if ne pos nwords
+    ret SPVIR_ERR_INSN_EOF
+  end
+
+  put out_meta SPVIR_META_VERSION ulong version
+  put out_meta SPVIR_META_BOUND ulong bound_id
+  put out_meta SPVIR_META_INSN_COUNT insn_count
+  put out_meta SPVIR_META_LOCAL_X local_x
+  put out_meta SPVIR_META_LOCAL_Y local_y
+  put out_meta SPVIR_META_LOCAL_Z local_z
+  put out_meta SPVIR_META_CAP_FLAGS cap_flags
+  put out_meta SPVIR_META_FN_COUNT fn_count
+  ret SPVIR_OK
+end
+
+note Validate decoded SPIR-V module metadata against a target backend.
+note SM_89 accepts Ada custom opcodes (200..213) and PhysicalStorageBuffer.
+note SM_120 rejects Ada custom opcodes but permits PhysicalStorageBuffer.
+note RDNA3, Xe2, AGX, and Vulkan 1.1 reject both Ada custom opcodes and PhysicalStorageBuffer.
+fn spvir_check_backend_compat meta view ulong * backend_id uint to int
+  ensures and ge result SPVIR_OK le result SPVIR_ERR_INCOMPAT_META
+  if lt len meta SPVIR_META_LEN
+    ret SPVIR_ERR_INCOMPAT_META
+  end
+  if not spvir_is_valid_backend backend_id
+    ret SPVIR_ERR_BACKEND
+  end
+
+  ver = get meta SPVIR_META_VERSION
+  bnd = get meta SPVIR_META_BOUND
+  icnt = get meta SPVIR_META_INSN_COUNT
+  fcnt = get meta SPVIR_META_FN_COUNT
+  flags = get meta SPVIR_META_CAP_FLAGS
+
+  if or lt ver ulong SPVIR_VER_MIN gt ver ulong SPVIR_VER_MAX
+    ret SPVIR_ERR_INCOMPAT_META
+  end
+  if or eq bnd 0 gt bnd ulong SPVIR_MAX_BOUND
+    ret SPVIR_ERR_INCOMPAT_META
+  end
+  if or eq icnt 0 eq fcnt 0
+    ret SPVIR_ERR_INCOMPAT_META
+  end
+
+  has_ada = ne and flags SPVIR_FLAG_ADA_EXT 0
+  has_phys = ne and flags SPVIR_FLAG_PHYS_STORAGE 0
+
+  if eq backend_id SPVIR_BE_SM89
+    ret SPVIR_OK
+  end
+
+  if has_ada
+    ret SPVIR_ERR_INCOMPAT_ADA_EXT
+  end
+
+  if eq backend_id SPVIR_BE_SM120
+    ret SPVIR_OK
+  end
+
+  if has_phys
+    ret SPVIR_ERR_INCOMPAT_PHYS_BUF
+  end
+
+  ret SPVIR_OK
+end

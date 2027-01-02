@@ -1,0 +1,276 @@
+note SPDX-License-Identifier: MIT
+note Host unit test + 12 negative-control mutants for src/ui/05_plat_common.om.
+
+text t_pass "PLAT_COMMON_TEST PASS\n"
+text t_fail "PLAT_COMMON_TEST FAIL step="
+
+fn platc_fail step ulong to int
+  ign = write 2 t_fail 0 len t_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 10 10
+  put b 1 uchar add 48 rem step 10
+  put b 2 10
+  ign2 = write 2 b 0 3
+  ret 1
+end
+
+fn main to int
+  ev = new uint 6 0
+  geom = new uint 5 0
+
+  note =======================================================================
+  note Positive Test 1: Bounded 128-slot FIFO push/pop with wrap-around
+  note =======================================================================
+  platc_ev_reset
+  if ne platc_ev_count 0
+    ret platc_fail 1
+  end
+
+  note Advance head and tail to mid-ring (slot 64) to force wrap-around
+  i = ulong 0
+  while lt i 64 bound 64
+    k = uint add 1 rem i 8
+    rc = platc_ev_push k uint i uint add i 100 uint add i 10 PLATC_MOD_SHIFT uint add i 1000
+    if ne rc PLATC_OK
+      ret platc_fail 2
+    end
+    i = add i 1
+  end
+  if ne platc_ev_count 64
+    ret platc_fail 3
+  end
+
+  i = ulong 0
+  while lt i 64 bound 64
+    rc = platc_ev_pop ev
+    if ne rc PLATC_OK
+      ret platc_fail 4
+    end
+    k = uint add 1 rem i 8
+    if ne get ev PLATC_EV_F_KIND k
+      ret platc_fail 5
+    end
+    if ne get ev PLATC_EV_F_X uint i
+      ret platc_fail 6
+    end
+    if ne get ev PLATC_EV_F_Y uint add i 100
+      ret platc_fail 7
+    end
+    if ne get ev PLATC_EV_F_CODE uint add i 10
+      ret platc_fail 8
+    end
+    if ne get ev PLATC_EV_F_MODS PLATC_MOD_SHIFT
+      ret platc_fail 9
+    end
+    if ne get ev PLATC_EV_F_EXTRA uint add i 1000
+      ret platc_fail 10
+    end
+    i = add i 1
+  end
+  if ne platc_ev_count 0
+    ret platc_fail 11
+  end
+
+  note Fill all 128 slots starting at slot 64 (wraps across 127 -> 0 -> 63)
+  i = ulong 0
+  while lt i 128 bound 128
+    k = uint add 1 rem i 8
+    rc = platc_ev_push k uint add i 200 uint add i 300 uint add i 1 PLATC_MOD_CTRL uint add i 5000
+    if ne rc PLATC_OK
+      ret platc_fail 12
+    end
+    i = add i 1
+  end
+  if ne platc_ev_count 128
+    ret platc_fail 13
+  end
+
+  note Negative Control Mutant 1: Overflow push on 128-full queue must fail closed
+  if ne platc_ev_push PLATC_EV_QUIT 0 0 0 0 0 PLATC_ERR_FULL
+    ret platc_fail 14
+  end
+  if ne platc_ev_count 128
+    ret platc_fail 15
+  end
+
+  note Pop all 128 wrapped events and verify exact FIFO ordering
+  i = ulong 0
+  while lt i 128 bound 128
+    rc = platc_ev_pop ev
+    if ne rc PLATC_OK
+      ret platc_fail 16
+    end
+    k = uint add 1 rem i 8
+    if ne get ev PLATC_EV_F_KIND k
+      ret platc_fail 17
+    end
+    if ne get ev PLATC_EV_F_X uint add i 200
+      ret platc_fail 18
+    end
+    if ne get ev PLATC_EV_F_Y uint add i 300
+      ret platc_fail 19
+    end
+    if ne get ev PLATC_EV_F_CODE uint add i 1
+      ret platc_fail 20
+    end
+    if ne get ev PLATC_EV_F_MODS PLATC_MOD_CTRL
+      ret platc_fail 21
+    end
+    if ne get ev PLATC_EV_F_EXTRA uint add i 5000
+      ret platc_fail 22
+    end
+    i = add i 1
+  end
+  if ne platc_ev_count 0
+    ret platc_fail 23
+  end
+
+  note =======================================================================
+  note Positive Test 2: Window geometry & HiDPI clamp
+  note =======================================================================
+  note 1280x800 @ 100% -> logical 1280x800, physical 1280x800
+  if ne platc_clamp_window 1280 800 100 geom PLATC_OK
+    ret platc_fail 24
+  end
+  if or ne get geom PLATC_GEOM_LOG_W 1280 ne get geom PLATC_GEOM_LOG_H 800
+    ret platc_fail 25
+  end
+  if or ne get geom PLATC_GEOM_PHYS_W 1280 ne get geom PLATC_GEOM_PHYS_H 800
+    ret platc_fail 26
+  end
+  if ne get geom PLATC_GEOM_SCALE_PCT 100
+    ret platc_fail 27
+  end
+
+  note 2560x1440 @ 150% -> logical 2560x1440, physical 3840x2160
+  if ne platc_clamp_window 2560 1440 150 geom PLATC_OK
+    ret platc_fail 28
+  end
+  if or ne get geom PLATC_GEOM_LOG_W 2560 ne get geom PLATC_GEOM_LOG_H 1440
+    ret platc_fail 29
+  end
+  if or ne get geom PLATC_GEOM_PHYS_W 3840 ne get geom PLATC_GEOM_PHYS_H 2160
+    ret platc_fail 30
+  end
+  if ne get geom PLATC_GEOM_SCALE_PCT 150
+    ret platc_fail 31
+  end
+
+  note 3840x2160 @ 200% -> logical 3840x2160, physical 7680x4320
+  if ne platc_clamp_window 3840 2160 200 geom PLATC_OK
+    ret platc_fail 32
+  end
+  if or ne get geom PLATC_GEOM_LOG_W 3840 ne get geom PLATC_GEOM_LOG_H 2160
+    ret platc_fail 33
+  end
+  if or ne get geom PLATC_GEOM_PHYS_W 7680 ne get geom PLATC_GEOM_PHYS_H 4320
+    ret platc_fail 34
+  end
+  if ne get geom PLATC_GEOM_SCALE_PCT 200
+    ret platc_fail 35
+  end
+
+  note Sub-minimum clamp: 320x200 @ 100% -> 640x480
+  if ne platc_clamp_window 320 200 100 geom PLATC_OK
+    ret platc_fail 36
+  end
+  if or ne get geom PLATC_GEOM_LOG_W 640 ne get geom PLATC_GEOM_LOG_H 480
+    ret platc_fail 37
+  end
+
+  note Super-maximum clamp: 5120x2880 @ 100% -> 3840x2160
+  if ne platc_clamp_window 5120 2880 100 geom PLATC_OK
+    ret platc_fail 38
+  end
+  if or ne get geom PLATC_GEOM_LOG_W 3840 ne get geom PLATC_GEOM_LOG_H 2160
+    ret platc_fail 39
+  end
+
+  note =======================================================================
+  note Positive Test 3: All 6 canonical Studio shortcuts
+  note =======================================================================
+  if ne platc_map_shortcut PLATC_KEY_ENTER PLATC_MOD_CTRL PLATC_ACT_GENERATE
+    ret platc_fail 40
+  end
+  if ne platc_map_shortcut PLATC_KEY_K PLATC_MOD_CTRL PLATC_ACT_PALETTE
+    ret platc_fail 41
+  end
+  if ne platc_map_shortcut PLATC_KEY_I PLATC_MOD_CTRL PLATC_ACT_AGENT_PANEL
+    ret platc_fail 42
+  end
+  if ne platc_map_shortcut PLATC_KEY_SLASH PLATC_MOD_CTRL PLATC_ACT_HELP
+    ret platc_fail 43
+  end
+  if ne platc_map_shortcut PLATC_KEY_ESC PLATC_MOD_NONE PLATC_ACT_CANCEL
+    ret platc_fail 44
+  end
+  if ne platc_map_shortcut PLATC_KEY_SPACE PLATC_MOD_NONE PLATC_ACT_PLAY_PAUSE
+    ret platc_fail 45
+  end
+
+  note =======================================================================
+  note Negative-Control Mutants (M2..M12; M1 overflow tested above)
+  note =======================================================================
+  note M2: Invalid event kind 0 (PLATC_EV_NONE)
+  if ne platc_ev_push 0 10 20 0 0 0 PLATC_ERR_KIND
+    ret platc_fail 46
+  end
+
+  note M3: Invalid event kind 99
+  if ne platc_ev_push 99 10 20 0 0 0 PLATC_ERR_KIND
+    ret platc_fail 47
+  end
+
+  note M4: Pop on empty queue
+  if ne platc_ev_pop ev PLATC_ERR_EMPTY
+    ret platc_fail 48
+  end
+
+  note M5: Pop with undersized out_ev buffer (len 4 < 6)
+  short_ev = new uint 4 0
+  if ne platc_ev_pop short_ev PLATC_ERR_BUF
+    ret platc_fail 49
+  end
+
+  note M6: Geometry w=0
+  if ne platc_clamp_window 0 800 100 geom PLATC_ERR_DIM
+    ret platc_fail 50
+  end
+
+  note M7: Geometry h=0
+  if ne platc_clamp_window 1280 0 100 geom PLATC_ERR_DIM
+    ret platc_fail 51
+  end
+
+  note M8: Geometry scale_pct=50 (< 100)
+  if ne platc_clamp_window 1280 800 50 geom PLATC_ERR_SCALE
+    ret platc_fail 52
+  end
+
+  note M9: Geometry scale_pct=400 (> 300)
+  if ne platc_clamp_window 1280 800 400 geom PLATC_ERR_SCALE
+    ret platc_fail 53
+  end
+
+  note M10: Geometry out_geom too short (len 4 < 5)
+  short_geom = new uint 4 0
+  if ne platc_clamp_window 1280 800 100 short_geom PLATC_ERR_BUF
+    ret platc_fail 54
+  end
+
+  note M11: Unknown shortcut key returns PLATC_ACT_NONE
+  if ne platc_map_shortcut 999 PLATC_MOD_CTRL PLATC_ACT_NONE
+    ret platc_fail 55
+  end
+
+  note M12: Wrong modifier on known key returns PLATC_ACT_NONE
+  if ne platc_map_shortcut PLATC_KEY_ENTER PLATC_MOD_NONE PLATC_ACT_NONE
+    ret platc_fail 56
+  end
+  if ne platc_map_shortcut PLATC_KEY_ESC PLATC_MOD_CTRL PLATC_ACT_NONE
+    ret platc_fail 57
+  end
+
+  ign = write 1 t_pass 0 len t_pass
+  ret 0
+end

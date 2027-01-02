@@ -1,0 +1,412 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/spv_ir.om (Shared SPIR-V 1.3 Front-End Decoder & Validator)
+note Composes after: (hdr om2), src/gpu/spv_asm.om, src/gpu/spv_vk_lower.om,
+note   src/gpu/spv_fp8.om, src/gpu/spv_flash_attn.om, src/gpu/spv_dit_ops.om, src/gpu/spv_ir.om.
+
+global vkIo uchar 65536
+
+text tSpvIrPass "SPV_IR_TEST PASS\n"
+text tSpvIrFail "SPV_IR_TEST FAIL step="
+
+fn vk_w32 o ulong v uint to void
+  put vkIo o uchar and v 255
+  put vkIo add o 1 uchar and shr v 8 255
+  put vkIo add o 2 uchar and shr v 16 255
+  put vkIo add o 3 uchar and shr v 24 255
+end
+
+fn vk_r32 o ulong to uint
+  b0 = uint get vkIo o
+  b1 = uint get vkIo add o 1
+  b2 = uint get vkIo add o 2
+  b3 = uint get vkIo add o 3
+  ret or b0 or shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn t_die step ulong to void
+  ign1 = write 2 tSpvIrFail 0 len tSpvIrFail
+  b = new uchar 4 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  exit 1
+end
+
+fn t_op wc uint op uint to uint
+  ret or shl wc 16 op
+end
+
+fn t_load_spv_words dst edit uint * spv_sz ulong to ulong
+  nw = div spv_sz 4
+  for i ulong nw bound 16384
+    put dst i vk_r32 add SPV_BASE mul i 4
+  end
+  ret nw
+end
+
+fn t_load_vks_words dst edit uint * nw ulong to void
+  for i ulong nw bound 16384
+    put dst i get vksSpvOut i
+  end
+end
+
+note Build a minimal valid SPIR-V 1.3 compute shader in dst[0..nw)
+fn t_build_minimal_shader dst edit uint * extra_cap uint addr_model uint add_ada_ext bool to ulong
+  p = ulong 0
+  note Header: magic, version 1.3, gen=0, bound=16, schema=0
+  put dst p SPVIR_MAGIC
+  p = add p 1
+  put dst p 0x00010300
+  p = add p 1
+  put dst p 0
+  p = add p 1
+  put dst p 16
+  p = add p 1
+  put dst p 0
+  p = add p 1
+
+  note OpCapability Shader (1)
+  put dst p t_op 2 17
+  p = add p 1
+  put dst p 1
+  p = add p 1
+
+  if ne extra_cap 0
+    put dst p t_op 2 17
+    p = add p 1
+    put dst p extra_cap
+    p = add p 1
+  end
+
+  note OpMemoryModel(addr_model, GLSL450=1)
+  put dst p t_op 3 14
+  p = add p 1
+  put dst p addr_model
+  p = add p 1
+  put dst p 1
+  p = add p 1
+
+  note OpEntryPoint GLCompute(5) %4 "main"
+  put dst p t_op 5 15
+  p = add p 1
+  put dst p 5
+  p = add p 1
+  put dst p 4
+  p = add p 1
+  put dst p 0x6e69616d
+  p = add p 1
+  put dst p 0
+  p = add p 1
+
+  note OpExecutionMode %4 LocalSize(17) 8 4 2
+  put dst p t_op 6 16
+  p = add p 1
+  put dst p 4
+  p = add p 1
+  put dst p 17
+  p = add p 1
+  put dst p 8
+  p = add p 1
+  put dst p 4
+  p = add p 1
+  put dst p 2
+  p = add p 1
+
+  note OpFunction %2 %4 0 %3
+  put dst p t_op 5 54
+  p = add p 1
+  put dst p 2
+  p = add p 1
+  put dst p 4
+  p = add p 1
+  put dst p 0
+  p = add p 1
+  put dst p 3
+  p = add p 1
+
+  if add_ada_ext
+    note OpExtInst %6 %10 %1 206 (Ada-only custom opcode)
+    put dst p t_op 5 12
+    p = add p 1
+    put dst p 6
+    p = add p 1
+    put dst p 10
+    p = add p 1
+    put dst p 1
+    p = add p 1
+    put dst p 206
+    p = add p 1
+  end
+
+  note OpFunctionEnd
+  put dst p t_op 1 56
+  p = add p 1
+  ret p
+end
+
+fn main to int
+  words = new uint 16384 0
+  vk_words = new uint 16384 0
+  mut_words = new uint 64 0
+  meta = new ulong 8 0
+  meta_vk = new ulong 8 0
+
+  note =======================================================================
+  note POSITIVE TEST 1: Real FP8 E4M3FN GEMM shader (spv_fp8.om)
+  note =======================================================================
+  sz_fp8 = emit_fp8_e4m3_gemm_buf 16
+  nw_fp8 = t_load_spv_words words sz_fp8
+  rc = spvir_parse_module words nw_fp8 meta
+  if ne rc SPVIR_OK
+    t_die 10
+  end
+  if ne get meta SPVIR_META_VERSION 0x00010300
+    t_die 11
+  end
+  if ne get meta SPVIR_META_BOUND 310
+    t_die 12
+  end
+  if lt get meta SPVIR_META_INSN_COUNT 100
+    t_die 13
+  end
+  if or ne get meta SPVIR_META_LOCAL_X 16 or ne get meta SPVIR_META_LOCAL_Y 16 ne get meta SPVIR_META_LOCAL_Z 1
+    t_die 14
+  end
+  if ne get meta SPVIR_META_FN_COUNT 1
+    t_die 15
+  end
+  if not spvir_has_flag meta SPVIR_FLAG_SHADER
+    t_die 16
+  end
+  if not spvir_has_flag meta SPVIR_FLAG_ENTRY_COMPUTE
+    t_die 17
+  end
+  if or spvir_has_flag meta SPVIR_FLAG_ADA_EXT spvir_has_flag meta SPVIR_FLAG_PHYS_STORAGE
+    t_die 18
+  end
+  note Compatible with all 6 backends
+  for be ulong 6 bound 6
+    if ne spvir_check_backend_compat meta uint add be 1 SPVIR_OK
+      t_die 19
+    end
+  end
+
+  note Lower via vks_prepare_spv and re-verify on VK11
+  nw_fp8_vk = vks_prepare_spv SPV_BASE sz_fp8
+  if eq nw_fp8_vk 0
+    t_die 20
+  end
+  t_load_vks_words vk_words nw_fp8_vk
+  rc = spvir_parse_module vk_words nw_fp8_vk meta_vk
+  if ne rc SPVIR_OK
+    t_die 21
+  end
+  if or ne get meta_vk SPVIR_META_LOCAL_X 16 or ne get meta_vk SPVIR_META_LOCAL_Y 16 ne get meta_vk SPVIR_META_LOCAL_Z 1
+    t_die 22
+  end
+  if ne get meta_vk SPVIR_META_FN_COUNT 1
+    t_die 23
+  end
+  if ne spvir_check_backend_compat meta_vk SPVIR_BE_VK11 SPVIR_OK
+    t_die 24
+  end
+
+  note =======================================================================
+  note POSITIVE TEST 2: Real FlashAttention-2 shader (spv_flash_attn.om)
+  note =======================================================================
+  sz_fa = emit_flash_attn_f32_buf 15
+  nw_fa = t_load_spv_words words sz_fa
+  rc = spvir_parse_module words nw_fa meta
+  if ne rc SPVIR_OK
+    t_die 30
+  end
+  if ne get meta SPVIR_META_BOUND 500
+    t_die 31
+  end
+  if or ne get meta SPVIR_META_LOCAL_X 32 or ne get meta SPVIR_META_LOCAL_Y 1 ne get meta SPVIR_META_LOCAL_Z 1
+    t_die 32
+  end
+  if ne get meta SPVIR_META_FN_COUNT 1
+    t_die 33
+  end
+  if lt get meta SPVIR_META_INSN_COUNT 150
+    t_die 34
+  end
+  if not spvir_has_flag meta SPVIR_FLAG_USES_SHUFFLE
+    t_die 35
+  end
+  raw_fa_insns = get meta SPVIR_META_INSN_COUNT
+
+  note vks_prepare_spv auto-injects OpCapability GroupNonUniformShuffle (65) -> +1 instruction
+  nw_fa_vk = vks_prepare_spv SPV_BASE sz_fa
+  if eq nw_fa_vk 0
+    t_die 36
+  end
+  t_load_vks_words vk_words nw_fa_vk
+  rc = spvir_parse_module vk_words nw_fa_vk meta_vk
+  if ne rc SPVIR_OK
+    t_die 37
+  end
+  if ne get meta_vk SPVIR_META_INSN_COUNT add raw_fa_insns 1
+    t_die 38
+  end
+  if not spvir_has_flag meta_vk SPVIR_FLAG_GROUP_SHUFFLE
+    t_die 39
+  end
+  if or ne spvir_check_backend_compat meta_vk SPVIR_BE_SM89 SPVIR_OK ne spvir_check_backend_compat meta_vk SPVIR_BE_VK11 SPVIR_OK
+    t_die 40
+  end
+
+  note =======================================================================
+  note POSITIVE TEST 3: Real DiT RMSNorm shader (spv_dit_ops.om)
+  note =======================================================================
+  sz_rms = emit_ditop_rmsnorm_buf 15
+  nw_rms = t_load_spv_words words sz_rms
+  rc = spvir_parse_module words nw_rms meta
+  if ne rc SPVIR_OK
+    t_die 50
+  end
+  if ne get meta SPVIR_META_BOUND 170
+    t_die 51
+  end
+  if or ne get meta SPVIR_META_LOCAL_X 32 or ne get meta SPVIR_META_LOCAL_Y 1 ne get meta SPVIR_META_LOCAL_Z 1
+    t_die 52
+  end
+  if ne get meta SPVIR_META_FN_COUNT 1
+    t_die 53
+  end
+  if lt get meta SPVIR_META_INSN_COUNT 50
+    t_die 54
+  end
+  nw_rms_vk = vks_prepare_spv SPV_BASE sz_rms
+  if eq nw_rms_vk 0
+    t_die 55
+  end
+  t_load_vks_words vk_words nw_rms_vk
+  rc = spvir_parse_module vk_words nw_rms_vk meta_vk
+  if ne rc SPVIR_OK
+    t_die 56
+  end
+  if or ne spvir_check_backend_compat meta_vk SPVIR_BE_SM89 SPVIR_OK ne spvir_check_backend_compat meta_vk SPVIR_BE_VK11 SPVIR_OK
+    t_die 57
+  end
+
+  note =======================================================================
+  note NEGATIVE-CONTROL MUTANTS (11 fail-closed checks)
+  note =======================================================================
+
+  note Mutant 1: Bad magic (0xdeadbeef)
+  nw_m = t_build_minimal_shader mut_words 0 0 false
+  put mut_words 0 uint 0xdeadbeef
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_ERR_MAGIC
+    t_die 101
+  end
+
+  note Mutant 2: Truncated header (< 5 words)
+  nw_m = t_build_minimal_shader mut_words 0 0 false
+  if ne spvir_parse_module mut_words 4 meta SPVIR_ERR_TRUNC
+    t_die 102
+  end
+
+  note Mutant 3: Out-of-range SPIR-V version (0x00020000)
+  nw_m = t_build_minimal_shader mut_words 0 0 false
+  put mut_words 1 0x00020000
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_ERR_VERSION
+    t_die 103
+  end
+
+  note Mutant 4: bound == 0
+  nw_m = t_build_minimal_shader mut_words 0 0 false
+  put mut_words 3 0
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_ERR_BOUND
+    t_die 104
+  end
+
+  note Mutant 5: bound > 65536 (65537)
+  nw_m = t_build_minimal_shader mut_words 0 0 false
+  put mut_words 3 65537
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_ERR_BOUND
+    t_die 105
+  end
+
+  note Mutant 6: schema != 0
+  nw_m = t_build_minimal_shader mut_words 0 0 false
+  put mut_words 4 1
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_ERR_SCHEMA
+    t_die 106
+  end
+
+  note Mutant 7: Instruction word count == 0
+  nw_m = t_build_minimal_shader mut_words 0 0 false
+  put mut_words 5 17
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_ERR_INSN_ZERO
+    t_die 107
+  end
+
+  note Mutant 8: Instruction word count past EOF
+  nw_m = t_build_minimal_shader mut_words 0 0 false
+  put mut_words sub nw_m 1 t_op 4 56
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_ERR_INSN_EOF
+    t_die 108
+  end
+
+  note Mutant 9: Unknown backend_id (0 and 99)
+  nw_m = t_build_minimal_shader mut_words 0 0 false
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_OK
+    t_die 109
+  end
+  if ne spvir_check_backend_compat meta 0 SPVIR_ERR_BACKEND
+    t_die 110
+  end
+  if ne spvir_check_backend_compat meta 99 SPVIR_ERR_BACKEND
+    t_die 111
+  end
+
+  note Mutant 10: Ada-only custom OpExtInst 206 accepted on SM89, rejected on VK11/SM120/RDNA3
+  nw_m = t_build_minimal_shader mut_words 0 0 true
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_OK
+    t_die 112
+  end
+  if not spvir_has_flag meta SPVIR_FLAG_ADA_EXT
+    t_die 113
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_SM89 SPVIR_OK
+    t_die 114
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_VK11 SPVIR_ERR_INCOMPAT_ADA_EXT
+    t_die 115
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_SM120 SPVIR_ERR_INCOMPAT_ADA_EXT
+    t_die 116
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_RDNA3 SPVIR_ERR_INCOMPAT_ADA_EXT
+    t_die 117
+  end
+
+  note Mutant 11: PhysicalStorageBuffer (5347/5348) accepted on SM89/SM120, rejected on VK11/RDNA3
+  nw_m = t_build_minimal_shader mut_words 5347 5348 false
+  if ne spvir_parse_module mut_words nw_m meta SPVIR_OK
+    t_die 118
+  end
+  if not spvir_has_flag meta SPVIR_FLAG_PHYS_STORAGE
+    t_die 119
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_SM89 SPVIR_OK
+    t_die 120
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_SM120 SPVIR_OK
+    t_die 121
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_VK11 SPVIR_ERR_INCOMPAT_PHYS_BUF
+    t_die 122
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_RDNA3 SPVIR_ERR_INCOMPAT_PHYS_BUF
+    t_die 123
+  end
+
+  ign = write 1 tSpvIrPass 0 len tSpvIrPass
+  ret 0
+end

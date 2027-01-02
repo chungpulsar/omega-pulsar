@@ -1,0 +1,510 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Unified DiT Execution Runtime (src/gpu/dit_runtime.om).
+note Provides:
+note   1. One-shot SM_89 Pipeline Cache (ditrt_init, ditrt_compile_all): compiles all 7 shared
+note      SPIR-V 1.3 DiT shaders ONCE on init (FP8 E4M3FN GEMM, Blackwell NVFP4 E2M1 GEMM,
+note      O(N) Tiled FlashAttention-2, RMSNorm, RoPE, SwiGLU, AdaLN-Zero) with zero per-step
+note      recompilation.
+note   2. Quant-Agnostic Linear Dispatcher (ditrt_linear_dispatch): dispatches DITRT_QTYPE_FP8 (1)
+note      via spv_fp8 or DITRT_QTYPE_NVFP4 (2) via spv_nvfp4 from one unified entry point, failing
+note      closed (DITRT_ERR_QTYPE) on unknown/unsupported quant types.
+note   3. Unified DiT Block Primitives (ditrt_flash_attn, ditrt_rmsnorm, ditrt_rope, ditrt_swiglu,
+note      ditrt_adaln_zero) + VRAM Streaming Planner (ditrt_plan_vram_stream -> sdma_plan_budget).
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, spv_fp8.om, spv_nvfp4.om,
+note   spv_flash_attn.om, spv_dit_ops.om, stream_dma.om.
+note Unique symbol prefixes: DITRT_ (constants), ditrt_ (functions/globals).
+
+note =========================================================================
+note Constants: Status Codes, Quantization Types, Pipeline Cache Slots
+note =========================================================================
+const DITRT_OK               int 0
+const DITRT_ERR_UNINIT       int 1
+const DITRT_ERR_QTYPE        int 2
+const DITRT_ERR_DIM          int 3
+const DITRT_ERR_COMPILE      int 4
+const DITRT_ERR_DISPATCH     int 5
+const DITRT_ERR_CFG          int 6
+const DITRT_ERR_VRAM         int 7
+
+const DITRT_QTYPE_FP8        uint 1
+const DITRT_QTYPE_NVFP4      uint 2
+
+const DITRT_PIPE_FP8         ulong 0
+const DITRT_PIPE_NVFP4       ulong 1
+const DITRT_PIPE_FLASH_ATTN  ulong 2
+const DITRT_PIPE_RMSNORM     ulong 3
+const DITRT_PIPE_ROPE        ulong 4
+const DITRT_PIPE_SWIGLU      ulong 5
+const DITRT_PIPE_ADALN_ZERO  ulong 6
+const DITRT_NUM_PIPES        ulong 7
+
+note Push-constant staging offset inside vkIo (matches direct SM_89 runtime convention)
+const DITRT_PC_OFF           ulong 3072
+const DITRT_LINEAR_CFG_LEN   ulong 8
+
+note =========================================================================
+note Runtime State Globals
+note =========================================================================
+global ditrtInit             uint 1
+global ditrtCompiled         uint 1
+global ditrtLastErr          int 1
+global ditrtCompileCount     ulong 1
+global ditrtDispatchCount    ulong 1
+global ditrtPipes            ulong 7
+
+note =========================================================================
+note 1. Pipeline Cache Initialization & One-Shot Shader Compilation
+note =========================================================================
+
+fn ditrt_reset to void
+  put ditrtInit 0 0
+  put ditrtCompiled 0 0
+  put ditrtLastErr 0 DITRT_OK
+  put ditrtCompileCount 0 0
+  put ditrtDispatchCount 0 0
+  for i ulong DITRT_NUM_PIPES bound 7
+    put ditrtPipes i 0
+  end
+end
+
+note Compile all 7 shared DiT SPIR-V 1.3 shaders ONCE into cached SM_89 GPU pipelines.
+note Idempotent: subsequent calls return DITRT_OK immediately with zero recompilation.
+fn ditrt_compile_all to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  if ne get ditrtCompiled 0 0
+    put ditrtLastErr 0 DITRT_OK
+    ret DITRT_OK
+  end
+
+  sz_fp8 = emit_fp8_e4m3_gemm
+  p_fp8 = vk_create_pipeline SPV_BASE sz_fp8
+  if eq p_fp8 0
+    put ditrtLastErr 0 DITRT_ERR_COMPILE
+    ret DITRT_ERR_COMPILE
+  end
+  put ditrtPipes DITRT_PIPE_FP8 p_fp8
+
+  sz_nv4 = emit_nvfp4_gemm
+  p_nv4 = vk_create_pipeline SPV_BASE sz_nv4
+  if eq p_nv4 0
+    put ditrtLastErr 0 DITRT_ERR_COMPILE
+    ret DITRT_ERR_COMPILE
+  end
+  put ditrtPipes DITRT_PIPE_NVFP4 p_nv4
+
+  sz_fa = emit_flash_attn_f32_buf 15
+  p_fa = vk_create_pipeline SPV_BASE sz_fa
+  if eq p_fa 0
+    put ditrtLastErr 0 DITRT_ERR_COMPILE
+    ret DITRT_ERR_COMPILE
+  end
+  put ditrtPipes DITRT_PIPE_FLASH_ATTN p_fa
+
+  sz_rms = emit_ditop_rmsnorm_buf 15
+  p_rms = vk_create_pipeline SPV_BASE sz_rms
+  if eq p_rms 0
+    put ditrtLastErr 0 DITRT_ERR_COMPILE
+    ret DITRT_ERR_COMPILE
+  end
+  put ditrtPipes DITRT_PIPE_RMSNORM p_rms
+
+  sz_rope = emit_ditop_rope_buf 15
+  p_rope = vk_create_pipeline SPV_BASE sz_rope
+  if eq p_rope 0
+    put ditrtLastErr 0 DITRT_ERR_COMPILE
+    ret DITRT_ERR_COMPILE
+  end
+  put ditrtPipes DITRT_PIPE_ROPE p_rope
+
+  sz_swi = emit_ditop_swiglu_buf 15
+  p_swi = vk_create_pipeline SPV_BASE sz_swi
+  if eq p_swi 0
+    put ditrtLastErr 0 DITRT_ERR_COMPILE
+    ret DITRT_ERR_COMPILE
+  end
+  put ditrtPipes DITRT_PIPE_SWIGLU p_swi
+
+  sz_ada = emit_ditop_adaln_zero_buf 15
+  p_ada = vk_create_pipeline SPV_BASE sz_ada
+  if eq p_ada 0
+    put ditrtLastErr 0 DITRT_ERR_COMPILE
+    ret DITRT_ERR_COMPILE
+  end
+  put ditrtPipes DITRT_PIPE_ADALN_ZERO p_ada
+
+  put ditrtCompileCount 0 add get ditrtCompileCount 0 DITRT_NUM_PIPES
+  put ditrtCompiled 0 1
+  put ditrtInit 0 1
+  put ditrtLastErr 0 DITRT_OK
+  ret DITRT_OK
+end
+
+note Initialize direct SM_89 GPU context + arenas and pre-compile all 7 cached pipelines.
+fn ditrt_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  ditrt_reset
+  if or eq work_sz 0 or eq wt_sz 0 or eq lora_sz 0 eq stage_sz 0
+    put ditrtLastErr 0 DITRT_ERR_DIM
+    ret DITRT_ERR_DIM
+  end
+  if not vk_init work_sz wt_sz lora_sz stage_sz
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  rc = ditrt_compile_all
+  if ne rc DITRT_OK
+    ret rc
+  end
+  put ditrtInit 0 1
+  put ditrtLastErr 0 DITRT_OK
+  ret DITRT_OK
+end
+
+note =========================================================================
+note 2. Quant-Agnostic Linear Dispatcher (FP8 E4M3FN & Blackwell NVFP4 E2M1)
+note cfg[0..7]:
+note   cfg[0] = M         (rows of A and C; > 0)
+note   cfg[1] = N         (cols of C, rows of B; > 0)
+note   cfg[2] = K         (inner dim; > 0; multiple of 4 for FP8, multiple of 16 for NVFP4)
+note   cfg[3] = offA      (f32 element offset of A in VK_BUF_WORK)
+note   cfg[4] = offB      (u32 word offset of packed weights B in VK_BUF_WT)
+note   cfg[5] = offBScale (u32 word offset of E4M3 micro-block scales in VK_BUF_WT; NVFP4 only)
+note   cfg[6] = offScale  (f32 element offset of per-row FP32 scale S[N] in VK_BUF_WT)
+note   cfg[7] = offC      (f32 element offset of output C in VK_BUF_WORK)
+note =========================================================================
+fn ditrt_linear_dispatch qtype uint cfg view ulong * to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  if eq get ditrtInit 0 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  if lt len cfg DITRT_LINEAR_CFG_LEN
+    put ditrtLastErr 0 DITRT_ERR_CFG
+    ret DITRT_ERR_CFG
+  end
+
+  m_dim = get cfg 0
+  n_dim = get cfg 1
+  k_dim = get cfg 2
+  off_a = get cfg 3
+  off_b = get cfg 4
+  off_bs = get cfg 5
+  off_sc = get cfg 6
+  off_c = get cfg 7
+
+  if or eq m_dim 0 or eq n_dim 0 eq k_dim 0
+    put ditrtLastErr 0 DITRT_ERR_DIM
+    ret DITRT_ERR_DIM
+  end
+
+  if eq qtype DITRT_QTYPE_FP8
+    if ne rem k_dim 4 0
+      put ditrtLastErr 0 DITRT_ERR_DIM
+      ret DITRT_ERR_DIM
+    end
+    pipe_fp8 = get ditrtPipes DITRT_PIPE_FP8
+    if eq pipe_fp8 0
+      put ditrtLastErr 0 DITRT_ERR_UNINIT
+      ret DITRT_ERR_UNINIT
+    end
+    k4 = div k_dim 4
+    vk_w32 DITRT_PC_OFF uint m_dim
+    vk_w32 add DITRT_PC_OFF 4 uint n_dim
+    vk_w32 add DITRT_PC_OFF 8 uint k4
+    vk_w32 add DITRT_PC_OFF 12 uint off_a
+    vk_w32 add DITRT_PC_OFF 16 uint off_b
+    vk_w32 add DITRT_PC_OFF 20 uint off_sc
+    vk_w32 add DITRT_PC_OFF 24 uint off_c
+    if not vk_cmd_begin
+      put ditrtLastErr 0 DITRT_ERR_DISPATCH
+      ret DITRT_ERR_DISPATCH
+    end
+    gx = div add n_dim 15 16
+    gy = div add m_dim 15 16
+    vk_cmd_dispatch pipe_fp8 DITRT_PC_OFF SPVFP8_PC_BYTES gx gy 1
+    if not vk_cmd_submit_wait
+      put ditrtLastErr 0 DITRT_ERR_DISPATCH
+      ret DITRT_ERR_DISPATCH
+    end
+    put ditrtDispatchCount 0 add get ditrtDispatchCount 0 1
+    put ditrtLastErr 0 DITRT_OK
+    ret DITRT_OK
+  end
+
+  if eq qtype DITRT_QTYPE_NVFP4
+    if ne rem k_dim 16 0
+      put ditrtLastErr 0 DITRT_ERR_DIM
+      ret DITRT_ERR_DIM
+    end
+    pipe_nv4 = get ditrtPipes DITRT_PIPE_NVFP4
+    if eq pipe_nv4 0
+      put ditrtLastErr 0 DITRT_ERR_UNINIT
+      ret DITRT_ERR_UNINIT
+    end
+    k16 = div k_dim 16
+    vk_w32 DITRT_PC_OFF uint m_dim
+    vk_w32 add DITRT_PC_OFF 4 uint n_dim
+    vk_w32 add DITRT_PC_OFF 8 uint k16
+    vk_w32 add DITRT_PC_OFF 12 uint off_a
+    vk_w32 add DITRT_PC_OFF 16 uint off_b
+    vk_w32 add DITRT_PC_OFF 20 uint off_bs
+    vk_w32 add DITRT_PC_OFF 24 uint off_sc
+    vk_w32 add DITRT_PC_OFF 28 uint off_c
+    if not vk_cmd_begin
+      put ditrtLastErr 0 DITRT_ERR_DISPATCH
+      ret DITRT_ERR_DISPATCH
+    end
+    gx = div add n_dim 15 16
+    gy = div add m_dim 15 16
+    vk_cmd_dispatch pipe_nv4 DITRT_PC_OFF SPVNV4_PC_BYTES gx gy 1
+    if not vk_cmd_submit_wait
+      put ditrtLastErr 0 DITRT_ERR_DISPATCH
+      ret DITRT_ERR_DISPATCH
+    end
+    put ditrtDispatchCount 0 add get ditrtDispatchCount 0 1
+    put ditrtLastErr 0 DITRT_OK
+    ret DITRT_OK
+  end
+
+  note Fail closed on unknown or unsupported quantization type
+  put ditrtLastErr 0 DITRT_ERR_QTYPE
+  ret DITRT_ERR_QTYPE
+end
+
+note =========================================================================
+note 3. Unified DiT Block GPU Dispatch Primitives (<= 8 ABI slots each)
+note =========================================================================
+
+note O(N) VRAM Tiled FlashAttention-2 dispatch on VK_BUF_WORK.
+fn ditrt_flash_attn off_q ulong off_k ulong off_v ulong off_o ulong seq_len ulong hd ulong causal uint scale_bits uint to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  if eq get ditrtInit 0 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  if or eq seq_len 0 or eq hd 0 gt hd ulong SPVFA_MAX_D
+    put ditrtLastErr 0 DITRT_ERR_DIM
+    ret DITRT_ERR_DIM
+  end
+  if gt causal 1
+    put ditrtLastErr 0 DITRT_ERR_CFG
+    ret DITRT_ERR_CFG
+  end
+  pipe = get ditrtPipes DITRT_PIPE_FLASH_ATTN
+  if eq pipe 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  vk_w32 DITRT_PC_OFF uint off_q
+  vk_w32 add DITRT_PC_OFF 4 uint off_k
+  vk_w32 add DITRT_PC_OFF 8 uint off_v
+  vk_w32 add DITRT_PC_OFF 12 uint off_o
+  vk_w32 add DITRT_PC_OFF 16 uint seq_len
+  vk_w32 add DITRT_PC_OFF 20 uint hd
+  vk_w32 add DITRT_PC_OFF 24 causal
+  vk_w32 add DITRT_PC_OFF 28 scale_bits
+  if not vk_cmd_begin
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  vk_cmd_dispatch pipe DITRT_PC_OFF 32 seq_len 1 1
+  if not vk_cmd_submit_wait
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  put ditrtDispatchCount 0 add get ditrtDispatchCount 0 1
+  put ditrtLastErr 0 DITRT_OK
+  ret DITRT_OK
+end
+
+note Per-row RMSNorm dispatch on VK_BUF_WORK.
+fn ditrt_rmsnorm off_x ulong off_w ulong off_out ulong rows ulong dim ulong eps_bits uint to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  if eq get ditrtInit 0 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  if or eq rows 0 eq dim 0
+    put ditrtLastErr 0 DITRT_ERR_DIM
+    ret DITRT_ERR_DIM
+  end
+  pipe = get ditrtPipes DITRT_PIPE_RMSNORM
+  if eq pipe 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  vk_w32 DITRT_PC_OFF uint off_x
+  vk_w32 add DITRT_PC_OFF 4 uint off_w
+  vk_w32 add DITRT_PC_OFF 8 uint off_out
+  vk_w32 add DITRT_PC_OFF 12 uint rows
+  vk_w32 add DITRT_PC_OFF 16 uint dim
+  vk_w32 add DITRT_PC_OFF 20 eps_bits
+  if not vk_cmd_begin
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  vk_cmd_dispatch pipe DITRT_PC_OFF 24 rows 1 1
+  if not vk_cmd_submit_wait
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  put ditrtDispatchCount 0 add get ditrtDispatchCount 0 1
+  put ditrtLastErr 0 DITRT_OK
+  ret DITRT_OK
+end
+
+note Interleaved RoPE dispatch on VK_BUF_WORK.
+fn ditrt_rope off_in ulong off_cos ulong off_sin ulong off_out ulong total_pairs ulong to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  if eq get ditrtInit 0 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  if eq total_pairs 0
+    put ditrtLastErr 0 DITRT_ERR_DIM
+    ret DITRT_ERR_DIM
+  end
+  pipe = get ditrtPipes DITRT_PIPE_ROPE
+  if eq pipe 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  vk_w32 DITRT_PC_OFF uint off_in
+  vk_w32 add DITRT_PC_OFF 4 uint off_cos
+  vk_w32 add DITRT_PC_OFF 8 uint off_sin
+  vk_w32 add DITRT_PC_OFF 12 uint off_out
+  vk_w32 add DITRT_PC_OFF 16 uint total_pairs
+  if not vk_cmd_begin
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  gx = div add total_pairs 63 64
+  vk_cmd_dispatch pipe DITRT_PC_OFF 20 gx 1 1
+  if not vk_cmd_submit_wait
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  put ditrtDispatchCount 0 add get ditrtDispatchCount 0 1
+  put ditrtLastErr 0 DITRT_OK
+  ret DITRT_OK
+end
+
+note Elementwise SwiGLU dispatch on VK_BUF_WORK: out = silu(gate) * up.
+fn ditrt_swiglu off_gate ulong off_up ulong off_out ulong n ulong to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  if eq get ditrtInit 0 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  if eq n 0
+    put ditrtLastErr 0 DITRT_ERR_DIM
+    ret DITRT_ERR_DIM
+  end
+  pipe = get ditrtPipes DITRT_PIPE_SWIGLU
+  if eq pipe 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  vk_w32 DITRT_PC_OFF uint off_gate
+  vk_w32 add DITRT_PC_OFF 4 uint off_up
+  vk_w32 add DITRT_PC_OFF 8 uint off_out
+  vk_w32 add DITRT_PC_OFF 12 uint n
+  if not vk_cmd_begin
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  gx = div add n 63 64
+  vk_cmd_dispatch pipe DITRT_PC_OFF 16 gx 1 1
+  if not vk_cmd_submit_wait
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  put ditrtDispatchCount 0 add get ditrtDispatchCount 0 1
+  put ditrtLastErr 0 DITRT_OK
+  ret DITRT_OK
+end
+
+note Per-row LayerNorm + AdaLN-Zero modulation dispatch on VK_BUF_WORK.
+fn ditrt_adaln_zero off_x ulong off_mod ulong off_out ulong rows ulong dim ulong eps_bits uint to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  if eq get ditrtInit 0 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  if or eq rows 0 eq dim 0
+    put ditrtLastErr 0 DITRT_ERR_DIM
+    ret DITRT_ERR_DIM
+  end
+  pipe = get ditrtPipes DITRT_PIPE_ADALN_ZERO
+  if eq pipe 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  vk_w32 DITRT_PC_OFF uint off_x
+  vk_w32 add DITRT_PC_OFF 4 uint off_mod
+  vk_w32 add DITRT_PC_OFF 8 uint off_out
+  vk_w32 add DITRT_PC_OFF 12 uint rows
+  vk_w32 add DITRT_PC_OFF 16 uint dim
+  vk_w32 add DITRT_PC_OFF 20 eps_bits
+  if not vk_cmd_begin
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  vk_cmd_dispatch pipe DITRT_PC_OFF 24 rows 1 1
+  if not vk_cmd_submit_wait
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  put ditrtDispatchCount 0 add get ditrtDispatchCount 0 1
+  put ditrtLastErr 0 DITRT_OK
+  ret DITRT_OK
+end
+
+note =========================================================================
+note 4. VRAM Streaming Budget Planner (delegates to stream_dma.om)
+note =========================================================================
+
+note Plan optimal resident vs streamed DiT layers for 8/12/16/24 GB VRAM tiers.
+note Returns exact peak VRAM MiB on success, or 0 on fail-closed error.
+fn ditrt_plan_vram_stream vram_free_mb ulong fixed_overhead_mb ulong num_layers ulong layer_mb ulong to ulong
+  ensures le result vram_free_mb
+  peak = sdma_plan_budget vram_free_mb fixed_overhead_mb num_layers layer_mb
+  if eq peak 0
+    put ditrtLastErr 0 DITRT_ERR_VRAM
+    ret 0
+  end
+  put ditrtLastErr 0 DITRT_OK
+  ret peak
+end
+
+note =========================================================================
+note 5. Inspection & Telemetry Accessors
+note =========================================================================
+
+fn ditrt_is_init to uint
+  ret get ditrtInit 0
+end
+
+fn ditrt_is_compiled to uint
+  ret get ditrtCompiled 0
+end
+
+fn ditrt_last_err to int
+  ret get ditrtLastErr 0
+end
+
+fn ditrt_compile_count to ulong
+  ret get ditrtCompileCount 0
+end
+
+fn ditrt_dispatch_count to ulong
+  ret get ditrtDispatchCount 0
+end
+
+fn ditrt_pipe_handle slot ulong to ulong
+  if ge slot DITRT_NUM_PIPES
+    ret 0
+  end
+  ret get ditrtPipes slot
+end

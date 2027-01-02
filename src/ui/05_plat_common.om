@@ -1,0 +1,255 @@
+note SPDX-License-Identifier: MIT
+note om-ui 05_plat_common.om: Shared Pure-Omega UI Platform Common Controller.
+note Platform-neutral input events, bounded 128-slot FIFO ring queue, Studio window
+note geometry/HiDPI clamp, and canonical cross-OS keybinding action mapper.
+note Shared across Linux Wayland, Linux DRM/KMS, scripted Recorder, macOS Cocoa, and Windows Win32.
+note Uses PLATC_ / platc_ / g_platc_ prefixes for zero symbol collisions.
+
+note =========================================================================
+note Error & Status Codes
+note =========================================================================
+const PLATC_OK              int 0
+const PLATC_ERR_FULL        int 1
+const PLATC_ERR_EMPTY       int 2
+const PLATC_ERR_KIND        int 3
+const PLATC_ERR_DIM         int 4
+const PLATC_ERR_SCALE       int 5
+const PLATC_ERR_BUF         int 6
+
+note =========================================================================
+note Canonical Platform-Neutral Input Event Kinds
+note =========================================================================
+const PLATC_EV_NONE         uint 0
+const PLATC_EV_MOUSE_MOVE   uint 1
+const PLATC_EV_MOUSE_DOWN   uint 2
+const PLATC_EV_MOUSE_UP     uint 3
+const PLATC_EV_WHEEL        uint 4
+const PLATC_EV_KEY_DOWN     uint 5
+const PLATC_EV_KEY_UP       uint 6
+const PLATC_EV_RESIZE       uint 7
+const PLATC_EV_QUIT         uint 8
+const PLATC_EV_MAX          uint 8
+
+note =========================================================================
+note Canonical Modifier Bitmask (aligned with XKB / Wayland / DRM g_kbd_mods)
+note =========================================================================
+const PLATC_MOD_NONE        uint 0
+const PLATC_MOD_SHIFT       uint 1
+const PLATC_MOD_CTRL        uint 4
+const PLATC_MOD_ALT         uint 8
+const PLATC_MOD_SUPER       uint 64
+const PLATC_MOD_KNOWN       uint 77
+
+note =========================================================================
+note Canonical Studio Keycodes (aligned with Linux evdev / sp_handle_key)
+note =========================================================================
+const PLATC_KEY_ESC         uint 1
+const PLATC_KEY_I           uint 23
+const PLATC_KEY_ENTER       uint 28
+const PLATC_KEY_K           uint 37
+const PLATC_KEY_SLASH       uint 53
+const PLATC_KEY_SPACE       uint 57
+
+note =========================================================================
+note Canonical Studio Keybinding Actions
+note =========================================================================
+const PLATC_ACT_NONE        uint 0
+const PLATC_ACT_GENERATE    uint 1
+const PLATC_ACT_PALETTE     uint 2
+const PLATC_ACT_AGENT_PANEL uint 3
+const PLATC_ACT_HELP        uint 4
+const PLATC_ACT_CANCEL      uint 5
+const PLATC_ACT_PLAY_PAUSE  uint 6
+const PLATC_ACT_MAX         uint 6
+
+note =========================================================================
+note Bounded 128-Slot Event Ring Queue Layout
+note =========================================================================
+const PLATC_EV_CAP          ulong 128
+const PLATC_EV_STRIDE       ulong 6
+const PLATC_EV_RING_LEN     ulong 768
+
+const PLATC_EV_F_KIND       ulong 0
+const PLATC_EV_F_X          ulong 1
+const PLATC_EV_F_Y          ulong 2
+const PLATC_EV_F_CODE       ulong 3
+const PLATC_EV_F_MODS       ulong 4
+const PLATC_EV_F_EXTRA      ulong 5
+
+global g_platc_ev_ring      uint 768
+global g_platc_ev_head      ulong 1
+global g_platc_ev_tail      ulong 1
+global g_platc_ev_cnt       ulong 1
+
+note =========================================================================
+note Shared Studio Window Geometry & HiDPI Clamp Constants
+note =========================================================================
+const PLATC_WIN_MIN_W       uint 640
+const PLATC_WIN_MAX_W       uint 3840
+const PLATC_WIN_MIN_H       uint 480
+const PLATC_WIN_MAX_H       uint 2160
+const PLATC_SCALE_MIN_PCT   uint 100
+const PLATC_SCALE_MAX_PCT   uint 300
+
+const PLATC_GEOM_LOG_W      ulong 0
+const PLATC_GEOM_LOG_H      ulong 1
+const PLATC_GEOM_PHYS_W     ulong 2
+const PLATC_GEOM_PHYS_H     ulong 3
+const PLATC_GEOM_SCALE_PCT  ulong 4
+const PLATC_GEOM_LEN        ulong 5
+
+note =========================================================================
+note Event Validation & Bounded Lock-Free Ring Queue
+note =========================================================================
+fn platc_ev_kind_valid kind uint to bool
+  if lt kind PLATC_EV_MOUSE_MOVE
+    ret false
+  end
+  if gt kind PLATC_EV_MAX
+    ret false
+  end
+  ret true
+end
+
+fn platc_ev_reset to void
+  put g_platc_ev_head 0 0
+  put g_platc_ev_tail 0 0
+  put g_platc_ev_cnt 0 0
+  i = ulong 0
+  while lt i PLATC_EV_RING_LEN bound 768
+    put g_platc_ev_ring i 0
+    i = add i 1
+  end
+end
+
+fn platc_ev_count to ulong
+  ensures le result PLATC_EV_CAP
+  c = get g_platc_ev_cnt 0
+  if gt c PLATC_EV_CAP
+    ret PLATC_EV_CAP
+  end
+  ret c
+end
+
+fn platc_ev_push kind uint x uint y uint code uint mods uint extra uint to int
+  ensures and ge result PLATC_OK le result PLATC_ERR_KIND
+  if not platc_ev_kind_valid kind
+    ret PLATC_ERR_KIND
+  end
+  c = get g_platc_ev_cnt 0
+  if ge c PLATC_EV_CAP
+    ret PLATC_ERR_FULL
+  end
+  tail = get g_platc_ev_tail 0
+  if ge tail PLATC_EV_CAP
+    tail = rem tail PLATC_EV_CAP
+  end
+  base = mul tail PLATC_EV_STRIDE
+  put g_platc_ev_ring add base PLATC_EV_F_KIND kind
+  put g_platc_ev_ring add base PLATC_EV_F_X x
+  put g_platc_ev_ring add base PLATC_EV_F_Y y
+  put g_platc_ev_ring add base PLATC_EV_F_CODE code
+  put g_platc_ev_ring add base PLATC_EV_F_MODS mods
+  put g_platc_ev_ring add base PLATC_EV_F_EXTRA extra
+  put g_platc_ev_tail 0 rem add tail 1 PLATC_EV_CAP
+  put g_platc_ev_cnt 0 add c 1
+  ret PLATC_OK
+end
+
+fn platc_ev_pop out_ev edit uint * to int
+  ensures and ge result PLATC_OK le result PLATC_ERR_BUF
+  if lt len out_ev PLATC_EV_STRIDE
+    ret PLATC_ERR_BUF
+  end
+  c = get g_platc_ev_cnt 0
+  if eq c 0
+    ret PLATC_ERR_EMPTY
+  end
+  head = get g_platc_ev_head 0
+  if ge head PLATC_EV_CAP
+    head = rem head PLATC_EV_CAP
+  end
+  base = mul head PLATC_EV_STRIDE
+  put out_ev PLATC_EV_F_KIND get g_platc_ev_ring add base PLATC_EV_F_KIND
+  put out_ev PLATC_EV_F_X get g_platc_ev_ring add base PLATC_EV_F_X
+  put out_ev PLATC_EV_F_Y get g_platc_ev_ring add base PLATC_EV_F_Y
+  put out_ev PLATC_EV_F_CODE get g_platc_ev_ring add base PLATC_EV_F_CODE
+  put out_ev PLATC_EV_F_MODS get g_platc_ev_ring add base PLATC_EV_F_MODS
+  put out_ev PLATC_EV_F_EXTRA get g_platc_ev_ring add base PLATC_EV_F_EXTRA
+  put g_platc_ev_head 0 rem add head 1 PLATC_EV_CAP
+  put g_platc_ev_cnt 0 sub c 1
+  ret PLATC_OK
+end
+
+note =========================================================================
+note Shared Studio Window Geometry & HiDPI Clamp
+note =========================================================================
+fn platc_clamp_u32 v uint lo uint hi uint to uint
+  ensures and ge result lo le result hi
+  if lt v lo
+    ret lo
+  end
+  if gt v hi
+    ret hi
+  end
+  ret v
+end
+
+note Clamp logical window dims to [640..3840] x [480..2160], validate HiDPI
+note scale_pct in [100..300], and compute rounded physical framebuffer dims.
+note out_geom[0..4] = [log_w, log_h, phys_w, phys_h, scale_pct].
+note Fail-closed on 0 dims, out-of-range scale_pct, or undersized out_geom.
+fn platc_clamp_window w uint h uint scale_pct uint out_geom edit uint * to int
+  ensures and ge result PLATC_OK le result PLATC_ERR_BUF
+  if lt len out_geom PLATC_GEOM_LEN
+    ret PLATC_ERR_BUF
+  end
+  if or eq w 0 eq h 0
+    ret PLATC_ERR_DIM
+  end
+  if or lt scale_pct PLATC_SCALE_MIN_PCT gt scale_pct PLATC_SCALE_MAX_PCT
+    ret PLATC_ERR_SCALE
+  end
+  lw = platc_clamp_u32 w PLATC_WIN_MIN_W PLATC_WIN_MAX_W
+  lh = platc_clamp_u32 h PLATC_WIN_MIN_H PLATC_WIN_MAX_H
+  pw = uint div add mul ulong lw ulong scale_pct 50 100
+  ph = uint div add mul ulong lh ulong scale_pct 50 100
+  put out_geom PLATC_GEOM_LOG_W lw
+  put out_geom PLATC_GEOM_LOG_H lh
+  put out_geom PLATC_GEOM_PHYS_W pw
+  put out_geom PLATC_GEOM_PHYS_H ph
+  put out_geom PLATC_GEOM_SCALE_PCT scale_pct
+  ret PLATC_OK
+end
+
+note =========================================================================
+note Shared Cross-OS Keybinding Action Mapper
+note =========================================================================
+fn platc_map_shortcut key uint mods uint to uint
+  ensures le result PLATC_ACT_MAX
+  if eq mods PLATC_MOD_CTRL
+    if eq key PLATC_KEY_ENTER
+      ret PLATC_ACT_GENERATE
+    end
+    if eq key PLATC_KEY_K
+      ret PLATC_ACT_PALETTE
+    end
+    if eq key PLATC_KEY_I
+      ret PLATC_ACT_AGENT_PANEL
+    end
+    if eq key PLATC_KEY_SLASH
+      ret PLATC_ACT_HELP
+    end
+    ret PLATC_ACT_NONE
+  end
+  if eq mods PLATC_MOD_NONE
+    if eq key PLATC_KEY_ESC
+      ret PLATC_ACT_CANCEL
+    end
+    if eq key PLATC_KEY_SPACE
+      ret PLATC_ACT_PLAY_PAUSE
+    end
+    ret PLATC_ACT_NONE
+  end
+  ret PLATC_ACT_NONE
+end

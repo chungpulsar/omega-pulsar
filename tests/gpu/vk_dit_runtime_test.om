@@ -1,0 +1,687 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Live RTX 4090 End-to-End Unified DiT Transformer Block Test
+note (tests/gpu/vk_dit_runtime_test.om).
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, fp8_nvfp4.om, dit_ops.om,
+note   stream_dma.om, spv_fp8.om, spv_nvfp4.om, spv_flash_attn.om, spv_dit_ops.om,
+note   dit_runtime.om.
+note
+note Executes a COMPLETE END-TO-END DiT TRANSFORMER BLOCK LIVE ON RTX 4090:
+note   AdaLN-Zero -> RoPE -> O(N) Tiled FlashAttention-2 -> RMSNorm ->
+note   Quant-Agnostic Linear (BOTH FP8 E4M3FN AND Blackwell NVFP4 E2M1) -> SwiGLU
+note Verifies EVERY intermediate & final stage against CPU reference oracles (< 1e-4),
+note verifies ditrt_plan_vram_stream across 8/12/16/24 GB tiers, and runs 5 negative-control
+note mutants that MUST all fail closed!
+
+const DRT_SEQ            ulong 32
+const DRT_DIM            ulong 64
+const DRT_ELEMS          ulong 2048
+const DRT_PAIRS          ulong 1024
+const DRT_WT_ELEMS       ulong 4096
+const DRT_NV4_DATA_BYTES ulong 2048
+const DRT_NV4_PACK_BYTES ulong 2304
+
+note VK_BUF_WORK f32 element offsets (all non-overlapping, 16 MiB arena)
+const DRT_OFF_X          ulong 0
+const DRT_OFF_MOD        ulong 2048
+const DRT_OFF_ADA        ulong 2560
+const DRT_OFF_COS        ulong 5120
+const DRT_OFF_SIN        ulong 6144
+const DRT_OFF_ROPE       ulong 7168
+const DRT_OFF_K          ulong 9216
+const DRT_OFF_V          ulong 11264
+const DRT_OFF_ATTN       ulong 13312
+const DRT_OFF_WRMS       ulong 15360
+const DRT_OFF_RMS        ulong 16384
+const DRT_OFF_GATE       ulong 18432
+const DRT_OFF_UP         ulong 20480
+const DRT_OFF_OUT        ulong 22528
+
+note VK_BUF_WT byte/u32 offsets (all 4 KiB-aligned, non-overlapping)
+const DRT_WT_FP8_BYTES   ulong 0
+const DRT_WT_FP8_U32     ulong 0
+const DRT_WT_FP8_S_BYTES ulong 4096
+const DRT_WT_FP8_S_F32   ulong 1024
+const DRT_WT_NV4_BYTES   ulong 8192
+const DRT_WT_NV4_U32     ulong 2048
+const DRT_WT_NV4_BS_U32  ulong 2560
+const DRT_WT_NV4_S_BYTES ulong 12288
+const DRT_WT_NV4_S_F32   ulong 3072
+
+text drtPassPre  "PURE_OMEGA_VK_DIT_RUNTIME PASS max_abs_err="
+text drtPassPost " verified on GPU!\n"
+text drtFail     "PURE_OMEGA_VK_DIT_RUNTIME FAIL step="
+
+global drtNumBuf uchar 32
+
+fn drt_die code ulong to void
+  ign1 = write 1 drtFail 0 len drtFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn drt_is_nan_or_inf x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn drt_abs_f32 x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+fn drt_max_f32 a f32 b f32 to f32
+  if gt b a
+    ret b
+  end
+  ret a
+end
+
+fn drt_max_abs_err a view f32 * b view f32 * n ulong to f32
+  m = 0.0f32
+  for i ulong n bound 4096
+    va = get a i
+    vb = get b i
+    if or drt_is_nan_or_inf va drt_is_nan_or_inf vb
+      ret 999.0f32
+    end
+    d = drt_abs_f32 sub va vb
+    if gt d m
+      m = d
+    end
+  end
+  ret m
+end
+
+fn drt_write_f32 val f32 to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  if gt whole 9
+    whole = ulong 9
+  end
+  frac = sub v f64 whole
+  scaled = ulong add mul frac f64 100000000.0 f64 0.5
+  if ge scaled 100000000
+    scaled = ulong 99999999
+  end
+  put drtNumBuf 0 uchar add 48 whole
+  put drtNumBuf 1 46
+  divv = ulong 10000000
+  remv = scaled
+  for i ulong 8 bound 8
+    dig = div remv divv
+    remv = rem remv divv
+    put drtNumBuf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 drtNumBuf 0 10
+end
+
+fn drt_upload_work_f32 src view f32 * n ulong dst_elem ulong stg ulong to bool
+  for i ulong n bound 4096
+    vk_w32 add 16384 mul i 4 bitcast uint get src i
+  end
+  ret vk_upload VK_BUF_WORK mul dst_elem 4 stg mul n 4
+end
+
+fn drt_download_work_f32 dst edit f32 * n ulong src_elem ulong stg ulong to bool
+  if not vk_download stg VK_BUF_WORK mul src_elem 4 mul n 4
+    ret false
+  end
+  for i ulong n bound 4096
+    put dst i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  ret true
+end
+
+fn drt_upload_wt_bytes src view uchar * nbytes ulong dst_byte ulong stg ulong to bool
+  for i ulong nbytes bound 8192
+    put vkIo add 16384 i get src i
+  end
+  ret vk_upload VK_BUF_WT dst_byte stg nbytes
+end
+
+fn drt_upload_wt_f32 src view f32 * n ulong dst_byte ulong stg ulong to bool
+  for i ulong n bound 4096
+    vk_w32 add 16384 mul i 4 bitcast uint get src i
+  end
+  ret vk_upload VK_BUF_WT dst_byte stg mul n 4
+end
+
+note Exact CPU oracle for FP32 A[M, K] @ FP8 E4M3FN B[N, K]^T * S[N]
+fn drt_cpu_fp8_linear a view f32 * b view uchar * s view f32 * dst edit f32 * to void
+  for r ulong DRT_SEQ bound 32
+    row_a = mul r DRT_DIM
+    row_c = mul r DRT_DIM
+    for c ulong DRT_DIM bound 64
+      row_b = mul c DRT_DIM
+      acc = 0.0f32
+      for k ulong DRT_DIM bound 64
+        av = get a add row_a k
+        wv = fp8_e4m3_decode_f32 get b add row_b k
+        acc = add acc mul av wv
+      end
+      put dst add row_c c mul acc get s c
+    end
+  end
+end
+
+note Exact CPU oracle for FP32 A[M, K] @ Blackwell NVFP4 B_packed[N, K]^T * S[N]
+fn drt_cpu_nvfp4_linear a view f32 * b_pack view uchar * s view f32 * dst edit f32 * to void
+  k16 = div DRT_DIM 16
+  for r ulong DRT_SEQ bound 32
+    row_a = mul r DRT_DIM
+    row_c = mul r DRT_DIM
+    for c ulong DRT_DIM bound 64
+      row_blk = mul c k16
+      acc = 0.0f32
+      for kb ulong k16 bound 4
+        blk_idx = add row_blk kb
+        b_byte_base = mul blk_idx 8
+        bs = fp8_e4m3_decode_f32 get b_pack add DRT_NV4_DATA_BYTES blk_idx
+        a_base = add row_a mul kb 16
+        bdot = 0.0f32
+        for j ulong 8 bound 8
+          packed_b = get b_pack add b_byte_base j
+          w0 = nvfp4_e2m1_decode_nibble and packed_b 15
+          w1 = nvfp4_e2m1_decode_nibble and shr packed_b 4 15
+          a0 = get a add a_base mul j 2
+          a1 = get a add a_base add mul j 2 1
+          bdot = add bdot mul a0 w0
+          bdot = add bdot mul a1 w1
+        end
+        acc = add acc mul bdot bs
+      end
+      put dst add row_c c mul acc get s c
+    end
+  end
+end
+
+fn main to int
+  tol = 0.0001f32
+  overall_err = 0.0f32
+
+  note =======================================================================
+  note NEGATIVE-CONTROL MUTANT 1: Uninitialized runtime MUST fail closed!
+  note =======================================================================
+  cfg_mut = new ulong 8 0
+  put cfg_mut 0 DRT_SEQ
+  put cfg_mut 1 DRT_DIM
+  put cfg_mut 2 DRT_DIM
+  if ne ditrt_linear_dispatch DITRT_QTYPE_FP8 cfg_mut DITRT_ERR_UNINIT
+    drt_die 1
+  end
+  if ne ditrt_rmsnorm 0 0 0 DRT_SEQ DRT_DIM bitcast uint 0.00001f32 DITRT_ERR_UNINIT
+    drt_die 2
+  end
+  if ne ditrt_flash_attn 0 0 0 0 DRT_SEQ DRT_DIM 0 bitcast uint 0.125f32 DITRT_ERR_UNINIT
+    drt_die 3
+  end
+
+  note =======================================================================
+  note 1. Initialize Unified DiT Runtime & Verify One-Shot Pipeline Cache
+  note =======================================================================
+  if ne ditrt_init 16777216 16777216 1048576 4194304 DITRT_OK
+    drt_die 4
+  end
+  if ne ditrt_is_init 1
+    drt_die 5
+  end
+  if ne ditrt_compile_count DITRT_NUM_PIPES
+    drt_die 6
+  end
+  for s ulong DITRT_NUM_PIPES bound 7
+    if eq ditrt_pipe_handle s 0
+      drt_die 7
+    end
+  end
+  note Second ditrt_compile_all MUST be a zero-recompilation cache hit!
+  if ne ditrt_compile_all DITRT_OK
+    drt_die 8
+  end
+  if ne ditrt_compile_count DITRT_NUM_PIPES
+    drt_die 9
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+
+  note =======================================================================
+  note 2. Prepare Deterministic DiT Transformer Block Inputs & Weights
+  note =======================================================================
+  x_in = new f32 2048 0.0f32
+  ada_shift = new f32 64 0.0f32
+  ada_scale = new f32 64 0.0f32
+  ada_gate = new f32 64 0.0f32
+  ada_mod = new f32 192 0.0f32
+  rope_cos = new f32 1024 0.0f32
+  rope_sin = new f32 1024 0.0f32
+  k_in = new f32 2048 0.0f32
+  v_in = new f32 2048 0.0f32
+  w_rms = new f32 64 0.0f32
+  w_fp8 = new uchar 4096 0
+  s_fp8 = new f32 64 0.0f32
+  w_nv4_src = new f32 4096 0.0f32
+  w_nv4_pack = new uchar 2304 0
+  nv4_tscale = new f32 2 0.0f32
+  s_nv4 = new f32 64 0.0f32
+
+  for i ulong DRT_ELEMS bound 2048
+    xi = sub long rem add mul i 29 11 41 20
+    ki = sub long rem add mul i 19 7 23 11
+    vi = sub long rem add mul i 13 5 19 9
+    put x_in i mul f32 xi 0.12f32
+    put k_in i mul f32 ki 0.09f32
+    put v_in i mul f32 vi 0.11f32
+  end
+
+  for i ulong DRT_DIM bound 64
+    shi = sub long rem add mul i 7 1 19 9
+    sci = sub long rem add mul i 11 5 23 11
+    gti = sub long rem add mul i 13 2 17 8
+    if eq gti 0
+      gti = long 3
+    end
+    put ada_shift i mul f32 shi 0.05f32
+    put ada_scale i mul f32 sci 0.06f32
+    put ada_gate i mul f32 gti 0.12f32
+
+    wi = add long rem add mul i 11 3 17 5
+    put w_rms i mul f32 wi 0.08f32
+
+    sf = sub long rem add mul i 7 3 13 6
+    if eq sf 0
+      sf = long 2
+    end
+    put s_fp8 i mul f32 sf 0.0625f32
+  end
+
+  if ne ditop_pack_adaln_mod ada_mod ada_shift ada_scale ada_gate DITOP_OK
+    drt_die 10
+  end
+
+  note Precompute RoPE cos/sin tables (seq=32, hd=64, theta=10000)
+  theta = 10000.0f32
+  half_d = div DRT_DIM 2
+  ln_th = ditop_ln_f64 f64 theta
+  inv_f = new f64 64 0.0
+  for i ulong half_d bound 32
+    ex = neg mul ln_th div mul f64 2.0 f64 i f64 DRT_DIM
+    put inv_f i ditop_exp_f64 ex
+  end
+  for pos ulong DRT_SEQ bound 32
+    for i ulong half_d bound 32
+      ang = mul f64 pos get inv_f i
+      idx = add mul pos half_d i
+      put rope_cos idx f32 ditop_cos_f64 ang
+      put rope_sin idx f32 ditop_sin_f64 ang
+    end
+  end
+
+  note Fill FP8 E4M3FN weights W_gate[64, 64] & NVFP4 source weights W_up[64, 64]
+  for i ulong DRT_WT_ELEMS bound 4096
+    wf = sub long rem add mul i 17 5 31 15
+    put w_fp8 i fp8_e4m3_encode_f32 mul f32 wf 0.125f32
+
+    wn = sub long rem add mul i 23 3 29 14
+    put w_nv4_src i mul f32 wn 0.15f32
+  end
+  if not nvfp4_quantize_tensor w_nv4_src DRT_WT_ELEMS w_nv4_pack DRT_NV4_PACK_BYTES nv4_tscale
+    drt_die 11
+  end
+  b_tscale = get nv4_tscale 0
+  for c ulong DRT_DIM bound 64
+    put s_nv4 c b_tscale
+  end
+
+  note Upload inputs & weights to GPU VRAM
+  if not drt_upload_work_f32 x_in DRT_ELEMS DRT_OFF_X stg
+    drt_die 12
+  end
+  if not drt_upload_work_f32 ada_mod 192 DRT_OFF_MOD stg
+    drt_die 13
+  end
+  if not drt_upload_work_f32 rope_cos DRT_PAIRS DRT_OFF_COS stg
+    drt_die 14
+  end
+  if not drt_upload_work_f32 rope_sin DRT_PAIRS DRT_OFF_SIN stg
+    drt_die 15
+  end
+  if not drt_upload_work_f32 k_in DRT_ELEMS DRT_OFF_K stg
+    drt_die 16
+  end
+  if not drt_upload_work_f32 v_in DRT_ELEMS DRT_OFF_V stg
+    drt_die 17
+  end
+  if not drt_upload_work_f32 w_rms DRT_DIM DRT_OFF_WRMS stg
+    drt_die 18
+  end
+  if not drt_upload_wt_bytes w_fp8 DRT_WT_ELEMS DRT_WT_FP8_BYTES stg
+    drt_die 19
+  end
+  if not drt_upload_wt_f32 s_fp8 DRT_DIM DRT_WT_FP8_S_BYTES stg
+    drt_die 20
+  end
+  if not drt_upload_wt_bytes w_nv4_pack DRT_NV4_PACK_BYTES DRT_WT_NV4_BYTES stg
+    drt_die 21
+  end
+  if not drt_upload_wt_f32 s_nv4 DRT_DIM DRT_WT_NV4_S_BYTES stg
+    drt_die 22
+  end
+
+  note Host buffers for GPU readbacks and CPU oracle chain
+  h_ada_gpu = new f32 2048 0.0f32
+  h_ada_ref = new f32 2048 0.0f32
+  h_rope_gpu = new f32 2048 0.0f32
+  h_rope_ref = new f32 2048 0.0f32
+  h_attn_gpu = new f32 2048 0.0f32
+  h_attn_ref = new f32 2048 0.0f32
+  h_rms_gpu = new f32 2048 0.0f32
+  h_rms_ref = new f32 2048 0.0f32
+  h_gate_gpu = new f32 2048 0.0f32
+  h_gate_ref = new f32 2048 0.0f32
+  h_up_gpu = new f32 2048 0.0f32
+  h_up_ref = new f32 2048 0.0f32
+  h_out_gpu = new f32 2048 0.0f32
+  h_out_ref = new f32 2048 0.0f32
+  row_in = new f32 64 0.0f32
+  row_out = new f32 64 0.0f32
+
+  note =======================================================================
+  note STAGE 1: AdaLN-Zero (GPU vs ditop_adaln_zero_f32)
+  note =======================================================================
+  ada_eps = 0.000001f32
+  if ne ditrt_adaln_zero DRT_OFF_X DRT_OFF_MOD DRT_OFF_ADA DRT_SEQ DRT_DIM bitcast uint ada_eps DITRT_OK
+    drt_die 23
+  end
+  if not drt_download_work_f32 h_ada_gpu DRT_ELEMS DRT_OFF_ADA stg
+    drt_die 24
+  end
+  for r ulong DRT_SEQ bound 32
+    roff = mul r DRT_DIM
+    for c ulong DRT_DIM bound 64
+      put row_in c get x_in add roff c
+    end
+    if ne ditop_adaln_zero_f32 row_out row_in ada_mod long DRT_DIM DITOP_OK
+      drt_die 25
+    end
+    for c ulong DRT_DIM bound 64
+      put h_ada_ref add roff c get row_out c
+      put h_rope_ref add roff c get row_out c
+    end
+  end
+  err_ada = drt_max_abs_err h_ada_gpu h_ada_ref DRT_ELEMS
+  if ge err_ada tol
+    drt_die 26
+  end
+  overall_err = drt_max_f32 overall_err err_ada
+
+  note =======================================================================
+  note STAGE 2: RoPE (chains from H_ada on GPU; vs ditop_rope_apply_f32)
+  note =======================================================================
+  if ne ditrt_rope DRT_OFF_ADA DRT_OFF_COS DRT_OFF_SIN DRT_OFF_ROPE DRT_PAIRS DITRT_OK
+    drt_die 27
+  end
+  if not drt_download_work_f32 h_rope_gpu DRT_ELEMS DRT_OFF_ROPE stg
+    drt_die 28
+  end
+  if ne ditop_rope_apply_f32 h_rope_ref long DRT_SEQ long DRT_DIM theta DITOP_OK
+    drt_die 29
+  end
+  err_rope = drt_max_abs_err h_rope_gpu h_rope_ref DRT_ELEMS
+  if ge err_rope tol
+    drt_die 30
+  end
+  overall_err = drt_max_f32 overall_err err_rope
+
+  note =======================================================================
+  note STAGE 3: O(N) Tiled FlashAttention-2 (Q=H_rope, K=K_in, V=V_in)
+  note =======================================================================
+  attn_scale = f32 div f64 1.0 ditop_sqrt_f64 f64 DRT_DIM
+  if ne ditrt_flash_attn DRT_OFF_ROPE DRT_OFF_K DRT_OFF_V DRT_OFF_ATTN DRT_SEQ DRT_DIM 0 bitcast uint attn_scale DITRT_OK
+    drt_die 31
+  end
+  if not drt_download_work_f32 h_attn_gpu DRT_ELEMS DRT_OFF_ATTN stg
+    drt_die 32
+  end
+  if ne ditop_flash_config long DRT_SEQ long DRT_DIM 16 16 0 DITOP_OK
+    drt_die 33
+  end
+  if ne ditop_flash_attn_f32 h_attn_ref h_rope_ref k_in v_in DITOP_OK
+    drt_die 34
+  end
+  err_attn = drt_max_abs_err h_attn_gpu h_attn_ref DRT_ELEMS
+  if ge err_attn tol
+    drt_die 35
+  end
+  overall_err = drt_max_f32 overall_err err_attn
+
+  note =======================================================================
+  note STAGE 4: RMSNorm (chains from H_attn on GPU; vs ditop_rmsnorm_f32)
+  note =======================================================================
+  rms_eps = 0.00001f32
+  if ne ditrt_rmsnorm DRT_OFF_ATTN DRT_OFF_WRMS DRT_OFF_RMS DRT_SEQ DRT_DIM bitcast uint rms_eps DITRT_OK
+    drt_die 36
+  end
+  if not drt_download_work_f32 h_rms_gpu DRT_ELEMS DRT_OFF_RMS stg
+    drt_die 37
+  end
+  for r ulong DRT_SEQ bound 32
+    roff = mul r DRT_DIM
+    for c ulong DRT_DIM bound 64
+      put row_in c get h_attn_ref add roff c
+    end
+    if ne ditop_rmsnorm_f32 row_out row_in w_rms long DRT_DIM rms_eps DITOP_OK
+      drt_die 38
+    end
+    for c ulong DRT_DIM bound 64
+      put h_rms_ref add roff c get row_out c
+    end
+  end
+  err_rms = drt_max_abs_err h_rms_gpu h_rms_ref DRT_ELEMS
+  if ge err_rms tol
+    drt_die 39
+  end
+  overall_err = drt_max_f32 overall_err err_rms
+
+  note =======================================================================
+  note STAGE 5A: Quant-Agnostic Linear — FP8 E4M3FN (DITRT_QTYPE_FP8)
+  note =======================================================================
+  cfg_fp8 = new ulong 8 0
+  put cfg_fp8 0 DRT_SEQ
+  put cfg_fp8 1 DRT_DIM
+  put cfg_fp8 2 DRT_DIM
+  put cfg_fp8 3 DRT_OFF_RMS
+  put cfg_fp8 4 DRT_WT_FP8_U32
+  put cfg_fp8 5 0
+  put cfg_fp8 6 DRT_WT_FP8_S_F32
+  put cfg_fp8 7 DRT_OFF_GATE
+  if ne ditrt_linear_dispatch DITRT_QTYPE_FP8 cfg_fp8 DITRT_OK
+    drt_die 40
+  end
+  if not drt_download_work_f32 h_gate_gpu DRT_ELEMS DRT_OFF_GATE stg
+    drt_die 41
+  end
+  drt_cpu_fp8_linear h_rms_ref w_fp8 s_fp8 h_gate_ref
+  err_fp8 = drt_max_abs_err h_gate_gpu h_gate_ref DRT_ELEMS
+  if ge err_fp8 tol
+    drt_die 42
+  end
+  overall_err = drt_max_f32 overall_err err_fp8
+
+  note =======================================================================
+  note STAGE 5B: Quant-Agnostic Linear — Blackwell NVFP4 E2M1 (DITRT_QTYPE_NVFP4)
+  note =======================================================================
+  cfg_nv4 = new ulong 8 0
+  put cfg_nv4 0 DRT_SEQ
+  put cfg_nv4 1 DRT_DIM
+  put cfg_nv4 2 DRT_DIM
+  put cfg_nv4 3 DRT_OFF_RMS
+  put cfg_nv4 4 DRT_WT_NV4_U32
+  put cfg_nv4 5 DRT_WT_NV4_BS_U32
+  put cfg_nv4 6 DRT_WT_NV4_S_F32
+  put cfg_nv4 7 DRT_OFF_UP
+  if ne ditrt_linear_dispatch DITRT_QTYPE_NVFP4 cfg_nv4 DITRT_OK
+    drt_die 43
+  end
+  if not drt_download_work_f32 h_up_gpu DRT_ELEMS DRT_OFF_UP stg
+    drt_die 44
+  end
+  drt_cpu_nvfp4_linear h_rms_ref w_nv4_pack s_nv4 h_up_ref
+  err_nv4 = drt_max_abs_err h_up_gpu h_up_ref DRT_ELEMS
+  if ge err_nv4 tol
+    drt_die 45
+  end
+  overall_err = drt_max_f32 overall_err err_nv4
+
+  note =======================================================================
+  note STAGE 6: SwiGLU (combines FP8 Gate + NVFP4 Up -> final DiT block output)
+  note =======================================================================
+  if ne ditrt_swiglu DRT_OFF_GATE DRT_OFF_UP DRT_OFF_OUT DRT_ELEMS DITRT_OK
+    drt_die 46
+  end
+  if not drt_download_work_f32 h_out_gpu DRT_ELEMS DRT_OFF_OUT stg
+    drt_die 47
+  end
+  if ne ditop_swiglu_f32 h_out_ref h_gate_ref h_up_ref long DRT_ELEMS DITOP_OK
+    drt_die 48
+  end
+  err_swi = drt_max_abs_err h_out_gpu h_out_ref DRT_ELEMS
+  if ge err_swi tol
+    drt_die 49
+  end
+  overall_err = drt_max_f32 overall_err err_swi
+
+  note Verify exactly 7 dispatches ran with 0 shader recompilations
+  if ne ditrt_dispatch_count 7
+    drt_die 50
+  end
+  if ne ditrt_compile_count DITRT_NUM_PIPES
+    drt_die 51
+  end
+
+  note =======================================================================
+  note 3. Verify ditrt_plan_vram_stream across 8 / 12 / 16 / 24 GB Tiers
+  note =======================================================================
+  peak8 = ditrt_plan_vram_stream 8192 2048 24 600
+  if or eq peak8 0 gt peak8 sub 8192 SDMA_SAFETY_MARGIN_MB
+    drt_die 52
+  end
+  if or ne sdma_plan_tier SDMA_TIER_8GB ne sdma_plan_mode SDMA_MODE_STREAMING
+    drt_die 53
+  end
+  res8 = sdma_plan_resident_layers
+  if or ne add res8 sdma_plan_streamed_layers 24 eq sdma_plan_streamed_layers 0
+    drt_die 54
+  end
+
+  peak12 = ditrt_plan_vram_stream 12288 2048 24 600
+  if or eq peak12 0 gt peak12 sub 12288 SDMA_SAFETY_MARGIN_MB
+    drt_die 55
+  end
+  if or ne sdma_plan_tier SDMA_TIER_12GB ne sdma_plan_mode SDMA_MODE_STREAMING
+    drt_die 56
+  end
+  res12 = sdma_plan_resident_layers
+  if le res12 res8
+    drt_die 57
+  end
+
+  peak16 = ditrt_plan_vram_stream 16384 2048 24 600
+  if or eq peak16 0 gt peak16 sub 16384 SDMA_SAFETY_MARGIN_MB
+    drt_die 58
+  end
+  if or ne sdma_plan_tier SDMA_TIER_16GB ne sdma_plan_mode SDMA_MODE_STREAMING
+    drt_die 59
+  end
+  res16 = sdma_plan_resident_layers
+  if le res16 res12
+    drt_die 60
+  end
+
+  peak24 = ditrt_plan_vram_stream 24576 2048 24 600
+  if or ne peak24 16448 ne sdma_plan_tier SDMA_TIER_24GB_PLUS
+    drt_die 61
+  end
+  if or ne sdma_plan_mode SDMA_MODE_RESIDENT ne sdma_plan_resident_layers 24
+    drt_die 62
+  end
+  if ne sdma_plan_streamed_layers 0
+    drt_die 63
+  end
+
+  note Fail-closed VRAM planner check (256 MiB < 512 MiB safety margin)
+  if or ne ditrt_plan_vram_stream 256 2048 24 600 0 ne ditrt_last_err DITRT_ERR_VRAM
+    drt_die 64
+  end
+
+  note =======================================================================
+  note NEGATIVE-CONTROL MUTANT 2: Unknown qtype=99 MUST fail closed (DITRT_ERR_QTYPE)!
+  note =======================================================================
+  if ne ditrt_linear_dispatch 99 cfg_fp8 DITRT_ERR_QTYPE
+    drt_die 65
+  end
+
+  note =======================================================================
+  note NEGATIVE-CONTROL MUTANT 3: Zero-dim dispatches MUST fail closed (DITRT_ERR_DIM)!
+  note =======================================================================
+  cfg_zero = new ulong 8 0
+  put cfg_zero 0 0
+  put cfg_zero 1 DRT_DIM
+  put cfg_zero 2 DRT_DIM
+  if ne ditrt_linear_dispatch DITRT_QTYPE_FP8 cfg_zero DITRT_ERR_DIM
+    drt_die 66
+  end
+  if ne ditrt_rmsnorm DRT_OFF_ATTN DRT_OFF_WRMS DRT_OFF_RMS 0 DRT_DIM bitcast uint rms_eps DITRT_ERR_DIM
+    drt_die 67
+  end
+  if ne ditrt_rope DRT_OFF_ADA DRT_OFF_COS DRT_OFF_SIN DRT_OFF_ROPE 0 DITRT_ERR_DIM
+    drt_die 68
+  end
+  if ne ditrt_swiglu DRT_OFF_GATE DRT_OFF_UP DRT_OFF_OUT 0 DITRT_ERR_DIM
+    drt_die 69
+  end
+  if ne ditrt_flash_attn DRT_OFF_ROPE DRT_OFF_K DRT_OFF_V DRT_OFF_ATTN 0 DRT_DIM 0 bitcast uint attn_scale DITRT_ERR_DIM
+    drt_die 70
+  end
+
+  note =======================================================================
+  note NEGATIVE-CONTROL MUTANT 4: 1-element output tamper MUST be caught by parity oracle!
+  note =======================================================================
+  saved_out = get h_out_gpu 777
+  put h_out_gpu 777 add saved_out 0.01f32
+  if lt drt_max_abs_err h_out_gpu h_out_ref DRT_ELEMS tol
+    drt_die 71
+  end
+  put h_out_gpu 777 saved_out
+
+  note =======================================================================
+  note NEGATIVE-CONTROL MUTANT 5: Unaligned K=10 for NVFP4 MUST fail closed (DITRT_ERR_DIM)!
+  note =======================================================================
+  cfg_badk = new ulong 8 0
+  put cfg_badk 0 DRT_SEQ
+  put cfg_badk 1 DRT_DIM
+  put cfg_badk 2 10
+  if ne ditrt_linear_dispatch DITRT_QTYPE_NVFP4 cfg_badk DITRT_ERR_DIM
+    drt_die 72
+  end
+
+  note =======================================================================
+  note 4. Emit PASS summary with worst-case live GPU max_abs_err
+  note =======================================================================
+  ign_p1 = write 1 drtPassPre 0 len drtPassPre
+  drt_write_f32 overall_err
+  ign_p2 = write 1 drtPassPost 0 len drtPassPost
+  ret 0
+end
