@@ -1,0 +1,290 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SPIR-V 1.3 Blackwell NVFP4 (E2M1 + E4M3 16-element micro-block) Direct SM_89 GEMM Kernel.
+note Reads FP32 activations A[M, K], packed NVFP4 E2M1 weights B_u32[N, K/8] (2 u32 words = 16 nibbles
+note per 16-element micro-block), packed E4M3FN micro-block scales B_scale[N * (K/16)] (1 byte per
+note micro-block, matching nvfp4_quantize_tensor layout with zero repacking), and per-row/per-tensor
+note FP32 scale S[N]; decodes E2M1 nibbles (0, +/-0.5, +/-1.0, +/-1.5, +/-2.0, +/-3.0, +/-4.0, +/-6.0)
+note and E4M3FN micro-block scales branchlessly in-register, computes C[M, N] = (A @ B^T) * S[col],
+note and writes FP32 C.
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note                 sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om.
+note Uses SPVNV4_ / spv_nvfp4_ / emit_nvfp4_ prefixes for zero collision with spv_fp8.om & fp8_nvfp4.om.
+
+const SPVNV4_LOCAL_X uint 16
+const SPVNV4_LOCAL_Y uint 16
+const SPVNV4_PC_BYTES ulong 32
+
+note Emit branchless in-register Blackwell NVFP4 E2M1 nibble -> FP32 decode + FFMA accumulate.
+note Uses IDs [id0 .. id0+13]; writes updated FP32 accumulator to (id0 + 13).
+note Inputs:
+note   w_id     = packed u32 containing 8 E2M1 nibbles (LSB-first)
+note   shift_id = 0 for lane 0 (no shift), or constant ID for shift 4..28
+note   a_id     = FP32 activation for this k lane
+note   acc_in   = FP32 micro-block accumulator input ID
+fn spv_nvfp4_emit_decode_lane id0 uint w_id uint shift_id uint a_id uint acc_in uint to void
+  nib_id = w_id
+  if ne shift_id 0
+    spv_i4 194 6 id0 w_id shift_id
+    nib_id = id0
+  end
+  note sign_b = nib & 8 (%45); sign_u = sign_b << 28 (%50)
+  spv_i4 199 6 add id0 1 nib_id 45
+  spv_i4 196 6 add id0 2 add id0 1 50
+  note mag = nib & 7 (%44); mag_shl = mag << 22 (%48)
+  spv_i4 199 6 add id0 3 nib_id 44
+  spv_i4 196 6 add id0 4 add id0 3 48
+  note Normal path (mag in 2..7 -> 1.0, 1.5, 2.0, 3.0, 4.0, 6.0): norm_u = mag_shl + 0x3f000000 (%57)
+  spv_i4 128 6 add id0 5 add id0 4 57
+  note Subnormal (mag == 1 -> 0.5 = 0x3f000000) & zero (mag == 0 -> 0.0 = 0x00000000)
+  spv_i4 170 9 add id0 6 add id0 3 28
+  spv_i5 169 6 add id0 7 add id0 6 57 add id0 5
+  spv_i4 170 9 add id0 8 add id0 3 27
+  spv_i5 169 6 add id0 9 add id0 8 27 add id0 7
+  note Apply sign bit and bitcast to f32
+  spv_i4 197 6 add id0 10 add id0 9 add id0 2
+  spv_i3 124 8 add id0 11 add id0 10
+  note Adjacent FMUL + FADD -> fused into SM_89 FFMA by spv_sm89_cc.om!
+  spv_i4 133 8 add id0 12 a_id add id0 11
+  spv_i4 129 8 add id0 13 acc_in add id0 12
+end
+
+note Emit branchless in-register OCP FP8 E4M3FN micro-block scale byte -> FP32 decode.
+note Uses IDs [id0 .. id0+15]; writes decoded FP32 micro-block scale to (id0 + 15).
+note Inputs:
+note   word_id  = packed u32 containing 4 E4M3FN micro-block scale bytes
+note   shift_id = dynamic bit shift (0, 8, 16, or 24)
+fn spv_nvfp4_emit_decode_e4m3_scale id0 uint word_id uint shift_id uint to void
+  spv_i4 194 6 id0 word_id shift_id
+  note sign_b = b & 0x80 (%52); sign_u = sign_b << 24 (%49)
+  spv_i4 199 6 add id0 1 id0 52
+  spv_i4 196 6 add id0 2 add id0 1 49
+  note mag = b & 0x7f (%51); mag_shl = mag << 20 (%47)
+  spv_i4 199 6 add id0 3 id0 51
+  spv_i4 196 6 add id0 4 add id0 3 47
+  note Normal path: norm_u = mag_shl + 0x3c000000 (%53)
+  spv_i4 128 6 add id0 5 add id0 4 53
+  note Subnormal & zero path (mag in 0..7): sub_f = f32(mag_shl | 0x3c800000) - 2^-6
+  spv_i4 197 6 add id0 6 add id0 4 54
+  spv_i3 124 8 add id0 7 add id0 6
+  spv_i4 131 8 add id0 8 add id0 7 55
+  spv_i3 124 6 add id0 9 add id0 8
+  note Select subnormal/zero when mag < 8 (%45)
+  spv_i4 176 9 add id0 10 add id0 3 45
+  spv_i5 169 6 add id0 11 add id0 10 add id0 9 add id0 5
+  note Select canonical qNaN (0x7fc00000 = %56) when mag == 0x7f (%51)
+  spv_i4 170 9 add id0 12 add id0 3 51
+  spv_i5 169 6 add id0 13 add id0 12 56 add id0 11
+  note Apply sign bit and bitcast to f32
+  spv_i4 197 6 add id0 14 add id0 13 add id0 2
+  spv_i3 124 8 add id0 15 add id0 14
+end
+
+note Emit SPIR-V 1.3 Blackwell NVFP4 GEMM shader using weight buffer buf_var (16=WT, 17=LORA):
+note   C[row, col] = (sum_{kb=0..K16-1} (sum_{j=0..15} A[row*K + kb*16 + j] * decode_e2m1(B[col, kb, j])) * decode_e4m3(BS[col*K16 + kb])) * S[col]
+note Push constants (uint[16], 32 bytes):
+note   pc[0] = M (rows of A and C)
+note   pc[1] = N (cols of C, rows of B)
+note   pc[2] = K16 = K / 16 (16-element micro-blocks per row; K must be a multiple of 16)
+note   pc[3] = offA (f32 element offset of A in WORK)
+note   pc[4] = offB (u32 word offset of packed NVFP4 E2M1 nibbles in buf_var)
+note   pc[5] = offBScale (u32 word offset of packed E4M3FN micro-block scales in buf_var)
+note   pc[6] = offScale (f32 element offset of per-row/per-tensor FP32 scale S[N] in buf_var)
+note   pc[7] = offC (f32 element offset of C in WORK)
+note LocalSize(16, 16, 1): gid.x = col (0..N-1), gid.y = row (0..M-1)
+note Dispatch: gx = (N + 15) / 16, gy = (M + 15) / 16, gz = 1
+fn emit_nvfp4_gemm_buf buf_var uint to ulong
+  spv_preamble 610 SPVNV4_LOCAL_X SPVNV4_LOCAL_Y 1
+
+  note Constants (%40 .. %63)
+  spv_i3 43 6 40 3
+  spv_i3 43 6 41 4
+  spv_i3 43 6 42 5
+  spv_i3 43 6 43 6
+  spv_i3 43 6 44 7
+  spv_i3 43 6 45 8
+  spv_i3 43 6 46 12
+  spv_i3 43 6 47 20
+  spv_i3 43 6 48 22
+  spv_i3 43 6 49 24
+  spv_i3 43 6 50 28
+  spv_i3 43 6 51 0x7f
+  spv_i3 43 6 52 0x80
+  spv_i3 43 6 53 0x3c000000
+  spv_i3 43 6 54 0x3c800000
+  spv_i3 43 8 55 0x3c800000
+  spv_i3 43 6 56 0x7fc00000
+  spv_i3 43 6 57 0x3f000000
+  spv_i3 43 6 58 9
+  spv_i3 43 6 59 10
+  spv_i3 43 6 60 11
+  spv_i3 43 6 61 13
+  spv_i3 43 6 62 14
+  spv_i3 43 6 63 15
+
+  note Function %4 (main)
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  note Locals: %65 = float acc, %66 = uint kb
+  spv_i3 59 37 65 7
+  spv_i3 59 38 66 7
+
+  note col = gid.x (%71), row = gid.y (%73)
+  spv_i4 65 24 70 25 27
+  spv_i3 61 6 71 70
+  spv_i4 65 24 72 25 28
+  spv_i3 61 6 73 72
+
+  note Load push constants pc[0..7]: M=%75, N=%77, K16=%79, offA=%81, offB=%83, offBScale=%85, offScale=%87, offC=%89
+  spv_load_pc 74 75 27
+  spv_load_pc 76 77 28
+  spv_load_pc 78 79 30
+  spv_load_pc 80 81 40
+  spv_load_pc 82 83 41
+  spv_load_pc 84 85 42
+  spv_load_pc 86 87 43
+  spv_load_pc 88 89 44
+
+  note Bounds check: if (row < M && col < N) -> %95 else %599
+  spv_i4 176 9 90 73 75
+  spv_i4 176 9 91 71 77
+  spv_i4 167 9 92 90 91
+  spv_i2 247 599 0
+  spv_i3 250 92 95 599
+
+  note %95 = compute body
+  spv_i1 248 95
+  spv_i2 62 65 31
+  spv_i2 62 66 27
+  note K = K16 << 4 (%96), baseA = offA + row * K (%98), rowBlk = col * K16 (%99)
+  spv_i4 196 6 96 79 41
+  spv_i4 132 6 97 73 96
+  spv_i4 128 6 98 81 97
+  spv_i4 132 6 99 71 79
+  spv_i1 249 100
+
+  note %100 = loop header
+  spv_i1 248 100
+  spv_i3 246 580 570 0
+  spv_i1 249 101
+
+  note %101 = loop condition (kb < K16)
+  spv_i1 248 101
+  spv_i3 61 6 102 66
+  spv_i4 176 9 103 102 79
+  spv_i3 250 103 104 580
+
+  note %104 = loop body: load 1 micro-block (2 u32 nibble words + 1 E4M3 scale byte) & 16 f32 activations
+  spv_i1 248 104
+  note blk_idx = rowBlk + kb (%105); w_base = offB + (blk_idx << 1) (%107)
+  spv_i4 128 6 105 99 102
+  spv_i4 196 6 106 105 28
+  spv_i4 128 6 107 83 106
+  spv_i4 128 6 108 107 28
+  spv_load_u32 buf_var 109 110 107
+  spv_load_u32 buf_var 111 112 108
+
+  note Load E4M3 micro-block scale word: sc_widx = offBScale + (blk_idx >> 2), sc_shift = (blk_idx & 3) << 3
+  spv_i4 194 6 113 105 30
+  spv_i4 128 6 114 85 113
+  spv_load_u32 buf_var 115 116 114
+  spv_i4 199 6 117 105 40
+  spv_i4 196 6 118 117 40
+
+  note Decode E4M3 micro-block scale -> %135 (bs_f32)
+  spv_nvfp4_emit_decode_e4m3_scale 120 116 118
+
+  note a_base = baseA + (kb << 4) (%137)
+  spv_i4 196 6 136 102 41
+  spv_i4 128 6 137 98 136
+
+  note Group 0: lanes 0..3 from w0 (%110), A[a_base + 0..3] (LDG.E.128 fused)
+  spv_i4 128 6 140 137 28
+  spv_i4 128 6 141 137 30
+  spv_i4 128 6 142 137 40
+  spv_load_f32_a16 15 143 144 145 137
+  spv_load_f32 15 146 147 148 140
+  spv_load_f32 15 149 150 151 141
+  spv_load_f32 15 152 153 154 142
+  spv_nvfp4_emit_decode_lane 160 110 0 145 31
+  spv_nvfp4_emit_decode_lane 176 110 41 148 173
+  spv_nvfp4_emit_decode_lane 192 110 45 151 189
+  spv_nvfp4_emit_decode_lane 208 110 46 154 205
+
+  note Group 1: lanes 4..7 from w0 (%110), A[a_base + 4..7] (LDG.E.128 fused)
+  spv_i4 128 6 230 137 41
+  spv_i4 128 6 231 137 42
+  spv_i4 128 6 232 137 43
+  spv_i4 128 6 233 137 44
+  spv_load_f32_a16 15 234 235 236 230
+  spv_load_f32 15 237 238 239 231
+  spv_load_f32 15 240 241 242 232
+  spv_load_f32 15 243 244 245 233
+  spv_nvfp4_emit_decode_lane 250 110 29 236 221
+  spv_nvfp4_emit_decode_lane 266 110 47 239 263
+  spv_nvfp4_emit_decode_lane 282 110 49 242 279
+  spv_nvfp4_emit_decode_lane 298 110 50 245 295
+
+  note Group 2: lanes 8..11 from w1 (%112), A[a_base + 8..11] (LDG.E.128 fused)
+  spv_i4 128 6 320 137 45
+  spv_i4 128 6 321 137 58
+  spv_i4 128 6 322 137 59
+  spv_i4 128 6 323 137 60
+  spv_load_f32_a16 15 324 325 326 320
+  spv_load_f32 15 327 328 329 321
+  spv_load_f32 15 330 331 332 322
+  spv_load_f32 15 333 334 335 323
+  spv_nvfp4_emit_decode_lane 340 112 0 326 311
+  spv_nvfp4_emit_decode_lane 356 112 41 329 353
+  spv_nvfp4_emit_decode_lane 372 112 45 332 369
+  spv_nvfp4_emit_decode_lane 388 112 46 335 385
+
+  note Group 3: lanes 12..15 from w1 (%112), A[a_base + 12..15] (LDG.E.128 fused)
+  spv_i4 128 6 410 137 46
+  spv_i4 128 6 411 137 61
+  spv_i4 128 6 412 137 62
+  spv_i4 128 6 413 137 63
+  spv_load_f32_a16 15 414 415 416 410
+  spv_load_f32 15 417 418 419 411
+  spv_load_f32 15 420 421 422 412
+  spv_load_f32 15 423 424 425 413
+  spv_nvfp4_emit_decode_lane 430 112 29 416 401
+  spv_nvfp4_emit_decode_lane 446 112 47 419 443
+  spv_nvfp4_emit_decode_lane 462 112 49 422 459
+  spv_nvfp4_emit_decode_lane 478 112 50 425 475
+
+  note Scale 16-element micro-block dot product (%491) by bs_f32 (%135) and FFMA into acc
+  spv_i3 61 8 500 65
+  spv_i4 133 8 501 491 135
+  spv_i4 129 8 502 500 501
+  spv_i2 62 65 502
+  spv_i1 249 570
+
+  note %570 = loop continue: kb = kb + 1
+  spv_i1 248 570
+  spv_i4 128 6 571 102 28
+  spv_i2 62 66 571
+  spv_i1 249 100
+
+  note %580 = loop merge: multiply by per-row/per-tensor scale S[col] and store C[offC + row*N + col]
+  spv_i1 248 580
+  spv_i4 128 6 581 87 71
+  spv_load_f32 buf_var 582 583 584 581
+  spv_i3 61 8 585 65
+  spv_i4 133 8 586 585 584
+  spv_i4 132 6 587 73 77
+  spv_i4 128 6 588 587 71
+  spv_i4 128 6 589 89 588
+  spv_store_f32 15 590 591 589 586
+  spv_i1 249 599
+
+  note %599 = return merge
+  spv_i1 248 599
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+note Default convenience wrapper: NVFP4 weights & scales in binding 1 (WT = %16)
+fn emit_nvfp4_gemm to ulong
+  ret emit_nvfp4_gemm_buf 16
+end

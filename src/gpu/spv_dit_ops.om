@@ -1,0 +1,488 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SPIR-V 1.3 Shared DiT Operators Compute Shaders
+note (src/gpu/spv_dit_ops.om, ISS-25 + ISS-26 Live GPU DiT Ops Qualification).
+note Composes after: vk_slot.om, spv_asm.om (compiles via spv_sm89_cc.om on RTX 4090).
+note Unique symbol prefixes: SPVDOP_, spv_dop_, emit_ditop_.
+note
+note Implements 4 shared DiT compute shaders matching src/gpu/dit_ops.om CPU oracles:
+note   1. emit_ditop_rmsnorm_buf(buf_var)    - Per-row RMSNorm (warp butterfly reduction, arbitrary D >= 1)
+note   2. emit_ditop_rope_buf(buf_var)       - Interleaved Rotary Position Embedding (precomputed cos/sin)
+note   3. emit_ditop_swiglu_buf(buf_var)     - SwiGLU activation: silu(gate) * up
+note   4. emit_ditop_adaln_zero_buf(buf_var) - Per-row LayerNorm + AdaLN-Zero modulation (warp reduction)
+
+const SPVDOP_WARP_X uint 32
+const SPVDOP_ELEM_X uint 64
+
+note =========================================================================
+note 1. Per-row RMSNorm: out[r, i] = x[r, i] / sqrt(mean(x[r, :]^2) + eps) * w[i]
+note Push constants (uint[16]):
+note   pc[0] = offX    (f32 element offset of x[rows, D] in buf_var)
+note   pc[1] = offW    (f32 element offset of weight[D] in buf_var)
+note   pc[2] = offOut  (f32 element offset of out[rows, D] in buf_var)
+note   pc[3] = rows    (number of rows)
+note   pc[4] = D       (row width, arbitrary D >= 1)
+note   pc[5] = epsBits (IEEE-754 f32 bits of eps)
+note Dispatch: gx = rows, gy = 1, gz = 1; LocalSize = (32, 1, 1).
+note =========================================================================
+fn emit_ditop_rmsnorm_buf buf_var uint to ulong
+  spv_preamble 170 SPVDOP_WARP_X 1 1
+
+  note Extra uint constants: %40=3, %41=4, %42=5, %43=8, %44=32
+  spv_i3 43 6 40 3
+  spv_i3 43 6 41 4
+  spv_i3 43 6 42 5
+  spv_i3 43 6 43 8
+  spv_i3 43 6 44 32
+
+  note Function %4 (main)
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+
+  note Local variables (MUST be first in entry block %5): %50 = ss (float), %51 = i (uint)
+  spv_i3 59 37 50 7
+  spv_i3 59 38 51 7
+
+  note tid = LocalInvocationId.x (%53), row = WorkgroupId.x (%55)
+  spv_i4 65 24 52 33 27
+  spv_i3 61 6 53 52
+  spv_i4 65 24 54 34 27
+  spv_i3 61 6 55 54
+
+  note Push constants: offX=%57, offW=%59, offOut=%61, rows=%63, D=%65, epsU=%67, eps=%68
+  spv_load_pc 56 57 27
+  spv_load_pc 58 59 28
+  spv_load_pc 60 61 30
+  spv_load_pc 62 63 40
+  spv_load_pc 64 65 41
+  spv_load_pc 66 67 42
+  spv_i3 124 8 68 67
+
+  note Bounds check: if (row < rows) -> %70 else %160
+  spv_i4 176 9 69 55 63
+  spv_i2 247 160 0
+  spv_i3 250 69 70 160
+
+  note %70: valid row
+  spv_i1 248 70
+  spv_i4 132 6 71 55 65
+  spv_i4 128 6 72 57 71
+  spv_i4 128 6 73 61 71
+  spv_i2 62 50 31
+  spv_i2 62 51 53
+  spv_i1 249 80
+
+  note Loop 1: accumulate partial sum of squares across lane stride 32
+  spv_i1 248 80
+  spv_i3 246 98 95 0
+  spv_i1 249 81
+
+  spv_i1 248 81
+  spv_i3 61 6 83 51
+  spv_i4 176 9 84 83 65
+  spv_i3 250 84 82 98
+
+  spv_i1 248 82
+  spv_i4 128 6 85 72 83
+  spv_load_f32 buf_var 86 87 88 85
+  spv_i4 133 8 89 88 88
+  spv_i3 61 8 90 50
+  spv_i4 129 8 91 90 89
+  spv_i2 62 50 91
+  spv_i1 249 95
+
+  spv_i1 248 95
+  spv_i4 128 6 96 83 44
+  spv_i2 62 51 96
+  spv_i1 249 80
+
+  note %98: warp butterfly reduction -> total_ss (%109), inv_rms (%114)
+  spv_i1 248 98
+  spv_i3 61 8 99 50
+  spv_shfl_xor 8 100 40 99 29
+  spv_i4 129 8 101 99 100
+  spv_shfl_xor 8 102 40 101 43
+  spv_i4 129 8 103 101 102
+  spv_shfl_xor 8 104 40 103 41
+  spv_i4 129 8 105 103 104
+  spv_shfl_xor 8 106 40 105 30
+  spv_i4 129 8 107 105 106
+  spv_shfl_xor 8 108 40 107 28
+  spv_i4 129 8 109 107 108
+  spv_i3 112 8 110 65
+  spv_i4 136 8 111 109 110
+  spv_i4 129 8 112 111 68
+  spv_glsl1 113 31 112
+  spv_i4 136 8 114 32 113
+
+  note Loop 2: scale and write out[row, i] = x[row, i] * inv_rms * w[i]
+  spv_i2 62 51 53
+  spv_i1 249 120
+
+  spv_i1 248 120
+  spv_i3 246 148 145 0
+  spv_i1 249 121
+
+  spv_i1 248 121
+  spv_i3 61 6 123 51
+  spv_i4 176 9 124 123 65
+  spv_i3 250 124 122 148
+
+  spv_i1 248 122
+  spv_i4 128 6 125 72 123
+  spv_load_f32 buf_var 126 127 128 125
+  spv_i4 128 6 129 59 123
+  spv_load_f32 buf_var 130 131 132 129
+  spv_i4 133 8 133 128 114
+  spv_i4 133 8 134 133 132
+  spv_i4 128 6 135 73 123
+  spv_store_f32 buf_var 136 137 135 134
+  spv_i1 249 145
+
+  spv_i1 248 145
+  spv_i4 128 6 146 123 44
+  spv_i2 62 51 146
+  spv_i1 249 120
+
+  spv_i1 248 148
+  spv_i1 249 160
+
+  note %160: return merge
+  spv_i1 248 160
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+fn emit_ditop_rmsnorm to ulong
+  ret emit_ditop_rmsnorm_buf 15
+end
+
+note =========================================================================
+note 2. Rotary Position Embedding (RoPE):
+note   out[2*p]   = x[2*p]*cos[p] - x[2*p+1]*sin[p]
+note   out[2*p+1] = x[2*p]*sin[p] + x[2*p+1]*cos[p]
+note Push constants (uint[16]):
+note   pc[0] = offIn       (f32 element offset of x[seq_len, head_dim])
+note   pc[1] = offCos      (f32 element offset of cos[seq_len, head_dim/2])
+note   pc[2] = offSin      (f32 element offset of sin[seq_len, head_dim/2])
+note   pc[3] = offOut      (f32 element offset of out[seq_len, head_dim], may equal offIn)
+note   pc[4] = total_pairs (seq_len * head_dim / 2)
+note Dispatch: gx = (total_pairs + 63) / 64, gy = 1, gz = 1; LocalSize = (64, 1, 1).
+note =========================================================================
+fn emit_ditop_rope_buf buf_var uint to ulong
+  spv_preamble 120 SPVDOP_ELEM_X 1 1
+
+  note Extra uint constants: %40=3, %41=4
+  spv_i3 43 6 40 3
+  spv_i3 43 6 41 4
+
+  note Function %4 (main)
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+
+  note gid = GlobalInvocationId.x (%51)
+  spv_i4 65 24 50 25 27
+  spv_i3 61 6 51 50
+
+  note Push constants: offIn=%53, offCos=%55, offSin=%57, offOut=%59, total_pairs=%61
+  spv_load_pc 52 53 27
+  spv_load_pc 54 55 28
+  spv_load_pc 56 57 30
+  spv_load_pc 58 59 40
+  spv_load_pc 60 61 41
+
+  note Bounds check: if (gid < total_pairs) -> %63 else %110
+  spv_i4 176 9 62 51 61
+  spv_i2 247 110 0
+  spv_i3 250 62 63 110
+
+  spv_i1 248 63
+  spv_i4 196 6 64 51 28
+  spv_i4 128 6 65 64 28
+  spv_i4 128 6 66 53 64
+  spv_load_f32 buf_var 67 68 69 66
+  spv_i4 128 6 70 53 65
+  spv_load_f32 buf_var 71 72 73 70
+  spv_i4 128 6 74 55 51
+  spv_load_f32 buf_var 75 76 77 74
+  spv_i4 128 6 78 57 51
+  spv_load_f32 buf_var 79 80 81 78
+  spv_i4 133 8 82 69 77
+  spv_i4 133 8 83 73 81
+  spv_i4 131 8 84 82 83
+  spv_i4 133 8 85 69 81
+  spv_i4 133 8 86 73 77
+  spv_i4 129 8 87 85 86
+  spv_i4 128 6 88 59 64
+  spv_store_f32 buf_var 89 90 88 84
+  spv_i4 128 6 91 59 65
+  spv_store_f32 buf_var 92 93 91 87
+  spv_i1 249 110
+
+  spv_i1 248 110
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+fn emit_ditop_rope to ulong
+  ret emit_ditop_rope_buf 15
+end
+
+note =========================================================================
+note 3. SwiGLU activation: out[i] = (gate[i] / (1 + exp(-gate[i]))) * up[i]
+note Push constants (uint[16]):
+note   pc[0] = offGate (f32 element offset of gate[N])
+note   pc[1] = offUp   (f32 element offset of up[N])
+note   pc[2] = offOut  (f32 element offset of out[N])
+note   pc[3] = N       (number of elements)
+note Dispatch: gx = (N + 63) / 64, gy = 1, gz = 1; LocalSize = (64, 1, 1).
+note =========================================================================
+fn emit_ditop_swiglu_buf buf_var uint to ulong
+  spv_preamble 110 SPVDOP_ELEM_X 1 1
+
+  note Extra uint constant: %40=3
+  spv_i3 43 6 40 3
+
+  note Function %4 (main)
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+
+  note gid = GlobalInvocationId.x (%51)
+  spv_i4 65 24 50 25 27
+  spv_i3 61 6 51 50
+
+  note Push constants: offGate=%53, offUp=%55, offOut=%57, N=%59
+  spv_load_pc 52 53 27
+  spv_load_pc 54 55 28
+  spv_load_pc 56 57 30
+  spv_load_pc 58 59 40
+
+  note Bounds check: if (gid < N) -> %61 else %100
+  spv_i4 176 9 60 51 59
+  spv_i2 247 100 0
+  spv_i3 250 60 61 100
+
+  spv_i1 248 61
+  spv_i4 128 6 62 53 51
+  spv_load_f32 buf_var 63 64 65 62
+  spv_i4 128 6 66 55 51
+  spv_load_f32 buf_var 67 68 69 66
+  spv_i3 127 8 70 65
+  spv_glsl1 71 27 70
+  spv_i4 129 8 72 32 71
+  spv_i4 136 8 73 65 72
+  spv_i4 133 8 74 73 69
+  spv_i4 128 6 75 57 51
+  spv_store_f32 buf_var 76 77 75 74
+  spv_i1 249 100
+
+  spv_i1 248 100
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+fn emit_ditop_swiglu to ulong
+  ret emit_ditop_swiglu_buf 15
+end
+
+note =========================================================================
+note 4. Per-row AdaLN-Zero:
+note   out[r, i] = gate[i] * (LayerNorm(x[r, :])[i] * (1 + scale[i]) + shift[i])
+note   mod[0..3*D-1] packs [shift[0..D-1], scale[0..D-1], gate[0..D-1]].
+note Push constants (uint[16]):
+note   pc[0] = offX    (f32 element offset of x[rows, D])
+note   pc[1] = offMod  (f32 element offset of mod[3*D])
+note   pc[2] = offOut  (f32 element offset of out[rows, D])
+note   pc[3] = rows    (number of rows)
+note   pc[4] = D       (row width, arbitrary D >= 1)
+note   pc[5] = epsBits (IEEE-754 f32 bits of LayerNorm eps, e.g. 1e-6f32)
+note Dispatch: gx = rows, gy = 1, gz = 1; LocalSize = (32, 1, 1).
+note =========================================================================
+fn emit_ditop_adaln_zero_buf buf_var uint to ulong
+  spv_preamble 250 SPVDOP_WARP_X 1 1
+
+  note Extra uint constants: %40=3, %41=4, %42=5, %43=8, %44=32
+  spv_i3 43 6 40 3
+  spv_i3 43 6 41 4
+  spv_i3 43 6 42 5
+  spv_i3 43 6 43 8
+  spv_i3 43 6 44 32
+
+  note Function %4 (main)
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+
+  note Local variables (MUST be first in entry block %5): %50 = acc (float), %51 = i (uint)
+  spv_i3 59 37 50 7
+  spv_i3 59 38 51 7
+
+  note tid = LocalInvocationId.x (%53), row = WorkgroupId.x (%55)
+  spv_i4 65 24 52 33 27
+  spv_i3 61 6 53 52
+  spv_i4 65 24 54 34 27
+  spv_i3 61 6 55 54
+
+  note Push constants: offX=%57, offMod=%59, offOut=%61, rows=%63, D=%65, epsU=%67, eps=%68
+  spv_load_pc 56 57 27
+  spv_load_pc 58 59 28
+  spv_load_pc 60 61 30
+  spv_load_pc 62 63 40
+  spv_load_pc 64 65 41
+  spv_load_pc 66 67 42
+  spv_i3 124 8 68 67
+
+  note Bounds check: if (row < rows) -> %70 else %240
+  spv_i4 176 9 69 55 63
+  spv_i2 247 240 0
+  spv_i3 250 69 70 240
+
+  note %70: valid row
+  spv_i1 248 70
+  spv_i4 132 6 71 55 65
+  spv_i4 128 6 72 57 71
+  spv_i4 128 6 73 61 71
+  spv_i3 112 8 74 65
+  spv_i4 128 6 75 59 65
+  spv_i4 128 6 76 75 65
+
+  note Pass 1: compute row mean via warp reduction
+  spv_i2 62 50 31
+  spv_i2 62 51 53
+  spv_i1 249 80
+
+  spv_i1 248 80
+  spv_i3 246 98 95 0
+  spv_i1 249 81
+
+  spv_i1 248 81
+  spv_i3 61 6 83 51
+  spv_i4 176 9 84 83 65
+  spv_i3 250 84 82 98
+
+  spv_i1 248 82
+  spv_i4 128 6 85 72 83
+  spv_load_f32 buf_var 86 87 88 85
+  spv_i3 61 8 89 50
+  spv_i4 129 8 90 89 88
+  spv_i2 62 50 90
+  spv_i1 249 95
+
+  spv_i1 248 95
+  spv_i4 128 6 96 83 44
+  spv_i2 62 51 96
+  spv_i1 249 80
+
+  note %98: butterfly sum -> mean (%110)
+  spv_i1 248 98
+  spv_i3 61 8 99 50
+  spv_shfl_xor 8 100 40 99 29
+  spv_i4 129 8 101 99 100
+  spv_shfl_xor 8 102 40 101 43
+  spv_i4 129 8 103 101 102
+  spv_shfl_xor 8 104 40 103 41
+  spv_i4 129 8 105 103 104
+  spv_shfl_xor 8 106 40 105 30
+  spv_i4 129 8 107 105 106
+  spv_shfl_xor 8 108 40 107 28
+  spv_i4 129 8 109 107 108
+  spv_i4 136 8 110 109 74
+
+  note Pass 2: compute row variance via warp reduction
+  spv_i2 62 50 31
+  spv_i2 62 51 53
+  spv_i1 249 120
+
+  spv_i1 248 120
+  spv_i3 246 138 135 0
+  spv_i1 249 121
+
+  spv_i1 248 121
+  spv_i3 61 6 123 51
+  spv_i4 176 9 124 123 65
+  spv_i3 250 124 122 138
+
+  spv_i1 248 122
+  spv_i4 128 6 125 72 123
+  spv_load_f32 buf_var 126 127 128 125
+  spv_i4 131 8 129 128 110
+  spv_i4 133 8 130 129 129
+  spv_i3 61 8 131 50
+  spv_i4 129 8 132 131 130
+  spv_i2 62 50 132
+  spv_i1 249 135
+
+  spv_i1 248 135
+  spv_i4 128 6 136 123 44
+  spv_i2 62 51 136
+  spv_i1 249 120
+
+  note %138: butterfly vsum -> inv_std (%153)
+  spv_i1 248 138
+  spv_i3 61 8 139 50
+  spv_shfl_xor 8 140 40 139 29
+  spv_i4 129 8 141 139 140
+  spv_shfl_xor 8 142 40 141 43
+  spv_i4 129 8 143 141 142
+  spv_shfl_xor 8 144 40 143 41
+  spv_i4 129 8 145 143 144
+  spv_shfl_xor 8 146 40 145 30
+  spv_i4 129 8 147 145 146
+  spv_shfl_xor 8 148 40 147 28
+  spv_i4 129 8 149 147 148
+  spv_i4 136 8 150 149 74
+  spv_i4 129 8 151 150 68
+  spv_glsl1 152 31 151
+  spv_i4 136 8 153 32 152
+
+  note Pass 3: normalize & apply gate * (nx * (1 + scale) + shift)
+  spv_i2 62 51 53
+  spv_i1 249 160
+
+  spv_i1 248 160
+  spv_i3 246 228 225 0
+  spv_i1 249 161
+
+  spv_i1 248 161
+  spv_i3 61 6 163 51
+  spv_i4 176 9 164 163 65
+  spv_i3 250 164 162 228
+
+  spv_i1 248 162
+  spv_i4 128 6 165 72 163
+  spv_load_f32 buf_var 166 167 168 165
+  spv_i4 128 6 169 59 163
+  spv_load_f32 buf_var 170 171 172 169
+  spv_i4 128 6 173 75 163
+  spv_load_f32 buf_var 174 175 176 173
+  spv_i4 128 6 177 76 163
+  spv_load_f32 buf_var 178 179 180 177
+  spv_i4 131 8 181 168 110
+  spv_i4 133 8 182 181 153
+  spv_i4 129 8 183 32 176
+  spv_i4 133 8 184 182 183
+  spv_i4 129 8 185 184 172
+  spv_i4 133 8 186 180 185
+  spv_i4 128 6 187 73 163
+  spv_store_f32 buf_var 188 189 187 186
+  spv_i1 249 225
+
+  spv_i1 248 225
+  spv_i4 128 6 226 163 44
+  spv_i2 62 51 226
+  spv_i1 249 160
+
+  spv_i1 248 228
+  spv_i1 249 240
+
+  note %240: return merge
+  spv_i1 248 240
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+fn emit_ditop_adaln_zero to ulong
+  ret emit_ditop_adaln_zero_buf 15
+end

@@ -105,7 +105,32 @@ Two optional flags let you control memory and GPU backend explicitly:
 
 ---
 
-## 6. Custom / Community Workers (`worker=` in `models/*.tsv`)
+## 6. Everyday Workflows: 2× Refine, Audio Mastering, JPEG & Human-Gated Edits
+
+```bash
+# 2x tiled AI refine over an existing PNG or JPEG (flux3-klein)
+./omegapulsar --model flux3-klein --init out/0001.png --refine-2x "crisp natural texture, fine detail"
+
+# Audio-only fast path with LTX-2.5 (skips video VAE)
+./omegapulsar --model ltx25-22b --audio-only "warm ambient synth pad over soft rain"
+
+# Pure-Omega DSP audio mastering + 24 kHz -> 48 kHz stereo upsampling
+./bin/om-media master out/0002.wav --out out/0002_master.wav --sr 48000
+
+# Pure-Omega baseline JPEG export (and JPEG -> PNG decode; zero libjpeg)
+./bin/om-media jpg out/0001.png --out out/0001.jpg --q 92
+./bin/om-media jpg2png out/0001.jpg --out out/0001_copy.png
+
+# Human-Gated Edit Proposals (never overwrites original until you --accept or click Accept in Studio UI)
+./bin/propose-edit --propose-mask --id fix01 --orig out/0001.png --region 128,128,256,256 --text "replace sign with blank stone"
+./bin/propose-edit --verify-proposal --id fix01 --orig out/0001.png --prop out/0002.png --region 128,128,256,256
+./bin/propose-edit --list
+./bin/propose-edit --accept --id fix01   # or --reject --id fix01
+```
+
+---
+
+## 7. Custom / Community Workers (`worker=` in `models/*.tsv`)
 
 Any Pure-Omega worker implementing the OmegaPulsar TSV pipe protocol can be plugged into a preset without editing core CLI code by adding a `worker` key to `models/<name>.tsv`:
 

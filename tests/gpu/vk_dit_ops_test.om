@@ -1,0 +1,438 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Live RTX 4090 GPU Shared DiT Operators Parity Test
+note (tests/gpu/vk_dit_ops_test.om, ISS-25 + ISS-26 Live GPU DiT Ops Qualification).
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, spv_dit_ops.om, dit_ops.om.
+note
+note Dispatches all 4 shared DiT SPIR-V 1.3 shaders LIVE on RTX 4090 and verifies
+note every output element against CPU oracles in src/gpu/dit_ops.om (max_abs_err < 1e-4):
+note   1. RMSNorm    (16 rows x 128 dim = 2048 f32s, eps=1e-5)
+note   2. RoPE       (seq=32, head_dim=64 = 2048 f32s, theta=10000)
+note   3. SwiGLU     (2048 f32s)
+note   4. AdaLN-Zero (16 rows x 128 dim = 2048 f32s, eps=1e-6)
+note Plus 4 negative-control mutants (one per operator) that MUST fail closed!
+
+const DOP_ROWS ulong 16
+const DOP_DIM ulong 128
+const DOP_ELEMS ulong 2048
+const DOP_SEQ ulong 32
+const DOP_HD ulong 64
+const DOP_PAIRS ulong 1024
+
+text dopPassRms "PURE_OMEGA_VK_DIT_OPS PASS rmsnorm="
+text dopPassRope " rope="
+text dopPassSwi " swiglu="
+text dopPassAda " adaln="
+text dopPassEnd " verified on GPU!\n"
+text dopFail "PURE_OMEGA_VK_DIT_OPS FAIL step="
+
+global dopNumBuf uchar 32
+
+fn dop_die code ulong to void
+  ign1 = write 1 dopFail 0 len dopFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn dop_is_nan_or_inf x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn dop_abs_f32 x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+fn dop_max_abs_err a view f32 * b view f32 * n ulong to f32
+  m = 0.0f32
+  for i ulong n bound 4096
+    va = get a i
+    vb = get b i
+    if or dop_is_nan_or_inf va dop_is_nan_or_inf vb
+      ret 999.0f32
+    end
+    d = dop_abs_f32 sub va vb
+    if gt d m
+      m = d
+    end
+  end
+  ret m
+end
+
+fn dop_write_f32 val f32 to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  if gt whole 9
+    whole = ulong 9
+  end
+  frac = sub v f64 whole
+  scaled = ulong add mul frac f64 100000000.0 f64 0.5
+  if ge scaled 100000000
+    scaled = ulong 99999999
+  end
+  put dopNumBuf 0 uchar add 48 whole
+  put dopNumBuf 1 46
+  divv = ulong 10000000
+  remv = scaled
+  for i ulong 8 bound 8
+    dig = div remv divv
+    remv = rem remv divv
+    put dopNumBuf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 dopNumBuf 0 10
+end
+
+fn dop_upload_f32 src view f32 * n ulong dst_elem ulong stg ulong to bool
+  for i ulong n bound 4096
+    vk_w32 add 16384 mul i 4 bitcast uint get src i
+  end
+  ret vk_upload VK_BUF_WORK mul dst_elem 4 stg mul n 4
+end
+
+fn dop_download_f32 dst edit f32 * n ulong src_elem ulong stg ulong to bool
+  if not vk_download stg VK_BUF_WORK mul src_elem 4 mul n 4
+    ret false
+  end
+  for i ulong n bound 4096
+    put dst i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  ret true
+end
+
+fn main to int
+  note 1. Initialize direct SM_89 GPU context
+  if not vk_init 16777216 16777216 1048576 4194304
+    dop_die 1
+  end
+
+  note 2. Emit & compile all 4 SPIR-V 1.3 DiT operator shaders via spv_sm89_cc.om
+  spv_rms = emit_ditop_rmsnorm_buf 15
+  pipe_rms = vk_create_pipeline SPV_BASE spv_rms
+  if eq pipe_rms 0
+    dop_die 2
+  end
+
+  spv_rope = emit_ditop_rope_buf 15
+  pipe_rope = vk_create_pipeline SPV_BASE spv_rope
+  if eq pipe_rope 0
+    dop_die 3
+  end
+
+  spv_swi = emit_ditop_swiglu_buf 15
+  pipe_swi = vk_create_pipeline SPV_BASE spv_swi
+  if eq pipe_swi 0
+    dop_die 4
+  end
+
+  spv_ada = emit_ditop_adaln_zero_buf 15
+  pipe_ada = vk_create_pipeline SPV_BASE spv_ada
+  if eq pipe_ada 0
+    dop_die 5
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+  tol = 0.0001f32
+
+  note =======================================================================
+  note 3. Live GPU RMSNorm (16 rows x 128 dim, eps=1e-5) vs ditop_rmsnorm_f32
+  note =======================================================================
+  rmsX = new f32 2048 0.0f32
+  rmsW = new f32 128 0.0f32
+  rmsGpu = new f32 2048 0.0f32
+  rmsRef = new f32 2048 0.0f32
+  rowIn = new f32 128 0.0f32
+  rowOut = new f32 128 0.0f32
+
+  for i ulong DOP_ELEMS bound 2048
+    xi = sub long rem add mul i 19 7 29 14
+    put rmsX i mul f32 xi 0.13f32
+  end
+  for i ulong DOP_DIM bound 128
+    wi = add long rem add mul i 11 3 17 5
+    put rmsW i mul f32 wi 0.09f32
+  end
+
+  if not dop_upload_f32 rmsX DOP_ELEMS 0 stg
+    dop_die 6
+  end
+  if not dop_upload_f32 rmsW DOP_DIM 2048 stg
+    dop_die 7
+  end
+
+  rms_eps = 0.00001f32
+  vk_w32 3072 0
+  vk_w32 3076 2048
+  vk_w32 3080 4096
+  vk_w32 3084 uint DOP_ROWS
+  vk_w32 3088 uint DOP_DIM
+  vk_w32 3092 bitcast uint rms_eps
+  if not vk_cmd_begin
+    dop_die 8
+  end
+  vk_cmd_dispatch pipe_rms 3072 24 DOP_ROWS 1 1
+  if not vk_cmd_submit_wait
+    dop_die 9
+  end
+  if not dop_download_f32 rmsGpu DOP_ELEMS 4096 stg
+    dop_die 10
+  end
+
+  for r ulong DOP_ROWS bound 16
+    roff = mul r DOP_DIM
+    for c ulong DOP_DIM bound 128
+      put rowIn c get rmsX add roff c
+    end
+    if ne ditop_rmsnorm_f32 rowOut rowIn rmsW long DOP_DIM rms_eps DITOP_OK
+      dop_die 11
+    end
+    for c ulong DOP_DIM bound 128
+      put rmsRef add roff c get rowOut c
+    end
+  end
+
+  err_rms = dop_max_abs_err rmsGpu rmsRef DOP_ELEMS
+  if ge err_rms tol
+    dop_die 12
+  end
+
+  note Negative-control mutant 1 (RMSNorm): +0.01f32 perturbation MUST fail closed
+  s_rms = get rmsGpu 513
+  put rmsGpu 513 add s_rms 0.01f32
+  if lt dop_max_abs_err rmsGpu rmsRef DOP_ELEMS tol
+    dop_die 13
+  end
+  put rmsGpu 513 s_rms
+
+  note =======================================================================
+  note 4. Live GPU RoPE (seq=32, hd=64, theta=10000) vs ditop_rope_apply_f32
+  note =======================================================================
+  ropeIn = new f32 2048 0.0f32
+  ropeRef = new f32 2048 0.0f32
+  ropeGpu = new f32 2048 0.0f32
+  ropeCos = new f32 1024 0.0f32
+  ropeSin = new f32 1024 0.0f32
+
+  for i ulong DOP_ELEMS bound 2048
+    xi = sub long rem add mul i 23 5 31 15
+    v = mul f32 xi 0.11f32
+    put ropeIn i v
+    put ropeRef i v
+  end
+
+  theta = 10000.0f32
+  half = div DOP_HD 2
+  ln_th = ditop_ln_f64 f64 theta
+  inv_f = new f64 64 0.0
+  for i ulong half bound 64
+    ex = neg mul ln_th div mul f64 2.0 f64 i f64 DOP_HD
+    put inv_f i ditop_exp_f64 ex
+  end
+  for pos ulong DOP_SEQ bound 32
+    for i ulong half bound 64
+      ang = mul f64 pos get inv_f i
+      idx = add mul pos half i
+      put ropeCos idx f32 ditop_cos_f64 ang
+      put ropeSin idx f32 ditop_sin_f64 ang
+    end
+  end
+
+  if not dop_upload_f32 ropeIn DOP_ELEMS 0 stg
+    dop_die 14
+  end
+  if not dop_upload_f32 ropeCos DOP_PAIRS 2048 stg
+    dop_die 15
+  end
+  if not dop_upload_f32 ropeSin DOP_PAIRS 3072 stg
+    dop_die 16
+  end
+
+  vk_w32 3072 0
+  vk_w32 3076 2048
+  vk_w32 3080 3072
+  vk_w32 3084 4096
+  vk_w32 3088 uint DOP_PAIRS
+  if not vk_cmd_begin
+    dop_die 17
+  end
+  gx_rope = div add DOP_PAIRS 63 64
+  vk_cmd_dispatch pipe_rope 3072 20 gx_rope 1 1
+  if not vk_cmd_submit_wait
+    dop_die 18
+  end
+  if not dop_download_f32 ropeGpu DOP_ELEMS 4096 stg
+    dop_die 19
+  end
+
+  if ne ditop_rope_apply_f32 ropeRef long DOP_SEQ long DOP_HD theta DITOP_OK
+    dop_die 20
+  end
+
+  err_rope = dop_max_abs_err ropeGpu ropeRef DOP_ELEMS
+  if ge err_rope tol
+    dop_die 21
+  end
+
+  note Negative-control mutant 2 (RoPE): unrotated input vs RoPE oracle MUST fail closed
+  if lt dop_max_abs_err ropeIn ropeRef DOP_ELEMS tol
+    dop_die 22
+  end
+
+  note =======================================================================
+  note 5. Live GPU SwiGLU (2048 elements) vs ditop_swiglu_f32
+  note =======================================================================
+  swiGate = new f32 2048 0.0f32
+  swiUp = new f32 2048 0.0f32
+  swiGpu = new f32 2048 0.0f32
+  swiRef = new f32 2048 0.0f32
+
+  for i ulong DOP_ELEMS bound 2048
+    gi = sub long rem add mul i 17 9 37 18
+    ui = sub long rem add mul i 13 3 23 11
+    put swiGate i mul f32 gi 0.15f32
+    put swiUp i mul f32 ui 0.12f32
+  end
+
+  if not dop_upload_f32 swiGate DOP_ELEMS 0 stg
+    dop_die 23
+  end
+  if not dop_upload_f32 swiUp DOP_ELEMS 2048 stg
+    dop_die 24
+  end
+
+  vk_w32 3072 0
+  vk_w32 3076 2048
+  vk_w32 3080 4096
+  vk_w32 3084 uint DOP_ELEMS
+  if not vk_cmd_begin
+    dop_die 25
+  end
+  gx_swi = div add DOP_ELEMS 63 64
+  vk_cmd_dispatch pipe_swi 3072 16 gx_swi 1 1
+  if not vk_cmd_submit_wait
+    dop_die 26
+  end
+  if not dop_download_f32 swiGpu DOP_ELEMS 4096 stg
+    dop_die 27
+  end
+
+  if ne ditop_swiglu_f32 swiRef swiGate swiUp long DOP_ELEMS DITOP_OK
+    dop_die 28
+  end
+
+  err_swi = dop_max_abs_err swiGpu swiRef DOP_ELEMS
+  if ge err_swi tol
+    dop_die 29
+  end
+
+  note Negative-control mutant 3 (SwiGLU): +0.01f32 perturbation MUST fail closed
+  s_swi = get swiGpu 1025
+  put swiGpu 1025 add s_swi 0.01f32
+  if lt dop_max_abs_err swiGpu swiRef DOP_ELEMS tol
+    dop_die 30
+  end
+  put swiGpu 1025 s_swi
+
+  note =======================================================================
+  note 6. Live GPU AdaLN-Zero (16 rows x 128 dim, eps=1e-6) vs ditop_adaln_zero_f32
+  note =======================================================================
+  adaX = new f32 2048 0.0f32
+  adaShift = new f32 128 0.0f32
+  adaScale = new f32 128 0.0f32
+  adaGate = new f32 128 0.0f32
+  adaMod = new f32 384 0.0f32
+  adaGpu = new f32 2048 0.0f32
+  adaRef = new f32 2048 0.0f32
+
+  for i ulong DOP_ELEMS bound 2048
+    xi = sub long rem add mul i 29 11 41 20
+    put adaX i mul f32 xi 0.14f32
+  end
+  for i ulong DOP_DIM bound 128
+    shi = sub long rem add mul i 7 1 19 9
+    sci = sub long rem add mul i 11 5 23 11
+    gti = sub long rem add mul i 13 2 17 8
+    put adaShift i mul f32 shi 0.05f32
+    put adaScale i mul f32 sci 0.06f32
+    put adaGate i mul f32 gti 0.08f32
+  end
+  if ne ditop_pack_adaln_mod adaMod adaShift adaScale adaGate DITOP_OK
+    dop_die 31
+  end
+
+  if not dop_upload_f32 adaX DOP_ELEMS 0 stg
+    dop_die 32
+  end
+  if not dop_upload_f32 adaMod 384 2048 stg
+    dop_die 33
+  end
+
+  ada_eps = 0.000001f32
+  vk_w32 3072 0
+  vk_w32 3076 2048
+  vk_w32 3080 4096
+  vk_w32 3084 uint DOP_ROWS
+  vk_w32 3088 uint DOP_DIM
+  vk_w32 3092 bitcast uint ada_eps
+  if not vk_cmd_begin
+    dop_die 34
+  end
+  vk_cmd_dispatch pipe_ada 3072 24 DOP_ROWS 1 1
+  if not vk_cmd_submit_wait
+    dop_die 35
+  end
+  if not dop_download_f32 adaGpu DOP_ELEMS 4096 stg
+    dop_die 36
+  end
+
+  for r ulong DOP_ROWS bound 16
+    roff = mul r DOP_DIM
+    for c ulong DOP_DIM bound 128
+      put rowIn c get adaX add roff c
+    end
+    if ne ditop_adaln_zero_f32 rowOut rowIn adaMod long DOP_DIM DITOP_OK
+      dop_die 37
+    end
+    for c ulong DOP_DIM bound 128
+      put adaRef add roff c get rowOut c
+    end
+  end
+
+  err_ada = dop_max_abs_err adaGpu adaRef DOP_ELEMS
+  if ge err_ada tol
+    dop_die 38
+  end
+
+  note Negative-control mutant 4 (AdaLN-Zero): +0.01f32 perturbation MUST fail closed
+  s_ada = get adaGpu 333
+  put adaGpu 333 add s_ada 0.01f32
+  if lt dop_max_abs_err adaGpu adaRef DOP_ELEMS tol
+    dop_die 39
+  end
+  put adaGpu 333 s_ada
+
+  note 7. Emit PASS summary with live GPU max_abs_err for all 4 operators
+  ign_1 = write 1 dopPassRms 0 len dopPassRms
+  dop_write_f32 err_rms
+  ign_2 = write 1 dopPassRope 0 len dopPassRope
+  dop_write_f32 err_rope
+  ign_3 = write 1 dopPassSwi 0 len dopPassSwi
+  dop_write_f32 err_swi
+  ign_4 = write 1 dopPassAda 0 len dopPassAda
+  dop_write_f32 err_ada
+  ign_5 = write 1 dopPassEnd 0 len dopPassEnd
+  ret 0
+end

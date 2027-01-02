@@ -1,0 +1,299 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Direct SM_89 SPIR-V 1.3 Blackwell NVFP4 (E2M1 + E4M3 16-elem micro-block)
+note Live RTX 4090 GEMM Parity Test.
+note Verifies live GPU execution of M=64, N=64, K=128 NVFP4 GEMM exercising all 16 E2M1 nibble
+note codes (0, +/-0.5, +/-1.0, +/-1.5, +/-2.0, +/-3.0, +/-4.0, +/-6.0) and varying E4M3FN
+note micro-block scales (subnormals + normal exponents) against exact CPU nvfp4_matmul_ref
+note oracle (< 1e-4 max_abs_err) + live 1-nibble and 1-scale-byte negative-control mutants!
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note                 sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, fp8_nvfp4.om, spv_nvfp4.om.
+
+text nv4tPassPre "PURE_OMEGA_VK_NVFP4 PASS max_abs_err="
+text nv4tPassPost " verified on GPU!\n"
+text nv4tFail "PURE_OMEGA_VK_NVFP4 FAIL step="
+
+fn nv4t_die code ulong to void
+  ign1 = write 1 nv4tFail 0 len nv4tFail
+  d = new uchar 3 0
+  put d 0 uchar add 48 div code 10
+  put d 1 uchar add 48 rem code 10
+  put d 2 10
+  ign2 = write 1 d 0 3
+  exit 1
+end
+
+fn nv4t_is_nan_or_inf x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn nv4t_write_err err f32 to void
+  note Format err as 0.XXXXXX (6 decimal digits)
+  scaled = ulong mul err 1000000.0f32
+  if gt scaled 999999
+    scaled = ulong 999999
+  end
+  buf = new uchar 8 0
+  put buf 0 48
+  put buf 1 46
+  divv = ulong 100000
+  for i ulong 6 bound 6
+    dig = div scaled divv
+    scaled = rem scaled divv
+    put buf add 2 i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign = write 1 buf 0 8
+end
+
+fn nv4t_upload_b b_buf view uchar * stg ulong nbytes ulong to bool
+  for i ulong nbytes bound 4608
+    put vkIo add 16384 i get b_buf i
+  end
+  ret vk_upload VK_BUF_WT 0 stg nbytes
+end
+
+fn main to int
+  if not vk_init 16777216 16777216 1048576 4194304
+    nv4t_die 1
+  end
+
+  spv_sz = emit_nvfp4_gemm
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    nv4t_die 2
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+
+  note ===== TEST 1: Live RTX 4090 Blackwell NVFP4 GEMM (M=64, N=64, K=128) =====
+  M = ulong 64
+  N = ulong 64
+  K = ulong 128
+  K16 = ulong 8
+  N_ELEMS = ulong 8192
+  B_PACKED_BYTES = ulong 4608
+  B_DATA_BYTES = ulong 4096
+
+  a_src = new f32 8192 0.0f32
+  b_src = new f32 8192 0.0f32
+  a_deq = new f32 8192 0.0f32
+  a_buf = new uchar 4608 0
+  b_buf = new uchar 4608 0
+  s_row = new f32 64 0.0f32
+  c_gpu = new f32 4096 0.0f32
+  c_ref = new f32 4096 0.0f32
+  c_mut_ref = new f32 4096 0.0f32
+  tscale = new f32 2 0.0f32
+  dims = new ulong 8 0
+
+  note Fill source activations A[64, 128] and weights B[64, 128] with deterministic signed values
+  for i ulong N_ELEMS bound 8192
+    va = sub long rem add mul i 13 5 17 8
+    if eq va 0
+      va = long 1
+    end
+    put a_src i mul f32 va 0.125f32
+
+    vb = sub long rem add mul i 19 7 23 11
+    put b_src i mul f32 vb 0.25f32
+  end
+
+  note Quantize A and B into packed Blackwell NVFP4 (E2M1 + E4M3 micro-block scales)
+  if not nvfp4_quantize_tensor a_src N_ELEMS a_buf B_PACKED_BYTES tscale
+    nv4t_die 3
+  end
+  a_tscale = get tscale 0
+
+  if not nvfp4_quantize_tensor b_src N_ELEMS b_buf B_PACKED_BYTES tscale
+    nv4t_die 4
+  end
+  b_tscale = get tscale 0
+
+  note Explicitly overwrite row 0 of b_buf so block 0 exercises ALL 16 E2M1 nibble codes (0..15)
+  note and blocks 0..7 exercise varying E4M3FN micro-block scales (subnormals 0x04, 0x07 & normals)
+  for j ulong 8 bound 8
+    lo_nib = mul j 2
+    hi_nib = add lo_nib 1
+    put b_buf j uchar or lo_nib shl hi_nib 4
+  end
+  note Ensure B[0, 0] low nibble is non-zero (+1.0 = 0x2) and B[0, 1] is +0.5 (0x1) so 1-nibble mutant flips +1.0 -> -1.0,
+  note while +0.0 (0x0) is tested at B[0, 16] (byte 8) and -0.0 (0x8) at B[0, 8] (byte 4)!
+  put b_buf 0 uchar 0x12
+  put b_buf 8 uchar 0x20
+
+  note Varying E4M3FN micro-block scales across row 0 (blocks 0..7):
+  note   0x38 (1.0), 0x30 (0.5), 0x40 (2.0), 0x44 (3.0), 0x04 (subnormal 4*2^-9), 0x07 (subnormal 7*2^-9), 0x48 (4.0), 0x28 (0.25)
+  put b_buf add B_DATA_BYTES 0 uchar 0x38
+  put b_buf add B_DATA_BYTES 1 uchar 0x30
+  put b_buf add B_DATA_BYTES 2 uchar 0x40
+  put b_buf add B_DATA_BYTES 3 uchar 0x44
+  put b_buf add B_DATA_BYTES 4 uchar 0x04
+  put b_buf add B_DATA_BYTES 5 uchar 0x07
+  put b_buf add B_DATA_BYTES 6 uchar 0x48
+  put b_buf add B_DATA_BYTES 7 uchar 0x28
+
+  note Dequantize a_buf -> FP32 a_deq so GPU FP32-activation x NVFP4-weight matches nvfp4_matmul_ref exactly!
+  if not nvfp4_dequantize_tensor a_buf B_PACKED_BYTES N_ELEMS a_tscale a_deq N_ELEMS
+    nv4t_die 5
+  end
+
+  note Compute exact CPU oracle via nvfp4_matmul_ref
+  put dims 0 M
+  put dims 1 N
+  put dims 2 K
+  put dims 3 B_PACKED_BYTES
+  put dims 4 B_PACKED_BYTES
+  put dims 5 mul M N
+  put dims 6 ulong bitcast uint a_tscale
+  put dims 7 ulong bitcast uint b_tscale
+  if not nvfp4_matmul_ref a_buf b_buf dims c_ref
+    nv4t_die 6
+  end
+
+  note Fill per-row FP32 scale S[0..N-1] = b_tscale
+  for c ulong N bound 64
+    put s_row c b_tscale
+  end
+
+  note Upload a_deq (8192 f32 = 32768 bytes) -> WORK[0]
+  for i ulong N_ELEMS bound 8192
+    vk_w32 add 16384 mul i 4 bitcast uint get a_deq i
+  end
+  if not vk_upload VK_BUF_WORK 0 stg 32768
+    nv4t_die 7
+  end
+
+  note Upload packed NVFP4 b_buf (4096 data bytes + 512 scale bytes = 4608 bytes) -> WT[0]
+  note Zero repacking: offB = 0 (u32), offBScale = 1024 (u32 = 4096 / 4)
+  if not nv4t_upload_b b_buf stg B_PACKED_BYTES
+    nv4t_die 8
+  end
+
+  note Upload per-row scale S (64 f32 = 256 bytes) -> WT[4608] (u32 offset 1152)
+  for i ulong N bound 64
+    vk_w32 add 16384 mul i 4 bitcast uint get s_row i
+  end
+  if not vk_upload VK_BUF_WT 4608 stg 256
+    nv4t_die 9
+  end
+
+  note Dispatch NVFP4 GEMM -> C at WORK[8192] (byte offset 32768)
+  vk_w32 3072 uint M
+  vk_w32 3076 uint N
+  vk_w32 3080 uint K16
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 1024
+  vk_w32 3096 1152
+  vk_w32 3100 8192
+  if not vk_cmd_begin
+    nv4t_die 10
+  end
+  vk_cmd_dispatch pipe 3072 SPVNV4_PC_BYTES div add N 15 16 div add M 15 16 1
+  if not vk_cmd_submit_wait
+    nv4t_die 11
+  end
+
+  note Download C (4096 f32 = 16384 bytes) from WORK[32768]
+  if not vk_download stg VK_BUF_WORK 32768 16384
+    nv4t_die 12
+  end
+  for i ulong 4096 bound 4096
+    put c_gpu i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+
+  note Verify ALL 4096 outputs against exact CPU nvfp4_matmul_ref oracle (< 1e-4)!
+  maxErr = 0.0f32
+  for i ulong 4096 bound 4096
+    got = get c_gpu i
+    if nv4t_is_nan_or_inf got
+      nv4t_die 13
+    end
+    ref = get c_ref i
+    err = fp8_abs_f32 sub got ref
+    if gt err maxErr
+      maxErr = err
+    end
+    if gt err 0.0001f32
+      nv4t_die 14
+    end
+  end
+
+  note ===== NEGATIVE CONTROL 1: Flip 1 E2M1 nibble sign bit in B[0, 0] (+1.0 -> -1.0) =====
+  orig00 = get c_gpu 0
+  orig01 = get c_gpu 1
+  put b_buf 0 xor get b_buf 0 0x08
+  if not nv4t_upload_b b_buf stg B_PACKED_BYTES
+    nv4t_die 15
+  end
+  if not vk_cmd_begin
+    nv4t_die 16
+  end
+  vk_cmd_dispatch pipe 3072 SPVNV4_PC_BYTES div add N 15 16 div add M 15 16 1
+  if not vk_cmd_submit_wait
+    nv4t_die 17
+  end
+  if not vk_download stg VK_BUF_WORK 32768 16384
+    nv4t_die 18
+  end
+  mut00 = bitcast f32 vk_r32 16384
+  mut01 = bitcast f32 vk_r32 16388
+  if nv4t_is_nan_or_inf mut00
+    nv4t_die 19
+  end
+  note Oracle MUST catch the 1-nibble corruption against unmutated C[0,0]!
+  if le fp8_abs_f32 sub mut00 orig00 0.0001f32
+    nv4t_die 20
+  end
+  note Mutated GPU output MUST match mutated nvfp4_matmul_ref within 1e-4!
+  if not nvfp4_matmul_ref a_buf b_buf dims c_mut_ref
+    nv4t_die 21
+  end
+  if gt fp8_abs_f32 sub mut00 get c_mut_ref 0 0.0001f32
+    nv4t_die 22
+  end
+  note Neighboring column C[0,1] MUST remain unchanged!
+  if gt fp8_abs_f32 sub mut01 orig01 0.000001f32
+    nv4t_die 23
+  end
+
+  note ===== NEGATIVE CONTROL 2: Flip 1 E4M3 micro-block scale byte (block 0: 1.0 -> 2.0) =====
+  put b_buf 0 xor get b_buf 0 0x08
+  put b_buf B_DATA_BYTES uchar 0x40
+  if not nv4t_upload_b b_buf stg B_PACKED_BYTES
+    nv4t_die 24
+  end
+  if not vk_cmd_begin
+    nv4t_die 25
+  end
+  vk_cmd_dispatch pipe 3072 SPVNV4_PC_BYTES div add N 15 16 div add M 15 16 1
+  if not vk_cmd_submit_wait
+    nv4t_die 26
+  end
+  if not vk_download stg VK_BUF_WORK 32768 16384
+    nv4t_die 27
+  end
+  mut_sc00 = bitcast f32 vk_r32 16384
+  if nv4t_is_nan_or_inf mut_sc00
+    nv4t_die 28
+  end
+  note Oracle MUST catch the 1-scale-byte corruption against unmutated C[0,0]!
+  if le fp8_abs_f32 sub mut_sc00 orig00 0.0001f32
+    nv4t_die 29
+  end
+  if not nvfp4_matmul_ref a_buf b_buf dims c_mut_ref
+    nv4t_die 30
+  end
+  if gt fp8_abs_f32 sub mut_sc00 get c_mut_ref 0 0.0001f32
+    nv4t_die 31
+  end
+
+  ign_a = write 1 nv4tPassPre 0 len nv4tPassPre
+  nv4t_write_err maxErr
+  ign_b = write 1 nv4tPassPost 0 len nv4tPassPost
+  ret 0
+end
