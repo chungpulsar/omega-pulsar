@@ -1,0 +1,471 @@
+note SPDX-License-Identifier: MIT
+note tests/win32_abi_test.om: Pure-Omega host verification test + 11 negative-control mutants
+note for src/os/win32_abi.om (Windows x86win ABI & PE32+ / Win32 / WASAPI Contract Foundation).
+note Composes after hdr om2 + src/os/win32_abi.om (and optionally + src/os/os_abi.om).
+
+text t_wat_pass "WIN32_ABI_TEST PASS\n"
+text t_wat_fail "WIN32_ABI_TEST FAIL step="
+
+text t_wat_p_ok1 "out\\0001.png"
+text t_wat_p_ok2 "models/flux3.tsv"
+text t_wat_p_ok3 "C:\\Windows\\Fonts\\segoeui.ttf"
+text t_wat_p_ok4 "foo..bar\\console.txt"
+text t_wat_p_ok5 "D:/studio/out/com0_test.png"
+
+text t_wat_p_trav1 "..\\secret.txt"
+text t_wat_p_trav2 "a\\..\\b"
+text t_wat_p_trav3 ".."
+text t_wat_p_trav4 "C:\\Windows\\..\\System32"
+
+text t_wat_p_ill1 "out\\bad?name.png"
+text t_wat_p_ill2 "out\\bad:stream.png"
+text t_wat_p_ill3 "out\\bad*wild.png"
+text t_wat_p_ill4 "out\\bad<tag>.png"
+text t_wat_p_ill5 "out\\bad|pipe.png"
+text t_wat_p_ill6 "out\\bad\"quote.png"
+text t_wat_p_ill7 "C:relative.txt"
+
+text t_wat_p_res1 "CON"
+text t_wat_p_res2 "out\\NUL"
+text t_wat_p_res3 "out\\con.txt"
+text t_wat_p_res4 "C:\\tmp\\prn.log"
+text t_wat_p_res5 "aux"
+text t_wat_p_res6 "COM1"
+text t_wat_p_res7 "out\\com9.dat"
+text t_wat_p_res8 "LPT1"
+text t_wat_p_res9 "out\\lpt9.bin"
+text t_wat_p_empty ""
+
+fn wat_fail step ulong to int
+  ign = write 2 t_wat_fail 0 len t_wat_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn wat_bytes_eq a view uchar * b view uchar * n ulong to bool
+  if or gt n len a gt n len b
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 260
+    if ne get a i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn wat_put_u16_le buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn wat_put_u32_le buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn wat_make_pe64 buf edit uchar * pe_off ulong mach uint opt_magic uint to void
+  i = ulong 0
+  while lt i 256 bound 256
+    put buf i 0
+    i = add i 1
+  end
+  note DOS header MZ (0x5a4d)
+  put buf 0 77
+  put buf 1 90
+  note e_lfanew at 0x3c (60)
+  wat_put_u32_le buf 60 pe_off
+  if le add pe_off 26 256
+    note PE\0\0 signature
+    put buf pe_off 80
+    put buf add pe_off 1 69
+    put buf add pe_off 2 0
+    put buf add pe_off 3 0
+    note COFF Machine at pe_off + 4
+    wat_put_u16_le buf add pe_off 4 mach
+    note SizeOfOptionalHeader at pe_off + 20 (240 for PE32+)
+    wat_put_u16_le buf add pe_off 20 240
+    note OptionalHeader.Magic at pe_off + 24
+    wat_put_u16_le buf add pe_off 24 opt_magic
+  end
+end
+
+fn main to int
+  note =======================================================================
+  note Positive 1: Win32 CreateFileA/W Access & Disposition Translator
+  note =======================================================================
+  if ne winabi_translate_access WINABI_O_RDONLY WINABI_GENERIC_READ
+    ret wat_fail 1
+  end
+  if ne winabi_translate_disposition WINABI_O_RDONLY WINABI_OPEN_EXISTING
+    ret wat_fail 2
+  end
+
+  f_wct = or or WINABI_O_WRONLY WINABI_O_CREAT WINABI_O_TRUNC
+  if ne winabi_translate_access f_wct WINABI_GENERIC_WRITE
+    ret wat_fail 3
+  end
+  if ne winabi_translate_disposition f_wct WINABI_CREATE_ALWAYS
+    ret wat_fail 4
+  end
+
+  f_rwc = or or WINABI_O_RDWR WINABI_O_CREAT WINABI_O_CLOEXEC
+  if ne winabi_translate_access f_rwc or WINABI_GENERIC_READ WINABI_GENERIC_WRITE
+    ret wat_fail 5
+  end
+  if ne winabi_translate_disposition f_rwc WINABI_OPEN_ALWAYS
+    ret wat_fail 6
+  end
+
+  f_wt = or WINABI_O_WRONLY WINABI_O_TRUNC
+  if ne winabi_translate_access f_wt WINABI_GENERIC_WRITE
+    ret wat_fail 7
+  end
+  if ne winabi_translate_disposition f_wt WINABI_TRUNCATE_EXISTING
+    ret wat_fail 8
+  end
+
+  f_wa = or or WINABI_O_WRONLY WINABI_O_CREAT WINABI_O_APPEND
+  if ne winabi_translate_access f_wa WINABI_GENERIC_WRITE
+    ret wat_fail 9
+  end
+  if ne winabi_translate_disposition f_wa WINABI_OPEN_ALWAYS
+    ret wat_fail 10
+  end
+
+  note =======================================================================
+  note Positive 2: PE32+ (x86_64) Header Validator
+  note =======================================================================
+  pe = new uchar 256 0
+  wat_make_pe64 pe 64 WINABI_PE_MACHINE_AMD64 WINABI_PE32PLUS_MAGIC
+  if not winabi_verify_pe64_magic pe 256
+    ret wat_fail 15
+  end
+  note Exact minimum size (64 + 26 = 90) also succeeds
+  if not winabi_verify_pe64_magic pe 90
+    ret wat_fail 16
+  end
+  note Non-minimal e_lfanew = 128 succeeds
+  wat_make_pe64 pe 128 WINABI_PE_MACHINE_AMD64 WINABI_PE32PLUS_MAGIC
+  if not winabi_verify_pe64_magic pe 256
+    ret wat_fail 17
+  end
+
+  note =======================================================================
+  note Positive 3: Win32 Safe Path Validator
+  note =======================================================================
+  if not winabi_validate_safe_path t_wat_p_ok1 len t_wat_p_ok1
+    ret wat_fail 20
+  end
+  if not winabi_validate_safe_path t_wat_p_ok2 len t_wat_p_ok2
+    ret wat_fail 21
+  end
+  if not winabi_validate_safe_path t_wat_p_ok3 len t_wat_p_ok3
+    ret wat_fail 22
+  end
+  if not winabi_validate_safe_path t_wat_p_ok4 len t_wat_p_ok4
+    ret wat_fail 23
+  end
+  if not winabi_validate_safe_path t_wat_p_ok5 len t_wat_p_ok5
+    ret wat_fail 24
+  end
+  note Exact MAX_PATH (260) succeeds
+  maxp = new uchar 264 97
+  if not winabi_validate_safe_path maxp 260
+    ret wat_fail 25
+  end
+
+  note =======================================================================
+  note Positive 4: WASAPI PCM Audio Format Validator & Byte-Rate Computations
+  note =======================================================================
+  if not winabi_wasapi_validate_pcm 48000 2 16
+    ret wat_fail 30
+  end
+  if ne winabi_wasapi_block_align 48000 2 16 4
+    ret wat_fail 31
+  end
+  if ne winabi_wasapi_avg_bytes_per_sec 48000 2 16 192000
+    ret wat_fail 32
+  end
+
+  if not winabi_wasapi_validate_pcm 44100 1 24
+    ret wat_fail 33
+  end
+  if ne winabi_wasapi_block_align 44100 1 24 3
+    ret wat_fail 34
+  end
+  if ne winabi_wasapi_avg_bytes_per_sec 44100 1 24 132300
+    ret wat_fail 35
+  end
+
+  if not winabi_wasapi_validate_pcm 96000 2 32
+    ret wat_fail 36
+  end
+  if ne winabi_wasapi_block_align 96000 2 32 8
+    ret wat_fail 37
+  end
+  if ne winabi_wasapi_avg_bytes_per_sec 96000 2 32 768000
+    ret wat_fail 38
+  end
+
+  if not winabi_wasapi_validate_pcm 24000 1 16
+    ret wat_fail 39
+  end
+  if ne winabi_wasapi_block_align 24000 1 16 2
+    ret wat_fail 40
+  end
+  if ne winabi_wasapi_avg_bytes_per_sec 24000 1 16 48000
+    ret wat_fail 41
+  end
+
+  note =======================================================================
+  note Positive 5: Windows System Font Search Table
+  note =======================================================================
+  if ne winabi_font_count 5
+    ret wat_fail 45
+  end
+  fbuf = new uchar 260 0
+  f0 = winabi_font_path 0 fbuf 260
+  if ne f0 long len t_winabi_font_0
+    ret wat_fail 46
+  end
+  if not wat_bytes_eq fbuf t_winabi_font_0 ulong f0
+    ret wat_fail 47
+  end
+  if not winabi_validate_safe_path fbuf ulong f0
+    ret wat_fail 48
+  end
+
+  f1 = winabi_font_path 1 fbuf 260
+  if ne f1 long len t_winabi_font_1
+    ret wat_fail 49
+  end
+  if not wat_bytes_eq fbuf t_winabi_font_1 ulong f1
+    ret wat_fail 50
+  end
+
+  f4 = winabi_font_path 4 fbuf 260
+  if ne f4 long len t_winabi_font_4
+    ret wat_fail 51
+  end
+  if not wat_bytes_eq fbuf t_winabi_font_4 ulong f4
+    ret wat_fail 52
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 1: Invalid open flags (unknown bits, accmode=3,
+  note RDONLY+TRUNC/CREAT/APPEND, APPEND+TRUNC) fail closed
+  note =======================================================================
+  if ne winabi_translate_access 64 WINABI_FLAG_INVALID
+    ret wat_fail 60
+  end
+  if ne winabi_translate_disposition 128 WINABI_FLAG_INVALID
+    ret wat_fail 61
+  end
+  if ne winabi_translate_access 3 WINABI_FLAG_INVALID
+    ret wat_fail 62
+  end
+  if ne winabi_translate_disposition or WINABI_O_RDONLY WINABI_O_TRUNC WINABI_FLAG_INVALID
+    ret wat_fail 63
+  end
+  if ne winabi_translate_access or WINABI_O_RDONLY WINABI_O_CREAT WINABI_FLAG_INVALID
+    ret wat_fail 64
+  end
+  if ne winabi_translate_disposition or or WINABI_O_WRONLY WINABI_O_TRUNC WINABI_O_APPEND WINABI_FLAG_INVALID
+    ret wat_fail 65
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 2: Bad DOS MZ magic & bad PE signature fail closed
+  note =======================================================================
+  wat_make_pe64 pe 64 WINABI_PE_MACHINE_AMD64 WINABI_PE32PLUS_MAGIC
+  put pe 0 78
+  if winabi_verify_pe64_magic pe 256
+    ret wat_fail 70
+  end
+  wat_make_pe64 pe 64 WINABI_PE_MACHINE_AMD64 WINABI_PE32PLUS_MAGIC
+  put pe 64 81
+  if winabi_verify_pe64_magic pe 256
+    ret wat_fail 71
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 3: Out-of-bounds / overlapping e_lfanew & truncated PE fail closed
+  note =======================================================================
+  wat_make_pe64 pe 64 WINABI_PE_MACHINE_AMD64 WINABI_PE32PLUS_MAGIC
+  if winabi_verify_pe64_magic pe 89
+    ret wat_fail 72
+  end
+  if winabi_verify_pe64_magic pe 63
+    ret wat_fail 73
+  end
+  note e_lfanew overlapping DOS header (32 < 64)
+  wat_put_u32_le pe 60 32
+  if winabi_verify_pe64_magic pe 256
+    ret wat_fail 74
+  end
+  note e_lfanew pointing past end of buffer (240 + 26 > 256)
+  wat_put_u32_le pe 60 240
+  if winabi_verify_pe64_magic pe 256
+    ret wat_fail 75
+  end
+  note Huge e_lfanew (0xffff0000)
+  wat_put_u32_le pe 60 4294901760
+  if winabi_verify_pe64_magic pe 256
+    ret wat_fail 76
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 4: Wrong PE machine (0x014c x86-32) fails closed
+  note =======================================================================
+  wat_make_pe64 pe 64 WINABI_PE_MACHINE_I386 WINABI_PE32PLUS_MAGIC
+  if winabi_verify_pe64_magic pe 256
+    ret wat_fail 78
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 5: PE32 magic (0x010b) instead of PE32+ (0x020b) fails closed
+  note =======================================================================
+  wat_make_pe64 pe 64 WINABI_PE_MACHINE_AMD64 WINABI_PE32_MAGIC
+  if winabi_verify_pe64_magic pe 256
+    ret wat_fail 80
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 6: .. path traversal components fail closed
+  note =======================================================================
+  if winabi_validate_safe_path t_wat_p_trav1 len t_wat_p_trav1
+    ret wat_fail 82
+  end
+  if winabi_validate_safe_path t_wat_p_trav2 len t_wat_p_trav2
+    ret wat_fail 83
+  end
+  if winabi_validate_safe_path t_wat_p_trav3 len t_wat_p_trav3
+    ret wat_fail 84
+  end
+  if winabi_validate_safe_path t_wat_p_trav4 len t_wat_p_trav4
+    ret wat_fail 85
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 7: Illegal Win32 filename chars (? : * < > | ") fail closed
+  note =======================================================================
+  if winabi_validate_safe_path t_wat_p_ill1 len t_wat_p_ill1
+    ret wat_fail 86
+  end
+  if winabi_validate_safe_path t_wat_p_ill2 len t_wat_p_ill2
+    ret wat_fail 87
+  end
+  if winabi_validate_safe_path t_wat_p_ill3 len t_wat_p_ill3
+    ret wat_fail 88
+  end
+  if winabi_validate_safe_path t_wat_p_ill4 len t_wat_p_ill4
+    ret wat_fail 89
+  end
+  if winabi_validate_safe_path t_wat_p_ill5 len t_wat_p_ill5
+    ret wat_fail 90
+  end
+  if winabi_validate_safe_path t_wat_p_ill6 len t_wat_p_ill6
+    ret wat_fail 91
+  end
+  if winabi_validate_safe_path t_wat_p_ill7 len t_wat_p_ill7
+    ret wat_fail 92
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 8: Reserved Win32 device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+  note =======================================================================
+  if winabi_validate_safe_path t_wat_p_res1 len t_wat_p_res1
+    ret wat_fail 93
+  end
+  if winabi_validate_safe_path t_wat_p_res2 len t_wat_p_res2
+    ret wat_fail 94
+  end
+  if winabi_validate_safe_path t_wat_p_res3 len t_wat_p_res3
+    ret wat_fail 95
+  end
+  if winabi_validate_safe_path t_wat_p_res4 len t_wat_p_res4
+    ret wat_fail 96
+  end
+  if winabi_validate_safe_path t_wat_p_res5 len t_wat_p_res5
+    ret wat_fail 97
+  end
+  if winabi_validate_safe_path t_wat_p_res6 len t_wat_p_res6
+    ret wat_fail 98
+  end
+  if winabi_validate_safe_path t_wat_p_res7 len t_wat_p_res7
+    ret wat_fail 99
+  end
+  if winabi_validate_safe_path t_wat_p_res8 len t_wat_p_res8
+    ret wat_fail 100
+  end
+  if winabi_validate_safe_path t_wat_p_res9 len t_wat_p_res9
+    ret wat_fail 101
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 9: Empty, >260 (MAX_PATH), and NUL/control bytes fail closed
+  note =======================================================================
+  if winabi_validate_safe_path t_wat_p_empty 0
+    ret wat_fail 102
+  end
+  if winabi_validate_safe_path maxp 261
+    ret wat_fail 103
+  end
+  nulb = new uchar 8 97
+  put nulb 3 0
+  if winabi_validate_safe_path nulb 8
+    ret wat_fail 104
+  end
+  put nulb 3 10
+  if winabi_validate_safe_path nulb 8
+    ret wat_fail 105
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 10: Invalid WASAPI sample rate, channels, or bit depth fails closed
+  note =======================================================================
+  if winabi_wasapi_validate_pcm 22050 2 16
+    ret wat_fail 106
+  end
+  if winabi_wasapi_validate_pcm 48000 0 16
+    ret wat_fail 107
+  end
+  if winabi_wasapi_validate_pcm 48000 6 16
+    ret wat_fail 108
+  end
+  if winabi_wasapi_validate_pcm 48000 2 8
+    ret wat_fail 109
+  end
+  if ne winabi_wasapi_block_align 22050 2 16 0
+    ret wat_fail 110
+  end
+  if ne winabi_wasapi_avg_bytes_per_sec 48000 2 8 0
+    ret wat_fail 111
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 11: Out-of-range font index & undersized buffer fail closed
+  note =======================================================================
+  if ne winabi_font_path 5 fbuf 260 -1
+    ret wat_fail 112
+  end
+  if ne winabi_font_path 99 fbuf 260 -1
+    ret wat_fail 113
+  end
+  if ne winabi_font_path 0 fbuf 8 -1
+    ret wat_fail 114
+  end
+
+  ign = write 1 t_wat_pass 0 len t_wat_pass
+  ret 0
+end

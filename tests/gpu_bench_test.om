@@ -1,0 +1,395 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note Pure-Omega integration & negative-control test for bin/gpu-bench (tools/gpu_bench.om).
+
+const O_WRONLY int 1
+
+global g_pout uchar 8
+global g_av uchar 2048
+global g_av_n ulong 1
+global g_av_c ulong 1
+global g_st uchar 4
+global g_out uchar 16384
+global g_out_n ulong 1
+global g_bin uchar 64
+global g_bin_n ulong 1
+
+text t_bin_rel "./bin/gpu-bench"
+text t_bin_tmp "/tmp/gpu-bench"
+text t_devnull "/dev/null"
+text t_nvctl "/dev/nvidiactl"
+
+text t_f_help "--help"
+text t_f_list "--list"
+text t_f_run "--run"
+text t_f_iters "--iters"
+text t_f_warmup "--warmup"
+text t_f_kernel "--kernel"
+text t_f_bogus "--bogus"
+
+text t_v_10 "10"
+text t_v_5 "5"
+text t_v_2 "2"
+text t_v_1 "1"
+text t_v_0 "0"
+text t_v_999999 "999999"
+text t_v_99999 "99999"
+text t_v_abc "abc"
+text t_v_fp8 "fp8_gemm"
+text t_v_bogus "bogus"
+
+text t_s_usage "Usage: gpu-bench"
+text t_s_fp8 "fp8_gemm\n"
+text t_s_nvfp4 "nvfp4_gemm\n"
+text t_s_fanc "flash_attn_noncausal\n"
+text t_s_faca "flash_attn_causal\n"
+text t_s_hdr "kernel\tm\tn\tk\titers\tus_per_iter\tverdict\n"
+text t_s_row_fp8 "fp8_gemm\t64\t64\t128\t10\t"
+text t_s_row_nv4 "nvfp4_gemm\t64\t64\t128\t10\t"
+text t_s_row_fanc "flash_attn_noncausal\t64\t64\t32\t10\t"
+text t_s_row_faca "flash_attn_causal\t64\t64\t32\t10\t"
+text t_s_row_fp8_5 "fp8_gemm\t64\t64\t128\t5\t"
+text t_s_nv4_name "nvfp4_gemm"
+text t_s_pass "\tPASS\n"
+text t_s_fail "\tFAIL\n"
+
+text t_ok "GPU_BENCH_TEST PASS\n"
+text t_e_nobin "GPU_BENCH_TEST FAIL: gpu-bench binary not found\n"
+text t_e_help "GPU_BENCH_TEST FAIL: --help\n"
+text t_e_list "GPU_BENCH_TEST FAIL: --list\n"
+text t_e_run "GPU_BENCH_TEST FAIL: --run live GPU benchmark\n"
+text t_e_single "GPU_BENCH_TEST FAIL: --kernel fp8_gemm single benchmark\n"
+text t_e_nogpu "GPU_BENCH_TEST FAIL: --run without /dev/nvidiactl did not fail closed\n"
+text t_e_nc1 "GPU_BENCH_TEST FAIL: NC1 --bogus did not fail closed\n"
+text t_e_nc2 "GPU_BENCH_TEST FAIL: NC2 --iters 0 did not fail closed\n"
+text t_e_nc3 "GPU_BENCH_TEST FAIL: NC3 --iters 999999 did not fail closed\n"
+text t_e_nc4 "GPU_BENCH_TEST FAIL: NC4 --kernel bogus did not fail closed\n"
+text t_e_nc5 "GPU_BENCH_TEST FAIL: NC5 --iters abc did not fail closed\n"
+text t_e_nc6 "GPU_BENCH_TEST FAIL: NC6 --warmup 99999 did not fail closed\n"
+
+fn put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn fd_le buf view uchar * off ulong to int
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  b2 = uint get buf add off 2
+  b3 = uint get buf add off 3
+  ret int or or or b0 shl b1 8 shl b2 16 shl b3 24
+end
+
+fn av_reset to void
+  put g_av_n 0 2
+  put g_av_c 0 0
+end
+
+fn av_push_buf buf view uchar * n ulong to void
+  p = get g_av_n 0
+  put g_av p uchar and n 255
+  put g_av add p 1 uchar and shr n 8 255
+  i = ulong 0
+  while lt i n bound 256
+    put g_av add add p 2 i get buf i
+    i = add i 1
+  end
+  put g_av_n 0 add add p 2 n
+  c = add get g_av_c 0 1
+  put g_av_c 0 c
+  put g_av 0 uchar and c 255
+  put g_av 1 uchar and shr c 8 255
+end
+
+fn av_push s view uchar * to void
+  av_push_buf s len s
+end
+
+fn av_start to void
+  av_reset
+  av_push_buf g_bin get g_bin_n 0
+end
+
+fn contains_pat buf view uchar * blen ulong pat view uchar * to int
+  pl = len pat
+  if or eq pl 0 gt pl blen
+    ret 0
+  end
+  lim = add sub blen pl 1
+  i = ulong 0
+  while lt i lim bound 16384
+    ok = int 1
+    j = ulong 0
+    while lt j pl bound 256
+      if ne get buf add i j get pat j
+        ok = int 0
+        break
+      end
+      j = add j 1
+    end
+    if eq ok 1
+      ret 1
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn run_cmd quiet_err int to int
+  put g_out_n 0 0
+  if lt pipefds g_pout 0 8 0 0
+    ret -10
+  end
+  out_r = fd_le g_pout 0
+  out_w = fd_le g_pout 4
+  pid = fork
+  if lt pid 0
+    c0 = fclose out_r
+    c1 = fclose out_w
+    ret -11
+  end
+  if eq pid 0
+    if ne out_w 1
+      if lt dupfd out_w 1 0 0
+        exit 127
+      end
+      ign_cw = fclose out_w
+    end
+    if ne quiet_err 0
+      dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+      if ge dn 0
+        dn_i = int dn
+        ign_de = dupfd dn_i 2 0
+        ign_dc = fclose dn_i
+      end
+    end
+    ign_or = fclose out_r
+    ex0 = execprog g_av 0 get g_av_n 0
+    exit 127
+  end
+  p1 = fclose out_w
+  tot = ulong 0
+  while lt tot 16380 bound 1024
+    rd = read out_r g_out tot sub 16380 tot
+    if lt rd 0
+      if eq rd -4
+        continue
+      end
+      break
+    end
+    if eq rd 0
+      break
+    end
+    tot = add tot ulong rd
+  end
+  p3 = fclose out_r
+  put g_out_n 0 tot
+  w = waitpid int pid g_st 0 4 0
+  if ne w pid
+    ret -12
+  end
+  if ne get g_st 0 0
+    ret -13
+  end
+  ret int get g_st 1
+end
+
+fn set_bin path view uchar * to void
+  n = len path
+  for i ulong n bound 64
+    put g_bin i get path i
+  end
+  put g_bin_n 0 n
+end
+
+fn main to int
+  if ge faccess t_bin_rel 0 len t_bin_rel 1 0
+    set_bin t_bin_rel
+  else
+    if ge faccess t_bin_tmp 0 len t_bin_tmp 1 0
+      set_bin t_bin_tmp
+    else
+      put_s 2 t_e_nobin
+      ret 1
+    end
+  end
+
+  note 1. --help exits 0 and prints usage
+  av_start
+  av_push t_f_help
+  rc = run_cmd 1
+  ol = get g_out_n 0
+  if or ne rc 0 eq contains_pat g_out ol t_s_usage 0
+    put_s 2 t_e_help
+    ret 1
+  end
+
+  note 2. --list exits 0 and lists all 4 kernels (works without GPU)
+  av_start
+  av_push t_f_list
+  rc = run_cmd 1
+  ol = get g_out_n 0
+  if ne rc 0
+    put_s 2 t_e_list
+    ret 1
+  end
+  if eq contains_pat g_out ol t_s_fp8 0
+    put_s 2 t_e_list
+    ret 1
+  end
+  if eq contains_pat g_out ol t_s_nvfp4 0
+    put_s 2 t_e_list
+    ret 1
+  end
+  if eq contains_pat g_out ol t_s_fanc 0
+    put_s 2 t_e_list
+    ret 1
+  end
+  if eq contains_pat g_out ol t_s_faca 0
+    put_s 2 t_e_list
+    ret 1
+  end
+
+  note 3. Live GPU --run when /dev/nvidiactl is present (or fail-closed when absent)
+  if ge faccess t_nvctl 0 len t_nvctl 0 0
+    av_start
+    av_push t_f_run
+    av_push t_f_iters
+    av_push t_v_10
+    av_push t_f_warmup
+    av_push t_v_2
+    rc = run_cmd 0
+    ol = get g_out_n 0
+    if ne rc 0
+      put_s 2 t_e_run
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_hdr 0
+      put_s 2 t_e_run
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_row_fp8 0
+      put_s 2 t_e_run
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_row_nv4 0
+      put_s 2 t_e_run
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_row_fanc 0
+      put_s 2 t_e_run
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_row_faca 0
+      put_s 2 t_e_run
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_pass 0
+      put_s 2 t_e_run
+      ret 1
+    end
+    if ne contains_pat g_out ol t_s_fail 0
+      put_s 2 t_e_run
+      ret 1
+    end
+
+    note 3b. Single-kernel --kernel fp8_gemm filter
+    av_start
+    av_push t_f_run
+    av_push t_f_kernel
+    av_push t_v_fp8
+    av_push t_f_iters
+    av_push t_v_5
+    av_push t_f_warmup
+    av_push t_v_1
+    rc = run_cmd 0
+    ol = get g_out_n 0
+    if ne rc 0
+      put_s 2 t_e_single
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_row_fp8_5 0
+      put_s 2 t_e_single
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_pass 0
+      put_s 2 t_e_single
+      ret 1
+    end
+    if ne contains_pat g_out ol t_s_nv4_name 0
+      put_s 2 t_e_single
+      ret 1
+    end
+  else
+    av_start
+    av_push t_f_run
+    rc = run_cmd 1
+    if eq rc 0
+      put_s 2 t_e_nogpu
+      ret 1
+    end
+  end
+
+  note 4. Negative-control mutant 1: unknown flag --bogus
+  av_start
+  av_push t_f_bogus
+  rc = run_cmd 1
+  if eq rc 0
+    put_s 2 t_e_nc1
+    ret 1
+  end
+
+  note 5. Negative-control mutant 2: invalid --iters 0
+  av_start
+  av_push t_f_iters
+  av_push t_v_0
+  rc = run_cmd 1
+  if eq rc 0
+    put_s 2 t_e_nc2
+    ret 1
+  end
+
+  note 6. Negative-control mutant 3: invalid --iters 999999
+  av_start
+  av_push t_f_iters
+  av_push t_v_999999
+  rc = run_cmd 1
+  if eq rc 0
+    put_s 2 t_e_nc3
+    ret 1
+  end
+
+  note 7. Negative-control mutant 4: unknown --kernel bogus
+  av_start
+  av_push t_f_kernel
+  av_push t_v_bogus
+  rc = run_cmd 1
+  if eq rc 0
+    put_s 2 t_e_nc4
+    ret 1
+  end
+
+  note 8. Negative-control mutant 5: non-numeric --iters abc
+  av_start
+  av_push t_f_iters
+  av_push t_v_abc
+  rc = run_cmd 1
+  if eq rc 0
+    put_s 2 t_e_nc5
+    ret 1
+  end
+
+  note 9. Negative-control mutant 6: out-of-range --warmup 99999
+  av_start
+  av_push t_f_warmup
+  av_push t_v_99999
+  rc = run_cmd 1
+  if eq rc 0
+    put_s 2 t_e_nc6
+    ret 1
+  end
+
+  put_s 1 t_ok
+  ret 0
+end

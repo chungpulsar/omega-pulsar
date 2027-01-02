@@ -1,0 +1,559 @@
+note SPDX-License-Identifier: MIT
+note omimg 15_inspect.om: Clean-room Pure-Omega Universal Media Inspector.
+note Fail-closed header probing for PNG, JPEG, SPV1, WAV, MP4, and M4A.
+note Standalone (hdr om2) or composes cleanly with src/img/01_io.om..14_svg.om (MINSP_/minsp_ prefixes).
+
+const MINSP_FMT_INVALID int 0
+const MINSP_FMT_PNG int 1
+const MINSP_FMT_JPG int 2
+const MINSP_FMT_SPV1 int 3
+const MINSP_FMT_WAV int 4
+const MINSP_FMT_MP4 int 5
+const MINSP_FMT_M4A int 6
+
+const MINSP_PNG_IHDR ulong 1229472850
+const MINSP_WAV_FMT ulong 1718449184
+const MINSP_WAV_DATA ulong 1684108385
+const MINSP_BOX_FTYP ulong 1718909296
+const MINSP_BOX_MOOV ulong 1836019574
+const MINSP_BOX_MVHD ulong 1836476516
+
+const MINSP_BRAND_ISOM ulong 1769172845
+const MINSP_BRAND_ISO2 ulong 1769172786
+const MINSP_BRAND_MP41 ulong 1836069937
+const MINSP_BRAND_MP42 ulong 1836069938
+const MINSP_BRAND_AVC1 ulong 1635148593
+const MINSP_BRAND_M4V ulong 1295275552
+const MINSP_BRAND_M4A ulong 1295270176
+const MINSP_BRAND_M4B ulong 1295270432
+const MINSP_BRAND_DASH ulong 1684108136
+
+const MINSP_MAX_DIM ulong 2147483647
+const MINSP_SPV_MAX_DIM ulong 8192
+const MINSP_SPV_MAX_FRAMES ulong 65536
+
+global minsp_g_fmt int 1
+global minsp_g_w ulong 1
+global minsp_g_h ulong 1
+global minsp_g_frames ulong 1
+global minsp_g_fps ulong 1
+global minsp_g_sr ulong 1
+global minsp_g_ch ulong 1
+global minsp_g_dur_ms ulong 1
+global minsp_g_bit_depth ulong 1
+global minsp_g_color_type ulong 1
+global minsp_g_bps ulong 1
+
+fn minsp_reset to void
+put minsp_g_fmt 0 MINSP_FMT_INVALID
+put minsp_g_w 0 0
+put minsp_g_h 0 0
+put minsp_g_frames 0 0
+put minsp_g_fps 0 0
+put minsp_g_sr 0 0
+put minsp_g_ch 0 0
+put minsp_g_dur_ms 0 0
+put minsp_g_bit_depth 0 0
+put minsp_g_color_type 0 0
+put minsp_g_bps 0 0
+end
+
+fn minsp_fmt to int
+ret get minsp_g_fmt 0
+end
+
+fn minsp_width to ulong
+ret get minsp_g_w 0
+end
+
+fn minsp_height to ulong
+ret get minsp_g_h 0
+end
+
+fn minsp_frames to ulong
+ret get minsp_g_frames 0
+end
+
+fn minsp_fps to ulong
+ret get minsp_g_fps 0
+end
+
+fn minsp_sample_rate to ulong
+ret get minsp_g_sr 0
+end
+
+fn minsp_channels to ulong
+ret get minsp_g_ch 0
+end
+
+fn minsp_duration_ms to ulong
+ret get minsp_g_dur_ms 0
+end
+
+fn minsp_bit_depth to ulong
+ret get minsp_g_bit_depth 0
+end
+
+fn minsp_color_type to ulong
+ret get minsp_g_color_type 0
+end
+
+fn minsp_bits_per_sample to ulong
+ret get minsp_g_bps 0
+end
+
+fn minsp_rd_u16_be buf view uchar * off ulong to ulong
+b0 = ulong get buf off
+b1 = ulong get buf add off 1
+ret or shl b0 8 b1
+end
+
+fn minsp_rd_u16_le buf view uchar * off ulong to ulong
+b0 = ulong get buf off
+b1 = ulong get buf add off 1
+ret or b0 shl b1 8
+end
+
+fn minsp_rd_u32_be buf view uchar * off ulong to ulong
+b0 = ulong get buf off
+b1 = ulong get buf add off 1
+b2 = ulong get buf add off 2
+b3 = ulong get buf add off 3
+ret or or shl b0 24 shl b1 16 or shl b2 8 b3
+end
+
+fn minsp_rd_u32_le buf view uchar * off ulong to ulong
+b0 = ulong get buf off
+b1 = ulong get buf add off 1
+b2 = ulong get buf add off 2
+b3 = ulong get buf add off 3
+ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn minsp_rd_u64_be buf view uchar * off ulong to ulong
+hi = minsp_rd_u32_be buf off
+lo = minsp_rd_u32_be buf add off 4
+ret or shl hi 32 lo
+end
+
+fn minsp_probe_png buf view uchar * blen ulong to int
+if lt blen 33
+ret MINSP_FMT_INVALID
+end
+if ne get buf 0 137
+ret MINSP_FMT_INVALID
+end
+if ne get buf 1 80
+ret MINSP_FMT_INVALID
+end
+if ne get buf 2 78
+ret MINSP_FMT_INVALID
+end
+if ne get buf 3 71
+ret MINSP_FMT_INVALID
+end
+if ne get buf 4 13
+ret MINSP_FMT_INVALID
+end
+if ne get buf 5 10
+ret MINSP_FMT_INVALID
+end
+if ne get buf 6 26
+ret MINSP_FMT_INVALID
+end
+if ne get buf 7 10
+ret MINSP_FMT_INVALID
+end
+ihdr_len = minsp_rd_u32_be buf 8
+ihdr_tag = minsp_rd_u32_be buf 12
+if or ne ihdr_len 13 ne ihdr_tag MINSP_PNG_IHDR
+ret MINSP_FMT_INVALID
+end
+w = minsp_rd_u32_be buf 16
+h = minsp_rd_u32_be buf 20
+bd = ulong get buf 24
+ct = ulong get buf 25
+comp = ulong get buf 26
+filt = ulong get buf 27
+inter = ulong get buf 28
+if or eq w 0 gt w MINSP_MAX_DIM
+ret MINSP_FMT_INVALID
+end
+if or eq h 0 gt h MINSP_MAX_DIM
+ret MINSP_FMT_INVALID
+end
+if or ne comp 0 or ne filt 0 gt inter 1
+ret MINSP_FMT_INVALID
+end
+bd_ok = int 0
+if or eq bd 1 or eq bd 2 or eq bd 4 or eq bd 8 eq bd 16
+bd_ok = int 1
+end
+if eq bd_ok 0
+ret MINSP_FMT_INVALID
+end
+ch = ulong 0
+if eq ct 0
+ch = ulong 1
+else
+if eq ct 2
+ch = ulong 3
+else
+if eq ct 3
+ch = ulong 1
+else
+if eq ct 4
+ch = ulong 2
+else
+if eq ct 6
+ch = ulong 4
+else
+ret MINSP_FMT_INVALID
+end
+end
+end
+end
+end
+put minsp_g_fmt 0 MINSP_FMT_PNG
+put minsp_g_w 0 w
+put minsp_g_h 0 h
+put minsp_g_frames 0 1
+put minsp_g_ch 0 ch
+put minsp_g_bit_depth 0 bd
+put minsp_g_color_type 0 ct
+ret MINSP_FMT_PNG
+end
+
+fn minsp_probe_jpg buf view uchar * blen ulong to int
+if lt blen 4
+ret MINSP_FMT_INVALID
+end
+if or ne get buf 0 255 ne get buf 1 216
+ret MINSP_FMT_INVALID
+end
+pos = ulong 2
+while lt pos blen bound 65536
+if ne get buf pos 255
+ret MINSP_FMT_INVALID
+end
+while and lt pos blen eq get buf pos 255 bound 1024
+pos = add pos 1
+end
+if ge pos blen
+ret MINSP_FMT_INVALID
+end
+marker = ulong get buf pos
+pos = add pos 1
+if or eq marker 0 or eq marker 216 eq marker 217
+ret MINSP_FMT_INVALID
+end
+is_standalone = int 0
+if eq marker 1
+is_standalone = int 1
+end
+if and ge marker 208 le marker 215
+is_standalone = int 1
+end
+if eq is_standalone 0
+if gt add pos 2 blen
+ret MINSP_FMT_INVALID
+end
+seg_len = minsp_rd_u16_be buf pos
+if or lt seg_len 2 gt seg_len sub blen pos
+ret MINSP_FMT_INVALID
+end
+if or eq marker 192 eq marker 194
+if lt seg_len 8
+ret MINSP_FMT_INVALID
+end
+prec = ulong get buf add pos 2
+h = minsp_rd_u16_be buf add pos 3
+w = minsp_rd_u16_be buf add pos 5
+nf = ulong get buf add pos 7
+if or eq prec 0 or eq w 0 or eq h 0 or eq nf 0 gt nf 4
+ret MINSP_FMT_INVALID
+end
+if lt seg_len add 8 mul nf 3
+ret MINSP_FMT_INVALID
+end
+put minsp_g_fmt 0 MINSP_FMT_JPG
+put minsp_g_w 0 w
+put minsp_g_h 0 h
+put minsp_g_frames 0 1
+put minsp_g_ch 0 nf
+put minsp_g_bit_depth 0 prec
+ret MINSP_FMT_JPG
+end
+if eq marker 218
+ret MINSP_FMT_INVALID
+end
+pos = add pos seg_len
+end
+end
+ret MINSP_FMT_INVALID
+end
+
+fn minsp_probe_spv1 buf view uchar * blen ulong to int
+if lt blen 32
+ret MINSP_FMT_INVALID
+end
+if ne get buf 0 83
+ret MINSP_FMT_INVALID
+end
+if ne get buf 1 80
+ret MINSP_FMT_INVALID
+end
+if ne get buf 2 86
+ret MINSP_FMT_INVALID
+end
+if ne get buf 3 49
+ret MINSP_FMT_INVALID
+end
+w = minsp_rd_u32_le buf 4
+h = minsp_rd_u32_le buf 8
+fn_ = minsp_rd_u32_le buf 12
+fd_ = minsp_rd_u32_le buf 16
+nf = minsp_rd_u32_le buf 20
+rsv = minsp_rd_u32_le buf 28
+if or eq w 0 gt w MINSP_SPV_MAX_DIM
+ret MINSP_FMT_INVALID
+end
+if or eq h 0 gt h MINSP_SPV_MAX_DIM
+ret MINSP_FMT_INVALID
+end
+if or eq fn_ 0 eq fd_ 0
+ret MINSP_FMT_INVALID
+end
+if or eq nf 0 gt nf MINSP_SPV_MAX_FRAMES
+ret MINSP_FMT_INVALID
+end
+if ne rsv 0
+ret MINSP_FMT_INVALID
+end
+fps = div fn_ fd_
+dur_ms = div mul mul nf 1000 fd_ fn_
+put minsp_g_fmt 0 MINSP_FMT_SPV1
+put minsp_g_w 0 w
+put minsp_g_h 0 h
+put minsp_g_frames 0 nf
+put minsp_g_fps 0 fps
+put minsp_g_dur_ms 0 dur_ms
+ret MINSP_FMT_SPV1
+end
+
+fn minsp_probe_wav buf view uchar * blen ulong to int
+if lt blen 12
+ret MINSP_FMT_INVALID
+end
+if or ne get buf 0 82 or ne get buf 1 73 or ne get buf 2 70 ne get buf 3 70
+ret MINSP_FMT_INVALID
+end
+if or ne get buf 8 87 or ne get buf 9 65 or ne get buf 10 86 ne get buf 11 69
+ret MINSP_FMT_INVALID
+end
+riff_sz = minsp_rd_u32_le buf 4
+if or lt riff_sz 4 gt riff_sz sub blen 8
+ret MINSP_FMT_INVALID
+end
+lim = add 8 riff_sz
+pos = ulong 12
+have_fmt = int 0
+have_data = int 0
+ch = ulong 0
+sr = ulong 0
+bps = ulong 0
+data_sz = ulong 0
+while le add pos 8 lim bound 1024
+cid = minsp_rd_u32_be buf pos
+csz = minsp_rd_u32_le buf add pos 4
+body = add pos 8
+if gt csz sub lim body
+ret MINSP_FMT_INVALID
+end
+if eq cid MINSP_WAV_FMT
+if lt csz 16
+ret MINSP_FMT_INVALID
+end
+afmt = minsp_rd_u16_le buf body
+ch = minsp_rd_u16_le buf add body 2
+sr = minsp_rd_u32_le buf add body 4
+bps = minsp_rd_u16_le buf add body 14
+if or eq afmt 0 or eq ch 0 gt ch 32
+ret MINSP_FMT_INVALID
+end
+if or eq sr 0 gt sr 384000
+ret MINSP_FMT_INVALID
+end
+if or eq bps 0 or gt bps 64 ne and bps 7 0
+ret MINSP_FMT_INVALID
+end
+have_fmt = int 1
+end
+if eq cid MINSP_WAV_DATA
+data_sz = csz
+have_data = int 1
+end
+pos = add body csz
+if and ne and csz 1 0 lt pos lim
+pos = add pos 1
+end
+end
+if eq have_fmt 0
+ret MINSP_FMT_INVALID
+end
+dur_ms = ulong 0
+bpf = mul ch div bps 8
+if and eq have_data 1 and gt bpf 0 gt sr 0
+nsamp = div data_sz bpf
+dur_ms = div mul nsamp 1000 sr
+end
+put minsp_g_fmt 0 MINSP_FMT_WAV
+put minsp_g_sr 0 sr
+put minsp_g_ch 0 ch
+put minsp_g_bps 0 bps
+put minsp_g_dur_ms 0 dur_ms
+ret MINSP_FMT_WAV
+end
+
+fn minsp_bmff_brand_fmt brand ulong to int
+if or eq brand MINSP_BRAND_M4A eq brand MINSP_BRAND_M4B
+ret MINSP_FMT_M4A
+end
+if or eq brand MINSP_BRAND_ISOM or eq brand MINSP_BRAND_ISO2 or eq brand MINSP_BRAND_MP41 or eq brand MINSP_BRAND_MP42 or eq brand MINSP_BRAND_AVC1 or eq brand MINSP_BRAND_M4V eq brand MINSP_BRAND_DASH
+ret MINSP_FMT_MP4
+end
+ret MINSP_FMT_INVALID
+end
+
+fn minsp_parse_moov buf view uchar * start ulong lim ulong to int
+cur = start
+while lt cur lim bound 1024
+if lt sub lim cur 8
+ret -1
+end
+sz = minsp_rd_u32_be buf cur
+tag = minsp_rd_u32_be buf add cur 4
+hdr = ulong 8
+if eq sz 1
+if lt sub lim cur 16
+ret -1
+end
+sz = minsp_rd_u64_be buf add cur 8
+hdr = ulong 16
+end
+if or eq sz 0 or lt sz hdr gt sz sub lim cur
+ret -1
+end
+body = add cur hdr
+blen_box = sub sz hdr
+if eq tag MINSP_BOX_MVHD
+if ge blen_box 20
+ver = ulong get buf body
+if eq ver 0
+ts = minsp_rd_u32_be buf add body 12
+dur = minsp_rd_u32_be buf add body 16
+if gt ts 0
+put minsp_g_dur_ms 0 div mul dur 1000 ts
+end
+else
+if and eq ver 1 ge blen_box 32
+ts = minsp_rd_u32_be buf add body 20
+dur = minsp_rd_u64_be buf add body 24
+if gt ts 0
+put minsp_g_dur_ms 0 div mul dur 1000 ts
+end
+end
+end
+end
+end
+cur = add cur sz
+end
+ret 0
+end
+
+fn minsp_probe_bmff buf view uchar * blen ulong to int
+if lt blen 16
+ret MINSP_FMT_INVALID
+end
+ftyp_sz = minsp_rd_u32_be buf 0
+ftyp_tag = minsp_rd_u32_be buf 4
+if ne ftyp_tag MINSP_BOX_FTYP
+ret MINSP_FMT_INVALID
+end
+if or eq ftyp_sz 0 or lt ftyp_sz 16 gt ftyp_sz blen
+ret MINSP_FMT_INVALID
+end
+major = minsp_rd_u32_be buf 8
+fmt = minsp_bmff_brand_fmt major
+if eq fmt MINSP_FMT_INVALID
+off = ulong 16
+while le add off 4 ftyp_sz bound 256
+cb = minsp_rd_u32_be buf off
+cf = minsp_bmff_brand_fmt cb
+if ne cf MINSP_FMT_INVALID
+fmt = cf
+break
+end
+off = add off 4
+end
+end
+if eq fmt MINSP_FMT_INVALID
+ret MINSP_FMT_INVALID
+end
+cur = ftyp_sz
+while lt cur blen bound 4096
+if lt sub blen cur 8
+minsp_reset
+ret MINSP_FMT_INVALID
+end
+sz = minsp_rd_u32_be buf cur
+tag = minsp_rd_u32_be buf add cur 4
+hdr = ulong 8
+if eq sz 1
+if lt sub blen cur 16
+minsp_reset
+ret MINSP_FMT_INVALID
+end
+sz = minsp_rd_u64_be buf add cur 8
+hdr = ulong 16
+end
+if or eq sz 0 or lt sz hdr gt sz sub blen cur
+minsp_reset
+ret MINSP_FMT_INVALID
+end
+if eq tag MINSP_BOX_MOOV
+rc = minsp_parse_moov buf add cur hdr add cur sz
+if lt rc 0
+minsp_reset
+ret MINSP_FMT_INVALID
+end
+end
+cur = add cur sz
+end
+put minsp_g_fmt 0 fmt
+ret fmt
+end
+
+fn minsp_probe_bytes buf view uchar * blen ulong to int
+minsp_reset
+if or eq blen 0 gt blen len buf
+ret MINSP_FMT_INVALID
+end
+b0 = ulong get buf 0
+if and ge blen 8 and eq b0 137 eq get buf 1 80
+ret minsp_probe_png buf blen
+end
+if and ge blen 2 and eq b0 255 eq get buf 1 216
+ret minsp_probe_jpg buf blen
+end
+if and ge blen 4 and eq b0 83 eq get buf 1 80
+ret minsp_probe_spv1 buf blen
+end
+if and ge blen 4 and eq b0 82 eq get buf 1 73
+ret minsp_probe_wav buf blen
+end
+if and ge blen 8 eq minsp_rd_u32_be buf 4 MINSP_BOX_FTYP
+ret minsp_probe_bmff buf blen
+end
+ret MINSP_FMT_INVALID
+end

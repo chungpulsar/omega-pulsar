@@ -1,0 +1,427 @@
+note SPDX-License-Identifier: MIT
+note src/os/win32_abi.om: Pure-Omega Windows x86win ABI & PE32+ / Win32 / WASAPI Contract Foundation.
+note Standalone hdr om2 module; uses WINABI_ / winabi_ / t_winabi_ prefixes for zero symbol collisions
+note with src/os/os_abi.om, src/os/00_linux.om, and src/os/00_macos.om. Portable across x86linux, a64linux, a64macos, x86win.
+
+note =========================================================================
+note Fail-Closed Sentinel & Canonical Portable Open Flags
+note Bit layout matches OSABI_O_* so callers may pass either OSABI_O_* or WINABI_O_*.
+note =========================================================================
+const WINABI_FLAG_INVALID       uint 4294967295
+
+const WINABI_O_RDONLY           uint 0
+const WINABI_O_WRONLY           uint 1
+const WINABI_O_RDWR             uint 2
+const WINABI_O_ACCMODE          uint 3
+const WINABI_O_CREAT            uint 4
+const WINABI_O_TRUNC            uint 8
+const WINABI_O_APPEND           uint 16
+const WINABI_O_CLOEXEC          uint 32
+const WINABI_O_KNOWN            uint 63
+
+note Win32 CreateFileA / CreateFileW dwDesiredAccess & dwCreationDisposition
+const WINABI_GENERIC_READ       uint 2147483648
+const WINABI_GENERIC_WRITE      uint 1073741824
+const WINABI_CREATE_NEW         uint 1
+const WINABI_CREATE_ALWAYS      uint 2
+const WINABI_OPEN_EXISTING      uint 3
+const WINABI_OPEN_ALWAYS        uint 4
+const WINABI_TRUNCATE_EXISTING  uint 5
+
+note =========================================================================
+note PE32+ (x86_64 Windows Executable) & Path Constants
+note =========================================================================
+const WINABI_PE_DOS_MIN         ulong 64
+const WINABI_PE_NT_MIN          ulong 26
+const WINABI_PE_MACHINE_AMD64   uint 34404
+const WINABI_PE_MACHINE_I386    uint 332
+const WINABI_PE32_MAGIC         uint 267
+const WINABI_PE32PLUS_MAGIC     uint 523
+
+const WINABI_MAX_PATH           ulong 260
+
+note =========================================================================
+note WASAPI PCM Audio Constants
+note =========================================================================
+const WINABI_WAVE_FORMAT_PCM    uint 1
+const WINABI_WASAPI_RATE_24K    uint 24000
+const WINABI_WASAPI_RATE_44K    uint 44100
+const WINABI_WASAPI_RATE_48K    uint 48000
+const WINABI_WASAPI_RATE_96K    uint 96000
+
+note =========================================================================
+note Windows System Font Search Table
+note =========================================================================
+const WINABI_FONT_CNT           uint 5
+
+text t_winabi_font_0 "C:\\Windows\\Fonts\\segoeui.ttf"
+text t_winabi_font_1 "C:\\Windows\\Fonts\\consola.ttf"
+text t_winabi_font_2 "C:\\Windows\\Fonts\\arial.ttf"
+text t_winabi_font_3 "C:\\Windows\\Fonts\\calibri.ttf"
+text t_winabi_font_4 "C:\\Windows\\Fonts\\tahoma.ttf"
+
+note =========================================================================
+note 1. Win32 CreateFileA / CreateFileW Access & Disposition Translator (fail-closed)
+note =========================================================================
+fn winabi_open_flags_valid canon_flags uint to bool
+  if ne and canon_flags WINABI_O_KNOWN canon_flags
+    ret false
+  end
+  acc = and canon_flags WINABI_O_ACCMODE
+  if eq acc 3
+    ret false
+  end
+  has_creat = ne and canon_flags WINABI_O_CREAT 0
+  has_trunc = ne and canon_flags WINABI_O_TRUNC 0
+  has_append = ne and canon_flags WINABI_O_APPEND 0
+  if eq acc WINABI_O_RDONLY
+    if or or has_creat has_trunc has_append
+      ret false
+    end
+  end
+  if and has_trunc has_append
+    ret false
+  end
+  ret true
+end
+
+fn winabi_translate_access canon_flags uint to uint
+  if not winabi_open_flags_valid canon_flags
+    ret WINABI_FLAG_INVALID
+  end
+  acc = and canon_flags WINABI_O_ACCMODE
+  if eq acc WINABI_O_RDONLY
+    ret WINABI_GENERIC_READ
+  end
+  if eq acc WINABI_O_WRONLY
+    ret WINABI_GENERIC_WRITE
+  end
+  ret or WINABI_GENERIC_READ WINABI_GENERIC_WRITE
+end
+
+fn winabi_translate_disposition canon_flags uint to uint
+  if not winabi_open_flags_valid canon_flags
+    ret WINABI_FLAG_INVALID
+  end
+  has_creat = ne and canon_flags WINABI_O_CREAT 0
+  has_trunc = ne and canon_flags WINABI_O_TRUNC 0
+  if and has_creat has_trunc
+    ret WINABI_CREATE_ALWAYS
+  end
+  if has_creat
+    ret WINABI_OPEN_ALWAYS
+  end
+  if has_trunc
+    ret WINABI_TRUNCATE_EXISTING
+  end
+  ret WINABI_OPEN_EXISTING
+end
+
+note =========================================================================
+note 2. PE32+ (x86_64 Windows Executable) Header Validator (fail-closed)
+note Verifies MZ (0x5a4d), e_lfanew bounds, PE\0\0 (0x00004550),
+note IMAGE_FILE_MACHINE_AMD64 (0x8664), and Optional Header magic 0x020b (PE32+).
+note =========================================================================
+fn winabi_read_u16_le buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn winabi_read_u32_le buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  b2 = ulong get buf add off 2
+  b3 = ulong get buf add off 3
+  lo = or b0 shl b1 8
+  hi = or shl b2 16 shl b3 24
+  ret or lo hi
+end
+
+fn winabi_verify_pe64_magic buf view uchar * n ulong to bool
+  if gt n len buf
+    ret false
+  end
+  if lt n WINABI_PE_DOS_MIN
+    ret false
+  end
+  note DOS MZ magic 0x5a4d (LE: 'M' 0x4d=77, 'Z' 0x5a=90)
+  if or ne get buf 0 77 ne get buf 1 90
+    ret false
+  end
+  note e_lfanew at offset 0x3c (60)
+  pe_off = winabi_read_u32_le buf 60
+  if lt pe_off WINABI_PE_DOS_MIN
+    ret false
+  end
+  if gt pe_off n
+    ret false
+  end
+  if lt sub n pe_off WINABI_PE_NT_MIN
+    ret false
+  end
+  note PE signature "PE\0\0" (0x00004550: 80, 69, 0, 0)
+  if or or ne get buf pe_off 80 ne get buf add pe_off 1 69 or ne get buf add pe_off 2 0 ne get buf add pe_off 3 0
+    ret false
+  end
+  note COFF FileHeader.Machine at pe_off + 4 == IMAGE_FILE_MACHINE_AMD64 (0x8664)
+  mach = winabi_read_u16_le buf add pe_off 4
+  if ne mach WINABI_PE_MACHINE_AMD64
+    ret false
+  end
+  note OptionalHeader.Magic at pe_off + 24 == 0x020b (PE32+)
+  opt_magic = winabi_read_u16_le buf add pe_off 24
+  if ne opt_magic WINABI_PE32PLUS_MAGIC
+    ret false
+  end
+  ret true
+end
+
+note =========================================================================
+note 3. Win32 Safe Path Validator (fail-closed)
+note Rejects empty, >260 (MAX_PATH), .. traversal, NUL/control bytes,
+note illegal Win32 filename chars (< > : " | ? *), and reserved Win32 device
+note names (CON, PRN, AUX, NUL, COM1..COM9, LPT1..LPT9, case-insensitive,
+note including with extensions such as CON.txt).
+note =========================================================================
+fn winabi_ascii_upper c uchar to uchar
+  if and ge c 97 le c 122
+    ret sub c 32
+  end
+  ret c
+end
+
+fn winabi_is_ascii_alpha c uchar to bool
+  if and ge c 65 le c 90
+    ret true
+  end
+  if and ge c 97 le c 122
+    ret true
+  end
+  ret false
+end
+
+fn winabi_is_illegal_char c uchar to bool
+  if eq c 60
+    ret true
+  end
+  if eq c 62
+    ret true
+  end
+  if eq c 58
+    ret true
+  end
+  if eq c 34
+    ret true
+  end
+  if eq c 124
+    ret true
+  end
+  if eq c 63
+    ret true
+  end
+  if eq c 42
+    ret true
+  end
+  ret false
+end
+
+fn winabi_seg_is_reserved path view uchar * start ulong seg_len ulong to bool
+  if eq seg_len 0
+    ret false
+  end
+  base_len = ulong 0
+  while lt base_len seg_len bound 260
+    if eq get path add start base_len 46
+      break
+    end
+    base_len = add base_len 1
+  end
+  if eq base_len 3
+    c0 = winabi_ascii_upper get path start
+    c1 = winabi_ascii_upper get path add start 1
+    c2 = winabi_ascii_upper get path add start 2
+    note CON (67, 79, 78)
+    if and and eq c0 67 eq c1 79 eq c2 78
+      ret true
+    end
+    note PRN (80, 82, 78)
+    if and and eq c0 80 eq c1 82 eq c2 78
+      ret true
+    end
+    note AUX (65, 85, 88)
+    if and and eq c0 65 eq c1 85 eq c2 88
+      ret true
+    end
+    note NUL (78, 85, 76)
+    if and and eq c0 78 eq c1 85 eq c2 76
+      ret true
+    end
+    ret false
+  end
+  if eq base_len 4
+    c0 = winabi_ascii_upper get path start
+    c1 = winabi_ascii_upper get path add start 1
+    c2 = winabi_ascii_upper get path add start 2
+    c3 = get path add start 3
+    if not and ge c3 49 le c3 57
+      ret false
+    end
+    note COM1..COM9 (67, 79, 77, '1'..'9')
+    if and and eq c0 67 eq c1 79 eq c2 77
+      ret true
+    end
+    note LPT1..LPT9 (76, 80, 84, '1'..'9')
+    if and and eq c0 76 eq c1 80 eq c2 84
+      ret true
+    end
+    ret false
+  end
+  ret false
+end
+
+fn winabi_validate_safe_path path view uchar * n ulong to bool
+  if eq n 0
+    ret false
+  end
+  if gt n WINABI_MAX_PATH
+    ret false
+  end
+  if gt n len path
+    ret false
+  end
+  start_i = ulong 0
+  note Allow canonical drive prefix X:\ or X:/ only at offset 0..2
+  if ge n 3
+    if and and winabi_is_ascii_alpha get path 0 eq get path 1 58 or eq get path 2 92 eq get path 2 47
+      start_i = 3
+    end
+  end
+  seg_start = start_i
+  seg_len = ulong 0
+  seg_dots = ulong 0
+  i = start_i
+  while lt i n bound 260
+    c = get path i
+    if lt c 32
+      ret false
+    end
+    if eq c 127
+      ret false
+    end
+    if winabi_is_illegal_char c
+      ret false
+    end
+    if or eq c 47 eq c 92
+      if and eq seg_len 2 eq seg_dots 2
+        ret false
+      end
+      if winabi_seg_is_reserved path seg_start seg_len
+        ret false
+      end
+      seg_start = add i 1
+      seg_len = 0
+      seg_dots = 0
+    else
+      seg_len = add seg_len 1
+      if eq c 46
+        seg_dots = add seg_dots 1
+      end
+    end
+    i = add i 1
+  end
+  if and eq seg_len 2 eq seg_dots 2
+    ret false
+  end
+  if winabi_seg_is_reserved path seg_start seg_len
+    ret false
+  end
+  ret true
+end
+
+note =========================================================================
+note 4. WASAPI PCM Audio Format Validator (fail-closed)
+note Validates mono/stereo 16/24/32-bit PCM at 24000/44100/48000/96000 Hz.
+note =========================================================================
+fn winabi_wasapi_validate_pcm sample_rate uint channels uint bits uint to bool
+  rate_ok = false
+  if eq sample_rate WINABI_WASAPI_RATE_24K
+    rate_ok = true
+  end
+  if eq sample_rate WINABI_WASAPI_RATE_44K
+    rate_ok = true
+  end
+  if eq sample_rate WINABI_WASAPI_RATE_48K
+    rate_ok = true
+  end
+  if eq sample_rate WINABI_WASAPI_RATE_96K
+    rate_ok = true
+  end
+  if not rate_ok
+    ret false
+  end
+  if and ne channels 1 ne channels 2
+    ret false
+  end
+  if and and ne bits 16 ne bits 24 ne bits 32
+    ret false
+  end
+  ret true
+end
+
+fn winabi_wasapi_block_align sample_rate uint channels uint bits uint to uint
+  if not winabi_wasapi_validate_pcm sample_rate channels bits
+    ret 0
+  end
+  ret mul channels div bits 8
+end
+
+fn winabi_wasapi_avg_bytes_per_sec sample_rate uint channels uint bits uint to uint
+  if not winabi_wasapi_validate_pcm sample_rate channels bits
+    ret 0
+  end
+  ba = mul channels div bits 8
+  ret mul sample_rate ba
+end
+
+note =========================================================================
+note 5. Windows System Font Search Table (fail-closed)
+note =========================================================================
+fn winabi_font_count to uint
+  ret WINABI_FONT_CNT
+end
+
+fn winabi_copy_text src view uchar * dst edit uchar * cap ulong to long
+  n = len src
+  if gt n cap
+    ret -1
+  end
+  if gt n len dst
+    ret -1
+  end
+  i = ulong 0
+  while lt i n bound 260
+    put dst i get src i
+    i = add i 1
+  end
+  ret long n
+end
+
+fn winabi_font_path idx uint dst edit uchar * cap ulong to long
+  if eq idx 0
+    ret winabi_copy_text t_winabi_font_0 dst cap
+  end
+  if eq idx 1
+    ret winabi_copy_text t_winabi_font_1 dst cap
+  end
+  if eq idx 2
+    ret winabi_copy_text t_winabi_font_2 dst cap
+  end
+  if eq idx 3
+    ret winabi_copy_text t_winabi_font_3 dst cap
+  end
+  if eq idx 4
+    ret winabi_copy_text t_winabi_font_4 dst cap
+  end
+  ret -1
+end

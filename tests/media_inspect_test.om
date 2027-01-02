@@ -1,0 +1,322 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Universal Media Inspector Test (6 positive formats + 10 negative-control mutants).
+note Composes after src/img/15_inspect.om (hdr om2).
+
+text t_mi_pass "MEDIA_INSPECT_TEST PASS formats=6 mutants=10\n"
+
+fn mi_put_u16_be buf edit uchar * off ulong v ulong to void
+put buf off uchar and shr v 8 255
+put buf add off 1 uchar and v 255
+end
+
+fn mi_put_u16_le buf edit uchar * off ulong v ulong to void
+put buf off uchar and v 255
+put buf add off 1 uchar and shr v 8 255
+end
+
+fn mi_put_u32_be buf edit uchar * off ulong v ulong to void
+put buf off uchar and shr v 24 255
+put buf add off 1 uchar and shr v 16 255
+put buf add off 2 uchar and shr v 8 255
+put buf add off 3 uchar and v 255
+end
+
+fn mi_put_u32_le buf edit uchar * off ulong v ulong to void
+put buf off uchar and v 255
+put buf add off 1 uchar and shr v 8 255
+put buf add off 2 uchar and shr v 16 255
+put buf add off 3 uchar and shr v 24 255
+end
+
+fn mi_make_png buf edit uchar * w ulong h ulong bd ulong ct ulong to void
+put buf 0 137
+put buf 1 80
+put buf 2 78
+put buf 3 71
+put buf 4 13
+put buf 5 10
+put buf 6 26
+put buf 7 10
+mi_put_u32_be buf 8 13
+mi_put_u32_be buf 12 MINSP_PNG_IHDR
+mi_put_u32_be buf 16 w
+mi_put_u32_be buf 20 h
+put buf 24 uchar bd
+put buf 25 uchar ct
+put buf 26 0
+put buf 27 0
+put buf 28 0
+mi_put_u32_be buf 29 0
+end
+
+fn mi_make_jpg buf edit uchar * sof_marker ulong w ulong h ulong nf ulong to ulong
+put buf 0 255
+put buf 1 216
+note APP0 segment (length 16)
+put buf 2 255
+put buf 3 224
+mi_put_u16_be buf 4 16
+put buf 6 74
+put buf 7 70
+put buf 8 73
+put buf 9 70
+put buf 10 0
+put buf 11 1
+put buf 12 1
+put buf 13 0
+mi_put_u16_be buf 14 1
+mi_put_u16_be buf 16 1
+put buf 18 0
+put buf 19 0
+note SOF0/SOF2 segment
+sof_len = add 8 mul nf 3
+put buf 20 255
+put buf 21 uchar sof_marker
+mi_put_u16_be buf 22 sof_len
+put buf 24 8
+mi_put_u16_be buf 25 h
+mi_put_u16_be buf 27 w
+put buf 29 uchar nf
+i = ulong 0
+while lt i nf bound 8
+off = add 30 mul i 3
+put buf off uchar add i 1
+put buf add off 1 17
+put buf add off 2 0
+i = add i 1
+end
+tot = add 22 sof_len
+put buf tot 255
+put buf add tot 1 217
+ret add tot 2
+end
+
+fn mi_make_spv1 buf edit uchar * w ulong h ulong fps_n ulong fps_d ulong nf ulong to void
+put buf 0 83
+put buf 1 80
+put buf 2 86
+put buf 3 49
+mi_put_u32_le buf 4 w
+mi_put_u32_le buf 8 h
+mi_put_u32_le buf 12 fps_n
+mi_put_u32_le buf 16 fps_d
+mi_put_u32_le buf 20 nf
+mi_put_u32_le buf 24 0
+mi_put_u32_le buf 28 0
+end
+
+fn mi_make_wav buf edit uchar * sr ulong ch ulong bps ulong data_sz ulong to ulong
+put buf 0 82
+put buf 1 73
+put buf 2 70
+put buf 3 70
+mi_put_u32_le buf 4 add 36 data_sz
+put buf 8 87
+put buf 9 65
+put buf 10 86
+put buf 11 69
+put buf 12 102
+put buf 13 109
+put buf 14 116
+put buf 15 32
+mi_put_u32_le buf 16 16
+mi_put_u16_le buf 20 1
+mi_put_u16_le buf 22 ch
+mi_put_u32_le buf 24 sr
+bpf = mul ch div bps 8
+mi_put_u32_le buf 28 mul sr bpf
+mi_put_u16_le buf 32 bpf
+mi_put_u16_le buf 34 bps
+put buf 36 100
+put buf 37 97
+put buf 38 116
+put buf 39 97
+mi_put_u32_le buf 40 data_sz
+ret add 44 data_sz
+end
+
+fn mi_make_bmff buf edit uchar * brand ulong ts ulong dur ulong to ulong
+note 24-byte ftyp box
+mi_put_u32_be buf 0 24
+mi_put_u32_be buf 4 MINSP_BOX_FTYP
+mi_put_u32_be buf 8 brand
+mi_put_u32_be buf 12 0
+mi_put_u32_be buf 16 brand
+mi_put_u32_be buf 20 MINSP_BRAND_ISOM
+note 36-byte moov box containing 28-byte mvhd v0
+mi_put_u32_be buf 24 36
+mi_put_u32_be buf 28 MINSP_BOX_MOOV
+mi_put_u32_be buf 32 28
+mi_put_u32_be buf 36 MINSP_BOX_MVHD
+mi_put_u32_be buf 40 0
+mi_put_u32_be buf 44 0
+mi_put_u32_be buf 48 0
+mi_put_u32_be buf 52 ts
+mi_put_u32_be buf 56 dur
+note 8-byte mdat box
+mi_put_u32_be buf 60 8
+mi_put_u32_be buf 64 1835295092
+ret 68
+end
+
+fn main to int
+note === Positive 1: PNG ===
+png_b = new uchar 64 0
+mi_make_png png_b 1920 1080 8 6
+if ne minsp_probe_bytes png_b 33 MINSP_FMT_PNG
+ret 1
+end
+if or ne minsp_fmt MINSP_FMT_PNG or ne minsp_width 1920 ne minsp_height 1080
+ret 2
+end
+if or ne minsp_bit_depth 8 or ne minsp_color_type 6 or ne minsp_channels 4 ne minsp_frames 1
+ret 3
+end
+
+note === Positive 2: JPEG SOF0 ===
+jpg_b = new uchar 128 0
+jpg_len = mi_make_jpg jpg_b 192 1280 720 3
+if ne minsp_probe_bytes jpg_b jpg_len MINSP_FMT_JPG
+ret 4
+end
+if or ne minsp_fmt MINSP_FMT_JPG or ne minsp_width 1280 or ne minsp_height 720 ne minsp_channels 3
+ret 5
+end
+
+note === Positive 2b: JPEG SOF2 (progressive) ===
+jpg2_b = new uchar 128 0
+jpg2_len = mi_make_jpg jpg2_b 194 512 512 1
+if ne minsp_probe_bytes jpg2_b jpg2_len MINSP_FMT_JPG
+ret 6
+end
+if or ne minsp_width 512 or ne minsp_height 512 ne minsp_channels 1
+ret 7
+end
+
+note === Positive 3: SPV1 ===
+spv_b = new uchar 64 0
+mi_make_spv1 spv_b 640 360 24 1 48
+if ne minsp_probe_bytes spv_b 32 MINSP_FMT_SPV1
+ret 8
+end
+if or ne minsp_fmt MINSP_FMT_SPV1 or ne minsp_width 640 ne minsp_height 360
+ret 9
+end
+if or ne minsp_frames 48 or ne minsp_fps 24 ne minsp_duration_ms 2000
+ret 10
+end
+
+note === Positive 4: WAV ===
+wav_b = new uchar 2048 0
+wav_len = mi_make_wav wav_b 48000 2 16 1920
+if ne minsp_probe_bytes wav_b wav_len MINSP_FMT_WAV
+ret 11
+end
+if or ne minsp_fmt MINSP_FMT_WAV or ne minsp_sample_rate 48000 ne minsp_channels 2
+ret 12
+end
+if or ne minsp_bits_per_sample 16 ne minsp_duration_ms 10
+ret 13
+end
+
+note === Positive 5: MP4 ===
+mp4_b = new uchar 128 0
+mp4_len = mi_make_bmff mp4_b MINSP_BRAND_ISOM 1000 3500
+if ne minsp_probe_bytes mp4_b mp4_len MINSP_FMT_MP4
+ret 14
+end
+if or ne minsp_fmt MINSP_FMT_MP4 ne minsp_duration_ms 3500
+ret 15
+end
+
+note === Positive 6: M4A ===
+m4a_b = new uchar 128 0
+m4a_len = mi_make_bmff m4a_b MINSP_BRAND_M4A 48000 96000
+if ne minsp_probe_bytes m4a_b m4a_len MINSP_FMT_M4A
+ret 16
+end
+if or ne minsp_fmt MINSP_FMT_M4A ne minsp_duration_ms 2000
+ret 17
+end
+
+note === Mutant 1: Empty buffer ===
+if ne minsp_probe_bytes png_b 0 MINSP_FMT_INVALID
+ret 21
+end
+if ne minsp_fmt MINSP_FMT_INVALID
+ret 22
+end
+
+note === Mutant 2: Unknown magic ===
+unk_b = new uchar 32 65
+if ne minsp_probe_bytes unk_b 32 MINSP_FMT_INVALID
+ret 23
+end
+
+note === Mutant 3: Truncated PNG IHDR ===
+if ne minsp_probe_bytes png_b 20 MINSP_FMT_INVALID
+ret 24
+end
+
+note === Mutant 4: Zero-dim PNG ===
+png_z = new uchar 64 0
+mi_make_png png_z 0 1080 8 6
+if ne minsp_probe_bytes png_z 33 MINSP_FMT_INVALID
+ret 25
+end
+
+note === Mutant 5: Truncated JPEG SOF0 ===
+if ne minsp_probe_bytes jpg_b 28 MINSP_FMT_INVALID
+ret 26
+end
+
+note === Mutant 6: Zero-sample-rate WAV ===
+wav_z = new uchar 2048 0
+wav_z_len = mi_make_wav wav_z 0 2 16 1920
+if ne minsp_probe_bytes wav_z wav_z_len MINSP_FMT_INVALID
+ret 27
+end
+
+note === Mutant 7: Truncated MP4 ftyp box (size > len) ===
+mp4_trunc = new uchar 64 0
+mi_put_u32_be mp4_trunc 0 64
+mi_put_u32_be mp4_trunc 4 MINSP_BOX_FTYP
+mi_put_u32_be mp4_trunc 8 MINSP_BRAND_ISOM
+if ne minsp_probe_bytes mp4_trunc 24 MINSP_FMT_INVALID
+ret 28
+end
+
+note === Mutant 8: Zero-size corrupt MP4 box ===
+mp4_zbox = new uchar 64 0
+mi_put_u32_be mp4_zbox 0 24
+mi_put_u32_be mp4_zbox 4 MINSP_BOX_FTYP
+mi_put_u32_be mp4_zbox 8 MINSP_BRAND_MP42
+mi_put_u32_be mp4_zbox 12 0
+mi_put_u32_be mp4_zbox 16 MINSP_BRAND_MP42
+mi_put_u32_be mp4_zbox 20 MINSP_BRAND_ISOM
+mi_put_u32_be mp4_zbox 24 0
+mi_put_u32_be mp4_zbox 28 MINSP_BOX_MOOV
+if ne minsp_probe_bytes mp4_zbox 32 MINSP_FMT_INVALID
+ret 29
+end
+
+note === Mutant 9: Zero-frame SPV1 ===
+spv_zf = new uchar 64 0
+mi_make_spv1 spv_zf 640 360 24 1 0
+if ne minsp_probe_bytes spv_zf 32 MINSP_FMT_INVALID
+ret 30
+end
+
+note === Mutant 10: Zero-dim SPV1 ===
+spv_zd = new uchar 64 0
+mi_make_spv1 spv_zd 0 360 24 1 48
+if ne minsp_probe_bytes spv_zd 32 MINSP_FMT_INVALID
+ret 31
+end
+if or ne minsp_fmt MINSP_FMT_INVALID ne minsp_width 0
+ret 32
+end
+
+ign = write 1 t_mi_pass 0 len t_mi_pass
+ret 0
+end
