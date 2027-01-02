@@ -1,0 +1,360 @@
+note SPDX-License-Identifier: MIT
+note tests/macos_metal_abi_test.om: Pure-Omega host verification test + 11 negative-control mutants
+note for src/os/macos_metal_abi.om (macOS a64macos Metal / CoreAudio / Cocoa ABI Contract Foundation).
+note Composes after hdr om2 + src/os/os_abi.om + src/os/win32_abi.om + src/os/macos_metal_abi.om.
+
+text t_mat_pass "MACOS_METAL_ABI_TEST PASS\n"
+text t_mat_fail "MACOS_METAL_ABI_TEST FAIL step="
+
+fn mat_fail step ulong to int
+  ign = write 2 t_mat_fail 0 len t_mat_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn mat_put_u16_le buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn mat_put_u32_le buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn mat_put_u64_le buf edit uchar * off ulong v ulong to void
+  mat_put_u32_le buf off uint and v 4294967295
+  mat_put_u32_le buf add off 4 uint and shr v 32 4294967295
+end
+
+fn mat_make_metallib buf edit uchar * ver_major uint file_size ulong to void
+  i = ulong 0
+  while lt i 256 bound 256
+    put buf i 0
+    i = add i 1
+  end
+  note Magic "MTLB" (0x424c544d LE)
+  mat_put_u32_le buf 0 MACABI_MTLB_MAGIC
+  note Platform / container header word
+  mat_put_u16_le buf 4 1
+  note Metal version major (1..4) at offset 6
+  mat_put_u16_le buf MACABI_MTLB_OFF_VER_MAJOR ver_major
+  note Metal version minor at offset 8
+  mat_put_u16_le buf 8 0
+  note File size (uint64 LE) at offset 16
+  mat_put_u64_le buf MACABI_MTLB_OFF_FILE_SIZE file_size
+end
+
+fn main to int
+  note =======================================================================
+  note Positive 1: .metallib (MTLB) Container Header Validator
+  note =======================================================================
+  mtlb = new uchar 256 0
+  mat_make_metallib mtlb 3 256
+  if not macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 1
+  end
+  note Exact 128-byte minimum header with Metal 1 and Metal 4
+  mat_make_metallib mtlb 1 128
+  if not macabi_verify_metallib_magic mtlb 128
+    ret mat_fail 2
+  end
+  mat_make_metallib mtlb 4 192
+  if not macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 3
+  end
+  mat_make_metallib mtlb 2 200
+  if not macabi_verify_metallib_magic mtlb 200
+    ret mat_fail 4
+  end
+
+  note =======================================================================
+  note Positive 2: CoreAudio ASBD Linear PCM Validator & Frame/Packet Math
+  note =======================================================================
+  if not macabi_coreaudio_validate_asbd MACABI_AUDIO_FMT_LPCM 48000 2 16
+    ret mat_fail 10
+  end
+  if not macabi_coreaudio_validate_pcm 48000 2 16
+    ret mat_fail 11
+  end
+  if ne macabi_coreaudio_bytes_per_frame 48000 2 16 4
+    ret mat_fail 12
+  end
+  if ne macabi_coreaudio_bytes_per_packet 48000 2 16 4
+    ret mat_fail 13
+  end
+  if ne macabi_coreaudio_bytes_per_sec 48000 2 16 192000
+    ret mat_fail 14
+  end
+
+  if not macabi_coreaudio_validate_pcm 44100 1 24
+    ret mat_fail 15
+  end
+  if ne macabi_coreaudio_bytes_per_frame 44100 1 24 3
+    ret mat_fail 16
+  end
+  if ne macabi_coreaudio_bytes_per_packet 44100 1 24 3
+    ret mat_fail 17
+  end
+  if ne macabi_coreaudio_bytes_per_sec 44100 1 24 132300
+    ret mat_fail 18
+  end
+
+  if not macabi_coreaudio_validate_pcm 96000 2 32
+    ret mat_fail 19
+  end
+  if ne macabi_coreaudio_bytes_per_frame 96000 2 32 8
+    ret mat_fail 20
+  end
+  if ne macabi_coreaudio_bytes_per_packet 96000 2 32 8
+    ret mat_fail 21
+  end
+  if ne macabi_coreaudio_bytes_per_sec 96000 2 32 768000
+    ret mat_fail 22
+  end
+
+  if not macabi_coreaudio_validate_pcm 24000 1 16
+    ret mat_fail 23
+  end
+  if ne macabi_coreaudio_bytes_per_frame 24000 1 16 2
+    ret mat_fail 24
+  end
+  if ne macabi_coreaudio_bytes_per_packet 24000 1 16 2
+    ret mat_fail 25
+  end
+
+  note =======================================================================
+  note Positive 3: Apple Silicon Unified Memory & Metal Threadgroup Planner
+  note =======================================================================
+  if ne macabi_metal_tg_plan 1024 256 16384 4
+    ret mat_fail 30
+  end
+  if ne macabi_metal_tg_plan 1025 256 8192 5
+    ret mat_fail 31
+  end
+  if ne macabi_metal_tg_plan 1 1 8192 1
+    ret mat_fail 32
+  end
+  if ne macabi_metal_tg_plan 1048576 1024 65536 1024
+    ret mat_fail 33
+  end
+  if ne macabi_metal_tg_plan 1048577 1024 196608 1025
+    ret mat_fail 34
+  end
+
+  note =======================================================================
+  note Positive 4: Cocoa / CAMetalLayer Surface Validator
+  note =======================================================================
+  if not macabi_surface_validate 1280 720 100
+    ret mat_fail 40
+  end
+  if ne macabi_surface_backing_pixels 1280 720 100 921600
+    ret mat_fail 41
+  end
+  note 4K logical @ 2x Retina = 7680x4320 = 33177600 <= 33554432 (8K cap)
+  if not macabi_surface_validate 3840 2160 200
+    ret mat_fail 42
+  end
+  if ne macabi_surface_backing_pixels 3840 2160 200 33177600
+    ret mat_fail 43
+  end
+  note Exact 8K cap at 1x (8192x4096 = 33554432) and 3x Retina (1920x1080 @ 3x = 18662400)
+  if not macabi_surface_validate 8192 4096 100
+    ret mat_fail 44
+  end
+  if not macabi_surface_validate 1920 1080 300
+    ret mat_fail 45
+  end
+  if ne macabi_surface_backing_pixels 1920 1080 300 18662400
+    ret mat_fail 46
+  end
+  note Exact minimum 64x64 @ 1x
+  if not macabi_surface_validate 64 64 100
+    ret mat_fail 47
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 1: Bad MTLB magic fails closed
+  note =======================================================================
+  mat_make_metallib mtlb 3 256
+  put mtlb 0 88
+  if macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 50
+  end
+  mat_make_metallib mtlb 3 256
+  put mtlb 3 67
+  if macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 51
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 2: Truncated .metallib (< 128 B or n > len buf) fails closed
+  note =======================================================================
+  mat_make_metallib mtlb 3 128
+  if macabi_verify_metallib_magic mtlb 127
+    ret mat_fail 52
+  end
+  if macabi_verify_metallib_magic mtlb 0
+    ret mat_fail 53
+  end
+  if macabi_verify_metallib_magic mtlb 300
+    ret mat_fail 54
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 3: Invalid Metal version major (0, 5, 99) fails closed
+  note =======================================================================
+  mat_make_metallib mtlb 0 256
+  if macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 55
+  end
+  mat_make_metallib mtlb 5 256
+  if macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 56
+  end
+  mat_make_metallib mtlb 99 256
+  if macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 57
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 4: .metallib file-size field (> n or < 128) fails closed
+  note =======================================================================
+  mat_make_metallib mtlb 3 257
+  if macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 58
+  end
+  mat_make_metallib mtlb 3 127
+  if macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 59
+  end
+  mat_make_metallib mtlb 3 0
+  if macabi_verify_metallib_magic mtlb 256
+    ret mat_fail 60
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 5: Invalid CoreAudio sample rate or format ID fails closed
+  note =======================================================================
+  if macabi_coreaudio_validate_pcm 22050 2 16
+    ret mat_fail 61
+  end
+  if macabi_coreaudio_validate_pcm 192000 2 16
+    ret mat_fail 62
+  end
+  if macabi_coreaudio_validate_asbd 1633772320 48000 2 16
+    ret mat_fail 63
+  end
+  if ne macabi_coreaudio_bytes_per_frame 22050 2 16 0
+    ret mat_fail 64
+  end
+  if ne macabi_coreaudio_bytes_per_packet 22050 2 16 0
+    ret mat_fail 65
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 6: Invalid CoreAudio channels or bit depth fails closed
+  note =======================================================================
+  if macabi_coreaudio_validate_pcm 48000 0 16
+    ret mat_fail 66
+  end
+  if macabi_coreaudio_validate_pcm 48000 6 16
+    ret mat_fail 67
+  end
+  if macabi_coreaudio_validate_pcm 48000 2 8
+    ret mat_fail 68
+  end
+  if macabi_coreaudio_validate_pcm 48000 2 64
+    ret mat_fail 69
+  end
+  if ne macabi_coreaudio_bytes_per_frame 48000 0 16 0
+    ret mat_fail 70
+  end
+  if ne macabi_coreaudio_bytes_per_sec 48000 2 8 0
+    ret mat_fail 71
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 7: Invalid Metal threadgroup size (0 or 1025) or 0 threads fails closed
+  note =======================================================================
+  if ne macabi_metal_tg_plan 1024 0 16384 0
+    ret mat_fail 72
+  end
+  if ne macabi_metal_tg_plan 1024 1025 16384 0
+    ret mat_fail 73
+  end
+  if ne macabi_metal_tg_plan 0 256 16384 0
+    ret mat_fail 74
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 8: Undersized Apple Silicon unified memory (< 8192 MiB) fails closed
+  note =======================================================================
+  if ne macabi_metal_tg_plan 1024 256 8191 0
+    ret mat_fail 75
+  end
+  if ne macabi_metal_tg_plan 1024 256 4096 0
+    ret mat_fail 76
+  end
+  if ne macabi_metal_tg_plan 1024 256 0 0
+    ret mat_fail 77
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 9: Invalid Retina scale (0, 150, 400) fails closed
+  note =======================================================================
+  if macabi_surface_validate 1280 720 150
+    ret mat_fail 78
+  end
+  if macabi_surface_validate 1280 720 0
+    ret mat_fail 79
+  end
+  if macabi_surface_validate 1280 720 400
+    ret mat_fail 80
+  end
+  if ne macabi_surface_backing_pixels 1280 720 150 0
+    ret mat_fail 81
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 10: Oversized surface (> 8K cap 33554432 px) fails closed
+  note =======================================================================
+  if macabi_surface_validate 8192 4097 100
+    ret mat_fail 82
+  end
+  if macabi_surface_validate 4096 4096 200
+    ret mat_fail 83
+  end
+  if macabi_surface_validate 2560 1600 300
+    ret mat_fail 84
+  end
+  if ne macabi_surface_backing_pixels 4096 4096 200 0
+    ret mat_fail 85
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 11: Out-of-range surface dimensions (< 64 or > 8192) fail closed
+  note =======================================================================
+  if macabi_surface_validate 63 256 100
+    ret mat_fail 86
+  end
+  if macabi_surface_validate 256 63 100
+    ret mat_fail 87
+  end
+  if macabi_surface_validate 8193 256 100
+    ret mat_fail 88
+  end
+  if macabi_surface_validate 256 8193 100
+    ret mat_fail 89
+  end
+
+  ign = write 1 t_mat_pass 0 len t_mat_pass
+  ret 0
+end

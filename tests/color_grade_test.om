@@ -1,0 +1,254 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Studio Color Grading & Palette Stats Test (positive checks + 10 negative-control mutants).
+note Composes after src/img/18_color_grade.om (hdr om2).
+
+text t_cgrd_pass "COLOR_GRADE_TEST PASS\n"
+
+fn cg_set_px buf edit uchar * idx ulong r uchar g uchar b uchar a uchar to void
+  off = mul idx 4
+  put buf off r
+  put buf add off 1 g
+  put buf add off 2 b
+  put buf add off 3 a
+end
+
+fn cg_set_cfg cfg edit long * w long h long bright long contrast long sat long warmth long to void
+  put cfg CGRD_CFG_W w
+  put cfg CGRD_CFG_H h
+  put cfg CGRD_CFG_BRIGHTNESS bright
+  put cfg CGRD_CFG_CONTRAST contrast
+  put cfg CGRD_CFG_SATURATION sat
+  put cfg CGRD_CFG_WARMTH warmth
+end
+
+fn main to int
+  note Build 2x2 RGBA test fixture with varied colors and distinct alpha values:
+  note   px 0: (0,   0,   0,   10)  -> luma = 0
+  note   px 1: (255, 255, 255, 100) -> luma = 255
+  note   px 2: (200, 100, 50,  200) -> luma = (200*218 + 100*732 + 50*74 + 512) >> 10 = 121012 >> 10 = 118
+  note   px 3: (25,  145, 230, 255) -> luma = (25*218 + 145*732 + 230*74 + 512) >> 10 = 129122 >> 10 = 126
+  note   mean_r = (0 + 255 + 200 + 25) / 4 = 480 / 4 = 120
+  note   mean_g = (0 + 255 + 100 + 145) / 4 = 500 / 4 = 125
+  note   mean_b = (0 + 255 + 50 + 230) / 4 = 535 / 4 = 133
+  note   mean_luma = (0 + 255 + 118 + 126) / 4 = 499 / 4 = 124
+  note   min_luma = 0, max_luma = 255
+  src = new uchar 16 0
+  dst = new uchar 16 0
+  cg_set_px src 0 0 0 0 10
+  cg_set_px src 1 255 255 255 100
+  cg_set_px src 2 200 100 50 200
+  cg_set_px src 3 25 145 230 255
+
+  cfg = new long 6 0
+
+  note === Positive Test 1: Identity grade (0, 1024, 1024, 0) produces bit-exact output ===
+  cg_set_cfg cfg 2 2 0 1024 1024 0
+  rc = cgrd_grade_rgba dst src cfg
+  if ne rc CGRD_OK
+    ret 1
+  end
+  i = ulong 0
+  while lt i 16 bound 16
+    if ne get dst i get src i
+      ret 2
+    end
+    i = add i 1
+  end
+
+  note === Positive Test 2: Full desaturation (sat=0) produces exact grayscale (R==G==B) & preserves alpha ===
+  cg_set_cfg cfg 2 2 0 1024 0 0
+  rc = cgrd_grade_rgba dst src cfg
+  if ne rc CGRD_OK
+    ret 3
+  end
+  p = ulong 0
+  while lt p 4 bound 4
+    off = mul p 4
+    r = get dst off
+    g = get dst add off 1
+    b = get dst add off 2
+    a = get dst add off 3
+    if or ne r g ne g b
+      ret 4
+    end
+    if ne a get src add off 3
+      ret 5
+    end
+    p = add p 1
+  end
+  note Check exact luma values for px 2 (118) and px 3 (126)
+  if ne get dst 8 118
+    ret 6
+  end
+  if ne get dst 12 126
+    ret 7
+  end
+
+  note === Positive Test 3: Warmth boost (+256) raises R, keeps G, lowers B, preserves alpha ===
+  cg_set_cfg cfg 2 2 0 1024 1024 256
+  rc = cgrd_grade_rgba dst src cfg
+  if ne rc CGRD_OK
+    ret 8
+  end
+  note px 2 was (200, 100, 50, 200); w_off = (256*255 + 512)/1024 = 64 -> (255 clamped, 100, 0 clamped, 200)
+  note px 3 was (25, 145, 230, 255); w_off = 64 -> (89, 145, 166, 255)
+  if or ne get dst 8 255 or ne get dst 9 100 or ne get dst 10 0 ne get dst 11 200
+    ret 9
+  end
+  if or ne get dst 12 89 or ne get dst 13 145 or ne get dst 14 166 ne get dst 15 255
+    ret 10
+  end
+
+  note === Positive Test 4: High contrast + brightness clamps cleanly at 0 and 255 (zero wraparound) ===
+  cg_set_cfg cfg 2 2 1024 4096 1024 0
+  rc = cgrd_grade_rgba dst src cfg
+  if ne rc CGRD_OK
+    ret 11
+  end
+  note px 0 (0,0,0): contrast -> 128 + (-128)*4 = -384, +255 = -129 -> clamped to 0
+  note px 1 (255,255,255): contrast -> 128 + 127*4 = 636, +255 = 891 -> clamped to 255
+  if or ne get dst 0 0 or ne get dst 1 0 or ne get dst 2 0 ne get dst 3 10
+    ret 12
+  end
+  if or ne get dst 4 255 or ne get dst 5 255 or ne get dst 6 255 ne get dst 7 100
+    ret 13
+  end
+
+  note Negative brightness (-1024) + high contrast (4096) clamps low values to 0
+  cg_set_cfg cfg 2 2 -1024 4096 1024 0
+  rc = cgrd_grade_rgba dst src cfg
+  if ne rc CGRD_OK
+    ret 14
+  end
+  if or ne get dst 0 0 or ne get dst 1 0 or ne get dst 2 0 ne get dst 3 10
+    ret 15
+  end
+  note px 2 (200,100,50): R=128+72*4-255=161, G=128-28*4-255=-239->0, B=128-78*4-255=-439->0
+  if or ne get dst 8 161 or ne get dst 9 0 or ne get dst 10 0 ne get dst 11 200
+    ret 16
+  end
+
+  note === Positive Test 5: cgrd_extract_stats matches exact analytical values ===
+  stats = new ulong 6 0
+  rc = cgrd_extract_stats src 2 2 stats
+  if ne rc CGRD_OK
+    ret 17
+  end
+  if ne get stats CGRD_STAT_MEAN_R 120
+    ret 18
+  end
+  if ne get stats CGRD_STAT_MEAN_G 125
+    ret 19
+  end
+  if ne get stats CGRD_STAT_MEAN_B 133
+    ret 20
+  end
+  if ne get stats CGRD_STAT_MEAN_LUMA 124
+    ret 21
+  end
+  if ne get stats CGRD_STAT_MIN_LUMA 0
+    ret 22
+  end
+  if ne get stats CGRD_STAT_MAX_LUMA 255
+    ret 23
+  end
+
+  note === Negative-Control Mutants (10 total, all must fail closed) ===
+
+  note Mutant 1: w == 0 (grade + stats)
+  cg_set_cfg cfg 0 2 0 1024 1024 0
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_DIMS
+    ret 41
+  end
+  if ne cgrd_extract_stats src 0 2 stats CGRD_ERR_DIMS
+    ret 42
+  end
+
+  note Mutant 2: h == 0 (grade + stats)
+  cg_set_cfg cfg 2 0 0 1024 1024 0
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_DIMS
+    ret 43
+  end
+  if ne cgrd_extract_stats src 2 0 stats CGRD_ERR_DIMS
+    ret 44
+  end
+
+  note Mutant 3: w * h > 9437184 (4096 x 4096 = 16777216 px)
+  cg_set_cfg cfg 4096 4096 0 1024 1024 0
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_CAP
+    ret 45
+  end
+  if ne cgrd_extract_stats src 4096 4096 stats CGRD_ERR_CAP
+    ret 46
+  end
+
+  note Mutant 4: truncated dst buffer
+  short_dst = new uchar 12 0
+  cg_set_cfg cfg 2 2 0 1024 1024 0
+  if ne cgrd_grade_rgba short_dst src cfg CGRD_ERR_BUF
+    ret 47
+  end
+
+  note Mutant 5: truncated src buffer (grade + stats)
+  short_src = new uchar 12 0
+  cg_set_cfg cfg 2 2 0 1024 1024 0
+  if ne cgrd_grade_rgba dst short_src cfg CGRD_ERR_BUF
+    ret 48
+  end
+  if ne cgrd_extract_stats short_src 2 2 stats CGRD_ERR_BUF
+    ret 49
+  end
+
+  note Mutant 6: brightness > 1024 (and < -1024)
+  cg_set_cfg cfg 2 2 1025 1024 1024 0
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_PARAM
+    ret 50
+  end
+  cg_set_cfg cfg 2 2 -1025 1024 1024 0
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_PARAM
+    ret 51
+  end
+
+  note Mutant 7: contrast < 256 or > 4096
+  cg_set_cfg cfg 2 2 0 255 1024 0
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_PARAM
+    ret 52
+  end
+  cg_set_cfg cfg 2 2 0 4097 1024 0
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_PARAM
+    ret 53
+  end
+
+  note Mutant 8: saturation > 4096 (and < 0)
+  cg_set_cfg cfg 2 2 0 1024 4097 0
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_PARAM
+    ret 54
+  end
+  cg_set_cfg cfg 2 2 0 1024 -1 0
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_PARAM
+    ret 55
+  end
+
+  note Mutant 9: warmth > 512 (and < -512)
+  cg_set_cfg cfg 2 2 0 1024 1024 513
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_PARAM
+    ret 56
+  end
+  cg_set_cfg cfg 2 2 0 1024 1024 -513
+  if ne cgrd_grade_rgba dst src cfg CGRD_ERR_PARAM
+    ret 57
+  end
+
+  note Mutant 10: truncated cfg / out_stats buffers
+  short_cfg = new long 5 0
+  if ne cgrd_grade_rgba dst src short_cfg CGRD_ERR_BUF
+    ret 58
+  end
+  short_stats = new ulong 5 0
+  if ne cgrd_extract_stats src 2 2 short_stats CGRD_ERR_BUF
+    ret 59
+  end
+
+  ign = write 1 t_cgrd_pass 0 len t_cgrd_pass
+  ret 0
+end

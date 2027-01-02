@@ -1,0 +1,224 @@
+note SPDX-License-Identifier: MIT
+note src/os/macos_metal_abi.om: Pure-Omega macOS a64macos Metal / CoreAudio / Cocoa ABI Contract Foundation.
+note Standalone hdr om2 module; uses MACABI_ / macabi_ prefixes for zero symbol collisions
+note with src/os/os_abi.om, src/os/win32_abi.om, src/os/00_linux.om, and src/os/00_macos.om.
+note Portable across x86linux, a64linux, a64macos, x86win.
+
+note =========================================================================
+note 1. Apple Metal Library (.metallib / MTLB) Container Constants
+note =========================================================================
+note Magic "MTLB" little-endian: 'M'(77), 'T'(84), 'L'(76), 'B'(66) -> 0x424c544d
+const MACABI_MTLB_MAGIC         uint 1112298573
+const MACABI_MTLB_MIN_HDR       ulong 128
+const MACABI_MTLB_OFF_VER_MAJOR ulong 6
+const MACABI_MTLB_OFF_FILE_SIZE ulong 16
+const MACABI_MTLB_VER_MIN       uint 1
+const MACABI_MTLB_VER_MAX       uint 4
+
+note =========================================================================
+note 2. CoreAudio AudioStreamBasicDescription (ASBD) Linear PCM Constants
+note =========================================================================
+note kAudioFormatLinearPCM FourCC 'lpcm' = 0x6c70636d (1819304813)
+const MACABI_AUDIO_FMT_LPCM     uint 1819304813
+const MACABI_RATE_24K           uint 24000
+const MACABI_RATE_44K           uint 44100
+const MACABI_RATE_48K           uint 48000
+const MACABI_RATE_96K           uint 96000
+
+note =========================================================================
+note 3. Apple Silicon Unified Memory & Metal Threadgroup Constants
+note =========================================================================
+const MACABI_TG_MIN             ulong 1
+const MACABI_TG_MAX             ulong 1024
+const MACABI_UNIFIED_MEM_MIN_MB ulong 8192
+
+note =========================================================================
+note 4. Cocoa / CAMetalLayer Surface Constants
+note =========================================================================
+const MACABI_SURF_DIM_MIN       ulong 64
+const MACABI_SURF_DIM_MAX       ulong 8192
+const MACABI_SCALE_1X           ulong 100
+const MACABI_SCALE_2X           ulong 200
+const MACABI_SCALE_3X           ulong 300
+const MACABI_SURF_MAX_PIXELS    ulong 33554432
+
+note =========================================================================
+note Little-Endian Decoding Helpers
+note =========================================================================
+fn macabi_read_u16_le buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn macabi_read_u32_le buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  b2 = uint get buf add off 2
+  b3 = uint get buf add off 3
+  lo = or b0 shl b1 8
+  hi = or shl b2 16 shl b3 24
+  ret or lo hi
+end
+
+fn macabi_read_u64_le buf view uchar * off ulong to ulong
+  lo = ulong macabi_read_u32_le buf off
+  hi = ulong macabi_read_u32_le buf add off 4
+  ret or lo shl hi 32
+end
+
+note =========================================================================
+note 1. .metallib (MTLB) Container Header Validator (fail-closed)
+note Validates "MTLB" (0x424c544d LE) magic, minimum 128-byte header length,
+note file-size field bounds (128 <= file_size <= n), and Metal major version (1..4).
+note =========================================================================
+fn macabi_verify_metallib_magic buf view uchar * n ulong to bool
+  if gt n len buf
+    ret false
+  end
+  if lt n MACABI_MTLB_MIN_HDR
+    ret false
+  end
+  magic = macabi_read_u32_le buf 0
+  if ne magic MACABI_MTLB_MAGIC
+    ret false
+  end
+  ver_major = macabi_read_u16_le buf MACABI_MTLB_OFF_VER_MAJOR
+  if or lt ver_major MACABI_MTLB_VER_MIN gt ver_major MACABI_MTLB_VER_MAX
+    ret false
+  end
+  file_size = macabi_read_u64_le buf MACABI_MTLB_OFF_FILE_SIZE
+  if lt file_size MACABI_MTLB_MIN_HDR
+    ret false
+  end
+  if gt file_size n
+    ret false
+  end
+  ret true
+end
+
+note =========================================================================
+note 2. CoreAudio AudioStreamBasicDescription (ASBD) PCM Validator (fail-closed)
+note Validates kAudioFormatLinearPCM ('lpcm' = 0x6c70636d) at 24000/44100/48000/96000 Hz,
+note mono/stereo (1..2 channels), 16/24/32-bit, and computes exact bytes_per_frame,
+note bytes_per_packet, and bytes_per_sec (returning 0 on invalid).
+note =========================================================================
+fn macabi_coreaudio_validate_pcm sr uint ch uint bits uint to bool
+  rate_ok = false
+  if eq sr MACABI_RATE_24K
+    rate_ok = true
+  end
+  if eq sr MACABI_RATE_44K
+    rate_ok = true
+  end
+  if eq sr MACABI_RATE_48K
+    rate_ok = true
+  end
+  if eq sr MACABI_RATE_96K
+    rate_ok = true
+  end
+  if not rate_ok
+    ret false
+  end
+  if and ne ch 1 ne ch 2
+    ret false
+  end
+  if and and ne bits 16 ne bits 24 ne bits 32
+    ret false
+  end
+  ret true
+end
+
+fn macabi_coreaudio_validate_asbd fmt_id uint sr uint ch uint bits uint to bool
+  if ne fmt_id MACABI_AUDIO_FMT_LPCM
+    ret false
+  end
+  ret macabi_coreaudio_validate_pcm sr ch bits
+end
+
+fn macabi_coreaudio_bytes_per_frame sr uint ch uint bits uint to uint
+  if not macabi_coreaudio_validate_pcm sr ch bits
+    ret 0
+  end
+  ret mul ch div bits 8
+end
+
+fn macabi_coreaudio_bytes_per_packet sr uint ch uint bits uint to uint
+  if not macabi_coreaudio_validate_pcm sr ch bits
+    ret 0
+  end
+  ret mul ch div bits 8
+end
+
+fn macabi_coreaudio_bytes_per_sec sr uint ch uint bits uint to uint
+  bpf = macabi_coreaudio_bytes_per_frame sr ch bits
+  if eq bpf 0
+    ret 0
+  end
+  ret mul sr bpf
+end
+
+note =========================================================================
+note 3. Apple Silicon Unified Memory & Metal Threadgroup Planner (fail-closed)
+note Validates 1 <= tg_size <= 1024, total_threads > 0, unified_mem_mb >= 8192,
+note and returns exact threadgroup grid count ceil(total_threads / tg_size) (0 on invalid).
+note =========================================================================
+fn macabi_metal_tg_plan total_threads ulong tg_size ulong unified_mem_mb ulong to ulong
+  if eq total_threads 0
+    ret 0
+  end
+  if or lt tg_size MACABI_TG_MIN gt tg_size MACABI_TG_MAX
+    ret 0
+  end
+  if lt unified_mem_mb MACABI_UNIFIED_MEM_MIN_MB
+    ret 0
+  end
+  q = div total_threads tg_size
+  r = rem total_threads tg_size
+  if ne r 0
+    ret add q 1
+  end
+  ret q
+end
+
+note =========================================================================
+note 4. Cocoa / CAMetalLayer Surface Validator (fail-closed)
+note Validates 64..8192 dims, Retina scale 100 (1x), 200 (2x), or 300 (3x),
+note and total backing pixels <= 33554432 (8K cap).
+note =========================================================================
+fn macabi_surface_validate w ulong h ulong scale_x100 ulong to bool
+  if or lt w MACABI_SURF_DIM_MIN gt w MACABI_SURF_DIM_MAX
+    ret false
+  end
+  if or lt h MACABI_SURF_DIM_MIN gt h MACABI_SURF_DIM_MAX
+    ret false
+  end
+  scale = ulong 0
+  if eq scale_x100 MACABI_SCALE_1X
+    scale = 1
+  end
+  if eq scale_x100 MACABI_SCALE_2X
+    scale = 2
+  end
+  if eq scale_x100 MACABI_SCALE_3X
+    scale = 3
+  end
+  if eq scale 0
+    ret false
+  end
+  bw = mul w scale
+  bh = mul h scale
+  pixels = mul bw bh
+  if gt pixels MACABI_SURF_MAX_PIXELS
+    ret false
+  end
+  ret true
+end
+
+fn macabi_surface_backing_pixels w ulong h ulong scale_x100 ulong to ulong
+  if not macabi_surface_validate w h scale_x100
+    ret 0
+  end
+  scale = div scale_x100 100
+  ret mul mul w scale mul h scale
+end

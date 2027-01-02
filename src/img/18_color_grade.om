@@ -1,0 +1,225 @@
+note SPDX-License-Identifier: MIT
+note omimg 18_color_grade.om: Pure-Omega Studio Color Grading & Palette Stats Engine.
+note Deterministic Q10 fixed-point RGBA color grading (brightness, contrast, saturation, warmth)
+note and exposure/white-balance statistics extraction.
+note Uses CGRD_ / cgrd_ prefixes for zero collision with 01_io.om..17_contact_sheet.om.
+
+const CGRD_OK               int 0
+const CGRD_ERR_DIMS         int 1
+const CGRD_ERR_CAP          int 2
+const CGRD_ERR_BUF          int 3
+const CGRD_ERR_PARAM        int 4
+
+const CGRD_MAX_DIM          ulong 65536
+const CGRD_MAX_PIXELS       ulong 9437184
+const CGRD_Q10_ONE          long 1024
+
+const CGRD_BRIGHT_MIN       long -1024
+const CGRD_BRIGHT_MAX       long 1024
+const CGRD_CONTRAST_MIN     long 256
+const CGRD_CONTRAST_MAX     long 4096
+const CGRD_SAT_MIN          long 0
+const CGRD_SAT_MAX          long 4096
+const CGRD_WARMTH_MIN       long -512
+const CGRD_WARMTH_MAX       long 512
+
+const CGRD_CFG_W            ulong 0
+const CGRD_CFG_H            ulong 1
+const CGRD_CFG_BRIGHTNESS   ulong 2
+const CGRD_CFG_CONTRAST     ulong 3
+const CGRD_CFG_SATURATION   ulong 4
+const CGRD_CFG_WARMTH       ulong 5
+const CGRD_CFG_LEN          ulong 6
+
+const CGRD_STAT_MEAN_R      ulong 0
+const CGRD_STAT_MEAN_G      ulong 1
+const CGRD_STAT_MEAN_B      ulong 2
+const CGRD_STAT_MEAN_LUMA   ulong 3
+const CGRD_STAT_MIN_LUMA    ulong 4
+const CGRD_STAT_MAX_LUMA    ulong 5
+const CGRD_STAT_LEN         ulong 6
+
+note BT.709 Q10 luma weights (218 + 732 + 74 = 1024 exact).
+const CGRD_LUMA_WR          long 218
+const CGRD_LUMA_WG          long 732
+const CGRD_LUMA_WB          long 74
+
+note Symmetric half-away-from-zero division by 1024 (exact for multiples of 1024).
+fn cgrd_div_q10 v long to long
+  if lt v 0
+    mag = sub 0 v
+    q = div add mag 512 1024
+    ret sub 0 q
+  end
+  ret div add v 512 1024
+end
+
+note Clamp signed channel value cleanly to [0..255] with zero wraparound.
+fn cgrd_clamp_u8 v long to uchar
+  if lt v 0
+    ret uchar 0
+  end
+  if gt v 255
+    ret uchar 255
+  end
+  ret uchar v
+end
+
+note Compute BT.709 Q10 luma for signed RGB channels.
+fn cgrd_luma_q10 r long g long b long to long
+  sum = add add mul r CGRD_LUMA_WR mul g CGRD_LUMA_WG mul b CGRD_LUMA_WB
+  ret cgrd_div_q10 sum
+end
+
+note Apply deterministic fixed-point Q10 studio color grading to an RGBA buffer.
+note cfg[0..5] = [w, h, brightness_q10 (-1024..1024), contrast_q10 (256..4096, 1024=1.0),
+note              saturation_q10 (0..4096, 1024=1.0), warmth_q10 (-512..512)].
+note Preserves alpha channel verbatim and clamps R/G/B cleanly to [0..255].
+note Fail-closed on invalid dims, > 9437184 px, out-of-range params, or undersized buffers.
+fn cgrd_grade_rgba dst edit uchar * src view uchar * cfg view long * to int
+  if lt len cfg CGRD_CFG_LEN
+    ret CGRD_ERR_BUF
+  end
+
+  w_l = get cfg CGRD_CFG_W
+  h_l = get cfg CGRD_CFG_H
+  bright = get cfg CGRD_CFG_BRIGHTNESS
+  contrast = get cfg CGRD_CFG_CONTRAST
+  sat = get cfg CGRD_CFG_SATURATION
+  warmth = get cfg CGRD_CFG_WARMTH
+
+  if or le w_l 0 gt w_l long CGRD_MAX_DIM
+    ret CGRD_ERR_DIMS
+  end
+  if or le h_l 0 gt h_l long CGRD_MAX_DIM
+    ret CGRD_ERR_DIMS
+  end
+
+  w = ulong w_l
+  h = ulong h_l
+  total_px = mul w h
+  if gt total_px CGRD_MAX_PIXELS
+    ret CGRD_ERR_CAP
+  end
+
+  if or lt bright CGRD_BRIGHT_MIN gt bright CGRD_BRIGHT_MAX
+    ret CGRD_ERR_PARAM
+  end
+  if or lt contrast CGRD_CONTRAST_MIN gt contrast CGRD_CONTRAST_MAX
+    ret CGRD_ERR_PARAM
+  end
+  if or lt sat CGRD_SAT_MIN gt sat CGRD_SAT_MAX
+    ret CGRD_ERR_PARAM
+  end
+  if or lt warmth CGRD_WARMTH_MIN gt warmth CGRD_WARMTH_MAX
+    ret CGRD_ERR_PARAM
+  end
+
+  need = mul total_px 4
+  if or lt len dst need lt len src need
+    ret CGRD_ERR_BUF
+  end
+
+  b_off = cgrd_div_q10 mul bright 255
+  w_off = cgrd_div_q10 mul warmth 255
+
+  i = ulong 0
+  while lt i total_px bound 9437184
+    off = mul i 4
+    r0 = long ulong get src off
+    g0 = long ulong get src add off 1
+    b0 = long ulong get src add off 2
+    a0 = get src add off 3
+
+    note Contrast around midpoint 128 + brightness offset
+    r1 = add add 128 cgrd_div_q10 mul sub r0 128 contrast b_off
+    g1 = add add 128 cgrd_div_q10 mul sub g0 128 contrast b_off
+    b1 = add add 128 cgrd_div_q10 mul sub b0 128 contrast b_off
+
+    note Saturation interpolation around BT.709 luma (bit-exact at sat=1024, exact gray at sat=0)
+    luma = cgrd_luma_q10 r1 g1 b1
+    r2 = add luma cgrd_div_q10 mul sub r1 luma sat
+    g2 = add luma cgrd_div_q10 mul sub g1 luma sat
+    b2 = add luma cgrd_div_q10 mul sub b1 luma sat
+
+    note Warmth shift (+R, -B for positive warmth)
+    r3 = add r2 w_off
+    g3 = g2
+    b3 = sub b2 w_off
+
+    put dst off cgrd_clamp_u8 r3
+    put dst add off 1 cgrd_clamp_u8 g3
+    put dst add off 2 cgrd_clamp_u8 b3
+    put dst add off 3 a0
+    i = add i 1
+  end
+  ret CGRD_OK
+end
+
+note Extract exact exposure/white-balance statistics into out_stats[0..5]:
+note   [mean_r, mean_g, mean_b, mean_luma, min_luma, max_luma] (all 0..255).
+note Fail-closed on invalid dims, > 9437184 px, or undersized src / out_stats buffers.
+fn cgrd_extract_stats src view uchar * w ulong h ulong out_stats edit ulong * to int
+  if lt len out_stats CGRD_STAT_LEN
+    ret CGRD_ERR_BUF
+  end
+  put out_stats CGRD_STAT_MEAN_R 0
+  put out_stats CGRD_STAT_MEAN_G 0
+  put out_stats CGRD_STAT_MEAN_B 0
+  put out_stats CGRD_STAT_MEAN_LUMA 0
+  put out_stats CGRD_STAT_MIN_LUMA 0
+  put out_stats CGRD_STAT_MAX_LUMA 0
+
+  if or eq w 0 gt w CGRD_MAX_DIM
+    ret CGRD_ERR_DIMS
+  end
+  if or eq h 0 gt h CGRD_MAX_DIM
+    ret CGRD_ERR_DIMS
+  end
+
+  total_px = mul w h
+  if gt total_px CGRD_MAX_PIXELS
+    ret CGRD_ERR_CAP
+  end
+  need = mul total_px 4
+  if lt len src need
+    ret CGRD_ERR_BUF
+  end
+
+  sum_r = ulong 0
+  sum_g = ulong 0
+  sum_b = ulong 0
+  sum_luma = ulong 0
+  min_luma = ulong 255
+  max_luma = ulong 0
+
+  i = ulong 0
+  while lt i total_px bound 9437184
+    off = mul i 4
+    r = ulong get src off
+    g = ulong get src add off 1
+    b = ulong get src add off 2
+
+    luma = shr add add add mul r 218 mul g 732 mul b 74 512 10
+    sum_r = add sum_r r
+    sum_g = add sum_g g
+    sum_b = add sum_b b
+    sum_luma = add sum_luma luma
+
+    if lt luma min_luma
+      min_luma = luma
+    end
+    if gt luma max_luma
+      max_luma = luma
+    end
+    i = add i 1
+  end
+
+  put out_stats CGRD_STAT_MEAN_R div sum_r total_px
+  put out_stats CGRD_STAT_MEAN_G div sum_g total_px
+  put out_stats CGRD_STAT_MEAN_B div sum_b total_px
+  put out_stats CGRD_STAT_MEAN_LUMA div sum_luma total_px
+  put out_stats CGRD_STAT_MIN_LUMA min_luma
+  put out_stats CGRD_STAT_MAX_LUMA max_luma
+  ret CGRD_OK
+end
