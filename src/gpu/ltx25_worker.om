@@ -20,10 +20,19 @@ text lxwDbgFail "ltx fail generation"
 text lxwVramPfx "VRAM "
 text lxwErrVram "ERR insufficient VRAM or Vulkan init failed\n"
 text lxwEnvAudOnly "OMEGAPULSAR_AUDIO_ONLY="
+text lxwEnvPc "OMEGAPULSAR_PROMPT_CACHE="
 text lxwAudOnlyMsg "[ltx25] audio-only mode: skipped video VAE decode, wrote "
+text lxwPcModel "ltx25-22b"
+text lxwCacheRoot "cache"
+text lxwCacheDir "cache/prompts"
+text lxwDbgPcHit "[ltx25] prompt cache HIT (skipped Gemma-4 12B)"
+text lxwDbgPcCorrupt "[ltx25] prompt cache INVALID/CORRUPT (fallback to Gemma-4 12B)"
 
 global lxwOom ulong 1
 global lxwAudioOnly ulong 1
+global lxwPcEnabled ulong 1
+global lxwPcNtok ulong 1
+global lxwPcUnTok ulong 1
 global lxwEnvBuf uchar 64
 
 global lxwWavPath uchar 512
@@ -95,6 +104,121 @@ end
 end
 i = add i 1
 end
+end
+
+fn lxw_scan_prompt_cache to void
+put lxwPcEnabled 0 1
+c = envcnt
+i = ulong 0
+kl = len lxwEnvPc
+while lt long i c bound 100000
+k = envread i lxwEnvBuf 0 63
+if gt k 0
+uk = ulong k
+if wio_starts lxwEnvBuf 0 uk lxwEnvPc
+if and eq sub uk kl 1 eq get lxwEnvBuf kl 48
+put lxwPcEnabled 0 0
+ret
+end
+end
+end
+i = add i 1
+end
+end
+
+fn lxw_pc_make_key to bool
+rc0 = pc_key_begin lxwPcModel len lxwPcModel
+if ne rc0 PC_OK
+ret false
+end
+rc1 = pc_key_prompt wioPrompt get wioPromptLen 0
+if ne rc1 PC_OK
+ret false
+end
+rc2 = pc_key_finish wioNeg get wioNegLen 0
+ret eq rc2 PC_OK
+end
+
+fn lxw_pc_try_load needP bool needU bool to int
+put lxwPcNtok 0 0
+put lxwPcUnTok 0 0
+pcBuf = new uchar 4194304 0
+pcRc = pc_read_entry lxwCacheDir len lxwCacheDir pcBuf 4194304
+if ne pcRc PC_OK
+ret pcRc
+end
+cNtok = ulong pc_get_u32_le pcBuf 0
+cUnTok = ulong pc_get_u32_le pcBuf 4
+expB = add 8 mul add cNtok cUnTok 24576
+if not and eq pc_last_dim 6144 and ge cNtok 1 and le cNtok 256 and le cUnTok 256 and le expB 4194304 eq pc_last_payload_bytes expB
+ret PC_ERR_SIZE
+end
+pcOff = ulong 8
+if needP
+nV = mul cNtok 4096
+for i ulong nV bound 1048576
+put lxwCtx i bitcast f32 pc_get_u32_le pcBuf add pcOff mul i 4
+end
+pcOff = add pcOff mul nV 4
+nA = mul cNtok 2048
+for i ulong nA bound 524288
+put lxwACtx i bitcast f32 pc_get_u32_le pcBuf add pcOff mul i 4
+end
+pcOff = add pcOff mul nA 4
+else
+pcOff = add pcOff mul cNtok 24576
+end
+if and needU gt cUnTok 0
+nNV = mul cUnTok 4096
+for i ulong nNV bound 1048576
+put lxwNegCtx i bitcast f32 pc_get_u32_le pcBuf add pcOff mul i 4
+end
+pcOff = add pcOff mul nNV 4
+nNA = mul cUnTok 2048
+for i ulong nNA bound 524288
+put lxwNegACtx i bitcast f32 pc_get_u32_le pcBuf add pcOff mul i 4
+end
+pcOff = add pcOff mul nNA 4
+end
+put lxwPcNtok 0 cNtok
+put lxwPcUnTok 0 cUnTok
+ret PC_OK
+end
+
+fn lxw_pc_save ntok ulong saveUnTok ulong to void
+needB = add 8 mul add ntok saveUnTok 24576
+if gt needB 4194304
+ret
+end
+ign_md0 = makedir lxwCacheRoot 0 len lxwCacheRoot 493
+ign_md1 = makedir lxwCacheDir 0 len lxwCacheDir 493
+pcBuf = new uchar 4194304 0
+pc_put_u32_le pcBuf 0 uint ntok
+pc_put_u32_le pcBuf 4 uint saveUnTok
+pcOff = ulong 8
+nV = mul ntok 4096
+for i ulong nV bound 1048576
+pc_put_u32_le pcBuf add pcOff mul i 4 bitcast uint get lxwCtx i
+end
+pcOff = add pcOff mul nV 4
+nA = mul ntok 2048
+for i ulong nA bound 524288
+pc_put_u32_le pcBuf add pcOff mul i 4 bitcast uint get lxwACtx i
+end
+pcOff = add pcOff mul nA 4
+if gt saveUnTok 0
+nNV = mul saveUnTok 4096
+for i ulong nNV bound 1048576
+pc_put_u32_le pcBuf add pcOff mul i 4 bitcast uint get lxwNegCtx i
+end
+pcOff = add pcOff mul nNV 4
+nNA = mul saveUnTok 2048
+for i ulong nNA bound 524288
+pc_put_u32_le pcBuf add pcOff mul i 4 bitcast uint get lxwNegACtx i
+end
+pcOff = add pcOff mul nNA 4
+end
+ign_pcw = pc_write_entry lxwCacheDir len lxwCacheDir 6144 uint add ntok saveUnTok pcBuf pcOff
 end
 
 fn lxw_make_wav_path to void
@@ -604,13 +728,7 @@ wio_putu_fd 2 frames
 ign_dnl = write 2 wioNl 0 1
 end
 
-note Stage 1: Gemma4-12B (48 layers streamed in VK_BUF_LORA) + Warm Post-Connector Prompt Cache
-if eq get lxwTokLoaded 0 0
-if not gt_load_from_gguf wioLlmPath get wioLlmLen 0
-ign_v = gt_load_vocab_bin lxwGVocab len lxwGVocab
-end
-put lxwTokLoaded 0 1
-end
+note Stage 1: Gemma4-12B (48 layers streamed in VK_BUF_LORA) + SHA-256 Disk & Warm Prompt Cache
 wio_dbg lxwDbgWts
 prH = gt_fnv64 wioPrompt 0 get wioPromptLen 0
 ntok = get lxwLastNtok 0
@@ -621,13 +739,49 @@ negH = gt_fnv64 wioNeg 0 get wioNegLen 0
 end
 unTok = get lxwLastNegNtok 0
 needUncond = and gt get wioReqCfg 0 1.01f32 or eq get lxwHasUncond 0 0 or eq unTok 0 ne negH get lxwLastNegH 0
-if or needPrompt needUncond
+needPromptG4 = needPrompt
+needUncondG4 = needUncond
+pcKeyOk = false
+pcShouldWrite = false
+if and ne get lxwPcEnabled 0 0 or needPrompt needUncond
+pcKeyOk = lxw_pc_make_key
+if pcKeyOk
+pcRc = lxw_pc_try_load needPromptG4 needUncondG4
+if eq pcRc PC_OK
+if needPromptG4
+ntok = get lxwPcNtok 0
+needPromptG4 = false
+end
+if and needUncondG4 gt get lxwPcUnTok 0 0
+unTok = get lxwPcUnTok 0
+needUncondG4 = false
+end
+if and not needPromptG4 not needUncondG4
+wio_dbg lxwDbgPcHit
+end
+else
+if ne pcRc PC_MISS
+wio_dbg lxwDbgPcCorrupt
+end
+end
+if or needPromptG4 needUncondG4
+pcShouldWrite = true
+end
+end
+end
+if or needPromptG4 needUncondG4
+if eq get lxwTokLoaded 0 0
+if not gt_load_from_gguf wioLlmPath get wioLlmLen 0
+ign_v = gt_load_vocab_bin lxwGVocab len lxwGVocab
+end
+put lxwTokLoaded 0 1
+end
 put l2vEncLoaded 0 0
 put l2aLoaded 0 0
 if not gguf_open wioLlmPath get wioLlmLen 0
 ret false
 end
-if needPrompt
+if needPromptG4
 ntok = gt_encode_prompt 1 0 100
 if gt ntok 255
 ntok = ulong 255
@@ -674,7 +828,7 @@ for d ulong mul ntok 2048 bound 524288
 put lxwACtx d get dmF32Buf d
 end
 end
-if needUncond
+if needUncondG4
 if gt get wioNegLen 0 0
 unTok = gt_encode_buf wioNeg get wioNegLen 0 1 0 100
 if gt unTok 255
@@ -723,6 +877,13 @@ put lxwNegACtx d get dmF32Buf d
 end
 end
 gguf_close
+if and pcKeyOk pcShouldWrite
+saveUnTok = ulong 0
+if needUncond
+saveUnTok = unTok
+end
+lxw_pc_save ntok saveUnTok
+end
 end
 
 note Stage 2: LTX-2.5-22B Video+Audio Embeddings Connectors + Lazy VAE Encoder (I2V) + Full-VRAM Resident Dual-Stream DiT
@@ -1846,6 +2007,7 @@ fn main to int
 wio_parse_args
 wio_scan_debug
 lxw_scan_audio_only
+lxw_scan_prompt_cache
 wio_puts wioReady
 while true bound 10000
 llen = wio_read_line

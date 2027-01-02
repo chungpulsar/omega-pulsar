@@ -1,0 +1,289 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Shared Modular Core Atomic File I/O (src/core/fs_atomic.om).
+note Standalone hdr om2 module; uses CORE_ / core_ prefixes for zero symbol collisions.
+
+note =========================================================================
+note Status Codes & Canonical OS Constants
+note =========================================================================
+const CORE_OK             int   0
+const CORE_ERR_ARGS       int   1
+const CORE_ERR_PATH       int   2
+const CORE_ERR_IO         int   3
+const CORE_ERR_EXISTS     int   4
+const CORE_ERR_NOENT      int   5
+const CORE_ERR_SIZE       int   6
+
+const CORE_O_RDONLY       int   0
+const CORE_O_WRONLY       int   1
+const CORE_O_CREAT        int   64
+const CORE_O_EXCL         int   128
+const CORE_O_TRUNC        int   512
+const CORE_MODE_0644      int   420
+const CORE_SEEK_SET       int   0
+const CORE_SEEK_END       int   2
+const CORE_ENOENT         long  -2
+const CORE_EEXIST         long  -17
+
+const CORE_MAX_PATH_BYTES ulong 1024
+const CORE_IO_CHUNK       ulong 65536
+const CORE_IO_MAX_BYTES   ulong 67108864
+
+global coreTmpPath   uchar 1032
+global coreRenameBuf uchar 2064
+global coreLastRead  ulong 1
+
+note =========================================================================
+note Path Validation (no NUL, no control chars, no .. traversal segments)
+note =========================================================================
+fn core_path_safe path view uchar * n ulong to bool
+  if eq n 0
+    ret false
+  end
+  if gt n len path
+    ret false
+  end
+  if gt n CORE_MAX_PATH_BYTES
+    ret false
+  end
+  seg_len = ulong 0
+  seg_dots = ulong 0
+  i = ulong 0
+  while lt i n bound 1024
+    c = get path i
+    if lt c 32
+      ret false
+    end
+    if eq c 127
+      ret false
+    end
+    if eq c 47
+      if eq seg_len 2
+        if eq seg_dots 2
+          ret false
+        end
+      end
+      seg_len = 0
+      seg_dots = 0
+    else
+      seg_len = add seg_len 1
+      if eq c 46
+        seg_dots = add seg_dots 1
+      end
+    end
+    i = add i 1
+  end
+  if eq seg_len 2
+    if eq seg_dots 2
+      ret false
+    end
+  end
+  ret true
+end
+
+note =========================================================================
+note Internal Full-Write Loop
+note =========================================================================
+fn core_write_all_fd fd int data view uchar * n ulong to bool
+  sent = ulong 0
+  while lt sent n bound 65536
+    rem_b = sub n sent
+    chunk = rem_b
+    if gt chunk CORE_IO_CHUNK
+      chunk = CORE_IO_CHUNK
+    end
+    w = write fd data sent chunk
+    if le w 0
+      ret false
+    end
+    sent = add sent ulong w
+  end
+  ret eq sent n
+end
+
+note =========================================================================
+note Exclusive Write-Once (O_WRONLY | O_CREAT | O_EXCL, unlinks partial on error)
+note =========================================================================
+fn core_write_excl_n path view uchar * path_len ulong data view uchar * n ulong to int
+  if not core_path_safe path path_len
+    ret CORE_ERR_PATH
+  end
+  if eq n 0
+    ret CORE_ERR_ARGS
+  end
+  if gt n CORE_IO_MAX_BYTES
+    ret CORE_ERR_ARGS
+  end
+  if gt n len data
+    ret CORE_ERR_ARGS
+  end
+  flags = or or CORE_O_WRONLY CORE_O_CREAT CORE_O_EXCL
+  fdl = fopen path 0 path_len flags CORE_MODE_0644
+  if eq fdl CORE_EEXIST
+    ret CORE_ERR_EXISTS
+  end
+  if lt fdl 0
+    ret CORE_ERR_IO
+  end
+  fd = int fdl
+  if not core_write_all_fd fd data n
+    ign_c0 = fclose fd
+    ign_u0 = unlink path 0 path_len
+    ret CORE_ERR_IO
+  end
+  if lt fclose fd 0
+    ign_u1 = unlink path 0 path_len
+    ret CORE_ERR_IO
+  end
+  ret CORE_OK
+end
+
+fn core_write_excl path view uchar * data view uchar * n ulong to int
+  ret core_write_excl_n path len path data n
+end
+
+note =========================================================================
+note Atomic Replace Write (<path>.tmp + full write + atomic renames; unlinks .tmp on error)
+note =========================================================================
+fn core_write_atomic_n path view uchar * path_len ulong data view uchar * n ulong to int
+  if not core_path_safe path path_len
+    ret CORE_ERR_PATH
+  end
+  if eq n 0
+    ret CORE_ERR_ARGS
+  end
+  if gt n CORE_IO_MAX_BYTES
+    ret CORE_ERR_ARGS
+  end
+  if gt n len data
+    ret CORE_ERR_ARGS
+  end
+  tmp_len = add path_len 4
+  if gt tmp_len len coreTmpPath
+    ret CORE_ERR_PATH
+  end
+  i = ulong 0
+  while lt i path_len bound 1024
+    put coreTmpPath i get path i
+    i = add i 1
+  end
+  put coreTmpPath path_len 46
+  put coreTmpPath add path_len 1 116
+  put coreTmpPath add path_len 2 109
+  put coreTmpPath add path_len 3 112
+
+  flags = or or CORE_O_WRONLY CORE_O_CREAT CORE_O_TRUNC
+  fdl = fopen coreTmpPath 0 tmp_len flags CORE_MODE_0644
+  if lt fdl 0
+    ret CORE_ERR_IO
+  end
+  fd = int fdl
+  if not core_write_all_fd fd data n
+    ign_c0 = fclose fd
+    ign_u0 = unlink coreTmpPath 0 tmp_len
+    ret CORE_ERR_IO
+  end
+  if lt fclose fd 0
+    ign_u1 = unlink coreTmpPath 0 tmp_len
+    ret CORE_ERR_IO
+  end
+
+  pkt_len = add add 6 tmp_len path_len
+  if gt pkt_len len coreRenameBuf
+    ign_u2 = unlink coreTmpPath 0 tmp_len
+    ret CORE_ERR_PATH
+  end
+  put coreRenameBuf 0 2
+  put coreRenameBuf 1 0
+  put coreRenameBuf 2 uchar and tmp_len 255
+  put coreRenameBuf 3 uchar and shr tmp_len 8 255
+  j = ulong 0
+  while lt j tmp_len bound 1032
+    put coreRenameBuf add 4 j get coreTmpPath j
+    j = add j 1
+  end
+  off2 = add 4 tmp_len
+  put coreRenameBuf off2 uchar and path_len 255
+  put coreRenameBuf add off2 1 uchar and shr path_len 8 255
+  k = ulong 0
+  while lt k path_len bound 1024
+    put coreRenameBuf add add off2 2 k get path k
+    k = add k 1
+  end
+
+  rc_ren = renames coreRenameBuf 0 pkt_len 0
+  if lt rc_ren 0
+    ign_u3 = unlink coreTmpPath 0 tmp_len
+    ret CORE_ERR_IO
+  end
+  ret CORE_OK
+end
+
+fn core_write_atomic path view uchar * data view uchar * n ulong to int
+  ret core_write_atomic_n path len path data n
+end
+
+note =========================================================================
+note Exact Bounded Read (fails closed on missing, oversized, or short read)
+note =========================================================================
+fn core_read_exact_n path view uchar * path_len ulong dst edit uchar * max_cap ulong to long
+  put coreLastRead 0 0
+  if not core_path_safe path path_len
+    ret sub 0 long CORE_ERR_PATH
+  end
+  if gt max_cap len dst
+    ret sub 0 long CORE_ERR_ARGS
+  end
+  if gt max_cap CORE_IO_MAX_BYTES
+    ret sub 0 long CORE_ERR_ARGS
+  end
+  fdl = fopen path 0 path_len CORE_O_RDONLY 0
+  if eq fdl CORE_ENOENT
+    ret sub 0 long CORE_ERR_NOENT
+  end
+  if lt fdl 0
+    ret sub 0 long CORE_ERR_IO
+  end
+  fd = int fdl
+  sz = fseek fd 0 CORE_SEEK_END
+  if lt sz 0
+    ign_c0 = fclose fd
+    ret sub 0 long CORE_ERR_IO
+  end
+  usz = ulong sz
+  if gt usz max_cap
+    ign_c1 = fclose fd
+    ret sub 0 long CORE_ERR_SIZE
+  end
+  if lt fseek fd 0 CORE_SEEK_SET 0
+    ign_c2 = fclose fd
+    ret sub 0 long CORE_ERR_IO
+  end
+  got = ulong 0
+  while lt got usz bound 65536
+    rem_b = sub usz got
+    chunk = rem_b
+    if gt chunk CORE_IO_CHUNK
+      chunk = CORE_IO_CHUNK
+    end
+    r = read fd dst got chunk
+    if le r 0
+      ign_c3 = fclose fd
+      ret sub 0 long CORE_ERR_IO
+    end
+    got = add got ulong r
+  end
+  ign_c4 = fclose fd
+  if ne got usz
+    ret sub 0 long CORE_ERR_IO
+  end
+  put coreLastRead 0 usz
+  ret sz
+end
+
+fn core_read_exact path view uchar * dst edit uchar * max_cap ulong to long
+  ret core_read_exact_n path len path dst max_cap
+end
+
+fn core_last_read to ulong
+  ret get coreLastRead 0
+end

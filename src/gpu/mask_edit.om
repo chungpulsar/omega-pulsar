@@ -2,7 +2,7 @@ note SPDX-License-Identifier: MIT
 note Shared Pure-Omega Masked Edit & Img2Img Composite Module (src/gpu/mask_edit.om).
 note Supports --init <png>, --mask <png|region:x,y,w,h>, --strength <0.0..1.0>,
 note crop-to-mask inpainting (centered on mask, multiples of 64), and 12 px feathered blending.
-note Composes after: src/img/01_io.om (body), 02_deflate.om, 03_png.om, src/gpu/png_out.om.
+note Composes after: src/img/01_io.om (body), 02_deflate.om, 03_png.om, 04b_jpg.om, src/gpu/png_out.om.
 
 global meInitPath uchar 512
 global meInitLen  ulong 1
@@ -27,6 +27,7 @@ global meCropH    ulong 1
 global meInitRgb  uchar *
 global meMaskA    uchar *
 global meTmpA     uchar *
+global meJpgIn    uchar 4194304
 
 text meRegPfx "region:"
 
@@ -79,7 +80,44 @@ end
 ret true
 end
 
-note Decode PNG at path[0..plen) into g_rgba (g_w x g_h) via src/img/03_png.om
+note Decode Baseline JPEG already loaded in g_in[0..inLen) into g_rgba (RGB24 -> RGBA32, A=255) via src/img/04b_jpg.om
+fn me_decode_jpg inLen ulong to bool
+if or lt inLen 4 gt inLen 4194304
+ret false
+end
+for i ulong inLen bound 4194304
+put meJpgIn i get g_in i
+end
+rgb_buf = new uchar 4194304 0
+rc_j = jpg_decode_rgb meJpgIn inLen rgb_buf 4194304
+if ne rc_j 0
+ret false
+end
+jw = jpg_get_w
+jh = jpg_get_h
+if or eq jw 0 or eq jh 0 or gt jw 4096 gt jh 4096
+ret false
+end
+npix = mul jw jh
+if gt mul npix 3 4194304
+ret false
+end
+rc_a = rgba_alloc jw jh
+if lt rc_a 0
+ret false
+end
+for p ulong npix bound 1398101
+sp = mul p 3
+dp = mul p 4
+put g_rgba dp get rgb_buf sp
+put g_rgba add dp 1 get rgb_buf add sp 1
+put g_rgba add dp 2 get rgb_buf add sp 2
+put g_rgba add dp 3 255
+end
+ret true
+end
+
+note Decode PNG or Baseline JPEG at path[0..plen) into g_rgba (g_w x g_h) via src/img/03_png.om / 04b_jpg.om
 fn me_load_png path view uchar * plen ulong to bool
 if or eq plen 0 gt plen 510
 ret false
@@ -91,8 +129,21 @@ put g_path1_n 0 plen
 if lt file_read_all 1 0
 ret false
 end
+inLen = get g_in_len 0
+isJpg = false
+if ge inLen 4
+if and eq get g_in 0 255 and eq get g_in 1 216 eq get g_in 2 255
+isJpg = true
+end
+end
+if isJpg
+if not me_decode_jpg inLen
+ret false
+end
+else
 if lt png_decode 0
 ret false
+end
 end
 if or eq get g_w 0 0 eq get g_h 0 0
 ret false

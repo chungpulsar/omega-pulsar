@@ -1,0 +1,227 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Core Atomic File I/O Test Suite (positive + 7 negative-control mutants).
+note Composes after hdr om2 + src/core/fs_atomic.om.
+
+text cftSafe1      "out/0001.png"
+text cftSafe2      "evidence/gpu-gate.tsv"
+text cftExclPath   "/tmp/core_fs_excl.bin"
+text cftAtomPath   "/tmp/core_fs_atom.bin"
+text cftAtomTmp    "/tmp/core_fs_atom.bin.tmp"
+text cftMissing    "/tmp/core_fs_missing_999999.bin"
+text cftNoDir      "/tmp/core_fs_no_such_dir_999999/file.bin"
+
+text cftBadTrav1   "../secret"
+text cftBadTrav2   "a/../b"
+text cftBadTrav3   ".."
+text cftBadTrav4   "a/.."
+text cftBadTrav5   "/tmp/../tmp/core_fs_bad.bin"
+text cftBadEmpty   ""
+text cftBadCtrl1   "out/bad\nname.png"
+text cftBadCtrl2   "out/bad\tname.png"
+
+text cftPayA       "OMEGA_CORE_FS_PAYLOAD_ALPHA_0123456789"
+text cftPayB       "REPLACED_ATOMIC_PAYLOAD_BETA_XYZ_9876543210_OK"
+
+text cftPassMsg    "CORE_FS_TEST PASS\n"
+text cftFailPfx    "CORE_FS_TEST FAIL code="
+text cftNl         "\n"
+
+fn cft_cleanup to void
+  ign0 = unlink cftExclPath 0 len cftExclPath
+  ign1 = unlink cftAtomPath 0 len cftAtomPath
+  ign2 = unlink cftAtomTmp 0 len cftAtomTmp
+end
+
+fn cft_fail code int to int
+  cft_cleanup
+  ign0 = write 1 cftFailPfx 0 len cftFailPfx
+  b = new uchar 16 0
+  v = ulong code
+  if eq v 0
+    put b 0 48
+    ign1 = write 1 b 0 1
+  else
+    n = ulong 0
+    while gt v 0 bound 16
+      put b n uchar add 48 rem v 10
+      v = div v 10
+      n = add n 1
+    end
+    for i ulong n bound 16
+      ign2 = write 1 b sub sub n 1 i 1
+    end
+  end
+  ign3 = write 1 cftNl 0 len cftNl
+  ret code
+end
+
+fn cft_bytes_eq a view uchar * b view uchar * n ulong to bool
+  i = ulong 0
+  while lt i n bound 4096
+    if ne get a i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn main to int
+  cft_cleanup
+  rdBuf = new uchar 256 0
+  ctrlBuf = new uchar 16 0
+
+  note =======================================================================
+  note Positive 1: core_path_safe accepts clean relative and output paths
+  note =======================================================================
+  if not core_path_safe cftSafe1 len cftSafe1
+    ret cft_fail 1
+  end
+  if not core_path_safe cftSafe2 len cftSafe2
+    ret cft_fail 2
+  end
+  if not core_path_safe cftExclPath len cftExclPath
+    ret cft_fail 3
+  end
+
+  note =======================================================================
+  note Positive 2: core_write_excl creates new file + core_read_exact matches
+  note =======================================================================
+  rc_ex = core_write_excl cftExclPath cftPayA len cftPayA
+  if ne rc_ex CORE_OK
+    ret cft_fail 4
+  end
+  got_a = core_read_exact cftExclPath rdBuf 256
+  if ne got_a long len cftPayA
+    ret cft_fail 5
+  end
+  if ne core_last_read len cftPayA
+    ret cft_fail 6
+  end
+  if not cft_bytes_eq rdBuf cftPayA len cftPayA
+    ret cft_fail 7
+  end
+
+  note =======================================================================
+  note Positive 3: core_write_atomic creates and atomically replaces existing file
+  note =======================================================================
+  rc_a1 = core_write_atomic cftAtomPath cftPayA len cftPayA
+  if ne rc_a1 CORE_OK
+    ret cft_fail 8
+  end
+  rc_a2 = core_write_atomic cftAtomPath cftPayB len cftPayB
+  if ne rc_a2 CORE_OK
+    ret cft_fail 9
+  end
+  got_b = core_read_exact cftAtomPath rdBuf 256
+  if ne got_b long len cftPayB
+    ret cft_fail 10
+  end
+  if not cft_bytes_eq rdBuf cftPayB len cftPayB
+    ret cft_fail 11
+  end
+  note Verify .tmp file was renamed away and does not linger
+  got_tmp = core_read_exact cftAtomTmp rdBuf 256
+  if ne got_tmp sub 0 long CORE_ERR_NOENT
+    ret cft_fail 12
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 1: core_write_excl on existing file fails closed
+  note and preserves original bytes untouched
+  note =======================================================================
+  rc_m1 = core_write_excl cftExclPath cftPayB len cftPayB
+  if ne rc_m1 CORE_ERR_EXISTS
+    ret cft_fail 21
+  end
+  got_orig = core_read_exact cftExclPath rdBuf 256
+  if ne got_orig long len cftPayA
+    ret cft_fail 22
+  end
+  if not cft_bytes_eq rdBuf cftPayA len cftPayA
+    ret cft_fail 23
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 2: core_path_safe rejects .. traversal segments
+  note =======================================================================
+  if core_path_safe cftBadTrav1 len cftBadTrav1
+    ret cft_fail 24
+  end
+  if core_path_safe cftBadTrav2 len cftBadTrav2
+    ret cft_fail 25
+  end
+  if core_path_safe cftBadTrav3 len cftBadTrav3
+    ret cft_fail 26
+  end
+  if core_path_safe cftBadTrav4 len cftBadTrav4
+    ret cft_fail 27
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 3: core_path_safe rejects empty, NUL, control chars
+  note =======================================================================
+  if core_path_safe cftBadEmpty 0
+    ret cft_fail 28
+  end
+  if core_path_safe cftBadCtrl1 len cftBadCtrl1
+    ret cft_fail 29
+  end
+  if core_path_safe cftBadCtrl2 len cftBadCtrl2
+    ret cft_fail 30
+  end
+  put ctrlBuf 0 97
+  put ctrlBuf 1 0
+  put ctrlBuf 2 98
+  if core_path_safe ctrlBuf 3
+    ret cft_fail 31
+  end
+  put ctrlBuf 1 127
+  if core_path_safe ctrlBuf 3
+    ret cft_fail 32
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 4: core_read_exact on missing file fails closed
+  note =======================================================================
+  rc_m4 = core_read_exact cftMissing rdBuf 256
+  if ne rc_m4 sub 0 long CORE_ERR_NOENT
+    ret cft_fail 33
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 5: core_read_exact exceeding max_cap fails closed
+  note =======================================================================
+  rc_m5 = core_read_exact cftExclPath rdBuf 8
+  if ne rc_m5 sub 0 long CORE_ERR_SIZE
+    ret cft_fail 34
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 6: core_write_atomic with n==0 or invalid path fails closed
+  note =======================================================================
+  rc_m6a = core_write_atomic cftAtomPath cftPayA 0
+  if ne rc_m6a CORE_ERR_ARGS
+    ret cft_fail 35
+  end
+  rc_m6b = core_write_atomic cftBadTrav1 cftPayA len cftPayA
+  if ne rc_m6b CORE_ERR_PATH
+    ret cft_fail 36
+  end
+  rc_m6c = core_write_atomic cftNoDir cftPayA len cftPayA
+  if ne rc_m6c CORE_ERR_IO
+    ret cft_fail 37
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 7: core_write_excl with .. path fails closed
+  note =======================================================================
+  rc_m7 = core_write_excl cftBadTrav5 cftPayA len cftPayA
+  if ne rc_m7 CORE_ERR_PATH
+    ret cft_fail 38
+  end
+
+  cft_cleanup
+  ign_ok = write 1 cftPassMsg 0 len cftPassMsg
+  ret 0
+end
