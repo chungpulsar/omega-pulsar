@@ -164,6 +164,21 @@ end
 ret 1
 end
 
+fn have_nvidia0 to int
+fd = fopen t_dev_gpu 0 len t_dev_gpu 0 0
+if lt fd 0
+ret 0
+end
+ign = fclose int fd
+ret 1
+end
+
+fn try_worker p view uchar * to int
+copy_text M_WRK p
+put g_wrkn 0 len p
+ret executable M_WRK get g_wrkn 0
+end
+
 fn resolve_worker to int
 if eq get g_wrkset 0 1
 ew = executable M_WRK get g_wrkn 0
@@ -173,20 +188,16 @@ ret 1
 end
 ret 0
 end
-if eq get g_backend_vk 0 1
+if eq get g_backend_vk 0 2
 if and eq get g_vid 0 0 and eq get g_slotset 1 1 eq get g_slotset 2 1
-copy_text M_WRK t_f3vkwrk
-put g_wrkn 0 len t_f3vkwrk
-if eq executable M_WRK get g_wrkn 0 1
+if eq try_worker t_f3vkwrk 1
 ret 0
 end
 err_path t_enowrk 4 0 get g_wrkn 0
 ret 1
 end
 if and eq get g_vid 0 1 and eq get g_slotset 1 1 eq get g_slotset 2 1
-copy_text M_WRK t_lxvkwrk
-put g_wrkn 0 len t_lxvkwrk
-if eq executable M_WRK get g_wrkn 0 1
+if eq try_worker t_lxvkwrk 1
 ret 0
 end
 err_path t_enowrk 4 0 get g_wrkn 0
@@ -195,51 +206,70 @@ end
 ewrite t_enovkw
 ret 1
 end
-note Prefer Pure-Omega Vulkan GPU workers for FLUX.3 Klein and LTX-2.5
+note Prefer Pure-Omega GPU workers for FLUX.3 Klein and LTX-2.5
 if and eq get g_vid 0 0 and eq get g_slotset 0 1 eq get g_slotset 1 0
-copy_text M_WRK t_vkwrk
-put g_wrkn 0 len t_vkwrk
-ew0 = executable M_WRK get g_wrkn 0
-if eq ew0 1
+if eq try_worker t_vkwrk 1
 ret 0
 end
 end
 if and eq get g_vid 0 0 and eq get g_slotset 1 1 eq get g_slotset 2 1
-copy_text M_WRK t_f3wrk
-put g_wrkn 0 len t_f3wrk
-ewf = executable M_WRK get g_wrkn 0
-if eq ewf 1
+if eq get g_backend_vk 0 0
+if eq have_nvidia0 0
+if eq try_worker t_f3vkwrk 1
+ret 0
+end
+if eq try_worker t_f3wrk 1
+ret 0
+end
+else
+if eq try_worker t_f3wrk 1
+ret 0
+end
+if eq try_worker t_f3vkwrk 1
+ret 0
+end
+end
+ewrite t_enodefw
+ret 1
+end
+if eq try_worker t_f3wrk 1
 ret 0
 end
 ewrite t_enodefw
 ret 1
 end
 if and eq get g_vid 0 1 and eq get g_slotset 1 1 eq get g_slotset 6 1
-copy_text M_WRK t_w2wrk
-put g_wrkn 0 len t_w2wrk
-eww = executable M_WRK get g_wrkn 0
-if eq eww 1
+if eq try_worker t_w2wrk 1
 ret 0
 end
 end
 if and eq get g_vid 0 1 and eq get g_slotset 1 1 eq get g_slotset 2 1
-copy_text M_WRK t_lxwrk
-put g_wrkn 0 len t_lxwrk
-ewl = executable M_WRK get g_wrkn 0
-if eq ewl 1
+if eq get g_backend_vk 0 0
+if eq have_nvidia0 0
+if eq try_worker t_lxvkwrk 1
+ret 0
+end
+if eq try_worker t_lxwrk 1
+ret 0
+end
+else
+if eq try_worker t_lxwrk 1
+ret 0
+end
+if eq try_worker t_lxvkwrk 1
 ret 0
 end
 end
-copy_text M_WRK t_vkwrk
-put g_wrkn 0 len t_vkwrk
-ewv = executable M_WRK get g_wrkn 0
-if eq ewv 1
+else
+if eq try_worker t_lxwrk 1
 ret 0
 end
-copy_text M_WRK t_omwrk
-put g_wrkn 0 len t_omwrk
-ew2 = executable M_WRK get g_wrkn 0
-if eq ew2 1
+end
+end
+if eq try_worker t_vkwrk 1
+ret 0
+end
+if eq try_worker t_omwrk 1
 ret 0
 end
 ewrite t_enodefw
@@ -389,6 +419,51 @@ fn val_to_gval to void
 n = sub get g_ve 0 get g_vs 0
 copy_bytes (add M_PRE get g_vs 0) M_VAL n
 put g_valn 0 n
+end
+
+text t_wrk_pfx "bin/omega-"
+
+fn worker_char_ok b uchar to int
+if and ge b 97 le b 122
+ret 1
+end
+if and ge b 65 le b 90
+ret 1
+end
+if and ge b 48 le b 57
+ret 1
+end
+if or eq b 46 or eq b 95 eq b 45
+ret 1
+end
+ret 0
+end
+
+fn worker_val_ok vs ulong ve ulong to int
+if lt ve vs
+ret 0
+end
+vn = sub ve vs
+if or le vn 10 gt vn 511
+ret 0
+end
+if ne text_prefix (add M_PRE vs) vn t_wrk_pfx 1
+ret 0
+end
+i = ulong 10
+prev = uchar 0
+while lt i vn bound 512
+b = get g_m add M_PRE add vs i
+if eq worker_char_ok b 0
+ret 0
+end
+if and eq prev 46 eq b 46
+ret 0
+end
+prev = b
+i = add i 1
+end
+ret 1
 end
 
 fn parse_preset to int
@@ -542,12 +617,12 @@ if eq key_is t_p_note 1
 continue
 end
 if eq key_is t_p_worker 1
-vn = sub ve vs
-if or eq vn 0 gt vn 511
+if eq worker_val_ok vs ve 0
 err_line t_epbad
 ret 1
 end
 if eq get g_wrkset 0 0
+vn = sub ve vs
 copy_bytes add M_PRE vs M_WRK vn
 put g_wrkn 0 vn
 put g_wrkset 0 1
