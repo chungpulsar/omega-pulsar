@@ -51,6 +51,15 @@ global f3TensorArena ulong 1024
 global f3TensorType uint 1024
 global f3QkvPacked uchar 48
 global f3SkipLoad uchar 1024
+global f3IsBlk uchar 1024
+global f3BlkResident uchar 48
+global f3StreamMode ulong 1
+global f3StreamFd int 1
+global f3DataBase ulong 1
+global f3TenFileOff ulong 1024
+global f3TenD0 ulong 1024
+global f3TenD1 ulong 1024
+global f3ResBlocks ulong 1
 global f3LoraOffA ulong 1024
 global f3LoraOffB ulong 1024
 global f3LoraRank ulong 1024
@@ -239,7 +248,7 @@ end
 
 note Load all 359 FLUX.3 Klein tensors into WT0 (3.5 GiB) + WT1 (3.5 GiB).
 note 1D BF16 norm scales (128 elems) are unpacked to F32 in WT0 so RMSNorm reads them directly!
-fn f3_repack_q8 ar ulong baseOff ulong nBlkTot ulong to bool
+fn f3_repack_q8_at ar ulong baseOff ulong nBlkTot ulong scratchOff ulong to bool
 nPairs = div nBlkTot 2
 offS_u32 = mul nPairs 16
 totBytes = mul nPairs 68
@@ -250,27 +259,207 @@ end
 vk_w32 3072 uint shr baseOff 2
 vk_w32 3076 uint nPairs
 vk_w32 3080 uint offS_u32
-if not f3_disp pid 3 div add nPairs 255 256 1 1
+vk_w32 3084 uint shr scratchOff 2
+if not f3_disp pid 4 div add nPairs 255 256 1 1
 ret false
 end
 if not f3_flush
 ret false
 end
-ret ada_dma_copy add get vkBufH ar baseOff get vkBufH VK_BUF_WORK totBytes
+ret ada_dma_copy add get vkBufH ar baseOff add get vkBufH VK_BUF_WORK scratchOff totBytes
+end
+
+fn f3_repack_q8 ar ulong baseOff ulong nBlkTot ulong to bool
+ret f3_repack_q8_at ar baseOff nBlkTot 0
+end
+
+fn f3_close_stream to void
+fd = get f3StreamFd 0
+if gt fd 0
+ign_f3c = fclose fd
+put f3StreamFd 0 0
+end
+end
+
+fn f3_open_stream path view uchar * plen ulong to bool
+f3_close_stream
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+put f3StreamFd 0 int fdl
+ret true
+end
+
+fn f3_stream_append_ten ti ulong spos ulong slotEnd ulong to ulong
+nb = mul div mul get f3TenD0 ti get f3TenD1 ti 32 34
+if eq get f3TensorType ti GGML_TYPE_BF16
+nb = mul mul get f3TenD0 ti get f3TenD1 ti 2
+end
+if eq get f3TensorType ti GGML_TYPE_F32
+nb = mul mul get f3TenD0 ti get f3TenD1 ti 4
+end
+p = and add spos 255 not ulong 255
+if gt add p nb slotEnd
+ret 0
+end
+if not vk_stage_batch_append_file get f3StreamFd 0 get f3TenFileOff ti VK_BUF_LORA p nb
+ret 0
+end
+put f3TensorOff ti p
+put f3TensorScaleOff ti 0
+put f3TensorArena ti VK_BUF_LORA
+ret add p nb
+end
+
+fn f3_stream_repack_ten ti ulong to bool
+if ne get f3TensorType ti GGML_TYPE_Q8_0
+ret true
+end
+nBlkTot = mul div get f3TenD0 ti 32 get f3TenD1 ti
+if or eq nBlkTot 0 ne and nBlkTot 1 0
+ret true
+end
+rp = get f3TensorOff ti
+if not f3_repack_q8_at VK_BUF_LORA rp nBlkTot F3_W_MLP1
+ret false
+end
+put f3TensorScaleOff ti add rp mul nBlkTot 32
+ret true
+end
+
+fn f3_stream_block bi ulong to bool
+if le get f3StreamFd 0 0
+ret false
+end
+if not f3_flush
+ret false
+end
+slot = and bi 1
+slotOff = mul slot 536870912
+slotEnd = add slotOff 536870912
+bb = mul bi 8
+tq = get f3BlkTi bb
+tk = get f3BlkTi add bb 1
+tv = get f3BlkTi add bb 2
+to_t = get f3BlkTi add bb 3
+tm1 = get f3BlkTi add bb 4
+tm2 = get f3BlkTi add bb 5
+spos = slotOff
+vk_stage_batch_reset
+if ne get f3QkvPacked bi 0
+nb = mul div mul F3_DIM F3_DIM 32 34
+totNb = mul nb 3
+if gt add spos totNb slotEnd
+vk_stage_batch_reset
+ret false
+end
+if or not vk_stage_batch_append_file get f3StreamFd 0 get f3TenFileOff tq VK_BUF_LORA spos nb or not vk_stage_batch_append_file get f3StreamFd 0 get f3TenFileOff tk VK_BUF_LORA add spos nb nb not vk_stage_batch_append_file get f3StreamFd 0 get f3TenFileOff tv VK_BUF_LORA add spos mul nb 2 nb
+vk_stage_batch_reset
+ret false
+end
+put f3TensorOff tq spos
+put f3TensorOff tk add spos nb
+put f3TensorOff tv add spos mul nb 2
+put f3TensorScaleOff tq 0
+put f3TensorScaleOff tk 0
+put f3TensorScaleOff tv 0
+put f3TensorArena tq VK_BUF_LORA
+put f3TensorArena tk VK_BUF_LORA
+put f3TensorArena tv VK_BUF_LORA
+spos = add spos totNb
+else
+spos = f3_stream_append_ten tq spos slotEnd
+if eq spos 0
+vk_stage_batch_reset
+ret false
+end
+spos = f3_stream_append_ten tk spos slotEnd
+if eq spos 0
+vk_stage_batch_reset
+ret false
+end
+spos = f3_stream_append_ten tv spos slotEnd
+if eq spos 0
+vk_stage_batch_reset
+ret false
+end
+end
+spos = f3_stream_append_ten to_t spos slotEnd
+if eq spos 0
+vk_stage_batch_reset
+ret false
+end
+spos = f3_stream_append_ten tm1 spos slotEnd
+if eq spos 0
+vk_stage_batch_reset
+ret false
+end
+spos = f3_stream_append_ten tm2 spos slotEnd
+if eq spos 0
+vk_stage_batch_reset
+ret false
+end
+if not vk_stage_batch_flush
+ret false
+end
+if ne get f3QkvPacked bi 0
+nBlk1 = mul div F3_DIM 32 F3_DIM
+rp = get f3TensorOff tq
+if not f3_repack_q8_at VK_BUF_LORA rp mul nBlk1 3 F3_W_MLP1
+ret false
+end
+qBytes1 = mul nBlk1 32
+sBytes1 = mul nBlk1 2
+sBase = add rp mul qBytes1 3
+put f3TensorOff tq rp
+put f3TensorOff tk add rp qBytes1
+put f3TensorOff tv add rp mul qBytes1 2
+put f3TensorScaleOff tq sBase
+put f3TensorScaleOff tk add sBase sBytes1
+put f3TensorScaleOff tv add sBase mul sBytes1 2
+else
+if or not f3_stream_repack_ten tq or not f3_stream_repack_ten tk not f3_stream_repack_ten tv
+ret false
+end
+end
+if or not f3_stream_repack_ten to_t or not f3_stream_repack_ten tm1 not f3_stream_repack_ten tm2
+ret false
+end
+ret true
 end
 
 fn f3_load_weights to bool
+f3_close_stream
 fd = get ggFd 0
 nt = get ggTensorCount 0
 db = get ggDataBase 0
+put f3DataBase 0 db
+wtSz = get vkBufSz VK_BUF_WT
+loraSz = get vkBufSz VK_BUF_LORA
+wtLim = wtSz
+loraLim = sub loraSz 268435456
+if lt add wtSz loraSz 6442450944
+put f3StreamMode 0 1
+wtLim = sub wtSz 268435456
+else
+put f3StreamMode 0 0
+end
 put f3WtPos0 0 33554432
 put f3WtPos1 0 0
+put f3ResBlocks 0 0
 for i ulong 1024
 put f3SkipLoad i 0
+put f3IsBlk i 0
 put f3TensorScaleOff i 0
+put f3TensorType i get ggType i
+put f3TenFileOff i add db get ggOff i
+put f3TenD0 i get ggD0 i
+put f3TenD1 i get ggD1 i
 end
 for i ulong 48
 put f3QkvPacked i 0
+put f3BlkResident i 0
 end
 note Pre-resolve all 43 block tensor indices FIRST so Q, K, V can be packed contiguously in VRAM (#7)
 for bi ulong F3_DEPTH
@@ -313,7 +502,185 @@ put f3BlkTi add bb3 5 f3_find_blk f3PfxSgl bi f3SufM2
 put f3BlkTi add bb3 6 f3_find_blk f3PfxSgl bi f3SufQn
 put f3BlkTi add bb3 7 f3_find_blk f3PfxSgl bi f3SufKn
 end
+for bi ulong 43 bound 43
+bbm = mul bi 8
+for s ulong 6
+btm = get f3BlkTi add bbm s
+if lt btm nt
+put f3IsBlk btm 1
+end
+end
+end
 vk_stage_batch_reset
+if ne get f3StreamMode 0 0
+note 8 GB low-VRAM streaming: keep ALL top-level tensors + all 86 1D BF16 norm scales + max complete blocks resident in WT[32 MiB..wtLim)
+ti = ulong 0
+while lt ti nt bound 1024
+if eq get f3IsBlk ti 0
+gty = get ggType ti
+if and eq get ggNdims ti 1 eq gty GGML_TYPE_BF16
+nel = get ggD0 ti
+rr = pread fd f3IoBuf 0 mul nel 2 long add db get ggOff ti
+if le rr 0
+vk_stage_batch_reset
+ret false
+end
+for k ulong nel bound 4096
+lo = uint get f3IoBuf mul k 2
+hi = uint get f3IoBuf add mul k 2 1
+uv = shl or lo shl hi 8 16
+vk_w32 add 16384 mul k 4 uv
+end
+pos = and add get f3WtPos0 0 255 not ulong 255
+if gt add pos mul nel 4 wtLim
+vk_stage_batch_reset
+ret false
+end
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT pos mul nel 4
+vk_stage_batch_reset
+ret false
+end
+put f3TensorOff ti pos
+put f3TensorArena ti VK_BUF_WT
+put f3WtPos0 0 add pos mul nel 4
+else
+nb = f3_tensor_bytes ti
+p0 = and add get f3WtPos0 0 255 not ulong 255
+if gt add p0 nb wtLim
+vk_stage_batch_reset
+ret false
+end
+if not vk_stage_batch_append_file fd add db get ggOff ti VK_BUF_WT p0 nb
+vk_stage_batch_reset
+ret false
+end
+put f3TensorOff ti p0
+put f3TensorArena ti VK_BUF_WT
+put f3WtPos0 0 add p0 nb
+end
+put f3SkipLoad ti 1
+end
+ti = add ti 1
+end
+for bi ulong 43 bound 43
+bb = mul bi 8
+tq = get f3BlkTi bb
+tk = get f3BlkTi add bb 1
+tv = get f3BlkTi add bb 2
+to_t = get f3BlkTi add bb 3
+tm1 = get f3BlkTi add bb 4
+tm2 = get f3BlkTi add bb 5
+isP = and lt tq nt and lt tk nt and lt tv nt and eq get ggType tq GGML_TYPE_Q8_0 and eq get ggType tk GGML_TYPE_Q8_0 and eq get ggType tv GGML_TYPE_Q8_0 and eq get ggD0 tq F3_DIM and eq get ggD1 tq F3_DIM and eq get ggD0 tk F3_DIM and eq get ggD1 tk F3_DIM and eq get ggD0 tv F3_DIM eq get ggD1 tv F3_DIM
+if isP
+put f3QkvPacked bi 1
+end
+needB = ulong 0
+if isP
+needB = add needB mul f3_tensor_bytes tq 3
+else
+if lt tq nt
+needB = add needB and add f3_tensor_bytes tq 255 not ulong 255
+end
+if lt tk nt
+needB = add needB and add f3_tensor_bytes tk 255 not ulong 255
+end
+if lt tv nt
+needB = add needB and add f3_tensor_bytes tv 255 not ulong 255
+end
+end
+if lt to_t nt
+needB = add needB add 256 and add f3_tensor_bytes to_t 255 not ulong 255
+end
+if lt tm1 nt
+needB = add needB add 256 and add f3_tensor_bytes tm1 255 not ulong 255
+end
+if lt tm2 nt
+needB = add needB add 256 and add f3_tensor_bytes tm2 255 not ulong 255
+end
+p0 = and add get f3WtPos0 0 255 not ulong 255
+if le add add p0 needB 1048576 wtLim
+if isP
+nb = f3_tensor_bytes tq
+totNb = mul nb 3
+if or not vk_stage_batch_append_file fd add db get ggOff tq VK_BUF_WT p0 nb or not vk_stage_batch_append_file fd add db get ggOff tk VK_BUF_WT add p0 nb nb not vk_stage_batch_append_file fd add db get ggOff tv VK_BUF_WT add p0 mul nb 2 nb
+vk_stage_batch_reset
+ret false
+end
+put f3TensorOff tq p0
+put f3TensorOff tk add p0 nb
+put f3TensorOff tv add p0 mul nb 2
+put f3TensorArena tq VK_BUF_WT
+put f3TensorArena tk VK_BUF_WT
+put f3TensorArena tv VK_BUF_WT
+put f3SkipLoad tq 1
+put f3SkipLoad tk 1
+put f3SkipLoad tv 1
+put f3WtPos0 0 add p0 totNb
+end
+for s ulong 6
+if and not isP lt s 3
+else
+if lt s 3
+continue
+end
+end
+bti = get f3BlkTi add bb s
+if lt bti nt
+bnb = f3_tensor_bytes bti
+bp = and add get f3WtPos0 0 255 not ulong 255
+if not vk_stage_batch_append_file fd add db get ggOff bti VK_BUF_WT bp bnb
+vk_stage_batch_reset
+ret false
+end
+put f3TensorOff bti bp
+put f3TensorArena bti VK_BUF_WT
+put f3SkipLoad bti 1
+put f3WtPos0 0 add bp bnb
+end
+end
+put f3BlkResident bi 1
+put f3ResBlocks 0 add get f3ResBlocks 0 1
+end
+end
+if not vk_stage_batch_flush
+ret false
+end
+for rbi ulong 43 bound 43
+if and ne get f3BlkResident rbi 0 ne get f3QkvPacked rbi 0
+rbb = mul rbi 8
+rtq = get f3BlkTi rbb
+rtk = get f3BlkTi add rbb 1
+rtv = get f3BlkTi add rbb 2
+nBlk1 = mul div F3_DIM 32 F3_DIM
+rp = get f3TensorOff rtq
+if not f3_repack_q8_at VK_BUF_WT rp mul nBlk1 3 0
+ret false
+end
+qBytes1 = mul nBlk1 32
+sBytes1 = mul nBlk1 2
+sBase = add rp mul qBytes1 3
+put f3TensorOff rtq rp
+put f3TensorOff rtk add rp qBytes1
+put f3TensorOff rtv add rp mul qBytes1 2
+put f3TensorScaleOff rtq sBase
+put f3TensorScaleOff rtk add sBase sBytes1
+put f3TensorScaleOff rtv add sBase mul sBytes1 2
+end
+end
+for rti ulong nt bound 1024
+if and ne get f3SkipLoad rti 0 and eq get f3TensorType rti GGML_TYPE_Q8_0 eq get f3TensorScaleOff rti 0
+nBlkTot = mul div get ggD0 rti 32 get ggD1 rti
+if and gt nBlkTot 0 eq and nBlkTot 1 0
+rp2 = get f3TensorOff rti
+if not f3_repack_q8_at VK_BUF_WT rp2 nBlkTot 0
+ret false
+end
+put f3TensorScaleOff rti add rp2 mul nBlkTot 32
+end
+end
+end
+ret true
+end
 for bi ulong 43 bound 43
 bb = mul bi 8
 tq = get f3BlkTi bb
@@ -326,11 +693,11 @@ totNb = mul nb 3
 p0 = and add get f3WtPos0 0 255 not ulong 255
 ar = ulong VK_BUF_WT
 p = p0
-if le add p0 totNb 3758096384
+if le add p0 totNb wtLim
 put f3WtPos0 0 add p0 totNb
 else
 p1 = and add get f3WtPos1 0 255 not ulong 255
-if gt add p1 totNb 3758096384
+if gt add p1 totNb loraLim
 vk_stage_batch_reset
 ret false
 end
@@ -357,7 +724,9 @@ put f3SkipLoad tv 1
 put f3QkvPacked bi 1
 end
 end
+put f3BlkResident bi 1
 end
+put f3ResBlocks 0 43
 ti = ulong 0
 while lt ti nt bound 1024
 if ne get f3SkipLoad ti 0
@@ -381,6 +750,10 @@ uv = shl or lo shl hi 8 16
 vk_w32 add 16384 mul k 4 uv
 end
 pos = and add get f3WtPos0 0 255 not ulong 255
+if gt add pos mul nel 4 wtLim
+vk_stage_batch_reset
+ret false
+end
 if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT pos mul nel 4
 vk_stage_batch_reset
 ret false
@@ -391,7 +764,7 @@ put f3WtPos0 0 add pos mul nel 4
 else
 nb = f3_tensor_bytes ti
 p0 = and add get f3WtPos0 0 255 not ulong 255
-if le add p0 nb 3758096384
+if le add p0 nb wtLim
 if not vk_stage_batch_append_file fd add db get ggOff ti VK_BUF_WT p0 nb
 vk_stage_batch_reset
 ret false
@@ -401,7 +774,7 @@ put f3TensorArena ti VK_BUF_WT
 put f3WtPos0 0 add p0 nb
 else
 p1 = and add get f3WtPos1 0 255 not ulong 255
-if gt add p1 nb 3758096384
+if gt add p1 nb loraLim
 vk_stage_batch_reset
 ret false
 end
@@ -464,7 +837,12 @@ for i ulong 1024
 put f3LoraRank i 0
 end
 put f3LoraCnt 0 0
+loraCap = get vkBufSz VK_BUF_LORA
+if ge loraCap 3758096384
 put f3LoraPos 0 3221225472
+else
+put f3LoraPos 0 get f3WtPos1 0
+end
 end
 
 note Match LoRA safetensors key against GGUF DiT tensor name (ignoring leading prefixes and trailing .weight / .lora_A.weight / .lora_down.weight)
@@ -523,7 +901,12 @@ ret 0
 end
 dstBytes = mul nel 2
 pos = and add get f3LoraPos 0 255 not ulong 255
-if gt add pos dstBytes 3758096384
+loraCap = get vkBufSz VK_BUF_LORA
+loraMax = ulong 3758096384
+if lt loraCap 3758096384
+loraMax = sub loraCap 268435456
+end
+if gt add pos dstBytes loraMax
 ret 0
 end
 stg = add get vkState 14 16384
@@ -569,6 +952,9 @@ fn f3_load_lora path view uchar * plen ulong scale f32 to bool
 f3_clear_lora
 if eq plen 0
 ret true
+end
+if ne get f3StreamMode 0 0
+ret false
 end
 if not st_open path plen
 ret false
@@ -799,6 +1185,11 @@ end
 
 note Single FLUX.3 Block (works for early single-mode blocks AND joint single_blocks!)
 fn f3_block slotBase ulong offX ulong T1 ulong offM1 ulong T2 ulong offM2 ulong to bool
+if and ne get f3StreamMode 0 0 eq get f3BlkResident slotBase 0
+if not f3_stream_block slotBase
+ret false
+end
+end
 offCos = get f3PeOff 0
 offSin = get f3PeOff 1
 T3 = get f3Seg3 0

@@ -130,11 +130,16 @@ global ltxWtPos      ulong 1
 global ltxEncPos     ulong 1
 global ltxDitLoaded  ulong 1
 global ltxDitOnesOff ulong 1
+global ltxResBlocks  ulong 1
+global ltxStreamFd   int 1
 global ltxDitOff     ulong 8192
+global ltxDitFileOff ulong 8192
+global ltxDitNel     ulong 8192
 global ltxDitType    uint 8192
 global ltxDitD0      ulong 8192
 global ltxDitD1      ulong 8192
 global ltxDitNeed    uchar 8192
+global ltxBlkArena   uchar 48
 global ltxEncOff     ulong 8192
 global ltxEncNeed    uchar 8192
 global ltxTopTi      ulong 64
@@ -1190,6 +1195,69 @@ end
 ret true
 end
 
+fn ltx_dit_cap to ulong
+wtSz = get vkBufSz VK_BUF_WT
+if le wtSz 905969664
+ret 0
+end
+ret and sub wtSz 905969664 not ulong 255
+end
+
+fn ltx_enc_cap to ulong
+ret get vkBufSz VK_BUF_LORA
+end
+
+fn ltx_lora_half to ulong
+ret shr get vkBufSz VK_BUF_LORA 1
+end
+
+fn ltx_g4_chunk_sz to ulong
+if ge get vkBufSz VK_BUF_LORA 2147483648
+ret 4
+end
+ret 2
+end
+
+fn ltx_close_stream to void
+fd = get ltxStreamFd 0
+if gt fd 0
+ign_lxc = fclose fd
+put ltxStreamFd 0 0
+end
+end
+
+fn ltx_open_stream path view uchar * plen ulong to bool
+ltx_close_stream
+fdl = fopen path 0 plen 0 0
+if lt fdl 0
+ret false
+end
+put ltxStreamFd 0 int fdl
+ret true
+end
+
+fn ltx_ten_bytes gty uint nel ulong to ulong
+if eq gty GGML_TYPE_Q8_0
+ret mul div nel 32 34
+end
+if eq gty GGML_TYPE_Q4_K
+ret mul div nel 256 144
+end
+if eq gty GGML_TYPE_Q6_K
+ret mul div nel 256 210
+end
+if eq gty GGML_TYPE_F32
+ret mul nel 4
+end
+if and eq gty GGML_TYPE_BF16 ge nel 65536
+ret mul nel 2
+end
+if and or eq gty GGML_TYPE_BF16 eq gty GGML_TYPE_F16 lt nel 65536
+ret mul nel 4
+end
+ret 0
+end
+
 note Append one GGUF tensor into active vk_stage_batch_* (isEnc=0 -> VK_BUF_WT DiT resident; isEnc=1 -> VK_BUF_LORA encoder scratch)
 fn ltx_batch_load_ti ti ulong isEnc ulong to bool
 if ge ti 8192
@@ -1200,11 +1268,11 @@ db = get ggDataBase 0
 gty = get ggType ti
 nel = mul mul get ggD0 ti get ggD1 ti mul get ggD2 ti get ggD3 ti
 bufId = VK_BUF_WT
-cap = LTX_DIT_WT_CAP
+cap = ltx_dit_cap
 curPos = get ltxWtPos 0
 if ne isEnc 0
 bufId = VK_BUF_LORA
-cap = LTX_ENC_WT_CAP
+cap = ltx_enc_cap
 curPos = get ltxEncPos 0
 end
 pos = and add curPos 255 not ulong 255
@@ -1315,14 +1383,26 @@ end
 end
 end
 
-note Load all 48 blocks (video + audio + a2v/v2a CA) + top-level tensors of LTX-2.5-22B DiT (~15.06 GiB) ONCE into VK_BUF_WT
+note Load top-level tensors + max contiguous complete blocks (up to 48) into VK_BUF_WT[0..ltx_dit_cap).
+note Blocks >= ltxResBlocks stream on demand into VK_BUF_LORA rolling 2-slot buffer.
 fn ltx_ensure_dit_loaded to bool
 if ne get ltxDitLoaded 0 0
 ret true
 end
+ltx_close_stream
 nt = get ggTensorCount 0
+db = get ggDataBase 0
 for i ulong nt bound 8192
 put ltxDitNeed i 0
+put ltxDitOff i 0
+put ltxDitFileOff i add db get ggOff i
+put ltxDitType i get ggType i
+put ltxDitD0 i get ggD0 i
+put ltxDitD1 i get ggD1 i
+put ltxDitNel i mul mul get ggD0 i get ggD1 i mul get ggD2 i get ggD3 i
+end
+for bi ulong 48
+put ltxBlkArena bi 0
 end
 if or not ltx_mark_top LTX_TOP_ADA1_W ltxAda1W or not ltx_mark_top LTX_TOP_ADA1_B ltxAda1B or not ltx_mark_top LTX_TOP_ADA2_W ltxAda2W or not ltx_mark_top LTX_TOP_ADA2_B ltxAda2B or not ltx_mark_top LTX_TOP_ADAL_W ltxAdaLW not ltx_mark_top LTX_TOP_ADAL_B ltxAdaLB
 ret false
@@ -1466,9 +1546,46 @@ ret false
 end
 put ltxDitOnesOff 0 onesPos
 put ltxWtPos 0 add onesPos 16384
-note Pass 2: all 48 transformer_blocks in sequential GGUF file order (coalesced 16 MiB async DMAs!)
+note Determine how many contiguous blocks 0..resCount-1 fit inside ltx_dit_cap (leaving L2V_WT_CAP for 3D Video VAE)
+ditCap = ltx_dit_cap
+simPos = get ltxWtPos 0
+resCount = ulong 0
+for bi ulong 48 bound 48
+bbS = mul bi 96
+blkNeed = ulong 0
+for s ulong 86 bound 86
+tiS = get ltxBlkTi add bbS s
+if lt tiS 8192
+if eq get ltxDitNeed tiS 1
+simA = and add simPos 255 not ulong 255
+tbS = ltx_ten_bytes get ltxDitType tiS get ltxDitNel tiS
+if gt tbS 0
+blkNeed = add blkNeed sub add simA tbS simPos
+simPos = add simA tbS
+end
+end
+end
+end
+if and eq bi resCount le simPos ditCap
+for s ulong 86 bound 86
+tiM = get ltxBlkTi add bbS s
+if lt tiM 8192
+if eq get ltxDitNeed tiM 1
+put ltxDitNeed tiM 3
+end
+end
+end
+put ltxBlkArena bi 0
+resCount = add resCount 1
+else
+put ltxBlkArena bi 1
+simPos = add simPos blkNeed
+end
+end
+put ltxResBlocks 0 resCount
+note Pass 2: all resident block tensors (ltxDitNeed == 3) in sequential GGUF file order (coalesced 16 MiB async DMAs!)
 for ti ulong nt bound 8192
-if eq get ltxDitNeed ti 1
+if eq get ltxDitNeed ti 3
 if not ltx_batch_load_ti ti 0
 vk_stage_batch_reset
 ret false
@@ -1480,6 +1597,96 @@ ret false
 end
 put ltxDitLoaded 0 1
 ret true
+end
+
+fn ltx_stream_load_ti ti ulong slotEnd ulong to bool
+if ge ti 8192
+ret true
+end
+fd = get ltxStreamFd 0
+gty = get ltxDitType ti
+nel = get ltxDitNel ti
+pos = and add get ltxEncPos 0 255 not ulong 255
+nb = ulong 0
+if eq gty GGML_TYPE_Q8_0
+nb = mul div nel 32 34
+end
+if eq gty GGML_TYPE_Q4_K
+nb = mul div nel 256 144
+end
+if eq gty GGML_TYPE_Q6_K
+nb = mul div nel 256 210
+end
+if eq gty GGML_TYPE_F32
+nb = mul nel 4
+end
+if and eq gty GGML_TYPE_BF16 ge nel 65536
+nb = mul nel 2
+end
+if gt nb 0
+if gt add pos nb slotEnd
+ret false
+end
+if not vk_stage_batch_append_file fd get ltxDitFileOff ti VK_BUF_LORA pos nb
+ret false
+end
+put ltxDitOff ti pos
+put ltxEncPos 0 add pos nb
+ret true
+end
+if and or eq gty GGML_TYPE_BF16 eq gty GGML_TYPE_F16 lt nel 65536
+outBytes = mul nel 4
+if gt add pos outBytes slotEnd
+ret false
+end
+rr = pread fd vkoIoBuf 0 mul nel 2 long get ltxDitFileOff ti
+if ne rr long mul nel 2
+ret false
+end
+for k ulong nel bound 65536
+u16_b = or uint get vkoIoBuf mul k 2 shl uint get vkoIoBuf add mul k 2 1 8
+u32_v = shl u16_b 16
+if ne gty GGML_TYPE_BF16
+u32_v = bitcast uint vko_fp16 u16_b
+end
+o = shl k 2
+put vkoOutBuf o uchar and u32_v 255
+put vkoOutBuf add o 1 uchar and shr u32_v 8 255
+put vkoOutBuf add o 2 uchar and shr u32_v 16 255
+put vkoOutBuf add o 3 uchar and shr u32_v 24 255
+end
+if not vk_stage_batch_append_buf vkoOutBuf 0 VK_BUF_LORA pos outBytes
+ret false
+end
+put ltxDitOff ti pos
+put ltxEncPos 0 add pos outBytes
+ret true
+end
+ret true
+end
+
+fn ltx_stream_block bi ulong slot ulong to bool
+if le get ltxStreamFd 0 0
+ret false
+end
+half = ltx_lora_half
+baseOff = mul slot half
+slotEnd = add baseOff half
+put ltxEncPos 0 baseOff
+vk_stage_batch_reset
+bb = mul bi 96
+for s ulong 86 bound 86
+ti = get ltxBlkTi add bb s
+if lt ti 8192
+if eq get ltxDitNeed ti 1
+if not ltx_stream_load_ti ti slotEnd
+vk_stage_batch_reset
+ret false
+end
+end
+end
+end
+ret vk_stage_batch_flush
 end
 
 note Run a resident top-level BF16 projection (dims in vkoLinDims[0..2]) without disk I/O or GPU stalls
@@ -1506,6 +1713,13 @@ if ge bTi 8192
 ret true
 end
 ret ltx_add_bias_va add get vkBufH VK_BUF_WT get ltxDitOff bTi offX offY M C
+end
+
+fn ltx_add_blk_bias blkBase ulong offX ulong bTi ulong offY ulong M ulong C ulong to bool
+if ge bTi 8192
+ret true
+end
+ret ltx_add_bias_va add blkBase get ltxDitOff bTi offX offY M C
 end
 
 fn ltx_add_enc_bias offX ulong bTi ulong offY ulong M ulong C ulong to bool
@@ -2091,24 +2305,27 @@ ret ltx_linear_va add get vkBufH VK_BUF_WT get ltxDitOff ti get ltxDitType ti ge
 end
 
 note Fused DiT Linear + Bias (#19): 1 dispatch for Q6_K via buf17=bias_va, fallback for other dtypes
-fn ltx_linear_dit_b ti ulong bTi ulong M ulong offA ulong offC ulong to bool
+fn ltx_linear_blk_b blkBase ulong ti ulong bTi ulong M ulong offA ulong offC ulong to bool
 gty = get ltxDitType ti
 if and eq gty GGML_TYPE_Q6_K lt bTi 8192
 K = get ltxDitD0 ti
 N = get ltxDitD1 ti
-wtBase = get vkBufH VK_BUF_WT
 vk_w32 3072 uint M
 vk_w32 3076 uint N
 vk_w32 3080 uint div K 256
 vk_w32 3084 uint shr offA 2
 vk_w32 3088 0
 vk_w32 3092 uint shr offC 2
-ret vko_disp_wt_bias add wtBase get ltxDitOff ti add wtBase get ltxDitOff bTi get ltxPipes 20 6 div add N 63 64 div add M 63 64 1
+ret vko_disp_wt_bias add blkBase get ltxDitOff ti add blkBase get ltxDitOff bTi get ltxPipes 20 6 div add N 63 64 div add M 63 64 1
 end
-if not ltx_linear_dit ti M offA offC
+if not ltx_linear_va add blkBase get ltxDitOff ti gty get ltxDitD0 ti get ltxDitD1 ti M offA offC
 ret false
 end
-ret ltx_add_dit_bias offC bTi offC M get ltxDitD1 ti
+ret ltx_add_blk_bias blkBase offC bTi offC M get ltxDitD1 ti
+end
+
+fn ltx_linear_dit_b ti ulong bTi ulong M ulong offA ulong offC ulong to bool
+ret ltx_linear_blk_b get vkBufH VK_BUF_WT ti bTi M offA offC
 end
 
 fn ltx_linear_enc ti ulong M ulong offA ulong offC ulong to bool
@@ -2768,7 +2985,8 @@ put ltxEncNeed finNormTi 1
 end
 end
 put g4ChunkFinNorm bufSlot finNormTi
-baseOff = mul bufSlot 1073741824
+half = ltx_lora_half
+baseOff = mul bufSlot half
 put ltxEncPos 0 baseOff
 vk_stage_batch_reset
 for ti ulong nt bound 8192
@@ -2781,7 +2999,7 @@ end
 end
 note Unit weight vector [512] = 1.0 for weightless v_norm
 onesOff = and add get ltxEncPos 0 255 not ulong 255
-if and eq bufSlot 0 gt add onesOff 2048 1073741824
+if and eq bufSlot 0 gt add onesOff 2048 half
 vk_stage_batch_reset
 ret false
 end
@@ -2899,25 +3117,27 @@ fn g4_forward_all T ulong to bool
 if not vko_flush
 ret false
 end
-if not g4_load_chunk 0 0 4
+csz = ltx_g4_chunk_sz
+nch = div 48 csz
+if not g4_load_chunk 0 0 csz
 ret false
 end
-seq = g4_dispatch_chunk 0 0 4 T
+seq = g4_dispatch_chunk 0 0 csz T
 if eq seq 0
 ret false
 end
 ci = ulong 1
-while lt ci 12 bound 12
+while lt ci nch bound 24
 slot = and ci 1
-c0 = mul ci 4
-if not g4_load_chunk slot c0 4
+c0 = mul ci csz
+if not g4_load_chunk slot c0 csz
 ign_w = vko_wait_async seq
 ret false
 end
 if not vko_wait_async seq
 ret false
 end
-seq = g4_dispatch_chunk slot c0 4 T
+seq = g4_dispatch_chunk slot c0 csz T
 if eq seq 0
 ret false
 end
@@ -2926,40 +3146,63 @@ end
 ret vko_wait_async seq
 end
 
-note Run all 48 resident LTX-2.5-22B Dual-Stream Video+Audio DiT blocks from VK_BUF_WT (zero disk I/O!)
+note Run all 48 LTX-2.5-22B Dual-Stream Video+Audio DiT blocks (resident in VK_BUF_WT, streaming >= ltxResBlocks via VK_BUF_LORA 2-slot async overlap!)
 fn ltx_forward_all Tv ulong Ta ulong Tctx ulong to bool
 wtBase = get vkBufH VK_BUF_WT
+loraBase = get vkBufH VK_BUF_LORA
+resN = get ltxResBlocks 0
+seq = uint 0
+if lt resN 48
+if not vko_flush
+ret false
+end
+end
 for bi ulong 48 bound 48
 bb = mul bi 96
+blkBase = wtBase
+isStr = ge bi resN
+if isStr
+blkBase = loraBase
+if eq bi resN
+if not ltx_stream_block bi and bi 1
+ret false
+end
+else
+if not vko_wait_async seq
+ret false
+end
+seq = uint 0
+end
+end
 note Per-block modulation: LTX_W_BMOD = LTX_W_MOD + transformer_blocks.bi.scale_shift_table (+ LTX_W_BMOD0 for t=0 I2V!)
-if not ltx_add_dit_bias LTX_W_MOD get ltxBlkTi add bb 28 LTX_W_BMOD 1 36864
+if not ltx_add_blk_bias blkBase LTX_W_MOD get ltxBlkTi add bb 28 LTX_W_BMOD 1 36864
 ret false
 end
 if gt get ltxCondToks 0 0
-if not ltx_add_dit_bias LTX_W_MOD0 get ltxBlkTi add bb 28 LTX_W_BMOD0 1 36864
+if not ltx_add_blk_bias blkBase LTX_W_MOD0 get ltxBlkTi add bb 28 LTX_W_BMOD0 1 36864
 ret false
 end
 end
-note Video Self-Attn -> 3D RoPE -> Cross-Attn -> FFN (fused Q6_K+bias via ltx_linear_dit_b!)
+note Video Self-Attn -> 3D RoPE -> Cross-Attn -> FFN (fused Q6_K+bias via ltx_linear_blk_b!)
 if not ltx_vid_adaln 0 1 Tv
 ret false
 end
-if not ltx_linear_dit_b get ltxBlkTi bb get ltxBlkTi add bb 1 Tv LTX_W_XM LTX_W_Q
+if not ltx_linear_blk_b blkBase get ltxBlkTi bb get ltxBlkTi add bb 1 Tv LTX_W_XM LTX_W_Q
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_dit_b get ltxBlkTi add bb 2 get ltxBlkTi add bb 3 Tv LTX_W_XM LTX_W_K
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 2 get ltxBlkTi add bb 3 Tv LTX_W_XM LTX_W_K
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_dit_b get ltxBlkTi add bb 4 get ltxBlkTi add bb 5 Tv LTX_W_XM LTX_W_V
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 4 get ltxBlkTi add bb 5 Tv LTX_W_XM LTX_W_V
 ret false
 end
-if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 8 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv
+if not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 8 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv
 ret false
 end
 vk_cmd_nobar
-if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 9 get ltxPipes 3 LTX_W_K LTX_W_K LTX_V_DIM LTX_EPS_5 Tv
+if not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 9 get ltxPipes 3 LTX_W_K LTX_W_K LTX_V_DIM LTX_EPS_5 Tv
 ret false
 end
 if not ltx_rope128 LTX_W_Q Tv
@@ -2974,11 +3217,11 @@ ret false
 end
 g1w = get ltxBlkTi add bb 10
 if lt g1w 8192
-if or not ltx_linear_dit_b g1w get ltxBlkTi add bb 11 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_V_HEADS 128
+if or not ltx_linear_blk_b blkBase g1w get ltxBlkTi add bb 11 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_V_HEADS 128
 ret false
 end
 end
-if or not ltx_linear_dit_b get ltxBlkTi add bb 6 get ltxBlkTi add bb 7 Tv LTX_W_O LTX_W_TMP not ltx_vid_gate_add 2 Tv
+if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 6 get ltxBlkTi add bb 7 Tv LTX_W_O LTX_W_TMP not ltx_vid_gate_add 2 Tv
 ret false
 end
 note Video Cross-Attn with AdaLN (rows 6,7,8), prompt_scale_shift_table KV AdaLN, Q/K/V/O biases, Q/K RMSNorm, and to_gate_logits
@@ -2988,7 +3231,7 @@ end
 vctxSrc = LTX_W_VCTX
 psst = get ltxBlkTi add bb 29
 if lt psst 8192
-if not ltx_add_dit_bias LTX_W_PMOD psst LTX_W_PBMOD 1 8192
+if not ltx_add_blk_bias blkBase LTX_W_PMOD psst LTX_W_PBMOD 1 8192
 ret false
 end
 vk_w32 3072 uint shr LTX_W_VCTX 2
@@ -3002,22 +3245,22 @@ ret false
 end
 vctxSrc = LTX_W_VCTX_M
 end
-if not ltx_linear_dit_b get ltxBlkTi add bb 12 get ltxBlkTi add bb 13 Tv LTX_W_XM LTX_W_Q
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 12 get ltxBlkTi add bb 13 Tv LTX_W_XM LTX_W_Q
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_dit_b get ltxBlkTi add bb 14 get ltxBlkTi add bb 15 Tctx vctxSrc LTX_W_K
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 14 get ltxBlkTi add bb 15 Tctx vctxSrc LTX_W_K
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_dit_b get ltxBlkTi add bb 16 get ltxBlkTi add bb 17 Tctx vctxSrc LTX_W_V
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 16 get ltxBlkTi add bb 17 Tctx vctxSrc LTX_W_V
 ret false
 end
-if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 20 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv
+if not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 20 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_V_DIM LTX_EPS_5 Tv
 ret false
 end
 vk_cmd_nobar
-if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 21 get ltxPipes 3 LTX_W_K LTX_W_K LTX_V_DIM LTX_EPS_5 Tctx
+if not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 21 get ltxPipes 3 LTX_W_K LTX_W_K LTX_V_DIM LTX_EPS_5 Tctx
 ret false
 end
 if not ltx_attn128 Tv Tctx LTX_V_HEADS LTX_V_HEADS LTX_W_V
@@ -3025,39 +3268,39 @@ ret false
 end
 g2w = get ltxBlkTi add bb 22
 if lt g2w 8192
-if or not ltx_linear_dit_b g2w get ltxBlkTi add bb 23 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_V_HEADS 128
+if or not ltx_linear_blk_b blkBase g2w get ltxBlkTi add bb 23 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_V_HEADS 128
 ret false
 end
 end
-if or not ltx_linear_dit_b get ltxBlkTi add bb 18 get ltxBlkTi add bb 19 Tv LTX_W_O LTX_W_TMP not ltx_vid_gate_add 8 Tv
+if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 18 get ltxBlkTi add bb 19 Tv LTX_W_O LTX_W_TMP not ltx_vid_gate_add 8 Tv
 ret false
 end
 
 note Audio Self-Attn (audio_attn1) + Audio Cross-Attn to Text (audio_attn2) + Bidirectional A2V/V2A Cross-Attn
 if gt Ta 0
-if not ltx_add_dit_bias LTX_W_AMOD get ltxBlkTi add bb 58 LTX_W_ABMOD 1 18432
+if not ltx_add_blk_bias blkBase LTX_W_AMOD get ltxBlkTi add bb 58 LTX_W_ABMOD 1 18432
 ret false
 end
 note Audio Self-Attn (rows 0,1,2) with Q/K/V/O biases, Q/K RMSNorm, 1D Audio RoPE, HeadGate, and AdaLN GateAdd
 if not vko_adaln get ltxPipes 4 LTX_W_AX LTX_W_ABMOD add LTX_W_ABMOD mul LTX_A_DIM 4 LTX_W_XM LTX_A_DIM LTX_EPS Ta
 ret false
 end
-if not ltx_linear_dit_b get ltxBlkTi add bb 30 get ltxBlkTi add bb 31 Ta LTX_W_XM LTX_W_Q
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 30 get ltxBlkTi add bb 31 Ta LTX_W_XM LTX_W_Q
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_dit_b get ltxBlkTi add bb 32 get ltxBlkTi add bb 33 Ta LTX_W_XM LTX_W_K
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 32 get ltxBlkTi add bb 33 Ta LTX_W_XM LTX_W_K
 ret false
 end
 vk_cmd_nobar
-if not ltx_linear_dit_b get ltxBlkTi add bb 34 get ltxBlkTi add bb 35 Ta LTX_W_XM LTX_W_V
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 34 get ltxBlkTi add bb 35 Ta LTX_W_XM LTX_W_V
 ret false
 end
-if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 38 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta
+if not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 38 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta
 ret false
 end
 vk_cmd_nobar
-if not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 39 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Ta
+if not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 39 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Ta
 ret false
 end
 if not ltx_rope64 LTX_W_Q LTX_W_ACOS LTX_W_ASIN Ta
@@ -3072,11 +3315,11 @@ ret false
 end
 ag1w = get ltxBlkTi add bb 40
 if lt ag1w 8192
-if or not ltx_linear_dit_b ag1w get ltxBlkTi add bb 41 Ta LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
+if or not ltx_linear_blk_b blkBase ag1w get ltxBlkTi add bb 41 Ta LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
 ret false
 end
 end
-if or not ltx_linear_dit_b get ltxBlkTi add bb 36 get ltxBlkTi add bb 37 Ta LTX_W_O LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 8 Ta LTX_A_DIM
+if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 36 get ltxBlkTi add bb 37 Ta LTX_W_O LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 8 Ta LTX_A_DIM
 ret false
 end
 
@@ -3087,7 +3330,7 @@ end
 actxSrc = LTX_W_ACTX
 apsst = get ltxBlkTi add bb 59
 if lt apsst 8192
-if not ltx_add_dit_bias LTX_W_APMOD apsst LTX_W_APBMOD 1 4096
+if not ltx_add_blk_bias blkBase LTX_W_APMOD apsst LTX_W_APBMOD 1 4096
 ret false
 end
 vk_w32 3072 uint shr LTX_W_ACTX 2
@@ -3101,10 +3344,10 @@ ret false
 end
 actxSrc = LTX_W_ACTX_M
 end
-if or not ltx_linear_dit_b get ltxBlkTi add bb 42 get ltxBlkTi add bb 43 Ta LTX_W_XM LTX_W_Q or not ltx_linear_dit_b get ltxBlkTi add bb 44 get ltxBlkTi add bb 45 Tctx actxSrc LTX_W_K not ltx_linear_dit_b get ltxBlkTi add bb 46 get ltxBlkTi add bb 47 Tctx actxSrc LTX_W_V
+if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 42 get ltxBlkTi add bb 43 Ta LTX_W_XM LTX_W_Q or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 44 get ltxBlkTi add bb 45 Tctx actxSrc LTX_W_K not ltx_linear_blk_b blkBase get ltxBlkTi add bb 46 get ltxBlkTi add bb 47 Tctx actxSrc LTX_W_V
 ret false
 end
-if or not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 50 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 51 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Tctx
+if or not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 50 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 51 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Tctx
 ret false
 end
 if not ltx_attn64 Ta Tctx LTX_W_V
@@ -3112,26 +3355,26 @@ ret false
 end
 ag2w = get ltxBlkTi add bb 52
 if lt ag2w 8192
-if or not ltx_linear_dit_b ag2w get ltxBlkTi add bb 53 Ta LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
+if or not ltx_linear_blk_b blkBase ag2w get ltxBlkTi add bb 53 Ta LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
 ret false
 end
 end
-if or not ltx_linear_dit_b get ltxBlkTi add bb 48 get ltxBlkTi add bb 49 Ta LTX_W_O LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 32 Ta LTX_A_DIM
+if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 48 get ltxBlkTi add bb 49 Ta LTX_W_O LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 32 Ta LTX_A_DIM
 ret false
 end
 
 note Bidirectional Audio-Video Cross-Attention (audio_to_video_attn + video_to_audio_attn)
-if or not ltx_add_dit_bias LTX_W_AV_VMOD get ltxBlkTi add bb 60 LTX_W_AV_VBMOD 1 20480 not ltx_add_dit_bias LTX_W_AV_AMOD get ltxBlkTi add bb 61 LTX_W_AV_ABMOD 1 10240
+if or not ltx_add_blk_bias blkBase LTX_W_AV_VMOD get ltxBlkTi add bb 60 LTX_W_AV_VBMOD 1 20480 not ltx_add_blk_bias blkBase LTX_W_AV_AMOD get ltxBlkTi add bb 61 LTX_W_AV_ABMOD 1 10240
 ret false
 end
 note A2V: Video Q (4096->2048) attends to Audio KV (2048->2048) with 1D temporal RoPE -> save in LTX_W_FFN
 if or not vko_adaln get ltxPipes 4 LTX_W_VX add LTX_W_AV_VBMOD mul LTX_V_DIM 4 LTX_W_AV_VBMOD LTX_W_XM LTX_V_DIM LTX_EPS Tv not vko_adaln get ltxPipes 4 LTX_W_AX add LTX_W_AV_ABMOD mul LTX_A_DIM 4 LTX_W_AV_ABMOD LTX_W_AX_M LTX_A_DIM LTX_EPS Ta
 ret false
 end
-if or not ltx_linear_dit_b get ltxBlkTi add bb 62 get ltxBlkTi add bb 63 Tv LTX_W_XM LTX_W_Q or not ltx_linear_dit_b get ltxBlkTi add bb 64 get ltxBlkTi add bb 65 Ta LTX_W_AX_M LTX_W_K not ltx_linear_dit_b get ltxBlkTi add bb 66 get ltxBlkTi add bb 67 Ta LTX_W_AX_M LTX_W_V
+if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 62 get ltxBlkTi add bb 63 Tv LTX_W_XM LTX_W_Q or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 64 get ltxBlkTi add bb 65 Ta LTX_W_AX_M LTX_W_K not ltx_linear_blk_b blkBase get ltxBlkTi add bb 66 get ltxBlkTi add bb 67 Ta LTX_W_AX_M LTX_W_V
 ret false
 end
-if or not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 70 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Tv not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 71 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Ta
+if or not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 70 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Tv not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 71 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Ta
 ret false
 end
 if or not ltx_rope64 LTX_W_Q LTX_W_VTCOS LTX_W_VTSIN Tv not ltx_rope64 LTX_W_K LTX_W_ACOS LTX_W_ASIN Ta
@@ -3142,21 +3385,21 @@ ret false
 end
 a2vgw = get ltxBlkTi add bb 72
 if lt a2vgw 8192
-if or not ltx_linear_dit_b a2vgw get ltxBlkTi add bb 73 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_A_HEADS 64
+if or not ltx_linear_blk_b blkBase a2vgw get ltxBlkTi add bb 73 Tv LTX_W_XM LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Tv LTX_A_HEADS 64
 ret false
 end
 end
-if not ltx_linear_dit_b get ltxBlkTi add bb 68 get ltxBlkTi add bb 69 Tv LTX_W_O LTX_W_FFN
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 68 get ltxBlkTi add bb 69 Tv LTX_W_O LTX_W_FFN
 ret false
 end
 note V2A: Audio Q (2048->2048) attends to Video KV (4096->2048) with 1D temporal RoPE -> LTX_W_TMP
 if or not vko_adaln get ltxPipes 4 LTX_W_AX add LTX_W_AV_ABMOD mul LTX_A_DIM 12 add LTX_W_AV_ABMOD mul LTX_A_DIM 8 LTX_W_AX_M LTX_A_DIM LTX_EPS Ta not vko_adaln get ltxPipes 4 LTX_W_VX add LTX_W_AV_VBMOD mul LTX_V_DIM 12 add LTX_W_AV_VBMOD mul LTX_V_DIM 8 LTX_W_XM LTX_V_DIM LTX_EPS Tv
 ret false
 end
-if or not ltx_linear_dit_b get ltxBlkTi add bb 74 get ltxBlkTi add bb 75 Ta LTX_W_AX_M LTX_W_Q or not ltx_linear_dit_b get ltxBlkTi add bb 76 get ltxBlkTi add bb 77 Tv LTX_W_XM LTX_W_K not ltx_linear_dit_b get ltxBlkTi add bb 78 get ltxBlkTi add bb 79 Tv LTX_W_XM LTX_W_V
+if or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 74 get ltxBlkTi add bb 75 Ta LTX_W_AX_M LTX_W_Q or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 76 get ltxBlkTi add bb 77 Tv LTX_W_XM LTX_W_K not ltx_linear_blk_b blkBase get ltxBlkTi add bb 78 get ltxBlkTi add bb 79 Tv LTX_W_XM LTX_W_V
 ret false
 end
-if or not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 82 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta not vko_rmsnorm_wt add wtBase get ltxDitOff get ltxBlkTi add bb 83 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Tv
+if or not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 82 get ltxPipes 3 LTX_W_Q LTX_W_Q LTX_A_DIM LTX_EPS_5 Ta not vko_rmsnorm_wt add blkBase get ltxDitOff get ltxBlkTi add bb 83 get ltxPipes 3 LTX_W_K LTX_W_K LTX_A_DIM LTX_EPS_5 Tv
 ret false
 end
 if or not ltx_rope64 LTX_W_Q LTX_W_ACOS LTX_W_ASIN Ta not ltx_rope64 LTX_W_K LTX_W_VTCOS LTX_W_VTSIN Tv
@@ -3167,11 +3410,11 @@ ret false
 end
 v2agw = get ltxBlkTi add bb 84
 if lt v2agw 8192
-if or not ltx_linear_dit_b v2agw get ltxBlkTi add bb 85 Ta LTX_W_AX_M LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
+if or not ltx_linear_blk_b blkBase v2agw get ltxBlkTi add bb 85 Ta LTX_W_AX_M LTX_W_GATE not ltx_head_gate LTX_W_O LTX_W_GATE Ta LTX_A_HEADS 64
 ret false
 end
 end
-if not ltx_linear_dit_b get ltxBlkTi add bb 80 get ltxBlkTi add bb 81 Ta LTX_W_O LTX_W_TMP
+if not ltx_linear_blk_b blkBase get ltxBlkTi add bb 80 get ltxBlkTi add bb 81 Ta LTX_W_O LTX_W_TMP
 ret false
 end
 note Apply both gated A2V and V2A residuals simultaneously
@@ -3181,16 +3424,33 @@ end
 end
 
 note Video FFN
-if or not ltx_vid_adaln 3 4 Tv or not ltx_linear_dit_b get ltxBlkTi add bb 24 get ltxBlkTi add bb 25 Tv LTX_W_XM LTX_W_FFN or not vko_gelu get ltxPipes 10 LTX_W_FFN mul Tv LTX_V_FFN or not ltx_linear_dit_b get ltxBlkTi add bb 26 get ltxBlkTi add bb 27 Tv LTX_W_FFN LTX_W_TMP not ltx_vid_gate_add 5 Tv
+if or not ltx_vid_adaln 3 4 Tv or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 24 get ltxBlkTi add bb 25 Tv LTX_W_XM LTX_W_FFN or not vko_gelu get ltxPipes 10 LTX_W_FFN mul Tv LTX_V_FFN or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 26 get ltxBlkTi add bb 27 Tv LTX_W_FFN LTX_W_TMP not ltx_vid_gate_add 5 Tv
 ret false
 end
 
 note Audio FFN (rows 3,4,5) with AdaLN, biases, and GateAdd
 if gt Ta 0
-if or not vko_adaln get ltxPipes 4 LTX_W_AX add LTX_W_ABMOD mul LTX_A_DIM 12 add LTX_W_ABMOD mul LTX_A_DIM 16 LTX_W_XM LTX_A_DIM LTX_EPS Ta or not ltx_linear_dit_b get ltxBlkTi add bb 54 get ltxBlkTi add bb 55 Ta LTX_W_XM LTX_W_FFN or not vko_gelu get ltxPipes 10 LTX_W_FFN mul Ta LTX_A_FFN or not ltx_linear_dit_b get ltxBlkTi add bb 56 get ltxBlkTi add bb 57 Ta LTX_W_FFN LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 20 Ta LTX_A_DIM
+if or not vko_adaln get ltxPipes 4 LTX_W_AX add LTX_W_ABMOD mul LTX_A_DIM 12 add LTX_W_ABMOD mul LTX_A_DIM 16 LTX_W_XM LTX_A_DIM LTX_EPS Ta or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 54 get ltxBlkTi add bb 55 Ta LTX_W_XM LTX_W_FFN or not vko_gelu get ltxPipes 10 LTX_W_FFN mul Ta LTX_A_FFN or not ltx_linear_blk_b blkBase get ltxBlkTi add bb 56 get ltxBlkTi add bb 57 Ta LTX_W_FFN LTX_W_TMP not vko_gate_add get ltxPipes 5 LTX_W_AX LTX_W_TMP add LTX_W_ABMOD mul LTX_A_DIM 20 Ta LTX_A_DIM
 ret false
 end
 end
+
+if isStr
+seq = vko_flush_async
+if eq seq 0
+ret false
+end
+if lt add bi 1 48
+nxt = add bi 1
+if not ltx_stream_block nxt and nxt 1
+ign_lw = vko_wait_async seq
+ret false
+end
+end
+end
+end
+if ne seq 0
+ret vko_wait_async seq
 end
 ret true
 end

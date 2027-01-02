@@ -353,16 +353,30 @@ end
 
 fn dfGpuInit needWtArena bool to int
 dfInitF16Luts
+if not vk_init_ctx
+ret -1
+end
+budget = vk_vram_budget
 wsz = DF_WORK_SZ
 wt0 = ulong 16777216
 wt1 = ulong 16777216
 ssz = ulong 4194304
 if needWtArena
+ssz = DF_STAGE_SZ
+if ge budget 13958643712
 wt0 = DF_WT0_SZ
 wt1 = DF_WT1_SZ
-ssz = DF_STAGE_SZ
+else
+if ge budget 11274289152
+wt0 = DF_WT0_SZ
+wt1 = ulong 2684354560
+else
+wt0 = ulong 2147483648
+wt1 = ulong 1073741824
 end
-if not vk_init wsz wt0 wt1 ssz
+end
+end
+if not vk_init_arenas wsz wt0 wt1 ssz
 ret -1
 end
 if not dfBuildPipelines
@@ -932,7 +946,7 @@ end
 ret true
 end
 
-note Allocate weight bytes: 1D F32 always in WT0[0..32MiB); BF16 matrices in WT0[32MiB..3.75GiB) then WT1[0..3.75GiB)
+note Allocate weight bytes: 1D F32 always in WT0[0..32MiB); BF16 matrices in WT0[32MiB..wtSz) then WT1[0..loraSz)
 fn dfAllocWt nbytes ulong forceWt0 bool to ulong
 if forceWt0
 pf = dfAlign256 get dfWtPosF32 0
@@ -942,13 +956,15 @@ end
 put dfWtPosF32 0 add pf nbytes
 ret add DF_TAG_WT0 pf
 end
+wtCap = get vkBufSz VK_BUF_WT
+loraCap = get vkBufSz VK_BUF_LORA
 p0 = dfAlign256 get dfWtPos0 0
-if le add p0 nbytes DF_WT0_SZ
+if le add p0 nbytes wtCap
 put dfWtPos0 0 add p0 nbytes
 ret add DF_TAG_WT0 p0
 end
 p1 = dfAlign256 get dfWtPos1 0
-if gt add p1 nbytes DF_WT1_SZ
+if gt add p1 nbytes loraCap
 ret 0
 end
 put dfWtPos1 0 add p1 nbytes

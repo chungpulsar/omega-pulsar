@@ -50,6 +50,9 @@ global lxwAVel    f32 65536
 global lxwAVelU   f32 65536
 global lxwDec     f32 2097152
 global lxwRgb     uchar 2097152
+global lxwChainRgb uchar 16777216
+global lxwChainHold ulong 1
+global lxwChainBlend ulong 1
 global lxwTileLat f32 327680
 global lxwTailF32 f32 16777216
 global lxwAllPcm  f32 655360
@@ -251,11 +254,65 @@ end
 end
 end
 
+fn lxw_cos_ramp k ulong n ulong to f32
+if eq n 0
+ret 1.0f32
+end
+t = div add f64 k 0.5 f64 n
+ang = mul 3.141592653589793 t
+ret f32 mul 0.5 sub 1.0 dm_cos ang
+end
+
+note Emit decoded frame with optional chained-segment overlap blend (hold last holdN frames of non-final segment; cosine-blend first blendN frames of continuation segment)
+fn lxw_emit_chained totEmit ulong emitIdx ulong frameBytes ulong to bool
+bc = get lxwChainBlend 0
+hc = get lxwChainHold 0
+if lt emitIdx bc
+base = mul emitIdx frameBytes
+w1 = lxw_cos_ramp emitIdx bc
+w0 = sub 1.0f32 w1
+for p ulong frameBytes bound 2097152
+prev = f32 get lxwChainRgb add base p
+cur = f32 get lxwRgb p
+bl = add mul w0 prev mul w1 cur
+put lxwRgb p uchar int add bl 0.5f32
+end
+if not spvo_add_frame get lxwOutFr 0 lxwRgb
+ret false
+end
+put lxwOutFr 0 add get lxwOutFr 0 1
+ret true
+end
+if gt hc 0
+holdStart = ulong 0
+if gt totEmit hc
+holdStart = sub totEmit hc
+end
+if ge emitIdx holdStart
+hSlot = sub emitIdx holdStart
+if lt hSlot hc
+baseH = mul hSlot frameBytes
+for p ulong frameBytes bound 2097152
+put lxwChainRgb add baseH p get lxwRgb p
+end
+ret true
+end
+end
+end
+if not spvo_add_frame get lxwOutFr 0 lxwRgb
+ret false
+end
+put lxwOutFr 0 add get lxwOutFr 0 1
+ret true
+end
+
 note Decode lxwLat[segT, hLat, wLat, 128] via single-pass or temporal-tiled 3D VAE and append to open SPV1 stream
 fn lxw_decode_and_emit segT ulong hLat ulong wLat ulong tileT ulong tileStride ulong skipFirst ulong to bool
 decH = mul hLat 8
 decW = mul wLat 8
 outW = mul wLat 32
+outH = mul hLat 32
+frameBytes = mul mul outW outH 3
 frameNel = mul mul decH decW 48
 latFrameNel = mul mul hLat wLat 128
 segLatNel = mul segT latFrameNel
@@ -263,6 +320,11 @@ segOut = ulong 1
 if gt segT 1
 segOut = add mul sub segT 1 8 1
 end
+totEmit = ulong 0
+if gt segOut skipFirst
+totEmit = sub segOut skipFirst
+end
+emitIdx = ulong 0
 if le segT tileT
 if not dm_upload_f32 VK_BUF_WORK L2V_W_A lxwLat segLatNel
 ret false
@@ -275,10 +337,10 @@ while lt fr segOut bound 128
 if not lxw_download_frame fr decH decW outW frameNel
 ret false
 end
-if not spvo_add_frame get lxwOutFr 0 lxwRgb
+if not lxw_emit_chained totEmit emitIdx frameBytes
 ret false
 end
-put lxwOutFr 0 add get lxwOutFr 0 1
+emitIdx = add emitIdx 1
 fr = add fr 1
 end
 ret true
@@ -310,10 +372,10 @@ while lt fr emitEnd bound 64
 if not lxw_download_frame fr decH decW outW frameNel
 ret false
 end
-if not spvo_add_frame get lxwOutFr 0 lxwRgb
+if not lxw_emit_chained totEmit emitIdx frameBytes
 ret false
 end
-put lxwOutFr 0 add get lxwOutFr 0 1
+emitIdx = add emitIdx 1
 fr = add fr 1
 end
 for k ulong 8
@@ -326,7 +388,15 @@ put lxwTailF32 add tBase bi get lxwDec bi
 end
 end
 else
-for k ulong 8
+ovB = ulong 8
+if lt cOut 9
+if gt cOut 1
+ovB = sub cOut 1
+else
+ovB = ulong 0
+end
+end
+for k ulong ovB bound 8
 if not lxw_download_f32 add 1 k frameNel
 ret false
 end
@@ -337,10 +407,10 @@ for bi ulong frameNel bound 2097152
 put lxwDec bi add mul w0 get lxwTailF32 add tBase bi mul w1 get lxwDec bi
 end
 lxw_unpatchify_rgb decH decW outW
-if not spvo_add_frame get lxwOutFr 0 lxwRgb
+if not lxw_emit_chained totEmit emitIdx frameBytes
 ret false
 end
-put lxwOutFr 0 add get lxwOutFr 0 1
+emitIdx = add emitIdx 1
 end
 emitEnd = cOut
 if not isLast
@@ -351,10 +421,10 @@ while lt fr emitEnd bound 64
 if not lxw_download_frame fr decH decW outW frameNel
 ret false
 end
-if not spvo_add_frame get lxwOutFr 0 lxwRgb
+if not lxw_emit_chained totEmit emitIdx frameBytes
 ret false
 end
-put lxwOutFr 0 add get lxwOutFr 0 1
+emitIdx = add emitIdx 1
 fr = add fr 1
 end
 if isLast
@@ -375,6 +445,14 @@ end
 ret true
 end
 
+fn lxw_forward_all Tv ulong Ta ulong Tctx ulong to bool
+if lt get ltxResBlocks 0 48
+put l2vEncLoaded 0 0
+put l2aLoaded 0 0
+end
+ret ltx_forward_all Tv Ta Tctx
+end
+
 fn lxw_generate w ulong h ulong steps ulong seed ulong frames ulong fps ulong wantAud ulong to bool
 put lxwOom 0 0
 put spvoHasInit 0 0
@@ -386,7 +464,28 @@ ret false
 end
 end
 if eq get lxwGpuInit 0 0
-if not vk_init 2248146944 17155969792 2147483648 33554432
+if not vk_init_ctx
+put lxwOom 0 1
+ret false
+end
+budget = vk_vram_budget
+wtSz = ulong 2147483648
+loraSz = ulong 1610612736
+if ge budget 22548578304
+wtSz = ulong 17155969792
+loraSz = ulong 2147483648
+else
+if ge budget 14495514624
+wtSz = ulong 10200547328
+loraSz = ulong 1610612736
+else
+if ge budget 10200547328
+wtSz = ulong 5905580032
+loraSz = ulong 1610612736
+end
+end
+end
+if not vk_init_arenas 2248146944 wtSz loraSz 33554432
 put lxwOom 0 1
 ret false
 end
@@ -700,6 +799,11 @@ gguf_close
 ret false
 end
 gguf_close
+if lt get ltxResBlocks 0 48
+if not ltx_open_stream wioDiffPath get wioDiffLen 0
+ret false
+end
+end
 end
 
 note Optional True Latent-Space I2V: encode --init PNG at Stage-1 base resolution via LTX-2.5 3D Video VAE Encoder!
@@ -807,6 +911,8 @@ baseFrameNel = mul mul hBase wBase 128
 latDone = ulong 0
 segIdx = ulong 0
 pcmDone = ulong 0
+put lxwChainBlend 0 0
+put lxwChainHold 0 0
 
 note Q9: Per-Step Overlapping Temporal Windows (MultiDiffusion / FreeNoise) for seamless >5s clips on 24 GB!
 useMd = and gt tLatTotal maxSegTLat and not isHd and le tLatTotal 33 le mul tLatTotal baseFrameNel 1081344
@@ -975,7 +1081,7 @@ ign_md9 = spvo_finish_stream
 ret false
 end
 end
-if or not ltx_forward_all wTv wTa Tctx or not ltx_final_proj_out wTv not dm_download_f32 VK_BUF_WORK LTX_W_RAW wLatNel
+if or not lxw_forward_all wTv wTa Tctx or not ltx_final_proj_out wTv not dm_download_f32 VK_BUF_WORK LTX_W_RAW wLatNel
 ign_md10 = spvo_finish_stream
 ret false
 end
@@ -1026,7 +1132,7 @@ ign_md16 = spvo_finish_stream
 ret false
 end
 end
-if or not ltx_forward_all wTv wTa Tuctx or not ltx_final_proj_out wTv not dm_download_f32 VK_BUF_WORK LTX_W_RAW wLatNel
+if or not lxw_forward_all wTv wTa Tuctx or not ltx_final_proj_out wTv not dm_download_f32 VK_BUF_WORK LTX_W_RAW wLatNel
 ign_md17 = spvo_finish_stream
 ret false
 end
@@ -1322,7 +1428,7 @@ ign_sd6 = spvo_finish_stream
 ret false
 end
 end
-if not ltx_forward_all segTv segTa Tctx
+if not lxw_forward_all segTv segTa Tctx
 ign_sd7 = spvo_finish_stream
 ret false
 end
@@ -1396,7 +1502,7 @@ ign_sc6 = spvo_finish_stream
 ret false
 end
 end
-if not ltx_forward_all segTv segTa Tuctx
+if not lxw_forward_all segTv segTa Tuctx
 ign_sc7 = spvo_finish_stream
 ret false
 end
@@ -1514,7 +1620,7 @@ end
 put vkoLinDims 0 hdTv
 put vkoLinDims 1 128
 put vkoLinDims 2 4096
-if or not ltx_dit_bf16_proj LTX_TOP_PIN_W LTX_TOP_PIN_B LTX_W_RAW LTX_W_VX or not ltx_add_keyframe_pos hLat wLat or not ltx_forward_all hdTv 0 Tctx or not ltx_final_proj_out hdTv not dm_download_f32 VK_BUF_WORK LTX_W_RAW decLatNel
+if or not ltx_dit_bf16_proj LTX_TOP_PIN_W LTX_TOP_PIN_B LTX_W_RAW LTX_W_VX or not ltx_add_keyframe_pos hLat wLat or not lxw_forward_all hdTv 0 Tctx or not ltx_final_proj_out hdTv not dm_download_f32 VK_BUF_WORK LTX_W_RAW decLatNel
 ign_hd2 = spvo_finish_stream
 ret false
 end
@@ -1531,15 +1637,50 @@ cc = rem i 128
 put lxwLat i add mul get lxwLat i get lxwStatStd cc get lxwStatMean cc
 end
 end
-if not lxw_decode_and_emit segTLat hLat wLat tileT tileStride skipFirst
+ovBlendF = ulong 0
+if gt ovLat 1
+ovBlendF = mul sub ovLat 1 8
+end
+if gt ovBlendF 16
+ovBlendF = ulong 16
+end
+fBytesCh = mul mul outW outH 3
+maxOvCh = div 16777216 fBytesCh
+if gt ovBlendF maxOvCh
+ovBlendF = maxOvCh
+end
+nextDone = add latDone segTLat
+if gt segIdx 0
+nextDone = add latDone sub segTLat ovLat
+end
+hasMoreSeg = lt nextDone tLatTotal
+chainBlend = ulong 0
+chainHold = ulong 0
+chainSkip = skipFirst
+if and gt segIdx 0 gt ovBlendF 0
+chainBlend = ovBlendF
+if gt skipFirst ovBlendF
+chainSkip = sub skipFirst ovBlendF
+else
+chainSkip = ulong 0
+end
+end
+if and hasMoreSeg gt ovBlendF 0
+chainHold = ovBlendF
+end
+put lxwChainBlend 0 chainBlend
+put lxwChainHold 0 chainHold
+if not lxw_decode_and_emit segTLat hLat wLat tileT tileStride chainSkip
 ign_dv = spvo_finish_stream
 ret false
 end
+put lxwChainBlend 0 0
+put lxwChainHold 0 0
 
 if ne wantAud 0
-segAudFrames = div mul segEmitFrames 24000 fps
-if gt segAudFrames 262144
-segAudFrames = ulong 262144
+segAllAudFr = div mul segVFrames 24000 fps
+if gt segAllAudFr 262144
+segAllAudFr = ulong 262144
 end
 usedAvae = false
 if gt get wioAVaeLen 0 0
@@ -1565,7 +1706,7 @@ end
 end
 if dm_upload_f32 VK_BUF_WORK L2A_W_A lxwALatVae mul segTa 128
 if l2a_decode segTa
-if l2a_mel_to_pcm get l2aDims 0 segAudFrames
+if l2a_mel_to_pcm get l2aDims 0 segAllAudFr
 usedAvae = true
 end
 end
@@ -1573,11 +1714,12 @@ end
 end
 end
 if not usedAvae
-for i ulong mul segAudFrames 2 bound 524288
+for i ulong mul segAllAudFr 2 bound 524288
 put l2aPcm i mul get lxwALat rem i 2048 0.05f32
 end
 end
-for ai ulong segAudFrames bound 262144
+if eq segIdx 0
+for ai ulong segAllAudFr bound 262144
 if lt add pcmDone ai 327680
 dstP = mul add pcmDone ai 2
 srcP = mul ai 2
@@ -1585,7 +1727,42 @@ put lxwAllPcm dstP get l2aPcm srcP
 put lxwAllPcm add dstP 1 get l2aPcm add srcP 1
 end
 end
-pcmDone = add pcmDone segAudFrames
+pcmDone = add pcmDone segAllAudFr
+else
+skipAudFr = div mul skipFirst 24000 fps
+ovAudFr = div mul ovBlendF 24000 fps
+if gt ovAudFr skipAudFr
+ovAudFr = skipAudFr
+end
+if gt ovAudFr pcmDone
+ovAudFr = pcmDone
+end
+if gt ovAudFr 0
+xfStart = sub pcmDone ovAudFr
+srcXf0 = sub skipAudFr ovAudFr
+for xk ulong ovAudFr bound 32768
+w1a = lxw_cos_ramp xk ovAudFr
+w0a = sub 1.0f32 w1a
+dp = mul add xfStart xk 2
+sp = mul add srcXf0 xk 2
+put lxwAllPcm dp add mul w0a get lxwAllPcm dp mul w1a get l2aPcm sp
+put lxwAllPcm add dp 1 add mul w0a get lxwAllPcm add dp 1 mul w1a get l2aPcm add sp 1
+end
+end
+newAudFr = ulong 0
+if gt segAllAudFr skipAudFr
+newAudFr = sub segAllAudFr skipAudFr
+end
+for ai ulong newAudFr bound 262144
+if lt add pcmDone ai 327680
+dstP = mul add pcmDone ai 2
+srcP = mul add skipAudFr ai 2
+put lxwAllPcm dstP get l2aPcm srcP
+put lxwAllPcm add dstP 1 get l2aPcm add srcP 1
+end
+end
+pcmDone = add pcmDone newAudFr
+end
 if gt pcmDone 327680
 pcmDone = ulong 327680
 end

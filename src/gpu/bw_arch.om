@@ -1,0 +1,248 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Ada Lovelace (sm_89) & Blackwell (sm_120) GPU Architecture Tables & QMD v5.00 Layout Helpers.
+note Live silicon execution on sm_120 is pending Blackwell hardware verification (BLOCKED_HARDWARE).
+
+const GPU_ARCH_ADA       ulong 0x190
+const GPU_ARCH_BLACKWELL ulong 0x1b0
+
+note Ada Lovelace (sm_89) NVRM Engine Class IDs
+const ADA_COMPUTE_A_CLS          uint 0xc9c0
+const AMPERE_DMA_COPY_B_CLS      uint 0xc7b5
+const AMPERE_CHANNEL_GPFIFO_CLS  uint 0xc56f
+
+note Blackwell (sm_120) NVRM Engine Class IDs
+const BLACKWELL_COMPUTE_A_CLS         uint 0xcdc0
+const BLACKWELL_DMA_COPY_A_CLS        uint 0xc9b5
+const BLACKWELL_CHANNEL_GPFIFO_A_CLS  uint 0xc96f
+
+note QMD v5.00 descriptor constants (512 bytes = 128 u32 words)
+const BW_QMD_V5_WORDS ulong 128
+const BW_QMD_V5_BYTES ulong 512
+const BW_QMD_V5_VER   uint 5
+
+note Chip table: 10 entries (5 Ada AD102..AD107 + 5 Blackwell GB202..GB207)
+note  idx 0..4: Ada (0x190): AD102(0x02), AD103(0x03), AD104(0x04), AD106(0x06), AD107(0x07)
+note  idx 5..9: Blackwell (0x1b0): GB202(0x02), GB203(0x03), GB205(0x05), GB206(0x06), GB207(0x07)
+const BW_CHIP_COUNT ulong 10
+
+global bwChipArch ulong 10
+global bwChipImpl ulong 10
+global bwChipSm   ulong 10
+global bwChipVramGb ulong 10
+global bwTableReady ulong 1
+
+fn bw_init_table to void
+  if ne get bwTableReady 0 0
+    ret
+  end
+  put bwChipArch 0 GPU_ARCH_ADA
+  put bwChipImpl 0 0x02
+  put bwChipSm   0 89
+  put bwChipVramGb 0 24
+
+  put bwChipArch 1 GPU_ARCH_ADA
+  put bwChipImpl 1 0x03
+  put bwChipSm   1 89
+  put bwChipVramGb 1 16
+
+  put bwChipArch 2 GPU_ARCH_ADA
+  put bwChipImpl 2 0x04
+  put bwChipSm   2 89
+  put bwChipVramGb 2 12
+
+  put bwChipArch 3 GPU_ARCH_ADA
+  put bwChipImpl 3 0x06
+  put bwChipSm   3 89
+  put bwChipVramGb 3 16
+
+  put bwChipArch 4 GPU_ARCH_ADA
+  put bwChipImpl 4 0x07
+  put bwChipSm   4 89
+  put bwChipVramGb 4 8
+
+  put bwChipArch 5 GPU_ARCH_BLACKWELL
+  put bwChipImpl 5 0x02
+  put bwChipSm   5 120
+  put bwChipVramGb 5 32
+
+  put bwChipArch 6 GPU_ARCH_BLACKWELL
+  put bwChipImpl 6 0x03
+  put bwChipSm   6 120
+  put bwChipVramGb 6 16
+
+  put bwChipArch 7 GPU_ARCH_BLACKWELL
+  put bwChipImpl 7 0x05
+  put bwChipSm   7 120
+  put bwChipVramGb 7 12
+
+  put bwChipArch 8 GPU_ARCH_BLACKWELL
+  put bwChipImpl 8 0x06
+  put bwChipSm   8 120
+  put bwChipVramGb 8 16
+
+  put bwChipArch 9 GPU_ARCH_BLACKWELL
+  put bwChipImpl 9 0x07
+  put bwChipSm   9 120
+  put bwChipVramGb 9 8
+
+  put bwTableReady 0 1
+end
+
+fn bw_is_ada arch ulong to bool
+  ret eq arch GPU_ARCH_ADA
+end
+
+fn bw_is_blackwell arch ulong to bool
+  ret eq arch GPU_ARCH_BLACKWELL
+end
+
+fn bw_lookup_chip_idx arch ulong impl ulong to long
+  bw_init_table
+  for i ulong BW_CHIP_COUNT bound 16
+    if and eq get bwChipArch i arch eq get bwChipImpl i impl
+      ret long i
+    end
+  end
+  ret -1
+end
+
+fn bw_chip_sm arch ulong impl ulong to ulong
+  idx = bw_lookup_chip_idx arch impl
+  if lt idx 0
+    ret 0
+  end
+  ret get bwChipSm ulong idx
+end
+
+fn bw_chip_ref_vram_gb arch ulong impl ulong to ulong
+  idx = bw_lookup_chip_idx arch impl
+  if lt idx 0
+    ret 0
+  end
+  ret get bwChipVramGb ulong idx
+end
+
+fn bw_compute_class arch ulong to uint
+  if eq arch GPU_ARCH_BLACKWELL
+    ret BLACKWELL_COMPUTE_A_CLS
+  end
+  if eq arch GPU_ARCH_ADA
+    ret ADA_COMPUTE_A_CLS
+  end
+  ret 0
+end
+
+fn bw_dma_class arch ulong to uint
+  if eq arch GPU_ARCH_BLACKWELL
+    ret BLACKWELL_DMA_COPY_A_CLS
+  end
+  if eq arch GPU_ARCH_ADA
+    ret AMPERE_DMA_COPY_B_CLS
+  end
+  ret 0
+end
+
+fn bw_gpfifo_class arch ulong to uint
+  if eq arch GPU_ARCH_BLACKWELL
+    ret BLACKWELL_CHANNEL_GPFIFO_A_CLS
+  end
+  if eq arch GPU_ARCH_ADA
+    ret AMPERE_CHANNEL_GPFIFO_CLS
+  end
+  ret 0
+end
+
+fn bw_vram_tier budget_bytes ulong to ulong
+  if ge budget_bytes 30064771072
+    ret 32
+  end
+  if ge budget_bytes 22548578304
+    ret 24
+  end
+  if ge budget_bytes 13958643712
+    ret 16
+  end
+  if ge budget_bytes 10200547328
+    ret 12
+  end
+  ret 8
+end
+
+note ---- QMD v5.00 Descriptor Field Layout Helpers (512B, little-endian u32 words) ----
+note Word 0: [3:0] qmd_major_version (=5), [7:4] qmd_minor_version (=0), [13:8] qmd_type (=0x3f)
+note Word 12: cta_raster_width (gx)
+note Word 13: cta_raster_height (gy)
+note Word 14: cta_raster_depth (gz)
+note Word 18: cta_thread_dimension0 (lx)
+note Word 19: cta_thread_dimension1 (ly)
+note Word 20: cta_thread_dimension2 (lz)
+note Word 21: [15:0] register_count_v, [31:16] shared_mem_units (128B units)
+note Word 32..33: program_address_lower / upper (256B aligned shader entry VA)
+note Word 34..35: constant_buffer_addr_lower[0] / upper[0] (CB0 VA)
+note Word 36: constant_buffer_size_shifted4[0] (CB0 size in 16B units)
+
+fn bw_qmd_v5_init qmd edit uint * to void
+  for i ulong BW_QMD_V5_WORDS bound 128
+    put qmd i 0
+  end
+  put qmd 0 or and BW_QMD_V5_VER 15 shl uint 0x3f 8
+end
+
+fn bw_qmd_v5_set_grid qmd edit uint * gx uint gy uint gz uint to void
+  put qmd 12 gx
+  put qmd 13 gy
+  put qmd 14 gz
+end
+
+fn bw_qmd_v5_set_cta qmd edit uint * lx uint ly uint lz uint regs uint smem_bytes uint to void
+  put qmd 18 lx
+  put qmd 19 ly
+  put qmd 20 lz
+  sm_u = div add smem_bytes 127 128
+  put qmd 21 or and regs 65535 shl and sm_u 65535 16
+end
+
+fn bw_qmd_v5_set_code qmd edit uint * code_va ulong to void
+  put qmd 32 uint and code_va 4294967295
+  put qmd 33 uint shr code_va 32
+end
+
+fn bw_qmd_v5_set_cb0 qmd edit uint * cb0_va ulong cb0_bytes uint to void
+  put qmd 34 uint and cb0_va 4294967295
+  put qmd 35 uint shr cb0_va 32
+  put qmd 36 div add cb0_bytes 15 16
+end
+
+fn bw_qmd_v5_code_va qmd view uint * to ulong
+  lo = ulong get qmd 32
+  hi = ulong get qmd 33
+  ret or lo shl hi 32
+end
+
+fn bw_qmd_v5_cb0_va qmd view uint * to ulong
+  lo = ulong get qmd 34
+  hi = ulong get qmd 35
+  ret or lo shl hi 32
+end
+
+fn bw_qmd_v5_validate qmd view uint * to bool
+  w0 = get qmd 0
+  ver = and w0 15
+  if ne ver BW_QMD_V5_VER
+    ret false
+  end
+  if or eq get qmd 12 0 or eq get qmd 13 0 eq get qmd 14 0
+    ret false
+  end
+  if or eq get qmd 18 0 or eq get qmd 19 0 eq get qmd 20 0
+    ret false
+  end
+  cva = bw_qmd_v5_code_va qmd
+  if or eq cva 0 ne and cva 255 0
+    ret false
+  end
+  if eq get qmd 36 0
+    ret false
+  end
+  ret true
+end

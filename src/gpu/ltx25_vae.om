@@ -4,9 +4,7 @@ note                 spv_dit.om, spv_conv3d.om, st_read.om, vk_ops.om.
 
 const L2V_EPS     uint 0x358637bd
 const L2V_OUT_EPS uint 0x322bcc77
-const L2V_WT_BASE ulong 16250000128
 const L2V_WT_CAP  ulong 905969664
-const L2V_ENC_CAP ulong 2147483648
 const L2V_W_A   ulong 0x00000000
 const L2V_W_B   ulong 0x1d000000
 const L2V_W_R   ulong 0x3a000000
@@ -317,6 +315,14 @@ vko_nb_app suf
 ret ulong st_find vkoNb get vkoNbLen 0
 end
 
+fn l2v_wt_base to ulong
+wtSz = get vkBufSz VK_BUF_WT
+if le wtSz L2V_WT_CAP
+ret 0
+end
+ret and sub wtSz L2V_WT_CAP not ulong 255
+end
+
 fn l2v_load_weights to bool
 if ne get l2vLoaded 0 0
 ret true
@@ -327,12 +333,13 @@ end
 fd = get stFd 0
 nt = get stCount 0
 db = get stDataBase 0
+wtBaseOff = l2v_wt_base
 put vkoDstBuf 0 0
 vk_stage_batch_reset
 for k ulong 1024
 vk_w32 add 16384 mul k 4 0x3f800000
 end
-if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT L2V_WT_BASE 4096
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT wtBaseOff 4096
 vk_stage_batch_reset
 ret false
 end
@@ -359,7 +366,7 @@ for k ulong nel bound 8192
 b16 = or uint get vkoIoBuf mul k 2 shl uint get vkoIoBuf add mul k 2 1 8
 vk_w32 add 16384 mul k 4 shl b16 16
 end
-if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT add L2V_WT_BASE pos mul nel 4
+if not vk_stage_batch_append_buf vkIo 16384 VK_BUF_WT add wtBaseOff pos mul nel 4
 vk_stage_batch_reset
 ret false
 end
@@ -373,7 +380,7 @@ end
 Cout = get stD0 ti
 Cin = get stD1 ti
 K = mul get stD2 ti mul get stD3 ti get stD4 ti
-if not vko_st_load_conv_bf16 fd add db get stOff ti add L2V_WT_BASE pos Cout Cin K 0
+if not vko_st_load_conv_bf16 fd add db get stOff ti add wtBaseOff pos Cout Cin K 0
 vk_stage_batch_reset
 ret false
 end
@@ -424,7 +431,7 @@ ret true
 end
 
 fn l2v_conv3d offIn ulong offOut ulong wOff ulong bOff ulong Cin ulong Cout ulong to bool
-wtBase = add get vkBufH VK_BUF_WT L2V_WT_BASE
+wtBase = add get vkBufH VK_BUF_WT l2v_wt_base
 T = get l2vDims 0
 H = get l2vDims 1
 W = get l2vDims 2
@@ -462,7 +469,7 @@ ret true
 end
 
 fn l2v_resblock blk ulong ridx ulong offIn ulong offOut ulong C ulong to bool
-wtBase = add get vkBufH VK_BUF_WT L2V_WT_BASE
+wtBase = add get vkBufH VK_BUF_WT l2v_wt_base
 onesVa = add wtBase get l2vOnesOff 0
 THW = mul get l2vDims 0 mul get l2vDims 1 get l2vDims 2
 rb = mul add mul blk 8 ridx 4
@@ -531,7 +538,7 @@ ret true
 end
 
 fn l2v_decode T ulong H ulong W ulong to bool
-wtBase = add get vkBufH VK_BUF_WT L2V_WT_BASE
+wtBase = add get vkBufH VK_BUF_WT l2v_wt_base
 onesVa = add wtBase get l2vOnesOff 0
 put l2vDims 0 T
 put l2vDims 1 H
@@ -590,7 +597,7 @@ nb = get stSize ti
 nel = div nb 2
 pos = and add get l2vEncPos 0 255 not ulong 255
 if eq get stNdims ti 1
-if gt add pos mul nel 4 L2V_ENC_CAP
+if gt add pos mul nel 4 get vkBufSz VK_BUF_LORA
 put vkoDstBuf 0 0
 vk_stage_batch_reset
 ret false
@@ -613,7 +620,7 @@ end
 put l2vTensorOff ti pos
 put l2vEncPos 0 add pos mul nel 4
 else
-if gt add pos nb L2V_ENC_CAP
+if gt add pos nb get vkBufSz VK_BUF_LORA
 put vkoDstBuf 0 0
 vk_stage_batch_reset
 ret false

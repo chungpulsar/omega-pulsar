@@ -33,6 +33,7 @@ global qwTensorType uint 8192
 global qwWtPos ulong 1
 global qwBatchOpen ulong 1
 global qwBatchCount ulong 1
+global qwStreamMode ulong 1
 global qwIoBuf uchar 1048576
 global qwEmbRow f32 2560
 global qwHostBuf f32 32768
@@ -220,11 +221,24 @@ ret vk_upload_file_direct fd fileOff VK_BUF_WT dstOff nb
 end
 
 note Load all Qwen3-VL transformer tensors (skipping token_embd which is looked up on CPU!) into WT0
+note When VK_BUF_WT < 3.5 GiB (8 GB low-VRAM mode), enable layer-by-layer streaming (qwStreamMode=1).
 fn qw_load_weights to bool
 fd = get ggFd 0
 nt = get ggTensorCount 0
 db = get ggDataBase 0
+wtCap = get vkBufSz VK_BUF_WT
 put qwWtPos 0 0
+if lt wtCap 3758096384
+put qwStreamMode 0 1
+ti = ulong 0
+while lt ti nt bound 8192
+put qwTensorOff ti 0
+put qwTensorType ti get ggType ti
+ti = add ti 1
+end
+ret true
+end
+put qwStreamMode 0 0
 vk_stage_batch_reset
 ti = ulong 0
 while lt ti nt bound 8192
@@ -257,7 +271,7 @@ end
 if not skip_t
 nb = qw_tensor_bytes ti
 pos = and add get qwWtPos 0 255 not ulong 255
-if gt add pos nb 3758096384
+if gt add pos nb wtCap
 vk_stage_batch_reset
 ret false
 end
@@ -269,6 +283,38 @@ put qwTensorOff ti pos
 put qwWtPos 0 add pos nb
 end
 ti = add ti 1
+end
+ret vk_stage_batch_flush
+end
+
+fn qw_stream_append ti ulong to bool
+if ge ti get ggTensorCount 0
+ret false
+end
+fd = get ggFd 0
+db = get ggDataBase 0
+nb = qw_tensor_bytes ti
+pos = and add get qwWtPos 0 255 not ulong 255
+if gt add pos nb get vkBufSz VK_BUF_WT
+ret false
+end
+if not vk_stage_batch_append_file fd add db get ggOff ti VK_BUF_WT pos nb
+ret false
+end
+put qwTensorOff ti pos
+put qwWtPos 0 add pos nb
+ret true
+end
+
+fn qw_stream_layer lay ulong to bool
+if not qw_flush
+ret false
+end
+put qwWtPos 0 0
+vk_stage_batch_reset
+if or not qw_stream_append ulong qw_find_blk lay qwSufAn or not qw_stream_append ulong qw_find_blk lay qwSufAq or not qw_stream_append ulong qw_find_blk lay qwSufAk or not qw_stream_append ulong qw_find_blk lay qwSufAv or not qw_stream_append ulong qw_find_blk lay qwSufAqn or not qw_stream_append ulong qw_find_blk lay qwSufAkn or not qw_stream_append ulong qw_find_blk lay qwSufAo or not qw_stream_append ulong qw_find_blk lay qwSufFn or not qw_stream_append ulong qw_find_blk lay qwSufFg or not qw_stream_append ulong qw_find_blk lay qwSufFu not qw_stream_append ulong qw_find_blk lay qwSufFd
+vk_stage_batch_reset
+ret false
 end
 ret vk_stage_batch_flush
 end
@@ -415,6 +461,11 @@ stg = add get vkState 14 16384
 slot = ulong 0
 lay = ulong 0
 while lt lay 32 bound 32
+if ne get qwStreamMode 0 0
+if not qw_stream_layer lay
+ret false
+end
+end
 t_an = ulong qw_find_blk lay qwSufAn
 t_aq = ulong qw_find_blk lay qwSufAq
 t_ak = ulong qw_find_blk lay qwSufAk
@@ -534,6 +585,11 @@ note Run all 36 Qwen3-VL 4B transformer layers on GPU for T tokens in WORK[QW_W_
 fn qw_forward_36 T ulong to bool
 lay = ulong 0
 while lt lay QW_LAYERS bound 36
+if ne get qwStreamMode 0 0
+if not qw_stream_layer lay
+ret false
+end
+end
 t_an = ulong qw_find_blk lay qwSufAn
 t_aq = ulong qw_find_blk lay qwSufAq
 t_ak = ulong qw_find_blk lay qwSufAk
@@ -639,6 +695,20 @@ end
 
 note Final output RMSNorm: X -> OUT
 t_on = ulong qw_find_name qwOutNorm len qwOutNorm
+if ne get qwStreamMode 0 0
+if not qw_flush
+ret false
+end
+put qwWtPos 0 0
+vk_stage_batch_reset
+if not qw_stream_append t_on
+vk_stage_batch_reset
+ret false
+end
+if not vk_stage_batch_flush
+ret false
+end
+end
 if not qw_rmsnorm QW_W_X t_on QW_W_OUT T QW_DIM
 ret false
 end

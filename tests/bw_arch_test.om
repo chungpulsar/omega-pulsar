@@ -1,0 +1,157 @@
+note SPDX-License-Identifier: MIT
+note Host unit test + negative-control mutants for src/gpu/bw_arch.om.
+
+text t_pass "BW_ARCH_TEST PASS\n"
+text t_fail "BW_ARCH_TEST FAIL step="
+
+fn bw_fail step ulong to int
+  ign = write 2 t_fail 0 len t_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 10 10
+  put b 1 uchar add 48 rem step 10
+  put b 2 10
+  ign2 = write 2 b 0 3
+  ret 1
+end
+
+fn main to int
+  note Positive checks: Ada (sm_89) chip table
+  if not bw_is_ada GPU_ARCH_ADA
+    ret bw_fail 1
+  end
+  if bw_is_blackwell GPU_ARCH_ADA
+    ret bw_fail 2
+  end
+  if ne bw_chip_sm GPU_ARCH_ADA 0x02 89
+    ret bw_fail 3
+  end
+  if ne bw_chip_sm GPU_ARCH_ADA 0x03 89
+    ret bw_fail 4
+  end
+  if ne bw_chip_sm GPU_ARCH_ADA 0x04 89
+    ret bw_fail 5
+  end
+  if ne bw_chip_sm GPU_ARCH_ADA 0x06 89
+    ret bw_fail 6
+  end
+  if ne bw_chip_sm GPU_ARCH_ADA 0x07 89
+    ret bw_fail 7
+  end
+
+  note Positive checks: Blackwell (sm_120) chip table
+  if not bw_is_blackwell GPU_ARCH_BLACKWELL
+    ret bw_fail 8
+  end
+  if bw_is_ada GPU_ARCH_BLACKWELL
+    ret bw_fail 9
+  end
+  if ne bw_chip_sm GPU_ARCH_BLACKWELL 0x02 120
+    ret bw_fail 10
+  end
+  if ne bw_chip_sm GPU_ARCH_BLACKWELL 0x03 120
+    ret bw_fail 11
+  end
+  if ne bw_chip_sm GPU_ARCH_BLACKWELL 0x05 120
+    ret bw_fail 12
+  end
+  if ne bw_chip_sm GPU_ARCH_BLACKWELL 0x06 120
+    ret bw_fail 13
+  end
+  if ne bw_chip_sm GPU_ARCH_BLACKWELL 0x07 120
+    ret bw_fail 14
+  end
+
+  note Positive checks: NVRM class IDs
+  if ne bw_compute_class GPU_ARCH_ADA 0xc9c0
+    ret bw_fail 15
+  end
+  if ne bw_dma_class GPU_ARCH_ADA 0xc7b5
+    ret bw_fail 16
+  end
+  if ne bw_gpfifo_class GPU_ARCH_ADA 0xc56f
+    ret bw_fail 17
+  end
+  if ne bw_compute_class GPU_ARCH_BLACKWELL 0xcdc0
+    ret bw_fail 18
+  end
+  if ne bw_dma_class GPU_ARCH_BLACKWELL 0xc9b5
+    ret bw_fail 19
+  end
+  if ne bw_gpfifo_class GPU_ARCH_BLACKWELL 0xc96f
+    ret bw_fail 20
+  end
+
+  note Positive checks: VRAM tiering (8, 12, 16, 24, 32 GB)
+  if ne bw_vram_tier 8589934592 8
+    ret bw_fail 21
+  end
+  if ne bw_vram_tier 12884901888 12
+    ret bw_fail 22
+  end
+  if ne bw_vram_tier 17179869184 16
+    ret bw_fail 23
+  end
+  if ne bw_vram_tier 25757220864 24
+    ret bw_fail 24
+  end
+  if ne bw_vram_tier 34359738368 32
+    ret bw_fail 25
+  end
+
+  note Negative controls: unknown arch/impl must fail closed to 0
+  if ne bw_chip_sm 0x170 0x02 0
+    ret bw_fail 26
+  end
+  if ne bw_chip_sm GPU_ARCH_BLACKWELL 0x99 0
+    ret bw_fail 27
+  end
+  if ne bw_compute_class 0x999 0
+    ret bw_fail 28
+  end
+
+  note Positive check: QMD v5.00 descriptor packing & round-trip
+  qmd = new uint 128 0
+  bw_qmd_v5_init qmd
+  bw_qmd_v5_set_grid qmd 64 32 1
+  bw_qmd_v5_set_cta qmd 256 1 1 64 4096
+  bw_qmd_v5_set_code qmd 0x1000010000
+  bw_qmd_v5_set_cb0 qmd 0x1000020000 512
+  if not bw_qmd_v5_validate qmd
+    ret bw_fail 29
+  end
+  if ne bw_qmd_v5_code_va qmd 0x1000010000
+    ret bw_fail 30
+  end
+  if ne bw_qmd_v5_cb0_va qmd 0x1000020000
+    ret bw_fail 31
+  end
+
+  note Negative-control mutant 1: wrong QMD major version (v3 instead of v5) must fail validation
+  put qmd 0 3
+  if bw_qmd_v5_validate qmd
+    ret bw_fail 32
+  end
+
+  note Negative-control mutant 2: zero grid dimension must fail validation
+  bw_qmd_v5_init qmd
+  bw_qmd_v5_set_grid qmd 64 0 1
+  bw_qmd_v5_set_cta qmd 256 1 1 64 4096
+  bw_qmd_v5_set_code qmd 0x1000010000
+  bw_qmd_v5_set_cb0 qmd 0x1000020000 512
+  if bw_qmd_v5_validate qmd
+    ret bw_fail 33
+  end
+
+  note Negative-control mutant 3: misaligned shader PC VA (not 256B aligned) must fail validation
+  bw_qmd_v5_init qmd
+  bw_qmd_v5_set_grid qmd 64 32 1
+  bw_qmd_v5_set_cta qmd 256 1 1 64 4096
+  bw_qmd_v5_set_code qmd 0x1000010080
+  bw_qmd_v5_set_cb0 qmd 0x1000020000 512
+  if bw_qmd_v5_validate qmd
+    ret bw_fail 34
+  end
+
+  ign = write 1 t_pass 0 len t_pass
+  ret 0
+end

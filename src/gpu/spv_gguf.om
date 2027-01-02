@@ -772,8 +772,8 @@ end
 note =========================================================================
 note On-GPU Q8_0 Split Repacker (#22):
 note Reads raw GGUF Q8_0 (34B/block, 2-block pairs = 68B = 17 uint32s) from buf_var (16=WT0, 17=WT1)
-note Writes aligned [quants: nPairs*16 u32 | scales: nPairs u32] into WORK[0] (buf 15).
-note Push constants: pc[0]=srcWordOff (srcByteOff>>2), pc[1]=nPairs, pc[2]=offS_u32 (nPairs*16)
+note Writes aligned [quants: nPairs*16 u32 | scales: nPairs u32] into WORK[dstWordOff] (buf 15).
+note Push constants: pc[0]=srcWordOff (srcByteOff>>2), pc[1]=nPairs, pc[2]=offS_u32 (nPairs*16), pc[3]=dstWordOff
 note LocalSize(256, 1, 1), dispatch gx = (nPairs + 255) / 256
 note =========================================================================
 fn emit_q8_repack_buf buf_var uint to ulong
@@ -795,16 +795,18 @@ spv_i3 61 6 66 65
 spv_load_pc 67 68 27
 spv_load_pc 69 70 28
 spv_load_pc 75 76 30
+spv_load_pc 200 201 48
 
 spv_i4 176 9 77 66 70
 spv_i2 247 250 0
 spv_i3 250 77 78 250
 
 spv_i1 248 78
-note wBase = srcWordOff + idx * 17 (%71), dstQ = idx << 4 (%72)
+note wBase = srcWordOff + idx * 17 (%71), dstQ = dstWordOff + (idx << 4) (%202)
 spv_i4 132 6 79 66 40
 spv_i4 128 6 71 68 79
 spv_i4 196 6 72 66 42
+spv_i4 128 6 202 201 72
 
 note Load w[0] (%74), then stream w[1..8] -> q0[0..7] via PRMT 0x5432 -> WORK[dstQ + 0..7]
 spv_load_u32 buf_var 73 74 71
@@ -818,18 +820,19 @@ wPrev = add uint 82 mul sub k 1 7
 end
 spv_prmt add bi 3 wPrev add bi 2 45
 if eq k 0
-spv_store_u32 15 add bi 5 72 add bi 3
+spv_store_u32 15 add bi 5 202 add bi 3
 else
-spv_i4 128 6 add bi 4 72 add uint 45 k
+spv_i4 128 6 add bi 4 202 add uint 45 k
 spv_store_u32 15 add bi 5 add bi 4 add bi 3
 end
 end
 
-note Pack both fp16 scales from w[0] (lo16) & w[8] (hi16, id=131) -> WORK[offS_u32 + idx]
+note Pack both fp16 scales from w[0] (lo16) & w[8] (hi16, id=131) -> WORK[dstWordOff + offS_u32 + idx]
 spv_i4 199 6 140 74 43
 spv_i4 199 6 141 131 44
 spv_i4 197 6 142 140 141
-spv_i4 128 6 143 76 66
+spv_i4 128 6 203 201 76
+spv_i4 128 6 143 203 66
 spv_store_u32 15 144 143 142
 
 note Block 1 quants w[9..16] are already 4B-aligned -> copy directly to WORK[dstQ + 8..15]
@@ -837,7 +840,7 @@ for k uint 8
 bi = add uint 150 mul k 6
 spv_i4 128 6 bi 71 add uint 54 k
 spv_load_u32 buf_var add bi 1 add bi 2 bi
-spv_i4 128 6 add bi 3 72 add uint 53 k
+spv_i4 128 6 add bi 3 202 add uint 53 k
 spv_store_u32 15 add bi 4 add bi 3 add bi 2
 end
 spv_i1 249 250

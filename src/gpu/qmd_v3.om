@@ -52,7 +52,56 @@ fn vk_call_rt slot ulong to ulong
   ret 0
 end
 
-fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
+fn ada_read_vram_env to ulong
+  c = envcnt
+  kl = len adaEnvVram
+  i = ulong 0
+  while lt long i c bound 100000
+    k = envread i adaEnvBuf 0 63
+    if gt k long kl
+      uk = ulong k
+      ok = true
+      for j ulong kl bound 32
+        if ne get adaEnvBuf j get adaEnvVram j
+          ok = false
+          break
+        end
+      end
+      if ok
+        v = ulong 0
+        p = kl
+        while lt p uk bound 32
+          ch = get adaEnvBuf p
+          if and ge ch 48 le ch 57
+            v = add mul v 10 ulong sub ch 48
+          else
+            break
+          end
+          p = add p 1
+        end
+        if gt v 0
+          ret mul v 1048576
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn vk_vram_budget to ulong
+  b = get vkState 20
+  if gt b 0
+    ret b
+  end
+  t = get vkState 15
+  if gt t 0
+    ret t
+  end
+  ret 25769803776
+end
+
+fn vk_init_ctx to bool
   put adaNextVa 0 68719476736
   put adaSeq 0 3472883713
   put adaSemSeq 0 1
@@ -122,6 +171,66 @@ fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
     ret false
   end
   put adaObj 2 subd
+
+  note Query live GPU architecture (NV2080_CTRL_CMD_MC_GET_ARCH_INFO = 0x20801701)
+  put vkState 18 0x190
+  put vkState 19 0
+  ada_pzero
+  if ada_rm_ctrl subd 0x20801701 16
+    put vkState 18 ulong ada_pget 0
+    put vkState 19 ulong ada_pget 4
+  end
+  note Fail-closed cleanly on Blackwell (0x1b0) until sm_120 SASS backend is silicon-verified
+  if eq get vkState 18 0x1b0
+    ign_bw = write 2 adaErrBw 0 len adaErrBw
+    ret false
+  end
+
+  note Query live GPU VRAM total & free (NV2080_CTRL_CMD_FB_GET_INFO_V2 = 0x20801303)
+  note Indices: 7=RAM_SIZE (KiB), 9=HEAP_SIZE (KiB), 18=HEAP_FREE (KiB)
+  vtot = ulong 25769803776
+  vfree = ulong 0
+  ada_pzero
+  ada_pput 0 3
+  ada_pput 4 7
+  ada_pput 12 9
+  ada_pput 20 18
+  if ada_rm_ctrl subd 0x20801303 1028
+    tkb = ulong ada_pget 8
+    fkb = ulong ada_pget 24
+    if gt tkb 0
+      vtot = mul tkb 1024
+    end
+    if gt fkb 0
+      vfree = mul fkb 1024
+    end
+  end
+  put vkState 15 vtot
+  if eq vfree 0
+    vfree = vtot
+  end
+  put vkState 17 vfree
+  note Effective VRAM budget: explicit OMEGAPULSAR_VRAM_MB override, else live vfree - 512 MiB margin (when vfree < vtot)
+  eb = ada_read_vram_env
+  if gt eb 0
+    if lt eb vtot
+      put vkState 20 eb
+    else
+      put vkState 20 vtot
+    end
+  else
+    margin = ulong 536870912
+    if and gt vfree 1073741824 lt vfree vtot
+      if gt vfree margin
+        put vkState 20 sub vfree margin
+      else
+        put vkState 20 vfree
+      end
+    else
+      put vkState 20 vtot
+    end
+  end
+
   for i ulong 2 bound 2
     ru = fopen adaNvUvm 0 len adaNvUvm 524290 0
     if lt ru 0
@@ -232,7 +341,10 @@ fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
   put adaSlot 3 ulong s3
   put adaSlot 4 ulong s4
   put adaSlot 5 ulong s5
+  ret true
+end
 
+fn vk_init_arenas work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
   note Allocate WORK, WT, LORA (GDDR6X VRAM) and STAGE (CPU-cached coherent SYSMEM)
   bw = ada_alloc_mem work_sz 1
   bt = ada_alloc_mem wt_sz 1
@@ -253,7 +365,6 @@ fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
   put vkState 11 get adaMAddr ulong bs
   put vkState 12 stage_sz
   put vkState 14 ADA_IO_TAG
-  put vkState 15 25769803776
   put vkState 16 add add work_sz wt_sz add lora_sz stage_sz
 
   note Initialize Compute subchannel 1 (ADA_COMPUTE_A) & Copy subchannel 4 (AMPERE_DMA_COPY_B)
@@ -301,6 +412,13 @@ fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
   put adaCmdUsed 0 0
   put adaDispCnt 0 0
   ret true
+end
+
+fn vk_init work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
+  if not vk_init_ctx
+    ret false
+  end
+  ret vk_init_arenas work_sz wt_sz lora_sz stage_sz
 end
 
 fn vk_create_pipeline spv_off ulong spv_sz ulong to ulong
