@@ -1,0 +1,517 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note Pure-Omega integration & negative-control test for bin/tts-synth.
+note Tests --help, --voices, af_heart + am_adam 24 kHz WAV synthesis & RIFF/WAVE header,
+note and 8 negative-control mutants (every mutant exits non-zero and writes zero file).
+
+const O_RDONLY   int 0
+const O_WRONLY   int 1
+
+global g_pout    uchar 8
+global g_av      uchar 4096
+global g_av_n    ulong 1
+global g_av_c    ulong 1
+global g_st      uchar 4
+global g_out     uchar 16384
+global g_out_n   ulong 1
+global g_hdr     uchar 64
+global g_bigtxt  uchar 1025
+global g_use_tmp uint 1
+
+text t_bin_rel   "./bin/tts-synth"
+text t_bin_tmp   "/tmp/tts-synth"
+text t_devnull   "/dev/null"
+
+text t_f_help    "--help"
+text t_f_voices  "--voices"
+text t_f_voice   "--voice"
+text t_f_speed   "--speed"
+text t_f_out     "--out"
+text t_f_bogus   "--bogus"
+
+text t_v_af      "af_heart"
+text t_v_am      "am_adam"
+text t_v_bf      "bf_emma"
+text t_v_bm      "bm_george"
+text t_v_bad     "bad_voice"
+
+text t_s_ok      "1.25"
+text t_s_low     "0.1"
+text t_s_high    "5.0"
+text t_s_abc     "abc"
+
+text t_txt_af    "Hello from OmegaPulsar voice studio!"
+text t_txt_am    "Deterministic twenty four kilohertz narration."
+text t_txt_short "Hello world"
+text t_txt_empty ""
+
+text t_p_af      "/tmp/tts_test_af.wav"
+text t_p_am      "/tmp/tts_test_am.wav"
+text t_p_nc1     "/tmp/tts_test_nc1.wav"
+text t_p_nc2     "/tmp/tts_test_nc2.wav"
+text t_p_nc3     "/tmp/tts_test_nc3.wav"
+text t_p_nc4     "/tmp/tts_test_nc4.wav"
+text t_p_nc5     "/tmp/tts_test_nc5.wav"
+text t_p_nc6     "/tmp/tts_test_nc6.wav"
+text t_p_nc8     "/tmp/tts_test_nc8.wav"
+
+text t_pat_usage "Usage: tts-synth"
+text t_pat_ok_af "OK /tmp/tts_test_af.wav "
+text t_pat_ok_am "OK /tmp/tts_test_am.wav "
+
+text t_pass      "TTS_SYNTH_TEST PASS\n"
+text t_fail_pfx  "TTS_SYNTH_TEST FAIL step="
+
+fn put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn fail_step step ulong to int
+  put_s 2 t_fail_pfx
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign = write 2 b 0 4
+  ret 1
+end
+
+fn fd_le buf view uchar * off ulong to int
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  b2 = uint get buf add off 2
+  b3 = uint get buf add off 3
+  ret int or or or b0 shl b1 8 shl b2 16 shl b3 24
+end
+
+fn rd_u16_le buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn rd_u32_le buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  b2 = ulong get buf add off 2
+  b3 = ulong get buf add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn av_reset to void
+  put g_av_n 0 2
+  put g_av_c 0 0
+end
+
+fn av_push_n s view uchar * n ulong to void
+  p = get g_av_n 0
+  put g_av p uchar and n 255
+  put g_av add p 1 uchar and shr n 8 255
+  i = ulong 0
+  while lt i n bound 2048
+    put g_av add add p 2 i get s i
+    i = add i 1
+  end
+  put g_av_n 0 add add p 2 n
+  c = add get g_av_c 0 1
+  put g_av_c 0 c
+  put g_av 0 uchar and c 255
+  put g_av 1 uchar and shr c 8 255
+end
+
+fn av_push s view uchar * to void
+  av_push_n s len s
+end
+
+fn av_push_bin to void
+  if ne get g_use_tmp 0 0
+    av_push t_bin_tmp
+  else
+    av_push t_bin_rel
+  end
+end
+
+fn contains_pat buf view uchar * blen ulong pat view uchar * to int
+  pl = len pat
+  if or eq pl 0 gt pl blen
+    ret 0
+  end
+  lim = add sub blen pl 1
+  i = ulong 0
+  while lt i lim bound 16384
+    ok = int 1
+    j = ulong 0
+    while lt j pl bound 256
+      if ne get buf add i j get pat j
+        ok = int 0
+        break
+      end
+      j = add j 1
+    end
+    if eq ok 1
+      ret 1
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn file_exists path view uchar * to bool
+  fdl = fopen path 0 len path O_RDONLY 0
+  if lt fdl 0
+    ret false
+  end
+  ign = fclose int fdl
+  ret true
+end
+
+fn rm_if_exists path view uchar * to void
+  ign = unlink path 0 len path
+end
+
+fn verify_wav_file path view uchar * to bool
+  fdl = fopen path 0 len path O_RDONLY 0
+  if lt fdl 0
+    ret false
+  end
+  fd = int fdl
+  rd = read fd g_hdr 0 44
+  if ne rd 44
+    ign_c0 = fclose fd
+    ret false
+  end
+  ign_c1 = fclose fd
+
+  note Check RIFF....WAVEfmt  and 24 kHz 16-bit stereo PCM + data chunk
+  if ne get g_hdr 0 82
+    ret false
+  end
+  if ne get g_hdr 1 73
+    ret false
+  end
+  if ne get g_hdr 2 70
+    ret false
+  end
+  if ne get g_hdr 3 70
+    ret false
+  end
+  if ne get g_hdr 8 87
+    ret false
+  end
+  if ne get g_hdr 9 65
+    ret false
+  end
+  if ne get g_hdr 10 86
+    ret false
+  end
+  if ne get g_hdr 11 69
+    ret false
+  end
+  if ne get g_hdr 12 102
+    ret false
+  end
+  if ne get g_hdr 13 109
+    ret false
+  end
+  if ne get g_hdr 14 116
+    ret false
+  end
+  if ne get g_hdr 15 32
+    ret false
+  end
+  ftag = rd_u16_le g_hdr 20
+  ch = rd_u16_le g_hdr 22
+  sr = rd_u32_le g_hdr 24
+  bps = rd_u16_le g_hdr 34
+  if or ne ftag 1 or ne ch 2 or ne sr 24000 ne bps 16
+    ret false
+  end
+  if ne get g_hdr 36 100
+    ret false
+  end
+  if ne get g_hdr 37 97
+    ret false
+  end
+  if ne get g_hdr 38 116
+    ret false
+  end
+  if ne get g_hdr 39 97
+    ret false
+  end
+  data_sz = rd_u32_le g_hdr 40
+  if eq data_sz 0
+    ret false
+  end
+  riff_sz = rd_u32_le g_hdr 4
+  if ne riff_sz add 36 data_sz
+    ret false
+  end
+  ret true
+end
+
+fn run_cmd quiet_err int to int
+  put g_out_n 0 0
+  if lt pipefds g_pout 0 8 0 0
+    ret -10
+  end
+  out_r = fd_le g_pout 0
+  out_w = fd_le g_pout 4
+  pid = fork
+  if lt pid 0
+    ign0 = fclose out_r
+    ign1 = fclose out_w
+    ret -11
+  end
+  if eq pid 0
+    if ne out_w 1
+      if lt dupfd out_w 1 0 0
+        exit 127
+      end
+      ign_cw = fclose out_w
+    end
+    if ne quiet_err 0
+      dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+      if ge dn 0
+        dn_i = int dn
+        ign_de = dupfd dn_i 2 0
+        ign_dc = fclose dn_i
+      end
+    end
+    ign_or = fclose out_r
+    ex0 = execprog g_av 0 get g_av_n 0
+    exit 127
+  end
+  ign_p = fclose out_w
+  tot = ulong 0
+  while lt tot 16380 bound 1024
+    rd = read out_r g_out tot sub 16380 tot
+    if lt rd 0
+      if eq rd -4
+        continue
+      end
+      break
+    end
+    if eq rd 0
+      break
+    end
+    tot = add tot ulong rd
+  end
+  ign_r = fclose out_r
+  put g_out_n 0 tot
+  w = waitpid int pid g_st 0 4 0
+  if ne w pid
+    ret -12
+  end
+  if ne get g_st 0 0
+    ret -13
+  end
+  ret int get g_st 1
+end
+
+fn cleanup_all to void
+  rm_if_exists t_p_af
+  rm_if_exists t_p_am
+  rm_if_exists t_p_nc1
+  rm_if_exists t_p_nc2
+  rm_if_exists t_p_nc3
+  rm_if_exists t_p_nc4
+  rm_if_exists t_p_nc5
+  rm_if_exists t_p_nc6
+  rm_if_exists t_p_nc8
+end
+
+fn main to int
+  if file_exists t_bin_rel
+    put g_use_tmp 0 0
+  else
+    if file_exists t_bin_tmp
+      put g_use_tmp 0 1
+    else
+      ret fail_step 1
+    end
+  end
+
+  cleanup_all
+
+  note Test 1: --help exits 0 and prints usage
+  av_reset
+  av_push_bin
+  av_push t_f_help
+  rc = run_cmd 0
+  if or ne rc 0 eq contains_pat g_out get g_out_n 0 t_pat_usage 0
+    cleanup_all
+    ret fail_step 10
+  end
+
+  note Test 2: --voices exits 0 and lists all 4 supported voices
+  av_reset
+  av_push_bin
+  av_push t_f_voices
+  rc = run_cmd 0
+  n = get g_out_n 0
+  if ne rc 0
+    cleanup_all
+    ret fail_step 11
+  end
+  if or eq contains_pat g_out n t_v_af 0 or eq contains_pat g_out n t_v_am 0 or eq contains_pat g_out n t_v_bf 0 eq contains_pat g_out n t_v_bm 0
+    cleanup_all
+    ret fail_step 12
+  end
+
+  note Test 3: Synthesize af_heart to /tmp/tts_test_af.wav
+  av_reset
+  av_push_bin
+  av_push t_f_voice
+  av_push t_v_af
+  av_push t_f_out
+  av_push t_p_af
+  av_push t_txt_af
+  rc = run_cmd 0
+  n = get g_out_n 0
+  if or ne rc 0 or eq contains_pat g_out n t_pat_ok_af 0 eq contains_pat g_out n t_v_af 0
+    cleanup_all
+    ret fail_step 20
+  end
+  if not verify_wav_file t_p_af
+    cleanup_all
+    ret fail_step 21
+  end
+
+  note Test 4: Synthesize am_adam with --speed 1.25 to /tmp/tts_test_am.wav
+  av_reset
+  av_push_bin
+  av_push t_f_voice
+  av_push t_v_am
+  av_push t_f_speed
+  av_push t_s_ok
+  av_push t_f_out
+  av_push t_p_am
+  av_push t_txt_am
+  rc = run_cmd 0
+  n = get g_out_n 0
+  if or ne rc 0 or eq contains_pat g_out n t_pat_ok_am 0 eq contains_pat g_out n t_v_am 0
+    cleanup_all
+    ret fail_step 22
+  end
+  if not verify_wav_file t_p_am
+    cleanup_all
+    ret fail_step 23
+  end
+
+  note Mutant 1: Unknown flag --bogus -> non-zero exit + zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_bogus
+  av_push t_f_out
+  av_push t_p_nc1
+  av_push t_txt_short
+  rc = run_cmd 1
+  if or eq rc 0 file_exists t_p_nc1
+    cleanup_all
+    ret fail_step 31
+  end
+
+  note Mutant 2: Unknown voice bad_voice -> non-zero exit + zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_voice
+  av_push t_v_bad
+  av_push t_f_out
+  av_push t_p_nc2
+  av_push t_txt_short
+  rc = run_cmd 1
+  if or eq rc 0 file_exists t_p_nc2
+    cleanup_all
+    ret fail_step 32
+  end
+
+  note Mutant 3: Invalid speed 0.1 -> non-zero exit + zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_speed
+  av_push t_s_low
+  av_push t_f_out
+  av_push t_p_nc3
+  av_push t_txt_short
+  rc = run_cmd 1
+  if or eq rc 0 file_exists t_p_nc3
+    cleanup_all
+    ret fail_step 33
+  end
+
+  note Mutant 4: Invalid speed 5.0 -> non-zero exit + zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_speed
+  av_push t_s_high
+  av_push t_f_out
+  av_push t_p_nc4
+  av_push t_txt_short
+  rc = run_cmd 1
+  if or eq rc 0 file_exists t_p_nc4
+    cleanup_all
+    ret fail_step 34
+  end
+
+  note Mutant 5: Invalid speed abc -> non-zero exit + zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_speed
+  av_push t_s_abc
+  av_push t_f_out
+  av_push t_p_nc5
+  av_push t_txt_short
+  rc = run_cmd 1
+  if or eq rc 0 file_exists t_p_nc5
+    cleanup_all
+    ret fail_step 35
+  end
+
+  note Mutant 6: Empty text -> non-zero exit + zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_p_nc6
+  av_push t_txt_empty
+  rc = run_cmd 1
+  if or eq rc 0 file_exists t_p_nc6
+    cleanup_all
+    ret fail_step 36
+  end
+
+  note Mutant 7: Missing --out -> non-zero exit
+  av_reset
+  av_push_bin
+  av_push t_f_voice
+  av_push t_v_af
+  av_push t_txt_short
+  rc = run_cmd 1
+  if eq rc 0
+    cleanup_all
+    ret fail_step 37
+  end
+
+  note Mutant 8: Oversized text (>1024 bytes) -> non-zero exit + zero output file
+  i = ulong 0
+  while lt i 1025 bound 1030
+    put g_bigtxt i 97
+    i = add i 1
+  end
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_p_nc8
+  av_push_n g_bigtxt 1025
+  rc = run_cmd 1
+  if or eq rc 0 file_exists t_p_nc8
+    cleanup_all
+    ret fail_step 38
+  end
+
+  cleanup_all
+  put_s 1 t_pass
+  ret 0
+end

@@ -54,6 +54,8 @@ global g_om_fit_buf uchar *
 global g_om_ov_buf uchar *
 const OM_JPG_BUF_CAP ulong 4194304
 global g_om_jpg_io uchar 4194304
+const OM_INS_BUF_CAP ulong 16777216
+global g_om_ins_buf uchar 16777216
 global g_om_ov_w uint 1
 global g_om_ov_h uint 1
 global g_om_ov_path uchar 4096
@@ -65,7 +67,7 @@ global g_om_trim_e uint 1
 global g_om_trim_he uint 1
 
 text t_om_ver_out "om-media 1.5.0\n"
-text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media audio <in.wav> --out <out.m4a>\n  om-media master <in.wav> --out <out.wav|out.m4a> [--sr <24000|48000>]\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n  om-media overlay <base.png|base.spv> <mark.png> <out.png|out.spv> [--x <px>] [--y <px>] [--opacity <0..100>] [--fps <1..120>]\n  om-media svg2png <in.svg> <out.png> [--size <WxH>] [--bg <RRGGBB>]\n  om-media jpg <in.png> --out <out.jpg> [--q <1..100>]\n  om-media jpg2png <in.jpg> --out <out.png>\n"
+text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media audio <in.wav> --out <out.m4a>\n  om-media master <in.wav> --out <out.wav|out.m4a> [--sr <24000|48000>]\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n  om-media overlay <base.png|base.spv> <mark.png> <out.png|out.spv> [--x <px>] [--y <px>] [--opacity <0..100>] [--fps <1..120>]\n  om-media svg2png <in.svg> <out.png> [--size <WxH>] [--bg <RRGGBB>]\n  om-media jpg <in.png> --out <out.jpg> [--q <1..100>]\n  om-media jpg2png <in.jpg> --out <out.png>\n  om-media inspect <file>\n"
 
 text t_om_f_ver "--version"
 text t_om_f_vers "-V"
@@ -82,6 +84,7 @@ text t_om_c_ov "overlay"
 text t_om_c_svg "svg2png"
 text t_om_c_jpg "jpg"
 text t_om_c_j2p "jpg2png"
+text t_om_c_ins "inspect"
 
 text t_om_f_font "--font"
 text t_om_f_text "--text"
@@ -125,6 +128,22 @@ text t_om_e_mst "om-media: audio mastering failed (silent or invalid input)\n"
 text t_om_e_wout "om-media: failed to write WAV output\n"
 text t_om_e_aud "om-media: AAC-LC audio encode failed\n"
 text t_om_e_mout "om-media: failed to write MP4 output\n"
+text t_om_e_ins "om-media: invalid or unreadable media input\n"
+text t_om_i_hdr "media\n"
+text t_om_i_f_png "format png\n"
+text t_om_i_f_jpg "format jpg\n"
+text t_om_i_f_spv "format spv1\n"
+text t_om_i_f_wav "format wav\n"
+text t_om_i_f_mp4 "format mp4\n"
+text t_om_i_f_m4a "format m4a\n"
+text t_om_i_k_bytes "bytes "
+text t_om_i_k_w "width "
+text t_om_i_k_h "height "
+text t_om_i_k_frames "frames "
+text t_om_i_k_fps "fps "
+text t_om_i_k_sr "sample_rate "
+text t_om_i_k_ch "channels "
+text t_om_i_k_dur "duration_ms "
 text t_om_nl "\n"
 
 fn th_col idx uint to uint
@@ -3019,6 +3038,124 @@ put_t 1 t_om_nl
 ret 0
 end
 
+fn om_put_kv_u64 k view uchar * v ulong to void
+put_t 1 k
+put_u64 1 v
+put_t 1 t_om_nl
+end
+
+fn om_cmd_inspect ac ulong to int
+if ne ac 3
+put_t 2 t_om_e_arg
+ret 2
+end
+an = om_arg_read 2
+if or le an 0 or gt an 4090 eq get g_om_arg 0 45
+put_t 2 t_om_e_arg
+ret 2
+end
+uan = ulong an
+k = ulong 0
+while lt k uan bound 4096
+put g_om_in k get g_om_arg k
+k = add k 1
+end
+put g_om_in_n 0 uan
+
+fdl = fopen g_om_in 0 uan O_RDONLY 0
+if lt fdl 0
+put_t 2 t_om_e_ins
+ret 1
+end
+fd = int fdl
+sz = fseek fd 0 SEEK_END
+if or le sz 0 gt sz 16777216
+ign0 = fclose fd
+put_t 2 t_om_e_ins
+ret 1
+end
+if lt fseek fd 0 SEEK_SET 0
+ign1 = fclose fd
+put_t 2 t_om_e_ins
+ret 1
+end
+in_len = ulong sz
+p = ulong 0
+while lt p in_len bound 10000000
+rn = read fd g_om_ins_buf p sub in_len p
+if le rn 0
+ign2 = fclose fd
+put_t 2 t_om_e_ins
+ret 1
+end
+p = add p ulong rn
+end
+ign3 = fclose fd
+
+fmt = minsp_probe_bytes g_om_ins_buf in_len
+if eq fmt MINSP_FMT_INVALID
+put_t 2 t_om_e_ins
+ret 1
+end
+
+put_t 1 t_om_i_hdr
+if eq fmt MINSP_FMT_PNG
+put_t 1 t_om_i_f_png
+else
+if eq fmt MINSP_FMT_JPG
+put_t 1 t_om_i_f_jpg
+else
+if eq fmt MINSP_FMT_SPV1
+put_t 1 t_om_i_f_spv
+else
+if eq fmt MINSP_FMT_WAV
+put_t 1 t_om_i_f_wav
+else
+if eq fmt MINSP_FMT_MP4
+put_t 1 t_om_i_f_mp4
+else
+if eq fmt MINSP_FMT_M4A
+put_t 1 t_om_i_f_m4a
+else
+put_t 2 t_om_e_ins
+ret 1
+end
+end
+end
+end
+end
+end
+
+om_put_kv_u64 t_om_i_k_bytes in_len
+
+if or eq fmt MINSP_FMT_PNG or eq fmt MINSP_FMT_JPG eq fmt MINSP_FMT_SPV1
+om_put_kv_u64 t_om_i_k_w minsp_width
+om_put_kv_u64 t_om_i_k_h minsp_height
+end
+
+if eq fmt MINSP_FMT_SPV1
+om_put_kv_u64 t_om_i_k_frames minsp_frames
+om_put_kv_u64 t_om_i_k_fps minsp_fps
+end
+
+if eq fmt MINSP_FMT_WAV
+om_put_kv_u64 t_om_i_k_sr minsp_sample_rate
+end
+
+if or eq fmt MINSP_FMT_WAV or eq fmt MINSP_FMT_JPG eq fmt MINSP_FMT_PNG
+om_put_kv_u64 t_om_i_k_ch minsp_channels
+end
+
+if or eq fmt MINSP_FMT_SPV1 or eq fmt MINSP_FMT_WAV or eq fmt MINSP_FMT_MP4 eq fmt MINSP_FMT_M4A
+dur = minsp_duration_ms
+if gt dur 0
+om_put_kv_u64 t_om_i_k_dur dur
+end
+end
+
+ret 0
+end
+
 fn main to int
 crc32_init
 ac = ulong argcnt
@@ -3081,6 +3218,9 @@ ret om_cmd_jpg ac
 end
 if eq om_tok_eq g_om_arg 0 un1 t_om_c_j2p 1
 ret om_cmd_jpg2png ac
+end
+if eq om_tok_eq g_om_arg 0 un1 t_om_c_ins 1
+ret om_cmd_inspect ac
 end
 
 put_t 2 t_om_e_arg

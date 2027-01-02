@@ -1,0 +1,544 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Standalone Kokoro-82M Voice / Narration CLI Tool (bin/tts-synth).
+note Composes with: hdr om2 + src/gpu/music_arch.om + src/gpu/tts_kokoro.om + tools/tts_synth.om.
+note Synthesizes 24 kHz 16-bit stereo WAV via kok_tokenize_text + kok_write_wav_24k,
+note verifies output with music_verify_wav == MUSIC_WAV_OK, writes atomically to --out,
+note and fails closed (non-zero exit, zero output file) on any invalid input.
+
+const TTS_O_WRONLY       int   1
+const TTS_O_CREAT        int   64
+const TTS_O_TRUNC        int   512
+const TTS_MODE_0644      int   420
+const TTS_MAX_PATH       ulong 1024
+const TTS_IO_CHUNK       ulong 65536
+
+global ttsArgBuf         uchar 2048
+global ttsVoiceBuf       uchar 64
+global ttsVoiceLen       ulong 1
+global ttsOutBuf         uchar 1032
+global ttsOutLen         ulong 1
+global ttsTextBuf        uchar 1032
+global ttsTextLen        ulong 1
+global ttsTmpPath        uchar 1040
+global ttsRenBuf         uchar 2088
+global ttsNumBuf         uchar 32
+
+text ttsT_usage          "Usage: tts-synth [--help] [--voices] [--voice <name>] [--speed <0.5..2.0>] --out <path.wav> \"<text>\"\n"
+text ttsT_voices         "af_heart\nam_adam\nbf_emma\nbm_george\n"
+text ttsT_def_voice      "af_heart"
+
+text ttsT_f_help         "--help"
+text ttsT_f_h            "-h"
+text ttsT_f_voices       "--voices"
+text ttsT_f_voice        "--voice"
+text ttsT_f_speed        "--speed"
+text ttsT_f_out          "--out"
+
+text ttsT_ok_pfx         "OK "
+text ttsT_sp             " "
+text ttsT_nl             "\n"
+
+text ttsT_e_flag         "error: unknown flag\n"
+text ttsT_e_val          "error: missing flag value\n"
+text ttsT_e_voice        "error: unknown voice\n"
+text ttsT_e_speed        "error: invalid speed (expected 0.5..2.0)\n"
+text ttsT_e_out          "error: missing or invalid --out path\n"
+text ttsT_e_text         "error: missing or empty text\n"
+text ttsT_e_tlen         "error: text exceeds 1024 bytes\n"
+text ttsT_e_extra        "error: unexpected extra positional argument\n"
+text ttsT_e_tok          "error: tokenization failed\n"
+text ttsT_e_synth        "error: synthesis failed\n"
+text ttsT_e_verify       "error: wav verification failed\n"
+text ttsT_e_io           "error: failed to write output wav\n"
+
+fn tts_put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn tts_put_u64 fd int v ulong to void
+  if eq v 0
+    put ttsNumBuf 0 48
+    ign0 = write fd ttsNumBuf 0 1
+    ret
+  end
+  n = ulong 0
+  cur = v
+  while gt cur 0 bound 24
+    put ttsNumBuf n uchar add 48 rem cur 10
+    cur = div cur 10
+    n = add n 1
+  end
+  i = ulong 0
+  half = div n 2
+  while lt i half bound 12
+    j = sub sub n 1 i
+    tmp = get ttsNumBuf i
+    put ttsNumBuf i get ttsNumBuf j
+    put ttsNumBuf j tmp
+    i = add i 1
+  end
+  ign1 = write fd ttsNumBuf 0 n
+end
+
+fn tts_eq_text buf view uchar * blen ulong s view uchar * to bool
+  if ne blen len s
+    ret false
+  end
+  if gt blen len buf
+    ret false
+  end
+  i = ulong 0
+  while lt i blen bound 256
+    if ne get buf i get s i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn tts_set_voice src view uchar * n ulong to bool
+  if or eq n 0 gt n len ttsVoiceBuf
+    ret false
+  end
+  if gt n len src
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 64
+    put ttsVoiceBuf i get src i
+    i = add i 1
+  end
+  put ttsVoiceLen 0 n
+  ret true
+end
+
+fn tts_set_out src view uchar * n ulong to bool
+  if or eq n 0 gt n TTS_MAX_PATH
+    ret false
+  end
+  if gt n len src
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 1024
+    put ttsOutBuf i get src i
+    i = add i 1
+  end
+  put ttsOutLen 0 n
+  ret true
+end
+
+fn tts_set_text src view uchar * n ulong to bool
+  if or eq n 0 gt n KOK_MAX_TEXT_BYTES
+    ret false
+  end
+  if gt n len src
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 1024
+    put ttsTextBuf i get src i
+    i = add i 1
+  end
+  put ttsTextLen 0 n
+  ret true
+end
+
+fn tts_path_safe path view uchar * n ulong to bool
+  if eq n 0
+    ret false
+  end
+  if gt n TTS_MAX_PATH
+    ret false
+  end
+  if gt n len path
+    ret false
+  end
+  seg_len = ulong 0
+  seg_dots = ulong 0
+  i = ulong 0
+  while lt i n bound 1024
+    c = get path i
+    if lt c 32
+      ret false
+    end
+    if eq c 127
+      ret false
+    end
+    if eq c 47
+      if and eq seg_len 2 eq seg_dots 2
+        ret false
+      end
+      seg_len = 0
+      seg_dots = 0
+    else
+      seg_len = add seg_len 1
+      if eq c 46
+        seg_dots = add seg_dots 1
+      end
+    end
+    i = add i 1
+  end
+  if and eq seg_len 2 eq seg_dots 2
+    ret false
+  end
+  ret true
+end
+
+note Parse strict positive decimal speed in [0.5, 2.0]. Returns < 0.0 on any error.
+fn tts_parse_speed buf view uchar * n ulong to f64
+  if eq n 0
+    ret f64 -1.0
+  end
+  if gt n 32
+    ret f64 -1.0
+  end
+  if gt n len buf
+    ret f64 -1.0
+  end
+  int_part = ulong 0
+  frac_part = ulong 0
+  frac_scale = ulong 1
+  seen_dot = false
+  seen_digit = false
+  frac_digits = ulong 0
+  i = ulong 0
+  while lt i n bound 32
+    c = get buf i
+    if eq c 46
+      if seen_dot
+        ret f64 -1.0
+      end
+      seen_dot = true
+    else
+      if and ge c 48 le c 57
+        seen_digit = true
+        d = ulong sub c 48
+        if not seen_dot
+          if gt int_part 1000
+            ret f64 -1.0
+          end
+          int_part = add mul int_part 10 d
+        else
+          if lt frac_digits 9
+            frac_part = add mul frac_part 10 d
+            frac_scale = mul frac_scale 10
+            frac_digits = add frac_digits 1
+          end
+        end
+      else
+        ret f64 -1.0
+      end
+    end
+    i = add i 1
+  end
+  if not seen_digit
+    ret f64 -1.0
+  end
+  val = add f64 int_part div f64 frac_part f64 frac_scale
+  if lt val f64 0.5
+    ret f64 -1.0
+  end
+  if gt val f64 2.0
+    ret f64 -1.0
+  end
+  ret val
+end
+
+fn tts_write_all_fd fd int data view uchar * n ulong to bool
+  sent = ulong 0
+  while lt sent n bound 65536
+    rem_b = sub n sent
+    chunk = rem_b
+    if gt chunk TTS_IO_CHUNK
+      chunk = TTS_IO_CHUNK
+    end
+    w = write fd data sent chunk
+    if lt w 0
+      if eq w -4
+        continue
+      end
+      ret false
+    end
+    if eq w 0
+      ret false
+    end
+    sent = add sent ulong w
+  end
+  ret eq sent n
+end
+
+fn tts_write_atomic path view uchar * path_len ulong data view uchar * n ulong to bool
+  if not tts_path_safe path path_len
+    ret false
+  end
+  if eq n 0
+    ret false
+  end
+  tmp_len = add path_len 4
+  if gt tmp_len len ttsTmpPath
+    ret false
+  end
+  i = ulong 0
+  while lt i path_len bound 1024
+    put ttsTmpPath i get path i
+    i = add i 1
+  end
+  put ttsTmpPath path_len 46
+  put ttsTmpPath add path_len 1 116
+  put ttsTmpPath add path_len 2 109
+  put ttsTmpPath add path_len 3 112
+
+  flags = or or TTS_O_WRONLY TTS_O_CREAT TTS_O_TRUNC
+  fdl = fopen ttsTmpPath 0 tmp_len flags TTS_MODE_0644
+  if lt fdl 0
+    ret false
+  end
+  fd = int fdl
+  if not tts_write_all_fd fd data n
+    ign_c0 = fclose fd
+    ign_u0 = unlink ttsTmpPath 0 tmp_len
+    ret false
+  end
+  if lt fclose fd 0
+    ign_u1 = unlink ttsTmpPath 0 tmp_len
+    ret false
+  end
+
+  pkt_len = add add 6 tmp_len path_len
+  if gt pkt_len len ttsRenBuf
+    ign_u2 = unlink ttsTmpPath 0 tmp_len
+    ret false
+  end
+  put ttsRenBuf 0 2
+  put ttsRenBuf 1 0
+  put ttsRenBuf 2 uchar and tmp_len 255
+  put ttsRenBuf 3 uchar and shr tmp_len 8 255
+  j = ulong 0
+  while lt j tmp_len bound 1040
+    put ttsRenBuf add 4 j get ttsTmpPath j
+    j = add j 1
+  end
+  off2 = add 4 tmp_len
+  put ttsRenBuf off2 uchar and path_len 255
+  put ttsRenBuf add off2 1 uchar and shr path_len 8 255
+  k = ulong 0
+  while lt k path_len bound 1024
+    put ttsRenBuf add add off2 2 k get path k
+    k = add k 1
+  end
+
+  rc_ren = renames ttsRenBuf 0 pkt_len 0
+  if lt rc_ren 0
+    ign_u3 = unlink ttsTmpPath 0 tmp_len
+    ret false
+  end
+  ret true
+end
+
+fn main to int
+  ac = ulong argcnt
+  if le ac 1
+    tts_put_s 2 ttsT_usage
+    ret 2
+  end
+
+  ign_def = tts_set_voice ttsT_def_voice len ttsT_def_voice
+  put ttsOutLen 0 0
+  put ttsTextLen 0 0
+
+  speed = f64 1.0
+  has_out = false
+  has_text = false
+  want_help = false
+  want_voices = false
+
+  idx = ulong 1
+  while lt idx ac bound 64
+    an = argread idx ttsArgBuf 0 2040
+    if lt an 0
+      tts_put_s 2 ttsT_e_flag
+      ret 2
+    end
+    al = ulong an
+
+    if or tts_eq_text ttsArgBuf al ttsT_f_help tts_eq_text ttsArgBuf al ttsT_f_h
+      want_help = true
+      idx = add idx 1
+      continue
+    end
+    if tts_eq_text ttsArgBuf al ttsT_f_voices
+      want_voices = true
+      idx = add idx 1
+      continue
+    end
+    if tts_eq_text ttsArgBuf al ttsT_f_voice
+      idx = add idx 1
+      if ge idx ac
+        tts_put_s 2 ttsT_e_val
+        ret 2
+      end
+      vn = argread idx ttsArgBuf 0 60
+      if le vn 0
+        tts_put_s 2 ttsT_e_voice
+        ret 2
+      end
+      vl = ulong vn
+      if not tts_set_voice ttsArgBuf vl
+        tts_put_s 2 ttsT_e_voice
+        ret 2
+      end
+      idx = add idx 1
+      continue
+    end
+    if tts_eq_text ttsArgBuf al ttsT_f_speed
+      idx = add idx 1
+      if ge idx ac
+        tts_put_s 2 ttsT_e_val
+        ret 2
+      end
+      sn = argread idx ttsArgBuf 0 60
+      if le sn 0
+        tts_put_s 2 ttsT_e_speed
+        ret 2
+      end
+      speed = tts_parse_speed ttsArgBuf ulong sn
+      if lt speed f64 0.0
+        tts_put_s 2 ttsT_e_speed
+        ret 2
+      end
+      idx = add idx 1
+      continue
+    end
+    if tts_eq_text ttsArgBuf al ttsT_f_out
+      idx = add idx 1
+      if ge idx ac
+        tts_put_s 2 ttsT_e_val
+        ret 2
+      end
+      on = argread idx ttsArgBuf 0 1028
+      if le on 0
+        tts_put_s 2 ttsT_e_out
+        ret 2
+      end
+      ol = ulong on
+      if not tts_set_out ttsArgBuf ol
+        tts_put_s 2 ttsT_e_out
+        ret 2
+      end
+      has_out = true
+      idx = add idx 1
+      continue
+    end
+
+    note Reject any unknown flag beginning with '-'
+    if and gt al 0 eq get ttsArgBuf 0 45
+      tts_put_s 2 ttsT_e_flag
+      ret 2
+    end
+
+    note Positional text argument
+    if has_text
+      tts_put_s 2 ttsT_e_extra
+      ret 2
+    end
+    if eq al 0
+      tts_put_s 2 ttsT_e_text
+      ret 2
+    end
+    if gt al KOK_MAX_TEXT_BYTES
+      tts_put_s 2 ttsT_e_tlen
+      ret 2
+    end
+    if not tts_set_text ttsArgBuf al
+      tts_put_s 2 ttsT_e_tlen
+      ret 2
+    end
+    has_text = true
+    idx = add idx 1
+  end
+
+  if want_help
+    tts_put_s 1 ttsT_usage
+    ret 0
+  end
+  if want_voices
+    tts_put_s 1 ttsT_voices
+    ret 0
+  end
+
+  if not has_out
+    tts_put_s 2 ttsT_e_out
+    ret 2
+  end
+  out_len = get ttsOutLen 0
+  if not tts_path_safe ttsOutBuf out_len
+    tts_put_s 2 ttsT_e_out
+    ret 2
+  end
+  if not has_text
+    tts_put_s 2 ttsT_e_text
+    ret 2
+  end
+
+  vlen = get ttsVoiceLen 0
+  vid_i = kok_voice_id ttsVoiceBuf vlen
+  if lt vid_i 0
+    tts_put_s 2 ttsT_e_voice
+    ret 2
+  end
+  vid = uint vid_i
+
+  tlen = get ttsTextLen 0
+  ph = new uint 1024 0
+  dur = new ulong 1024 0
+  rc_tok = kok_tokenize_text ttsTextBuf tlen speed ph dur
+  if ne rc_tok KOK_OK
+    tts_put_s 2 ttsT_e_tok
+    ret 3
+  end
+
+  ntoks = kok_tok_count
+  tot_frames = kok_tok_total_frames
+  if or eq ntoks 0 eq tot_frames 0
+    tts_put_s 2 ttsT_e_tok
+    ret 3
+  end
+
+  need_bytes = add 44 mul mul tot_frames KOK_HOP_SAMPLES 4
+  if gt need_bytes 3932160
+    tts_put_s 2 ttsT_e_synth
+    ret 4
+  end
+  wav = new uchar 3932160 0
+  rc_wav = kok_write_wav_24k vid ph dur ntoks wav
+  if ne rc_wav KOK_OK
+    tts_put_s 2 ttsT_e_synth
+    ret 4
+  end
+  if ne kok_last_wav_bytes need_bytes
+    tts_put_s 2 ttsT_e_synth
+    ret 4
+  end
+
+  vrc = music_verify_wav wav need_bytes
+  if ne vrc MUSIC_WAV_OK
+    tts_put_s 2 ttsT_e_verify
+    ret 5
+  end
+
+  if not tts_write_atomic ttsOutBuf out_len wav need_bytes
+    tts_put_s 2 ttsT_e_io
+    ret 6
+  end
+
+  tts_put_s 1 ttsT_ok_pfx
+  ign_o = write 1 ttsOutBuf 0 out_len
+  tts_put_s 1 ttsT_sp
+  tts_put_u64 1 need_bytes
+  tts_put_s 1 ttsT_sp
+  ign_v = write 1 ttsVoiceBuf 0 vlen
+  tts_put_s 1 ttsT_nl
+  ret 0
+end
