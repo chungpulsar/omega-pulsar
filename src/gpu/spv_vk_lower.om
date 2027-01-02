@@ -1980,42 +1980,16 @@ fn vks_prepare_spv spv_off ulong spv_sz ulong to ulong
   end
 
   note Standard SPIR-V 1.3 pass-through; inject OpCapability GroupNonUniformShuffle (65) if needed
-  note Also repair two known upstream SPIR-V 1.3 spec bugs for strict Vulkan 1.1 ICDs:
-  note   1) emit_g4_attn (bound=290, lx=256): OpFOrdLessThan(184) -> OpFOrdGreaterThan(186) on softmax max update
-  note   2) emit_vid_im2col3d_bf16 (bound=275, lx=16): split duplicate OpSelectionMerge %155 using fresh %275
+  note Also repair emit_g4_attn (bound=290, lx=256): OpFOrdLessThan(184) -> OpFOrdGreaterThan(186) on softmax max update
+  note (kept here so strict Vulkan 1.1 ICDs stay safe even if spv_sm89_cc skips 184/186).
   fixG4Max = and eq boundId 290 eq lx 256
-  fixIm3d = false
-  if and eq boundId 275 eq lx 16
-    sm155 = ulong 0
-    pi = ulong 5
-    while lt pi nw bound 16384
-      ph = get vksSpvIn pi
-      pw = ulong shr ph 16
-      po = and ph 65535
-      if and eq po 247 ge pw 3
-        if eq get vksSpvIn add pi 1 155
-          sm155 = add sm155 1
-        end
-      end
-      pi = add pi pw
-    end
-    if eq sm155 2
-      fixIm3d = true
-    end
-  end
   vs_reset
   for i ulong 5 bound 5
-    w0 = get vksSpvIn i
-    if and fixIm3d eq i 3
-      w0 = uint 276
-    end
-    vs_w w0
+    vs_w get vksSpvIn i
   end
   if and hasShfl not hasCapShfl
     vs_i1 17 65
   end
-  smSeen = ulong 0
-  in116 = false
   i = ulong 5
   while lt i nw bound 16384
     hdr = get vksSpvIn i
@@ -2028,44 +2002,8 @@ fn vks_prepare_spv spv_off ulong spv_sz ulong to ulong
       vs_w get vksSpvIn add i 3
       vs_w get vksSpvIn add i 4
     else
-      if and fixIm3d and eq op 248 and eq wc 2 eq get vksSpvIn add i 1 116
-        in116 = true
-      end
-      if and fixIm3d and eq op 248 and eq wc 2 eq get vksSpvIn add i 1 155
-        in116 = false
-        vs_i1 248 275
-        vs_i1 249 155
-        vs_w hdr
-        vs_w 155
-      else
-        if and fixIm3d and eq op 247 and eq wc 3 eq get vksSpvIn add i 1 155
-          smSeen = add smSeen 1
-          if eq smSeen 2
-            vs_w hdr
-            vs_w 275
-            vs_w get vksSpvIn add i 2
-          else
-            for j ulong wc bound 64
-              vs_w get vksSpvIn add i j
-            end
-          end
-        else
-          if and fixIm3d and eq smSeen 2 and eq op 250 and eq wc 4 eq get vksSpvIn add i 3 155
-            vs_w hdr
-            vs_w get vksSpvIn add i 1
-            vs_w get vksSpvIn add i 2
-            vs_w 275
-          else
-            if and fixIm3d and in116 and eq op 249 and eq wc 2 eq get vksSpvIn add i 1 155
-              vs_w hdr
-              vs_w 275
-            else
-              for j ulong wc bound 64
-                vs_w get vksSpvIn add i j
-              end
-            end
-          end
-        end
+      for j ulong wc bound 64
+        vs_w get vksSpvIn add i j
       end
     end
     i = add i wc

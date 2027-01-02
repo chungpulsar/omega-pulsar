@@ -16,6 +16,7 @@ text vstInfoBud " vramBudget_MB="
 text vstInfoVen " vendor=0x"
 text vstInfoDev " device=0x"
 text vstInfoExt " extHost="
+text vstInfoSsbo " maxSSBO="
 text vstNl "\n"
 
 global vstA f32 65536
@@ -139,6 +140,8 @@ fn main to int
   vst_put_hex get vkState 19
   vst_put_s vstInfoExt
   vst_put_u ulong get vksExtHostActive 0
+  vst_put_s vstInfoSsbo
+  vst_put_u get vksMaxSSBORange 0
   vst_put_s vstNl
 
   if eq get vkState 15 0
@@ -146,6 +149,31 @@ fn main to int
   end
   if gt vk_vram_budget get vkState 15
     vst_die 3
+  end
+  if lt get vksMaxSSBORange 0 134217728
+    vst_die 90
+  end
+  note Verify vks_update_dset clamps oversized (>vksMaxSSBORange) buffer range cleanly
+  savedBufSz = get vkBufSz VK_BUF_WT
+  put vkBufSz VK_BUF_WT add get vksMaxSSBORange 0 1048576
+  vks_update_dset
+  clampedRng = vk_r64 1752
+  put vkBufSz VK_BUF_WT savedBufSz
+  vks_update_dset
+  if ne clampedRng get vksMaxSSBORange 0
+    vst_die 91
+  end
+  note Verify fallback clamp when vksMaxSSBORange is zero (e.g. unpopulated device limit)
+  savedMaxRng = get vksMaxSSBORange 0
+  put vksMaxSSBORange 0 0
+  put vkBufSz VK_BUF_WT 8589934592
+  vks_update_dset
+  fbRng = vk_r64 1752
+  put vksMaxSSBORange 0 savedMaxRng
+  put vkBufSz VK_BUF_WT savedBufSz
+  vks_update_dset
+  if ne fbRng 4294967295
+    vst_die 92
   end
 
   base = get vkState 14

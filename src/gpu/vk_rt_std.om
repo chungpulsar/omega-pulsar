@@ -76,6 +76,7 @@ global vksFenceSeq uint 1
 global vksFencePend uchar 1
 global vksExtBuf uchar 131072
 global vksSpvBytes uchar 65536
+global vksMaxSSBORange ulong 1
 global vksErrCode long 1
 
 text vksExtHostName "VK_EXT_external_memory_host"
@@ -700,6 +701,13 @@ fn vks_update_dset to void
     if eq brng 0
       brng = ulong 4
     end
+    maxRng = get vksMaxSSBORange 0
+    if or eq maxRng 0 lt maxRng 134217728
+      maxRng = ulong 4294967295
+    end
+    if gt brng maxRng
+      brng = maxRng
+    end
     bio = add 1712 mul ui 24
     vk_w64 bio get vksVkBuf bi
     vk_w64 add bio 8 boff
@@ -789,6 +797,7 @@ fn vk_init_ctx to bool
   bestPrio = ulong 0
   bestVid = ulong 0
   bestDid = ulong 0
+  bestMaxRng = ulong 4294967295
   for pi ulong pcnt bound 16
     cand = vk_r64 add 160 mul pi 8
     vk_zfill 4096 1024
@@ -802,12 +811,19 @@ fn vk_init_ctx to bool
       bestPdev = cand
       bestVid = ulong vk_r32 4104
       bestDid = ulong vk_r32 4108
+      candRng = ulong vk_r32 4420
+      if ge candRng 134217728
+        bestMaxRng = candRng
+      else
+        bestMaxRng = ulong 4294967295
+      end
     end
   end
   pdev = bestPdev
   put vkState 1 pdev
   put vkState 18 bestVid
   put vkState 19 bestDid
+  put vksMaxSSBORange 0 bestMaxRng
 
   note 3. Queue family with VK_QUEUE_COMPUTE_BIT (0x2)
   vk_w32 256 16
