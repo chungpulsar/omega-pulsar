@@ -106,10 +106,12 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
       ret false
     end
     if eq op 16
-      if and ge wc 6 eq get scW add pos 2 17
-        put scLx 0 get scW add pos 3
-        put scLy 0 get scW add pos 4
-        put scLz 0 get scW add pos 5
+      if ge wc 6
+        if eq get scW add pos 2 17
+          put scLx 0 get scW add pos 3
+          put scLy 0 get scW add pos 4
+          put scLz 0 get scW add pos 5
+        end
       end
     end
     if eq op 43
@@ -121,8 +123,10 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
     end
     if eq op 23
       tid = ulong get scW add pos 1
-      if and lt tid 2048 and ge wc 4 eq get scW add pos 3 4
-        put scIsVec4Ty tid 1
+      if and lt tid 2048 ge wc 4
+        if eq get scW add pos 3 4
+          put scIsVec4Ty tid 1
+        end
       end
     end
     if eq op 28
@@ -147,8 +151,10 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         put scVarCls vid uchar scls
         if and eq scls 7 lt pty 2048
           et_q = ulong get scPtrElem pty
-          if and lt et_q 2048 ne get scIsVec4Ty et_q 0
-            put scIsQuad vid 1
+          if lt et_q 2048
+            if ne get scIsVec4Ty et_q 0
+              put scIsQuad vid 1
+            end
           end
         end
         if eq scls 4
@@ -327,9 +333,11 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
       rid = get scW add p 2
       base = get scW add p 3
       ix = get scW sub add p wc 1
-      if and lt rid 2048 and lt base 2048 and eq get scVarCls ulong base 4 and lt ix 2048 ne get scShBase ulong ix 0
-        put scAcIdx ulong rid get scShBase ulong ix
-        put scAcShBoff ulong rid mul get scShOff ulong ix 4
+      if and lt rid 2048 and lt base 2048 lt ix 2048
+        if and eq get scVarCls ulong base 4 ne get scShBase ulong ix 0
+          put scAcIdx ulong rid get scShBase ulong ix
+          put scAcShBoff ulong rid mul get scShOff ulong ix 4
+        end
       end
     end
   end
@@ -399,7 +407,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
       rid = get scW add p 2
       a = get scW add p 3
       b = get scW add p 4
-      if and lt rid 2048 and ne get scShBase ulong rid 0 eq get scTmpUsed ulong rid 0
+      dead_add = false
+      if lt rid 2048
+        if and ne get scShBase ulong rid 0 eq get scTmpUsed ulong rid 0
+          dead_add = true
+        end
+      end
+      if dead_add
         put scSkipIdx idx 1
       else
         if lt a 2048
@@ -639,7 +653,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         if and lt rid 2048 lt ptr 2048
           base_r = get scAcBase ulong ptr
           ix = get scAcIdx ulong ptr
-          if and lt ix 2048 ne get scIsConst ulong ix 0
+          ix_is_const = false
+          if lt ix 2048
+            if ne get scIsConst ulong ix 0
+              ix_is_const = true
+            end
+          end
+          if ix_is_const
             if eq base_r 22
               ok_pc = false
               if eq max_ldp 0
@@ -677,10 +697,12 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         rid = get scW add p 2
         a = get scW add p 3
         b = get scW add p 4
-        if and lt a 2048 ne get scIsConst ulong a 0
-          t_sw = a
-          a = b
-          b = t_sw
+        if lt a 2048
+          if ne get scIsConst ulong a 0
+            t_sw = a
+            a = b
+            b = t_sw
+          end
         end
         if and lt rid 2048 and lt a 2048 lt b 2048
           if and ne get scIsConst ulong b 0 and eq get scVarCls ulong a 0 and eq get scIsConst ulong a 0 eq get scRematKind ulong a 0
@@ -910,12 +932,14 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
 
     if eq op 247
       ml = ulong get scW add p 1
-      if and lt ml 2048 eq get scSelBar ml 0
-        bd = get scBarDepth 0
-        if lt bd 16
-          put scSelBar ml uchar add bd 1
-          put scBarDepth 0 add bd 1
-          sc_bssy bd uint ml
+      if lt ml 2048
+        if eq get scSelBar ml 0
+          bd = get scBarDepth 0
+          if lt bd 16
+            put scSelBar ml uchar add bd 1
+            put scBarDepth 0 add bd 1
+            sc_bssy bd uint ml
+          end
         end
       end
     end
@@ -1010,12 +1034,21 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
           breg = get scBufReg sub ulong base 15
           did_v128 = false
           goff0 = get scAcShBoff ulong ptr
-          if and eq wc 6 and eq get scW add p 4 2 and eq get scW add p 5 16 and eq and goff0 15 0 and lt ix 2048 and eq get scVarCls ulong ix 0 and eq get scIsConst ulong ix 0 eq get scRematKind ulong ix 0
+          can_v128 = false
+          if and eq wc 6 and eq and goff0 15 0 lt ix 2048
+            if and eq get scW add p 4 2 and eq get scW add p 5 16 and eq get scVarCls ulong ix 0 and eq get scIsConst ulong ix 0 eq get scRematKind ulong ix 0
+              can_v128 = true
+            end
+          end
+          if can_v128
             if ge get scReg ulong ix get scFirstReg 0
               vcnt = ulong 0
               cur_v = idx
               while lt vcnt 8 bound 8
-                if or ge cur_v icnt ne get scSkipIdx cur_v 0
+                if ge cur_v icnt
+                  break
+                end
+                if ne get scSkipIdx cur_v 0
                   break
                 end
                 pv = get scInstOff cur_v
@@ -1031,39 +1064,56 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
                 end
                 v_rid = get scW add pv 2
                 v_ptr = get scW add pv 3
-                if or ge v_rid 2048 or ge v_ptr 2048 or eq get scVarCls ulong v_ptr 7 or ne get scAcBase ulong v_ptr base or ne get scAcIdx ulong v_ptr ix ne get scAcShBoff ulong v_ptr add goff0 mul uint vcnt 4
+                if or ge v_rid 2048 ge v_ptr 2048
                   break
                 end
-                if and lt add cur_v 1 icnt eq get scSkipIdx add cur_v 1 0
-                  p_vnx = get scInstOff add cur_v 1
-                  if and eq and get scW p_vnx 65535 62 eq get scW add p_vnx 2 v_rid
-                    sv_p = get scW add p_vnx 1
-                    if and lt sv_p 2048 eq get scVarCls ulong sv_p 7
-                      break
+                if or eq get scVarCls ulong v_ptr 7 or ne get scAcBase ulong v_ptr base or ne get scAcIdx ulong v_ptr ix ne get scAcShBoff ulong v_ptr add goff0 mul uint vcnt 4
+                  break
+                end
+                v_break = false
+                if lt add cur_v 1 icnt
+                  if eq get scSkipIdx add cur_v 1 0
+                    p_vnx = get scInstOff add cur_v 1
+                    if and eq and get scW p_vnx 65535 62 eq get scW add p_vnx 2 v_rid
+                      sv_p = get scW add p_vnx 1
+                      if lt sv_p 2048
+                        if eq get scVarCls ulong sv_p 7
+                          v_break = true
+                        end
+                      end
                     end
                   end
+                end
+                if v_break
+                  break
                 end
                 v_fin = v_rid
                 v_sbc = ulong 0
                 next_v = add cur_v 1
-                if and lt next_v icnt and eq get scSkipIdx next_v 0 eq get scLastUse ulong v_rid uint next_v
-                  p_vbc = get scInstOff next_v
-                  if and eq and get scW p_vbc 65535 124 eq get scW add p_vbc 3 v_rid
-                    vbc_id = get scW add p_vbc 2
-                    vbc_ds = false
-                    if and lt add next_v 1 icnt eq get scSkipIdx add next_v 1 0
-                      p_vnx2 = get scInstOff add next_v 1
-                      if and eq and get scW p_vnx2 65535 62 eq get scW add p_vnx2 2 vbc_id
-                        sv_p2 = get scW add p_vnx2 1
-                        if and lt sv_p2 2048 eq get scVarCls ulong sv_p2 7
-                          vbc_ds = true
+                if lt next_v icnt
+                  if and eq get scSkipIdx next_v 0 eq get scLastUse ulong v_rid uint next_v
+                    p_vbc = get scInstOff next_v
+                    if and eq and get scW p_vbc 65535 124 eq get scW add p_vbc 3 v_rid
+                      vbc_id = get scW add p_vbc 2
+                      vbc_ds = false
+                      if lt add next_v 1 icnt
+                        if eq get scSkipIdx add next_v 1 0
+                          p_vnx2 = get scInstOff add next_v 1
+                          if and eq and get scW p_vnx2 65535 62 eq get scW add p_vnx2 2 vbc_id
+                            sv_p2 = get scW add p_vnx2 1
+                            if lt sv_p2 2048
+                              if eq get scVarCls ulong sv_p2 7
+                                vbc_ds = true
+                              end
+                            end
+                          end
                         end
                       end
-                    end
-                    if not vbc_ds
-                      v_fin = vbc_id
-                      v_sbc = next_v
-                      next_v = add next_v 1
+                      if not vbc_ds
+                        v_fin = vbc_id
+                        v_sbc = next_v
+                        next_v = add next_v 1
+                      end
                     end
                   end
                 end
@@ -1181,7 +1231,10 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
           nb_g = ulong 0
           cur_g = idx
           while lt gcnt 8 bound 8
-            if or ge cur_g icnt ne get scSkipIdx cur_g 0
+            if ge cur_g icnt
+              break
+            end
+            if ne get scSkipIdx cur_g 0
               break
             end
             pg = get scInstOff cur_g
@@ -1190,7 +1243,10 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             end
             l_rid = get scW add pg 2
             l_ptr = get scW add pg 3
-            if or ge l_rid 2048 or ge l_ptr 2048 or eq get scVarCls ulong l_ptr 7 ne get scAcBase ulong l_ptr base
+            if or ge l_rid 2048 ge l_ptr 2048
+              break
+            end
+            if or eq get scVarCls ulong l_ptr 7 ne get scAcBase ulong l_ptr base
               break
             end
             l_off = get scAcShBoff ulong l_ptr
@@ -1198,7 +1254,10 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
               break
             end
             l_ix = get scAcIdx ulong l_ptr
-            if or ge l_ix 2048 or ne get scVarCls ulong l_ix 0 or ne get scIsConst ulong l_ix 0 ne get scRematKind ulong l_ix 0
+            if ge l_ix 2048
+              break
+            end
+            if or ne get scVarCls ulong l_ix 0 or ne get scIsConst ulong l_ix 0 ne get scRematKind ulong l_ix 0
               break
             end
             if lt get scReg ulong l_ix get scFirstReg 0
@@ -1227,36 +1286,50 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
               put scGBatBaseIx nb_g l_ix
               nb_g = add nb_g 1
             end
-            if and lt add cur_g 1 icnt eq get scSkipIdx add cur_g 1 0
-              p_nx = get scInstOff add cur_g 1
-              if and eq and get scW p_nx 65535 62 eq get scW add p_nx 2 l_rid
-                s_p = get scW add p_nx 1
-                if and lt s_p 2048 eq get scVarCls ulong s_p 7
-                  break
+            g_break = false
+            if lt add cur_g 1 icnt
+              if eq get scSkipIdx add cur_g 1 0
+                p_nx = get scInstOff add cur_g 1
+                if and eq and get scW p_nx 65535 62 eq get scW add p_nx 2 l_rid
+                  s_p = get scW add p_nx 1
+                  if lt s_p 2048
+                    if eq get scVarCls ulong s_p 7
+                      g_break = true
+                    end
+                  end
                 end
               end
+            end
+            if g_break
+              break
             end
             fin_rid = l_rid
             skip_bc = ulong 0
             next_g = add cur_g 1
-            if and lt next_g icnt and eq get scSkipIdx next_g 0 eq get scLastUse ulong l_rid uint next_g
-              p_bc = get scInstOff next_g
-              if and eq and get scW p_bc 65535 124 eq get scW add p_bc 3 l_rid
-                bc_rid = get scW add p_bc 2
-                bc_ds = false
-                if and lt add next_g 1 icnt eq get scSkipIdx add next_g 1 0
-                  p_nx2 = get scInstOff add next_g 1
-                  if and eq and get scW p_nx2 65535 62 eq get scW add p_nx2 2 bc_rid
-                    s_p2 = get scW add p_nx2 1
-                    if and lt s_p2 2048 eq get scVarCls ulong s_p2 7
-                      bc_ds = true
+            if lt next_g icnt
+              if and eq get scSkipIdx next_g 0 eq get scLastUse ulong l_rid uint next_g
+                p_bc = get scInstOff next_g
+                if and eq and get scW p_bc 65535 124 eq get scW add p_bc 3 l_rid
+                  bc_rid = get scW add p_bc 2
+                  bc_ds = false
+                  if lt add next_g 1 icnt
+                    if eq get scSkipIdx add next_g 1 0
+                      p_nx2 = get scInstOff add next_g 1
+                      if and eq and get scW p_nx2 65535 62 eq get scW add p_nx2 2 bc_rid
+                        s_p2 = get scW add p_nx2 1
+                        if lt s_p2 2048
+                          if eq get scVarCls ulong s_p2 7
+                            bc_ds = true
+                          end
+                        end
+                      end
                     end
                   end
-                end
-                if not bc_ds
-                  fin_rid = bc_rid
-                  skip_bc = next_g
-                  next_g = add next_g 1
+                  if not bc_ds
+                    fin_rid = bc_rid
+                    skip_bc = next_g
+                    next_g = add next_g 1
+                  end
                 end
               end
             end
@@ -1354,7 +1427,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         end
         if eq get scVarCls ulong base 4
           sh_bo = add get scVarShOff ulong base get scAcShBoff ulong ptr
-          if and lt ix 2048 ne get scIsConst ulong ix 0
+          ix_sh_const = false
+          if lt ix 2048
+            if ne get scIsConst ulong ix 0
+              ix_sh_const = true
+            end
+          end
+          if ix_sh_const
             rd = sc_direct_store_reg rid idx icnt
             sc_lds rd 255 add sh_bo mul get scConstVal ulong ix 4
           else
@@ -1397,19 +1476,23 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
       rid = get scW add p 2
       src = get scW add p 3
       aliased = false
-      if and lt src 2048 and eq get scIsConst ulong src 0 and eq get scRematKind ulong src 0 and eq get scVarCls ulong src 0 eq get scLastUse ulong src uint idx
-        ra = get scReg ulong src
-        if and ge ra get scFirstReg 0 lt ra 250
-          if eq get scRegOwn ulong ra src
-            put scRegOwn ulong ra rid
-            put scReg ulong rid ra
-            aliased = true
-          else
-            oid_bc = get scRegOwn ulong ra
-            if and ne oid_bc 0 and lt oid_bc 2048 eq get scLastUse ulong oid_bc uint idx
-              put scLastUse ulong oid_bc get scLastUse ulong rid
+      if lt src 2048
+        if and eq get scIsConst ulong src 0 and eq get scRematKind ulong src 0 and eq get scVarCls ulong src 0 eq get scLastUse ulong src uint idx
+          ra = get scReg ulong src
+          if and ge ra get scFirstReg 0 lt ra 250
+            if eq get scRegOwn ulong ra src
+              put scRegOwn ulong ra rid
               put scReg ulong rid ra
               aliased = true
+            else
+              oid_bc = get scRegOwn ulong ra
+              if and ne oid_bc 0 lt oid_bc 2048
+                if eq get scLastUse ulong oid_bc uint idx
+                  put scLastUse ulong oid_bc get scLastUse ulong rid
+                  put scReg ulong rid ra
+                  aliased = true
+                end
+              end
             end
           end
         end
@@ -1426,7 +1509,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
       rid = get scW add p 2
       vec = get scW add p 3
       comp = get scW add p 4
-      if and lt vec 2048 ne get scIsQuad ulong vec 0
+      vec_quad = false
+      if lt vec 2048
+        if ne get scIsQuad ulong vec 0
+          vec_quad = true
+        end
+      end
+      if vec_quad
         rq_e = get scReg ulong vec
         rc_e = add rq_e comp
         sc_kill_op vec idx
@@ -1498,10 +1587,24 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         end
         ldid = get scW add p2 2
         ldptr = get scW add p2 3
-        if or ne acix sid or ne ldptr acid or ge acbase 2048 or ne get scVarCls ulong acbase 4 or ne get scLastUse ulong sid uint add t 2 le get scLastUse ulong ldid uint add t 2
+        if or ne acix sid or ne ldptr acid ge acbase 2048
           break
         end
-        if or and lt ia 2048 eq get scRematKind ulong ia 4 and lt ib 2048 eq get scRematKind ulong ib 4
+        if or ne get scVarCls ulong acbase 4 or ne get scLastUse ulong sid uint add t 2 le get scLastUse ulong ldid uint add t 2
+          break
+        end
+        remat4_hit = false
+        if lt ia 2048
+          if eq get scRematKind ulong ia 4
+            remat4_hit = true
+          end
+        end
+        if lt ib 2048
+          if eq get scRematKind ulong ib 4
+            remat4_hit = true
+          end
+        end
+        if remat4_hit
           break
         end
         dep_hit = false
@@ -1648,7 +1751,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
       a = get scW add p 3
       b = get scW add p 4
       fused_fma = false
-      if and lt add idx 1 icnt and eq get scSkipIdx add idx 1 0 eq get scLastUse ulong rid uint add idx 1
+      can_fma = false
+      if lt add idx 1 icnt
+        if and eq get scSkipIdx add idx 1 0 eq get scLastUse ulong rid uint add idx 1
+          can_fma = true
+        end
+      end
+      if can_fma
         np = get scInstOff add idx 1
         nop = and get scW np 65535
         if eq nop 129
@@ -1865,7 +1974,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         cmp = uint 1
       end
       fused_br = false
-      if and lt add idx 1 icnt and eq get scSkipIdx add idx 1 0 eq get scLastUse ulong rid uint add idx 1
+      can_br1 = false
+      if lt add idx 1 icnt
+        if and eq get scSkipIdx add idx 1 0 eq get scLastUse ulong rid uint add idx 1
+          can_br1 = true
+        end
+      end
+      if can_br1
         np = get scInstOff add idx 1
         if and eq and get scW np 65535 250 eq get scW add np 1 rid
           put scSkipIdx add idx 1 1
@@ -1901,12 +2016,14 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
           put scSkipIdx add idx 1 1
           put scSkipIdx add idx 2 1
           ml = ulong get scW add np 1
-          if and lt ml 2048 eq get scSelBar ml 0
-            bd = get scBarDepth 0
-            if lt bd 16
-              put scSelBar ml uchar add bd 1
-              put scBarDepth 0 add bd 1
-              sc_bssy bd uint ml
+          if lt ml 2048
+            if eq get scSelBar ml 0
+              bd = get scBarDepth 0
+              if lt bd 16
+                put scSelBar ml uchar add bd 1
+                put scBarDepth 0 add bd 1
+                sc_bssy bd uint ml
+              end
             end
           end
           ra = sc_get_reg ca 2
@@ -1955,7 +2072,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         cmp = uint 4
       end
       fused_br = false
-      if and lt add idx 1 icnt and eq get scSkipIdx add idx 1 0 eq get scLastUse ulong rid uint add idx 1
+      can_fbr1 = false
+      if lt add idx 1 icnt
+        if and eq get scSkipIdx add idx 1 0 eq get scLastUse ulong rid uint add idx 1
+          can_fbr1 = true
+        end
+      end
+      if can_fbr1
         np = get scInstOff add idx 1
         if and eq and get scW np 65535 250 eq get scW add np 1 rid
           put scSkipIdx add idx 1 1
@@ -1991,12 +2114,14 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
           put scSkipIdx add idx 1 1
           put scSkipIdx add idx 2 1
           ml = ulong get scW add np 1
-          if and lt ml 2048 eq get scSelBar ml 0
-            bd = get scBarDepth 0
-            if lt bd 16
-              put scSelBar ml uchar add bd 1
-              put scBarDepth 0 add bd 1
-              sc_bssy bd uint ml
+          if lt ml 2048
+            if eq get scSelBar ml 0
+              bd = get scBarDepth 0
+              if lt bd 16
+                put scSelBar ml uchar add bd 1
+                put scBarDepth 0 add bd 1
+                sc_bssy bd uint ml
+              end
             end
           end
           ra = sc_get_reg ca 2
@@ -2211,7 +2336,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             end
             end
             did_p2 = did_p4s
-            if and not did_p2 and lt add idx 1 icnt eq get scSkipIdx add idx 1 0
+            try_p2 = false
+            if and not did_p2 lt add idx 1 icnt
+              if eq get scSkipIdx add idx 1 0
+                try_p2 = true
+              end
+            end
+            if try_p2
               np_p = get scInstOff add idx 1
               if and eq and get scW np_p 65535 12 eq get scW add np_p 4 200
                 rid2 = get scW add np_p 2
@@ -2281,7 +2412,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             s2 = get scW add p 7
             ra_p = sc_get_reg s0 2
             rc_p = sc_get_reg s1 3
-            if and lt s2 2048 ne get scIsConst ulong s2 0
+            s2_const = false
+            if lt s2 2048
+              if ne get scIsConst ulong s2 0
+                s2_const = true
+              end
+            end
+            if s2_const
               sc_kill_op s0 idx
               sc_kill_op s1 idx
               rd = sc_direct_store_reg rid idx icnt
@@ -2308,8 +2445,10 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             u2_s = get scW add p 8
             u3_s = get scW add p 9
             rv0_s = uint 255
-            if and lt u0_s 2048 and eq get scIsConst ulong u0_s 0 eq get scRematKind ulong u0_s 0
-              rv0_s = get scReg ulong u0_s
+            if lt u0_s 2048
+              if and eq get scIsConst ulong u0_s 0 eq get scRematKind ulong u0_s 0
+                rv0_s = get scReg ulong u0_s
+              end
             end
             direct_q = false
             if and ge rv0_s get scFirstReg 0 and lt rv0_s 252 eq and rv0_s 3 0
@@ -2475,7 +2614,13 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
       val = get scW add p 4
       msk = get scW add p 5
       ra = sc_get_reg val 2
-      if and lt msk 2048 ne get scIsConst ulong msk 0
+      msk_const = false
+      if lt msk 2048
+        if ne get scIsConst ulong msk 0
+          msk_const = true
+        end
+      end
+      if msk_const
         sc_kill_op val idx
         rd = sc_direct_store_reg rid idx icnt
         sc_shfl_bfly_imm rd ra get scConstVal ulong msk 31

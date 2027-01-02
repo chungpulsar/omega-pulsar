@@ -8,6 +8,8 @@ note omc check static typecheck mode (exit 0, zero binary), and 3 fail-closed ne
 note   NC1: type-mismatch with OMC_DIAGNOSTICS=2 -> non-zero exit + omc-diag 2 record
 note   NC2: requires gt x 0 called with 0 -> runtime trap 9 (exit 109)
 note   NC3: ensures gt result 0 returning 0 -> runtime trap 10 (exit 110)
+note   Static compiler-guide gate on src/gpu/{fp8,nvfp4}_loader.om & src/img/{14_svg,15_inspect}.om:
+note   verifies 0 unbounded while loops and 0 eager and/or bounds+get OOB hazards, plus NC4-NC7 mutants.
 
 const O_RDONLY int 0
 const O_WRONLY int 1
@@ -25,6 +27,7 @@ global g_ev_n ulong 1
 global g_ev_c ulong 1
 global g_st uchar 4
 global g_buf uchar 16384
+global g_scan uchar 131072
 
 text t_def_omc "./omc-x86_64"
 text t_f_tgt "--target"
@@ -62,6 +65,29 @@ text t_k_cid "contract_id="
 text t_k_sha "output_sha256="
 text t_k_wdiag "omega-diag v1"
 text t_k_diag2 "omc-diag 2 "
+
+text t_scan_f0 "src/gpu/fp8_loader.om"
+text t_scan_f1 "src/gpu/nvfp4_loader.om"
+text t_scan_f2 "src/img/14_svg.om"
+text t_scan_f3 "src/img/15_inspect.om"
+
+text t_p_note "note "
+text t_p_while "while "
+text t_p_bound " bound "
+text t_p_w_and "while and "
+text t_p_w_or "while or "
+text t_p_if_or_ge "if or ge "
+text t_p_if_or_gt "if or gt "
+text t_p_if_and_lt "if and lt "
+text t_p_if_and_le "if and le "
+text t_p_if_and_gt "if and gt "
+text t_p_if_and_ge "if and ge "
+text t_p_get " get "
+
+text t_nc4_eager_or "fn bad buf view uchar * p ulong n ulong to int\n  if or ge p n ne get buf p 34\n    ret 0\n  end\n  ret 1\nend\n"
+text t_nc5_eager_and "fn bad2 buf view uchar * p ulong n ulong to int\n  if and lt p n eq get buf p 46\n    ret 1\n  end\n  ret 0\nend\n"
+text t_nc6_eager_wh "fn bad3 buf view uchar * p ulong n ulong to int\n  while and lt p n eq get buf p 255 bound 64\n    p = add p 1\n  end\n  ret 0\nend\n"
+text t_nc7_unbounded "fn bad4 to int\n  i = ulong 0\n  while lt i 10\n    i = add i 1\n  end\n  ret 0\nend\n"
 
 text t_pass "OMC_STANDARD_TEST PASS\n"
 text t_fail "OMC_STANDARD_TEST FAIL\n"
@@ -148,6 +174,138 @@ end
 n = read int fd g_buf 0 16384
 z = fclose int fd
 ret n
+end
+
+fn read_scan_file path view uchar * to long
+fd = fopen path 0 len path O_RDONLY 0
+if lt fd 0
+ret -1
+end
+tot = ulong 0
+while lt tot 131072 bound 2048
+rem_cap = sub 131072 tot
+nr = read int fd g_scan tot rem_cap
+if lt nr 0
+z0 = fclose int fd
+ret -1
+end
+if eq nr 0
+break
+end
+tot = add tot ulong nr
+end
+z1 = fclose int fd
+if or eq tot 0 ge tot 131072
+ret -1
+end
+ret long tot
+end
+
+fn line_starts_with buf view uchar * off ulong endp ulong pat view uchar * to int
+pl = len pat
+if gt add off pl endp
+ret 0
+end
+i = ulong 0
+while lt i pl bound 64
+if ne get buf add off i get pat i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn line_has_sub buf view uchar * off ulong endp ulong pat view uchar * to int
+pl = len pat
+if or eq pl 0 gt add off pl endp
+ret 0
+end
+lim = add sub endp pl 1
+i = off
+while lt i lim bound 4096
+ok = ulong 1
+j = ulong 0
+while lt j pl bound 64
+if ne get buf add i j get pat j
+ok = ulong 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret 1
+end
+i = add i 1
+end
+ret 0
+end
+
+note Static compiler-guide scanner: returns 0 if clean, >0 violation code otherwise.
+note   1 = unbounded while (missing ' bound ')
+note   2 = eager while and/or with ' get '
+note   3 = eager if or ge/gt with ' get '
+note   4 = eager if and lt/le/gt/ge with ' get '
+fn scan_guide_buf buf view uchar * n ulong to int
+p = ulong 0
+while lt p n bound 131072
+ls = p
+while lt p n bound 4096
+if eq get buf p 10
+break
+end
+p = add p 1
+end
+le_ = p
+if lt p n
+p = add p 1
+end
+if gt le_ ls
+if eq get buf sub le_ 1 13
+le_ = sub le_ 1
+end
+end
+while lt ls le_ bound 256
+c = get buf ls
+if and ne c 32 ne c 9
+break
+end
+ls = add ls 1
+end
+if lt ls le_
+if eq line_starts_with buf ls le_ t_p_note 0
+if eq line_starts_with buf ls le_ t_p_while 1
+if eq line_has_sub buf ls le_ t_p_bound 0
+ret 1
+end
+if or eq line_starts_with buf ls le_ t_p_w_and 1 eq line_starts_with buf ls le_ t_p_w_or 1
+if eq line_has_sub buf ls le_ t_p_get 1
+ret 2
+end
+end
+end
+if or eq line_starts_with buf ls le_ t_p_if_or_ge 1 eq line_starts_with buf ls le_ t_p_if_or_gt 1
+if eq line_has_sub buf ls le_ t_p_get 1
+ret 3
+end
+end
+if or eq line_starts_with buf ls le_ t_p_if_and_lt 1 or eq line_starts_with buf ls le_ t_p_if_and_le 1 or eq line_starts_with buf ls le_ t_p_if_and_gt 1 eq line_starts_with buf ls le_ t_p_if_and_ge 1
+if eq line_has_sub buf ls le_ t_p_get 1
+ret 4
+end
+end
+end
+end
+end
+ret 0
+end
+
+fn scan_guide_file path view uchar * to int
+n = read_scan_file path
+if le n 0
+ret -1
+end
+ret scan_guide_buf g_scan ulong n
 end
 
 fn file_exists path view uchar * to int
@@ -483,6 +641,34 @@ av_push_t t_p_m3_bin
 rc3 = spawn_proc -1 int dn -1 0
 if ne rc3 110
 ret std_fail 53
+end
+
+note 6. Static compiler-guide regression gate (0 unbounded while, 0 eager and/or OOB)
+if ne scan_guide_file t_scan_f0 0
+ret std_fail 60
+end
+if ne scan_guide_file t_scan_f1 0
+ret std_fail 61
+end
+if ne scan_guide_file t_scan_f2 0
+ret std_fail 62
+end
+if ne scan_guide_file t_scan_f3 0
+ret std_fail 63
+end
+
+note 7. Fail-closed negative-control mutants for static compiler-guide scanner
+if ne scan_guide_buf t_nc4_eager_or len t_nc4_eager_or 3
+ret std_fail 64
+end
+if ne scan_guide_buf t_nc5_eager_and len t_nc5_eager_and 4
+ret std_fail 65
+end
+if ne scan_guide_buf t_nc6_eager_wh len t_nc6_eager_wh 2
+ret std_fail 66
+end
+if ne scan_guide_buf t_nc7_unbounded len t_nc7_unbounded 1
+ret std_fail 67
 end
 
 std_cleanup

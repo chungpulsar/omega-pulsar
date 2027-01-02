@@ -14,15 +14,24 @@ fn sc_can_alias_var var_id uint idx ulong lu ulong icnt ulong to bool
     end
     if eq kop 249
       tl = ulong get scW add kp 1
-      if and lt tl 2048 le get scLblIdx tl uint idx
-        ret false
+      if lt tl 2048
+        if le get scLblIdx tl uint idx
+          ret false
+        end
       end
     end
     if eq kop 250
       tl1 = ulong get scW add kp 2
       tl2 = ulong get scW add kp 3
-      if or and lt tl1 2048 le get scLblIdx tl1 uint idx and lt tl2 2048 le get scLblIdx tl2 uint idx
-        ret false
+      if lt tl1 2048
+        if le get scLblIdx tl1 uint idx
+          ret false
+        end
+      end
+      if lt tl2 2048
+        if le get scLblIdx tl2 uint idx
+          ret false
+        end
       end
     end
     k = add k 1
@@ -221,13 +230,17 @@ fn sc_kill_op id uint cur_idx ulong to void
         if ne get scIsQuad ulong id 0
           for qk uint 4
             rqk = add r qk
-            if and ge rqk get scFirstReg 0 and lt rqk 250 eq get scRegOwn ulong rqk id
-              put scRegOwn ulong rqk 0
+            if and ge rqk get scFirstReg 0 lt rqk 250
+              if eq get scRegOwn ulong rqk id
+                put scRegOwn ulong rqk 0
+              end
             end
           end
         else
-          if and ge r get scFirstReg 0 and lt r 250 eq get scRegOwn ulong r id
-            put scRegOwn ulong r 0
+          if and ge r get scFirstReg 0 lt r 250
+            if eq get scRegOwn ulong r id
+              put scRegOwn ulong r 0
+            end
           end
         end
       end
@@ -236,14 +249,18 @@ fn sc_kill_op id uint cur_idx ulong to void
 end
 
 fn sc_direct_store_reg rid uint idx ulong icnt ulong to uint
-  if and lt add idx 1 icnt eq get scSkipIdx add idx 1 0
-    np = get scInstOff add idx 1
-    if eq and get scW np 65535 62
-      sptr = get scW add np 1
-      sval = get scW add np 2
-      if and lt sptr 2048 and eq get scVarCls ulong sptr 7 and eq sval rid eq get scLastUse ulong rid uint add idx 1
-        put scSkipIdx add idx 1 1
-        ret sc_ensure_var_reg sptr
+  if lt add idx 1 icnt
+    if eq get scSkipIdx add idx 1 0
+      np = get scInstOff add idx 1
+      if eq and get scW np 65535 62
+        sptr = get scW add np 1
+        sval = get scW add np 2
+        if lt sptr 2048
+          if and eq get scVarCls ulong sptr 7 and eq sval rid eq get scLastUse ulong rid uint add idx 1
+            put scSkipIdx add idx 1 1
+            ret sc_ensure_var_reg sptr
+          end
+        end
       end
     end
   end
@@ -394,7 +411,13 @@ end
 note Emit exact 32-bit unsigned division/modulo into dst (is_mod=0 -> quot, 1 -> rem)
 fn sc_emit_udiv_mod dst uint a_id uint b_id uint is_mod uint to void
   note Fast path for power-of-2 constant divisor
-  if and lt b_id 2048 ne get scIsConst ulong b_id 0
+  b_is_const = false
+  if lt b_id 2048
+    if ne get scIsConst ulong b_id 0
+      b_is_const = true
+    end
+  end
+  if b_is_const
     bv = get scConstVal ulong b_id
     if and gt bv 0 eq and bv sub bv 1 0
       ra = sc_get_reg a_id 2
