@@ -1,0 +1,561 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Clean-Room Apple Silicon AGX Variable-Length ISA Instruction Encoder
+note (32/48/64/96-bit little-endian ALU, load/store, system register, and barrier)
+note plus .metallib (MTLB) Container Header Emitter & Fail-Closed Validator.
+note Composes after src/gpu/agx_arch.om. Uses AGXE_ / agxe_ / agx_mtlb_ prefixes.
+note Live Apple Silicon GPU execution is BLOCKED_HARDWARE on non-Apple-Silicon hosts.
+
+const AGXE_CODE_CAP_BYTES ulong 65536
+const AGXE_MAX_REG        uint 127
+const AGXE_MAX_UREG       uint 255
+
+note Error codes (sticky until agxe_clear_err / agxe_reset)
+const AGXE_ERR_NONE     uint 0
+const AGXE_ERR_REG      uint 1
+const AGXE_ERR_UREG     uint 2
+const AGXE_ERR_IMM      uint 3
+const AGXE_ERR_SR       uint 4
+const AGXE_ERR_ALIGN    uint 5
+const AGXE_ERR_OVERFLOW uint 6
+const AGXE_ERR_FORMAT   uint 7
+
+note Apple Silicon AGX primary opcodes (byte 0, little-endian)
+const AGXE_OP_NOP          uint 0x00
+const AGXE_OP_DEVICE_LOAD  uint 0x05
+const AGXE_OP_IADD32       uint 0x0e
+const AGXE_OP_FMUL32       uint 0x1a
+const AGXE_OP_FADD32       uint 0x2a
+const AGXE_OP_FFMA32       uint 0x3a
+const AGXE_OP_DEVICE_STORE uint 0x45
+const AGXE_OP_DEV_LD_IMM   uint 0x4d
+const AGXE_OP_MOV_IMM      uint 0x62
+const AGXE_OP_GET_SR       uint 0x72
+const AGXE_OP_STOP         uint 0x88
+const AGXE_OP_TG_BARRIER   uint 0xf5
+
+note AGX system register IDs for get_sr (compute thread/threadgroup coordinates)
+const AGXE_SR_THREAD_POS_IN_GRID_X uint 0x50
+const AGXE_SR_THREAD_POS_IN_GRID_Y uint 0x51
+const AGXE_SR_THREAD_POS_IN_GRID_Z uint 0x52
+const AGXE_SR_THREAD_POS_IN_TG_X   uint 0x54
+const AGXE_SR_THREAD_POS_IN_TG_Y   uint 0x55
+const AGXE_SR_THREAD_POS_IN_TG_Z   uint 0x56
+const AGXE_SR_TG_POS_IN_GRID_X     uint 0x58
+const AGXE_SR_TG_POS_IN_GRID_Y     uint 0x59
+const AGXE_SR_TG_POS_IN_GRID_Z     uint 0x5a
+
+note AGX memory element width / format codes (0=I8, 1=I16, 2=I32, 3=I64)
+const AGXE_FMT_I8  uint 0
+const AGXE_FMT_I16 uint 1
+const AGXE_FMT_I32 uint 2
+const AGXE_FMT_I64 uint 3
+
+note AGX barrier scope flags
+const AGXE_BAR_NONE      uint 0
+const AGXE_BAR_TG_MEM    uint 1
+const AGXE_BAR_DEV_MEM   uint 2
+const AGXE_BAR_ALL_MEM   uint 3
+
+global agxeCode  uchar 65536
+global agxeBytes ulong 1
+global agxeInsns ulong 1
+global agxeErr   uint 1
+
+fn agxe_fail err uint to bool
+  if eq get agxeErr 0 AGXE_ERR_NONE
+    put agxeErr 0 err
+  end
+  ret false
+end
+
+fn agxe_reset to void
+  put agxeBytes 0 0
+  put agxeInsns 0 0
+  put agxeErr 0 AGXE_ERR_NONE
+end
+
+fn agxe_get_bytes to ulong
+  ret get agxeBytes 0
+end
+
+fn agxe_get_insns to ulong
+  ret get agxeInsns 0
+end
+
+fn agxe_get_err to uint
+  ret get agxeErr 0
+end
+
+fn agxe_clear_err to void
+  put agxeErr 0 AGXE_ERR_NONE
+end
+
+fn agxe_get_byte idx ulong to uchar
+  if ge idx get agxeBytes 0
+    ret 0
+  end
+  ret get agxeCode idx
+end
+
+fn agxe_get_u16 off ulong to uint
+  if gt add off 2 get agxeBytes 0
+    ret 0
+  end
+  b0 = uint get agxeCode off
+  b1 = shl uint get agxeCode add off 1 8
+  ret or b0 b1
+end
+
+fn agxe_get_u32 off ulong to uint
+  if gt add off 4 get agxeBytes 0
+    ret 0
+  end
+  b0 = uint get agxeCode off
+  b1 = shl uint get agxeCode add off 1 8
+  b2 = shl uint get agxeCode add off 2 16
+  b3 = shl uint get agxeCode add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn agxe_copy_code dst edit uchar * cap ulong to ulong
+  if ne get agxeErr 0 AGXE_ERR_NONE
+    ret 0
+  end
+  n = get agxeBytes 0
+  if gt n cap
+    ign = agxe_fail AGXE_ERR_OVERFLOW
+    ret 0
+  end
+  for i ulong n bound 65536
+    put dst i get agxeCode i
+  end
+  ret n
+end
+
+note =========================================================================
+note Validation & Variable-Length Little-Endian Emitters (32/48/64/96-bit)
+note =========================================================================
+
+fn agxe_chk_reg r uint to bool
+  if gt r AGXE_MAX_REG
+    ret agxe_fail AGXE_ERR_REG
+  end
+  ret true
+end
+
+fn agxe_chk_ureg u uint to bool
+  if gt u AGXE_MAX_UREG
+    ret agxe_fail AGXE_ERR_UREG
+  end
+  ret true
+end
+
+fn agxe_chk_ureg_pair u uint to bool
+  if gt u AGXE_MAX_UREG
+    ret agxe_fail AGXE_ERR_UREG
+  end
+  if or gt u 254 ne and u 1 0
+    ret agxe_fail AGXE_ERR_ALIGN
+  end
+  ret true
+end
+
+fn agxe_chk_fmt fmt uint to bool
+  if gt fmt AGXE_FMT_I64
+    ret agxe_fail AGXE_ERR_FORMAT
+  end
+  ret true
+end
+
+fn agxe_sr_valid sr uint to bool
+  if and ge sr AGXE_SR_THREAD_POS_IN_GRID_X le sr AGXE_SR_THREAD_POS_IN_GRID_Z
+    ret true
+  end
+  if and ge sr AGXE_SR_THREAD_POS_IN_TG_X le sr AGXE_SR_THREAD_POS_IN_TG_Z
+    ret true
+  end
+  if and ge sr AGXE_SR_TG_POS_IN_GRID_X le sr AGXE_SR_TG_POS_IN_GRID_Z
+    ret true
+  end
+  ret false
+end
+
+fn agxe_emit32 w0 uint to bool
+  pos = get agxeBytes 0
+  if gt add pos 4 AGXE_CODE_CAP_BYTES
+    ret agxe_fail AGXE_ERR_OVERFLOW
+  end
+  put agxeCode pos uchar and w0 255
+  put agxeCode add pos 1 uchar and shr w0 8 255
+  put agxeCode add pos 2 uchar and shr w0 16 255
+  put agxeCode add pos 3 uchar and shr w0 24 255
+  put agxeBytes 0 add pos 4
+  put agxeInsns 0 add get agxeInsns 0 1
+  ret true
+end
+
+fn agxe_emit48 w0 uint h2 uint to bool
+  pos = get agxeBytes 0
+  if gt add pos 6 AGXE_CODE_CAP_BYTES
+    ret agxe_fail AGXE_ERR_OVERFLOW
+  end
+  put agxeCode pos uchar and w0 255
+  put agxeCode add pos 1 uchar and shr w0 8 255
+  put agxeCode add pos 2 uchar and shr w0 16 255
+  put agxeCode add pos 3 uchar and shr w0 24 255
+  put agxeCode add pos 4 uchar and h2 255
+  put agxeCode add pos 5 uchar and shr h2 8 255
+  put agxeBytes 0 add pos 6
+  put agxeInsns 0 add get agxeInsns 0 1
+  ret true
+end
+
+fn agxe_emit64 w0 uint w1 uint to bool
+  pos = get agxeBytes 0
+  if gt add pos 8 AGXE_CODE_CAP_BYTES
+    ret agxe_fail AGXE_ERR_OVERFLOW
+  end
+  for i ulong 4 bound 4
+    sh = mul i 8
+    put agxeCode add pos i uchar and shr w0 sh 255
+    put agxeCode add add pos 4 i uchar and shr w1 sh 255
+  end
+  put agxeBytes 0 add pos 8
+  put agxeInsns 0 add get agxeInsns 0 1
+  ret true
+end
+
+fn agxe_emit96 w0 uint w1 uint w2 uint to bool
+  pos = get agxeBytes 0
+  if gt add pos 12 AGXE_CODE_CAP_BYTES
+    ret agxe_fail AGXE_ERR_OVERFLOW
+  end
+  for i ulong 4 bound 4
+    sh = mul i 8
+    put agxeCode add pos i uchar and shr w0 sh 255
+    put agxeCode add add pos 4 i uchar and shr w1 sh 255
+    put agxeCode add add pos 8 i uchar and shr w2 sh 255
+  end
+  put agxeBytes 0 add pos 12
+  put agxeInsns 0 add get agxeInsns 0 1
+  ret true
+end
+
+note =========================================================================
+note AGX Control, Sync & System Register Instructions (32-bit = 4 bytes)
+note =========================================================================
+
+note stop: 0x00000088 (terminates shader thread)
+fn agxe_stop to bool
+  ret agxe_emit32 AGXE_OP_STOP
+end
+
+note nop: 0x00000000
+fn agxe_nop to bool
+  ret agxe_emit32 AGXE_OP_NOP
+end
+
+note threadgroup_barrier: [7:0]=0xf5, [9:8]=scope_flags (0..3)
+fn agxe_threadgroup_barrier scope uint to bool
+  if gt scope AGXE_BAR_ALL_MEM
+    ret agxe_fail AGXE_ERR_IMM
+  end
+  w0 = or AGXE_OP_TG_BARRIER shl scope 8
+  ret agxe_emit32 w0
+end
+
+note get_sr: [7:0]=0x72, [14:8]=dst (r0..r127), [15]=size32(1), [23:16]=sr_id
+fn agxe_get_sr dst uint sr uint to bool
+  if not agxe_chk_reg dst
+    ret false
+  end
+  if not agxe_sr_valid sr
+    ret agxe_fail AGXE_ERR_SR
+  end
+  w0 = or or AGXE_OP_GET_SR shl dst 8 or shl uint 1 15 shl sr 16
+  ret agxe_emit32 w0
+end
+
+note =========================================================================
+note AGX 2-Source ALU Instructions (48-bit = 6 bytes)
+note   w0: [7:0]=op, [14:8]=dst, [15]=size32(1), [22:16]=src0, [30:24]=src1
+note   h2: [15:0]=0 (reserved modifiers / saturation=0)
+note =========================================================================
+
+fn agxe_alu2_48 op uint dst uint s0 uint s1 uint to bool
+  if not agxe_chk_reg dst
+    ret false
+  end
+  if not agxe_chk_reg s0
+    ret false
+  end
+  if not agxe_chk_reg s1
+    ret false
+  end
+  a = or or op shl dst 8 shl uint 1 15
+  b = or shl s0 16 shl s1 24
+  ret agxe_emit48 or a b 0
+end
+
+fn agxe_fadd32 dst uint s0 uint s1 uint to bool
+  ret agxe_alu2_48 AGXE_OP_FADD32 dst s0 s1
+end
+
+fn agxe_fmul32 dst uint s0 uint s1 uint to bool
+  ret agxe_alu2_48 AGXE_OP_FMUL32 dst s0 s1
+end
+
+fn agxe_iadd32 dst uint s0 uint s1 uint to bool
+  ret agxe_alu2_48 AGXE_OP_IADD32 dst s0 s1
+end
+
+note =========================================================================
+note AGX 3-Source ALU & Immediate Instructions (64-bit = 8 bytes)
+note =========================================================================
+
+note ffma32: w0=[7:0]=0x3a | [14:8]=dst | [15]=1 | [22:16]=s0 | [30:24]=s1; w1=[6:0]=s2
+fn agxe_ffma32 dst uint s0 uint s1 uint s2 uint to bool
+  if not agxe_chk_reg dst
+    ret false
+  end
+  if not agxe_chk_reg s0
+    ret false
+  end
+  if not agxe_chk_reg s1
+    ret false
+  end
+  if not agxe_chk_reg s2
+    ret false
+  end
+  a = or or AGXE_OP_FFMA32 shl dst 8 shl uint 1 15
+  b = or shl s0 16 shl s1 24
+  ret agxe_emit64 or a b s2
+end
+
+note mov_imm: w0=[7:0]=0x62 | [14:8]=dst | [15]=1; w1=imm32
+fn agxe_mov_imm dst uint imm32 uint to bool
+  if not agxe_chk_reg dst
+    ret false
+  end
+  w0 = or or AGXE_OP_MOV_IMM shl dst 8 shl uint 1 15
+  ret agxe_emit64 w0 imm32
+end
+
+note =========================================================================
+note AGX Device Memory Load / Store Instructions (64-bit = 8B & 96-bit = 12B)
+note   64-bit device_load / device_store:
+note     w0: [7:0]=op, [14:8]=reg(dst/data), [15]=1, [23:16]=base_u (even u0..u254), [30:24]=idx_r
+note     w1: [1:0]=fmt (0..3), [7:4]=mask (1..15), [15:8]=shift (0..3)
+note   96-bit device_load_imm (with signed 16-bit byte offset in w2):
+note     w0, w1 as above with op=0x4d; w2=[15:0]=signed offset (-32768..32767)
+note =========================================================================
+
+fn agxe_device_load dst uint base_u uint idx_r uint fmt uint mask uint shift uint to bool
+  if not agxe_chk_reg dst
+    ret false
+  end
+  if not agxe_chk_ureg_pair base_u
+    ret false
+  end
+  if not agxe_chk_reg idx_r
+    ret false
+  end
+  if not agxe_chk_fmt fmt
+    ret false
+  end
+  if or eq mask 0 gt mask 15
+    ret agxe_fail AGXE_ERR_IMM
+  end
+  if gt shift 3
+    ret agxe_fail AGXE_ERR_IMM
+  end
+  w0 = or or AGXE_OP_DEVICE_LOAD shl dst 8 or shl uint 1 15 or shl base_u 16 shl idx_r 24
+  w1 = or or fmt shl mask 4 shl shift 8
+  ret agxe_emit64 w0 w1
+end
+
+fn agxe_device_store data_r uint base_u uint idx_r uint fmt uint mask uint shift uint to bool
+  if not agxe_chk_reg data_r
+    ret false
+  end
+  if not agxe_chk_ureg_pair base_u
+    ret false
+  end
+  if not agxe_chk_reg idx_r
+    ret false
+  end
+  if not agxe_chk_fmt fmt
+    ret false
+  end
+  if or eq mask 0 gt mask 15
+    ret agxe_fail AGXE_ERR_IMM
+  end
+  if gt shift 3
+    ret agxe_fail AGXE_ERR_IMM
+  end
+  w0 = or or AGXE_OP_DEVICE_STORE shl data_r 8 or shl uint 1 15 or shl base_u 16 shl idx_r 24
+  w1 = or or fmt shl mask 4 shl shift 8
+  ret agxe_emit64 w0 w1
+end
+
+fn agxe_device_load_imm dst uint base_u uint idx_r uint fmt uint off_bytes int to bool
+  if not agxe_chk_reg dst
+    ret false
+  end
+  if not agxe_chk_ureg_pair base_u
+    ret false
+  end
+  if not agxe_chk_reg idx_r
+    ret false
+  end
+  if not agxe_chk_fmt fmt
+    ret false
+  end
+  if or lt off_bytes -32768 gt off_bytes 32767
+    ret agxe_fail AGXE_ERR_IMM
+  end
+  adj = off_bytes
+  if lt adj 0
+    adj = add adj 65536
+  end
+  w0 = or or AGXE_OP_DEV_LD_IMM shl dst 8 or shl uint 1 15 or shl base_u 16 shl idx_r 24
+  w1 = or fmt shl uint 1 4
+  ret agxe_emit96 w0 w1 uint adj
+end
+
+note =========================================================================
+note .metallib (MTLB) 88-Byte Container Header Emitter & Validator
+note   [0..3]   magic        = 0x424c544d ("MTLB")
+note   [4..5]   platform     = 0x8001 (64-bit macOS)
+note   [6..7]   ver_major    = 2
+note   [8..9]   ver_minor    = 7
+note   [10]     file_type    = 0 (executable)
+note   [11]     os_type      = 1 (macOS)
+note   [12..13] os_ver_major = 14
+note   [14..15] os_ver_minor = 0
+note   [16..23] file_size    = 88 + fn_list_sz + code_bytes
+note   [24..31] fn_list_off  = 88
+note   [32..39] fn_list_sz   = fn_count * 16
+note   [40..47] pub_meta_off = 88 + fn_list_sz
+note   [48..55] pub_meta_sz  = 0
+note   [56..63] priv_meta_off= 88 + fn_list_sz
+note   [64..71] priv_meta_sz = 0
+note   [72..79] bitcode_off  = 88 + fn_list_sz
+note   [80..87] bitcode_sz   = code_bytes (low 32) | header_fnv1a[0..83] (high 32)
+note =========================================================================
+
+fn agx_put_u16 buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn agx_put_u32 buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn agx_put_u64 buf edit uchar * off ulong v ulong to void
+  for i ulong 8 bound 8
+    put buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn agx_get_u16 buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = shl uint get buf add off 1 8
+  ret or b0 b1
+end
+
+fn agx_get_u32 buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = shl uint get buf add off 1 8
+  b2 = shl uint get buf add off 2 16
+  b3 = shl uint get buf add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn agx_get_u64 buf view uchar * off ulong to ulong
+  r = ulong 0
+  for i ulong 8 bound 8
+    r = or r shl ulong get buf add off i mul i 8
+  end
+  ret r
+end
+
+fn agx_mtlb_emit_header buf edit uchar * cap ulong code_bytes ulong fn_count uint to ulong
+  if lt cap AGX_MTLB_HEADER_BYTES
+    ret 0
+  end
+  if or eq code_bytes 0 eq fn_count 0
+    ret 0
+  end
+  if gt code_bytes 0xffffffff
+    ret 0
+  end
+  for i ulong AGX_MTLB_HEADER_BYTES bound 88
+    put buf i 0
+  end
+  fn_sz = mul ulong fn_count 16
+  bc_off = add AGX_MTLB_HEADER_BYTES fn_sz
+  total_sz = add bc_off code_bytes
+  agx_put_u32 buf 0 AGX_MTLB_MAGIC
+  agx_put_u16 buf 4 AGX_MTLB_PLATFORM_MACOS
+  agx_put_u16 buf 6 AGX_MTLB_VER_MAJOR
+  agx_put_u16 buf 8 AGX_MTLB_VER_MINOR
+  put buf 10 uchar AGX_MTLB_TYPE_EXEC
+  put buf 11 uchar AGX_MTLB_OS_MACOS
+  agx_put_u16 buf 12 AGX_MTLB_OS_VER_MAJOR
+  agx_put_u16 buf 14 AGX_MTLB_OS_VER_MINOR
+  agx_put_u64 buf 16 total_sz
+  agx_put_u64 buf 24 AGX_MTLB_HEADER_BYTES
+  agx_put_u64 buf 32 fn_sz
+  agx_put_u64 buf 40 bc_off
+  agx_put_u64 buf 48 0
+  agx_put_u64 buf 56 bc_off
+  agx_put_u64 buf 64 0
+  agx_put_u64 buf 72 bc_off
+  agx_put_u32 buf 80 uint code_bytes
+  ck = agx_fnv1a_32 buf 0 84
+  agx_put_u32 buf 84 ck
+  ret AGX_MTLB_HEADER_BYTES
+end
+
+fn agx_mtlb_validate_header buf view uchar * buf_len ulong to bool
+  if lt buf_len AGX_MTLB_HEADER_BYTES
+    ret false
+  end
+  if ne agx_get_u32 buf 0 AGX_MTLB_MAGIC
+    ret false
+  end
+  if ne agx_get_u16 buf 4 AGX_MTLB_PLATFORM_MACOS
+    ret false
+  end
+  if or ne agx_get_u16 buf 6 AGX_MTLB_VER_MAJOR ne agx_get_u16 buf 8 AGX_MTLB_VER_MINOR
+    ret false
+  end
+  if or ne uint get buf 10 AGX_MTLB_TYPE_EXEC ne uint get buf 11 AGX_MTLB_OS_MACOS
+    ret false
+  end
+  total_sz = agx_get_u64 buf 16
+  fn_off = agx_get_u64 buf 24
+  fn_sz = agx_get_u64 buf 32
+  bc_off = agx_get_u64 buf 72
+  bc_sz = ulong agx_get_u32 buf 80
+  if or ne fn_off AGX_MTLB_HEADER_BYTES eq fn_sz 0
+    ret false
+  end
+  if or ne bc_off add fn_off fn_sz eq bc_sz 0
+    ret false
+  end
+  if ne total_sz add bc_off bc_sz
+    ret false
+  end
+  want_ck = agx_fnv1a_32 buf 0 84
+  got_ck = agx_get_u32 buf 84
+  if ne got_ck want_ck
+    ret false
+  end
+  ret true
+end
