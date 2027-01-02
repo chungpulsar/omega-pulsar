@@ -1,0 +1,583 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Deterministic SPDX 2.3 SBOM Generator CLI (bin/sbom-gen).
+note Composes with: hdr om2 + src/core/fs_atomic.om + src/core/sha256.om + tools/sbom_gen.om.
+note Reads release/CURRENT.tsv and src/UNITS.tsv, validates pinned SHA-256 anchors,
+note and atomically writes a byte-for-byte deterministic SPDX 2.3 JSON document
+note with zero local home-directory path leaks. Fails closed on any invalid input.
+
+const SBOM_O_RDONLY      int   0
+const SBOM_O_DIRECTORY   int   16384
+const SBOM_MAX_PATH      ulong 1024
+const SBOM_TSV_CAP       ulong 8192
+const SBOM_UNITS_CAP     ulong 65536
+const SBOM_OUT_CAP       ulong 16384
+
+global sbomArgBuf        uchar 1032
+global sbomDirBuf        uchar 1032
+global sbomDirLen        ulong 1
+global sbomOutPath       uchar 1032
+global sbomOutPathLen    ulong 1
+global sbomPathBuf       uchar 1032
+global sbomOutBuf        uchar 16384
+global sbomOutLen        ulong 1
+global sbomOutErr        uint  1
+
+text sbomT_usage         "Usage: sbom-gen [--help] --out <path.spdx.json> [--dir <repo_dir>]\n"
+text sbomT_f_help        "--help"
+text sbomT_f_h           "-h"
+text sbomT_f_dir         "--dir"
+text sbomT_f_out         "--out"
+text sbomT_dot           "."
+
+text sbomT_p_tsv         "release/CURRENT.tsv"
+text sbomT_p_units       "src/UNITS.tsv"
+
+text sbomT_k_rel_ver     "release_version"
+text sbomT_k_omc_ver     "omc_version"
+text sbomT_k_omc_sha     "omc_sha256"
+text sbomT_k_lic_sha     "license_sha256"
+
+text sbomT_e_flag        "error: unknown argument\n"
+text sbomT_e_dir_val     "error: missing or invalid --dir value\n"
+text sbomT_e_dir_dup     "error: duplicate --dir flag\n"
+text sbomT_e_out_val     "error: missing or invalid --out value\n"
+text sbomT_e_out_dup     "error: duplicate --out flag\n"
+text sbomT_e_out_req     "error: --out <path.spdx.json> is required\n"
+text sbomT_e_dir_open    "error: studio directory does not exist or is not a directory\n"
+text sbomT_e_tsv         "error: missing or invalid release/CURRENT.tsv\n"
+text sbomT_e_units       "error: missing or invalid src/UNITS.tsv\n"
+text sbomT_e_build       "error: failed to construct deterministic SPDX 2.3 JSON\n"
+text sbomT_e_write       "error: atomic write to --out failed\n"
+
+text sbomT_ok_pfx        "sbom_ok units="
+text sbomT_nl            "\n"
+
+text sbomT_j_01          "{\n  \"spdxVersion\": \"SPDX-2.3\",\n  \"dataLicense\": \"CC0-1.0\",\n  \"SPDXID\": \"SPDXRef-DOCUMENT\",\n  \"name\": \"OmegaPulsar-"
+text sbomT_j_02          "\",\n  \"documentNamespace\": \"https://omegapulsar.dev/spdx/omegapulsar-"
+text sbomT_j_03          "\",\n  \"creationInfo\": {\n    \"created\": \"2026-01-01T00:00:00Z\",\n    \"creators\": [\n      \"Tool: omegapulsar-sbom-gen\"\n    ]\n  },\n  \"units_count\": "
+text sbomT_j_04          ",\n  \"packages\": [\n    {\n      \"SPDXID\": \"SPDXRef-Package-OmegaPulsar\",\n      \"name\": \"OmegaPulsar\",\n      \"versionInfo\": \""
+text sbomT_j_05          "\",\n      \"downloadLocation\": \"NOASSERTION\",\n      \"filesAnalyzed\": false,\n      \"licenseConcluded\": \"MIT\",\n      \"licenseDeclared\": \"MIT\",\n      \"copyrightText\": \"NOASSERTION\",\n      \"checksums\": [\n        {\n          \"algorithm\": \"SHA256\",\n          \"checksumValue\": \""
+text sbomT_j_06          "\"\n        }\n      ],\n      \"comment\": \"Pure-Omega studio; units_count="
+text sbomT_j_07          "\"\n    },\n    {\n      \"SPDXID\": \"SPDXRef-Package-omc\",\n      \"name\": \"omc\",\n      \"versionInfo\": \""
+text sbomT_j_08          "\",\n      \"downloadLocation\": \"NOASSERTION\",\n      \"filesAnalyzed\": false,\n      \"licenseConcluded\": \"NOASSERTION\",\n      \"licenseDeclared\": \"NOASSERTION\",\n      \"copyrightText\": \"NOASSERTION\",\n      \"checksums\": [\n        {\n          \"algorithm\": \"SHA256\",\n          \"checksumValue\": \""
+text sbomT_j_09          "\"\n        }\n      ],\n      \"comment\": \"Pinned Omega compiler toolchain\"\n    },\n    {\n      \"SPDXID\": \"SPDXRef-Package-License-MIT\",\n      \"name\": \"MIT\",\n      \"versionInfo\": \"1.0\",\n      \"downloadLocation\": \"NOASSERTION\",\n      \"filesAnalyzed\": false,\n      \"licenseConcluded\": \"MIT\",\n      \"licenseDeclared\": \"MIT\",\n      \"copyrightText\": \"NOASSERTION\",\n      \"checksums\": [\n        {\n          \"algorithm\": \"SHA256\",\n          \"checksumValue\": \""
+text sbomT_j_10          "\"\n        }\n      ],\n      \"comment\": \"Pinned repository LICENSE anchor\"\n    }\n  ],\n  \"relationships\": [\n    {\n      \"spdxElementId\": \"SPDXRef-DOCUMENT\",\n      \"relationshipType\": \"DESCRIBES\",\n      \"relatedSpdxElement\": \"SPDXRef-Package-OmegaPulsar\"\n    },\n    {\n      \"spdxElementId\": \"SPDXRef-Package-OmegaPulsar\",\n      \"relationshipType\": \"BUILD_TOOL_OF\",\n      \"relatedSpdxElement\": \"SPDXRef-Package-omc\"\n    }\n  ]\n}\n"
+
+fn sbom_put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn sbom_eq_text buf view uchar * blen ulong s view uchar * to bool
+  if ne blen len s
+    ret false
+  end
+  if gt blen len buf
+    ret false
+  end
+  i = ulong 0
+  while lt i blen bound 256
+    if ne get buf i get s i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn sbom_set_dir src view uchar * n ulong to bool
+  if or eq n 0 gt n SBOM_MAX_PATH
+    ret false
+  end
+  if gt n len src
+    ret false
+  end
+  if not core_path_safe src n
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 1024
+    put sbomDirBuf i get src i
+    i = add i 1
+  end
+  put sbomDirLen 0 n
+  ret true
+end
+
+fn sbom_set_out src view uchar * n ulong to bool
+  if or eq n 0 gt n SBOM_MAX_PATH
+    ret false
+  end
+  if gt n len src
+    ret false
+  end
+  if not core_path_safe src n
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 1024
+    put sbomOutPath i get src i
+    i = add i 1
+  end
+  put sbomOutPathLen 0 n
+  ret true
+end
+
+fn sbom_is_dir path view uchar * n ulong to bool
+  if not core_path_safe path n
+    ret false
+  end
+  flags = or SBOM_O_RDONLY SBOM_O_DIRECTORY
+  fdl = fopen path 0 n flags 0
+  if lt fdl 0
+    ret false
+  end
+  ign = fclose int fdl
+  ret true
+end
+
+fn sbom_join rel view uchar * to ulong
+  dl = get sbomDirLen 0
+  rl = len rel
+  if or eq dl 0 gt dl SBOM_MAX_PATH
+    ret 0
+  end
+  need_slash = true
+  if eq get sbomDirBuf sub dl 1 47
+    need_slash = false
+  end
+  extra = ulong 0
+  if need_slash
+    extra = 1
+  end
+  tot = add add dl extra rl
+  if gt tot SBOM_MAX_PATH
+    ret 0
+  end
+  i = ulong 0
+  while lt i dl bound 1024
+    put sbomPathBuf i get sbomDirBuf i
+    i = add i 1
+  end
+  p = dl
+  if need_slash
+    put sbomPathBuf p 47
+    p = add p 1
+  end
+  j = ulong 0
+  while lt j rl bound 256
+    put sbomPathBuf add p j get rel j
+    j = add j 1
+  end
+  ret tot
+end
+
+fn sbom_is_hex64 buf view uchar * to bool
+  if lt len buf 64
+    ret false
+  end
+  for i ulong 64
+    c = get buf i
+    is_d = and ge c 48 le c 57
+    is_l = and ge c 97 le c 102
+    if not or is_d is_l
+      ret false
+    end
+  end
+  ret true
+end
+
+fn sbom_is_safe_ver buf view uchar * n ulong to bool
+  if or eq n 0 gt n 64
+    ret false
+  end
+  if gt n len buf
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 64
+    c = get buf i
+    is_d = and ge c 48 le c 57
+    is_u = and ge c 65 le c 90
+    is_l = and ge c 97 le c 122
+    is_p = or or or eq c 46 eq c 45 eq c 95 eq c 43
+    if not or or or is_d is_u is_l is_p
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn sbom_tsv_get tsv view uchar * n ulong key view uchar * dst edit uchar * dst_cap ulong to ulong
+  kl = len key
+  p = ulong 0
+  while lt p n bound 512
+    ls = p
+    while and lt p n ne get tsv p 10 bound 1024
+      p = add p 1
+    end
+    le0 = p
+    if lt p n
+      p = add p 1
+    end
+    tb = ls
+    while and lt tb le0 ne get tsv tb 9 bound 512
+      tb = add tb 1
+    end
+    if and eq sub tb ls kl lt add tb 1 le0
+      ok = true
+      k = ulong 0
+      while lt k kl bound 128
+        if ne get tsv add ls k get key k
+          ok = false
+          break
+        end
+        k = add k 1
+      end
+      if ok
+        vs = add tb 1
+        vl = sub le0 vs
+        if and gt vl 0 eq get tsv sub le0 1 13
+          vl = sub vl 1
+        end
+        if or eq vl 0 gt vl dst_cap
+          ret 0
+        end
+        m = ulong 0
+        while lt m vl bound 256
+          put dst m get tsv add vs m
+          m = add m 1
+        end
+        ret vl
+      end
+    end
+  end
+  ret 0
+end
+
+fn sbom_count_units buf view uchar * n ulong to ulong
+  cnt = ulong 0
+  p = ulong 0
+  while lt p n bound 2048
+    ls = p
+    while and lt p n ne get buf p 10 bound 1024
+      p = add p 1
+    end
+    le0 = p
+    if lt p n
+      p = add p 1
+    end
+    if eq le0 ls
+      continue
+    end
+    if eq get buf ls 35
+      continue
+    end
+    tb = ls
+    while and lt tb le0 ne get buf tb 9 bound 512
+      tb = add tb 1
+    end
+    clen = sub tb ls
+    if ge clen 4
+      c0 = get buf sub tb 3
+      c1 = get buf sub tb 2
+      c2 = get buf sub tb 1
+      if and and eq c0 46 eq c1 111 eq c2 109
+        cnt = add cnt 1
+      end
+    end
+  end
+  ret cnt
+end
+
+fn sbom_buf_reset to void
+  put sbomOutLen 0 0
+  put sbomOutErr 0 0
+end
+
+fn sbom_buf_append_n src view uchar * n ulong to void
+  if ne get sbomOutErr 0 0
+    ret
+  end
+  if gt n len src
+    put sbomOutErr 0 1
+    ret
+  end
+  cur = get sbomOutLen 0
+  if gt add cur n SBOM_OUT_CAP
+    put sbomOutErr 0 1
+    ret
+  end
+  i = ulong 0
+  while lt i n bound 4096
+    put sbomOutBuf add cur i get src i
+    i = add i 1
+  end
+  put sbomOutLen 0 add cur n
+end
+
+fn sbom_buf_append_s s view uchar * to void
+  sbom_buf_append_n s len s
+end
+
+fn sbom_buf_append_u64 v ulong to void
+  rev = new uchar 24 0
+  dig = new uchar 24 0
+  if eq v 0
+    put dig 0 48
+    sbom_buf_append_n dig 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put rev n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i n bound 24
+    put dig i get rev sub sub n 1 i
+    i = add i 1
+  end
+  sbom_buf_append_n dig n
+end
+
+fn sbom_has_home_leak buf view uchar * n ulong to bool
+  if lt n 6
+    ret false
+  end
+  lim = add sub n 6 1
+  i = ulong 0
+  while lt i lim bound 16384
+    if eq get buf i 47
+      if and and and and eq get buf add i 1 104 eq get buf add i 2 111 eq get buf add i 3 109 eq get buf add i 4 101 eq get buf add i 5 47
+        ret true
+      end
+    end
+    i = add i 1
+  end
+  ret false
+end
+
+fn sbom_put_u64 fd int v ulong to void
+  rev = new uchar 24 0
+  dig = new uchar 24 0
+  if eq v 0
+    put dig 0 48
+    ign0 = write fd dig 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put rev n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i n bound 24
+    put dig i get rev sub sub n 1 i
+    i = add i 1
+  end
+  ign1 = write fd dig 0 n
+end
+
+fn main to int
+  ign_def = sbom_set_dir sbomT_dot len sbomT_dot
+  want_help = false
+  has_dir = false
+  has_out = false
+
+  ac = ulong argcnt
+  idx = ulong 1
+  while lt idx ac bound 64
+    an = argread idx sbomArgBuf 0 1028
+    if lt an 0
+      sbom_put_s 2 sbomT_e_flag
+      ret 2
+    end
+    al = ulong an
+    if or sbom_eq_text sbomArgBuf al sbomT_f_help sbom_eq_text sbomArgBuf al sbomT_f_h
+      want_help = true
+      idx = add idx 1
+      continue
+    end
+    if sbom_eq_text sbomArgBuf al sbomT_f_dir
+      if has_dir
+        sbom_put_s 2 sbomT_e_dir_dup
+        ret 2
+      end
+      idx = add idx 1
+      if ge idx ac
+        sbom_put_s 2 sbomT_e_dir_val
+        ret 2
+      end
+      dn = argread idx sbomArgBuf 0 1028
+      if le dn 0
+        sbom_put_s 2 sbomT_e_dir_val
+        ret 2
+      end
+      if not sbom_set_dir sbomArgBuf ulong dn
+        sbom_put_s 2 sbomT_e_dir_val
+        ret 2
+      end
+      has_dir = true
+      idx = add idx 1
+      continue
+    end
+    if sbom_eq_text sbomArgBuf al sbomT_f_out
+      if has_out
+        sbom_put_s 2 sbomT_e_out_dup
+        ret 2
+      end
+      idx = add idx 1
+      if ge idx ac
+        sbom_put_s 2 sbomT_e_out_val
+        ret 2
+      end
+      on = argread idx sbomArgBuf 0 1028
+      if le on 0
+        sbom_put_s 2 sbomT_e_out_val
+        ret 2
+      end
+      if not sbom_set_out sbomArgBuf ulong on
+        sbom_put_s 2 sbomT_e_out_val
+        ret 2
+      end
+      has_out = true
+      idx = add idx 1
+      continue
+    end
+    sbom_put_s 2 sbomT_e_flag
+    ret 2
+  end
+
+  if want_help
+    sbom_put_s 1 sbomT_usage
+    ret 0
+  end
+
+  if not has_out
+    sbom_put_s 2 sbomT_e_out_req
+    ret 2
+  end
+
+  dlen = get sbomDirLen 0
+  if not sbom_is_dir sbomDirBuf dlen
+    sbom_put_s 2 sbomT_e_dir_open
+    ret 3
+  end
+
+  plen_tsv = sbom_join sbomT_p_tsv
+  if eq plen_tsv 0
+    sbom_put_s 2 sbomT_e_tsv
+    ret 4
+  end
+  tsvBuf = new uchar SBOM_TSV_CAP 0
+  tsv_sz = core_read_exact_n sbomPathBuf plen_tsv tsvBuf SBOM_TSV_CAP
+  if le tsv_sz 0
+    sbom_put_s 2 sbomT_e_tsv
+    ret 4
+  end
+  tsv_n = ulong tsv_sz
+
+  relVer = new uchar 64 0
+  omcVer = new uchar 64 0
+  omcSha = new uchar 64 0
+  licSha = new uchar 64 0
+
+  rel_l = sbom_tsv_get tsvBuf tsv_n sbomT_k_rel_ver relVer 64
+  omc_l = sbom_tsv_get tsvBuf tsv_n sbomT_k_omc_ver omcVer 64
+  os_l  = sbom_tsv_get tsvBuf tsv_n sbomT_k_omc_sha omcSha 64
+  ls_l  = sbom_tsv_get tsvBuf tsv_n sbomT_k_lic_sha licSha 64
+
+  if not sbom_is_safe_ver relVer rel_l
+    sbom_put_s 2 sbomT_e_tsv
+    ret 4
+  end
+  if not sbom_is_safe_ver omcVer omc_l
+    sbom_put_s 2 sbomT_e_tsv
+    ret 4
+  end
+  if or ne os_l 64 not sbom_is_hex64 omcSha
+    sbom_put_s 2 sbomT_e_tsv
+    ret 4
+  end
+  if or ne ls_l 64 not sbom_is_hex64 licSha
+    sbom_put_s 2 sbomT_e_tsv
+    ret 4
+  end
+
+  plen_u = sbom_join sbomT_p_units
+  if eq plen_u 0
+    sbom_put_s 2 sbomT_e_units
+    ret 5
+  end
+  unitsBuf = new uchar SBOM_UNITS_CAP 0
+  units_sz = core_read_exact_n sbomPathBuf plen_u unitsBuf SBOM_UNITS_CAP
+  if le units_sz 0
+    sbom_put_s 2 sbomT_e_units
+    ret 5
+  end
+  units_n = ulong units_sz
+  units_cnt = sbom_count_units unitsBuf units_n
+  if eq units_cnt 0
+    sbom_put_s 2 sbomT_e_units
+    ret 5
+  end
+
+  unitsDig = new uchar 32 0
+  unitsHex = new uchar 64 0
+  if not core_sha256_buf unitsBuf units_n unitsDig
+    sbom_put_s 2 sbomT_e_units
+    ret 5
+  end
+  if not core_sha256_hex unitsDig unitsHex
+    sbom_put_s 2 sbomT_e_units
+    ret 5
+  end
+
+  sbom_buf_reset
+  sbom_buf_append_s sbomT_j_01
+  sbom_buf_append_n relVer rel_l
+  sbom_buf_append_s sbomT_j_02
+  sbom_buf_append_n relVer rel_l
+  sbom_buf_append_s sbomT_j_03
+  sbom_buf_append_u64 units_cnt
+  sbom_buf_append_s sbomT_j_04
+  sbom_buf_append_n relVer rel_l
+  sbom_buf_append_s sbomT_j_05
+  sbom_buf_append_n unitsHex 64
+  sbom_buf_append_s sbomT_j_06
+  sbom_buf_append_u64 units_cnt
+  sbom_buf_append_s sbomT_j_07
+  sbom_buf_append_n omcVer omc_l
+  sbom_buf_append_s sbomT_j_08
+  sbom_buf_append_n omcSha 64
+  sbom_buf_append_s sbomT_j_09
+  sbom_buf_append_n licSha 64
+  sbom_buf_append_s sbomT_j_10
+
+  if ne get sbomOutErr 0 0
+    sbom_put_s 2 sbomT_e_build
+    ret 6
+  end
+
+  out_n = get sbomOutLen 0
+  if or eq out_n 0 sbom_has_home_leak sbomOutBuf out_n
+    sbom_put_s 2 sbomT_e_build
+    ret 6
+  end
+
+  wrc = core_write_atomic_n sbomOutPath get sbomOutPathLen 0 sbomOutBuf out_n
+  if ne wrc CORE_OK
+    sbom_put_s 2 sbomT_e_write
+    ret 7
+  end
+
+  sbom_put_s 1 sbomT_ok_pfx
+  sbom_put_u64 1 units_cnt
+  sbom_put_s 1 sbomT_nl
+  ret 0
+end

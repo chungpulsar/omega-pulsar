@@ -1,0 +1,316 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Contact-Sheet & Diff Heatmap Test (positive grids + 10 negative-control mutants).
+note Composes after src/img/17_contact_sheet.om (hdr om2).
+
+text t_csht_pass "CONTACT_SHEET_TEST PASS\n"
+
+fn ct_fill_solid buf edit uchar * w ulong h ulong rgba ulong to void
+  r = uchar and shr rgba 24 255
+  g = uchar and shr rgba 16 255
+  b = uchar and shr rgba 8 255
+  a = uchar and rgba 255
+  n = mul w h
+  i = ulong 0
+  while lt i n bound 65536
+    off = mul i 4
+    put buf off r
+    put buf add off 1 g
+    put buf add off 2 b
+    put buf add off 3 a
+    i = add i 1
+  end
+end
+
+fn ct_check_px buf view uchar * w ulong x ulong y ulong rgba ulong to int
+  r = uchar and shr rgba 24 255
+  g = uchar and shr rgba 16 255
+  b = uchar and shr rgba 8 255
+  a = uchar and rgba 255
+  off = mul add mul y w x 4
+  if ne get buf off r
+    ret 0
+  end
+  if ne get buf add off 1 g
+    ret 0
+  end
+  if ne get buf add off 2 b
+    ret 0
+  end
+  if ne get buf add off 3 a
+    ret 0
+  end
+  ret 1
+end
+
+fn ct_set_grid cfg edit ulong * cols ulong rows ulong tw ulong th ulong pad ulong to void
+  put cfg CSHT_CFG_COLS cols
+  put cfg CSHT_CFG_ROWS rows
+  put cfg CSHT_CFG_TILE_W tw
+  put cfg CSHT_CFG_TILE_H th
+  put cfg CSHT_CFG_PAD pad
+end
+
+fn ct_set_cell cfg edit ulong * col ulong row ulong to void
+  put cfg CSHT_CFG_COL col
+  put cfg CSHT_CFG_ROW row
+end
+
+fn ct_set_diff dcfg edit ulong * w ulong h ulong gain ulong to void
+  put dcfg CSHT_DIFF_W w
+  put dcfg CSHT_DIFF_H h
+  put dcfg CSHT_DIFF_GAIN gain
+end
+
+fn main to int
+  note === Positive Test 1: 2x2 contact sheet (tile 4x4, pad 4 -> 20x20 canvas) ===
+  dims = new ulong 3 0
+  rc = csht_plan 2 2 4 4 4 dims
+  if ne rc CSHT_OK
+    ret 1
+  end
+  cw = get dims CSHT_DIM_W
+  ch = get dims CSHT_DIM_H
+  cbytes = get dims CSHT_DIM_BYTES
+  if or ne cw 20 or ne ch 20 ne cbytes 1600
+    ret 2
+  end
+
+  canvas = new uchar 1600 0
+  bg = csht_pack_rgba 16 24 32 255
+  rc = csht_clear_bg canvas cw ch bg
+  if ne rc CSHT_OK
+    ret 3
+  end
+
+  t00 = new uchar 64 0
+  t10 = new uchar 64 0
+  t01 = new uchar 64 0
+  t11 = new uchar 64 0
+  c00 = csht_pack_rgba 200 10 20 255
+  c10 = csht_pack_rgba 10 210 30 255
+  c01 = csht_pack_rgba 20 30 220 255
+  c11 = csht_pack_rgba 230 240 50 255
+  ct_fill_solid t00 4 4 c00
+  ct_fill_solid t10 4 4 c10
+  ct_fill_solid t01 4 4 c01
+  ct_fill_solid t11 4 4 c11
+
+  cfg = new ulong 7 0
+  ct_set_grid cfg 2 2 4 4 4
+  ct_set_cell cfg 0 0
+  if ne csht_blit_tile canvas t00 cfg CSHT_OK
+    ret 4
+  end
+  ct_set_cell cfg 1 0
+  if ne csht_blit_tile canvas t10 cfg CSHT_OK
+    ret 5
+  end
+  ct_set_cell cfg 0 1
+  if ne csht_blit_tile canvas t01 cfg CSHT_OK
+    ret 6
+  end
+  ct_set_cell cfg 1 1
+  if ne csht_blit_tile canvas t11 cfg CSHT_OK
+    ret 7
+  end
+
+  note Verify background pad pixels (outer corners + center cross)
+  if eq ct_check_px canvas 20 0 0 bg 0
+    ret 8
+  end
+  if eq ct_check_px canvas 20 19 19 bg 0
+    ret 9
+  end
+  if eq ct_check_px canvas 20 9 9 bg 0
+    ret 10
+  end
+  if eq ct_check_px canvas 20 3 4 bg 0
+    ret 11
+  end
+
+  note Verify exact blitted tile corners:
+  note   (0,0): [4..7, 4..7], (1,0): [12..15, 4..7], (0,1): [4..7, 12..15], (1,1): [12..15, 12..15]
+  if eq ct_check_px canvas 20 4 4 c00 0
+    ret 12
+  end
+  if eq ct_check_px canvas 20 7 7 c00 0
+    ret 13
+  end
+  if eq ct_check_px canvas 20 12 4 c10 0
+    ret 14
+  end
+  if eq ct_check_px canvas 20 15 7 c10 0
+    ret 15
+  end
+  if eq ct_check_px canvas 20 4 12 c01 0
+    ret 16
+  end
+  if eq ct_check_px canvas 20 7 15 c01 0
+    ret 17
+  end
+  if eq ct_check_px canvas 20 12 12 c11 0
+    ret 18
+  end
+  if eq ct_check_px canvas 20 15 15 c11 0
+    ret 19
+  end
+
+  note === Positive Test 2: 2x1 before/after comparison + diff heatmap ===
+  img_a = new uchar 16 0
+  img_b = new uchar 16 0
+  diff_img = new uchar 16 0
+  note Pixel (0,0): (100, 50, 20) vs (110, 20, 20) -> |d|=(10, 30, 0), gain=4 -> (40, 120, 0, 255)
+  put img_a 0 100
+  put img_a 1 50
+  put img_a 2 20
+  put img_a 3 255
+  put img_b 0 110
+  put img_b 1 20
+  put img_b 2 20
+  put img_b 3 255
+  note Pixel (1,0): (10, 250, 0) vs (200, 100, 255) -> |d|=(190, 150, 255), gain=4 -> clamped (255, 255, 255, 255)
+  put img_a 4 10
+  put img_a 5 250
+  put img_a 6 0
+  put img_a 7 255
+  put img_b 4 200
+  put img_b 5 100
+  put img_b 6 255
+  put img_b 7 255
+  note Pixel (0,1): identical (42, 42, 42) -> (0, 0, 0, 255)
+  put img_a 8 42
+  put img_a 9 42
+  put img_a 10 42
+  put img_a 11 255
+  put img_b 8 42
+  put img_b 9 42
+  put img_b 10 42
+  put img_b 11 255
+  note Pixel (1,1): (0, 64, 128) vs (1, 0, 129) -> |d|=(1, 64, 1), gain=4 -> (4, 255, 4, 255)
+  put img_a 12 0
+  put img_a 13 64
+  put img_a 14 128
+  put img_a 15 255
+  put img_b 12 1
+  put img_b 13 0
+  put img_b 14 129
+  put img_b 15 255
+
+  dcfg = new ulong 3 0
+  ct_set_diff dcfg 2 2 4
+  rc = csht_diff_heatmap diff_img img_a img_b dcfg
+  if ne rc CSHT_OK
+    ret 20
+  end
+  if eq ct_check_px diff_img 2 0 0 csht_pack_rgba 40 120 0 255 0
+    ret 21
+  end
+  if eq ct_check_px diff_img 2 1 0 csht_pack_rgba 255 255 255 255 0
+    ret 22
+  end
+  if eq ct_check_px diff_img 2 0 1 csht_pack_rgba 0 0 0 255 0
+    ret 23
+  end
+  if eq ct_check_px diff_img 2 1 1 csht_pack_rgba 4 255 4 255 0
+    ret 24
+  end
+
+  note Compose 2x1 before/after sheet with pad=2 (2*2 + 3*2 = 10 wide, 1*2 + 2*2 = 6 tall -> 240 bytes)
+  rc = csht_plan 2 1 2 2 2 dims
+  if ne rc CSHT_OK
+    ret 25
+  end
+  if or ne get dims CSHT_DIM_W 10 or ne get dims CSHT_DIM_H 6 ne get dims CSHT_DIM_BYTES 240
+    ret 26
+  end
+  ba = new uchar 240 0
+  if ne csht_clear_bg ba 10 6 csht_pack_rgba 0 0 0 255 CSHT_OK
+    ret 27
+  end
+  ct_set_grid cfg 2 1 2 2 2
+  ct_set_cell cfg 0 0
+  if ne csht_blit_tile ba img_a cfg CSHT_OK
+    ret 28
+  end
+  ct_set_cell cfg 1 0
+  if ne csht_blit_tile ba diff_img cfg CSHT_OK
+    ret 29
+  end
+  if eq ct_check_px ba 10 2 2 csht_pack_rgba 100 50 20 255 0
+    ret 30
+  end
+  if eq ct_check_px ba 10 6 2 csht_pack_rgba 40 120 0 255 0
+    ret 31
+  end
+  if eq ct_check_px ba 10 7 2 csht_pack_rgba 255 255 255 255 0
+    ret 32
+  end
+
+  note === Negative-Control Mutants (10 total, all must fail closed) ===
+
+  note Mutant 1: cols == 0
+  if ne csht_plan 0 2 64 64 4 dims CSHT_ERR_DIMS
+    ret 41
+  end
+
+  note Mutant 2: rows == 17 (> CSHT_MAX_ROWS)
+  if ne csht_plan 2 17 64 64 4 dims CSHT_ERR_DIMS
+    ret 42
+  end
+
+  note Mutant 3: tile_w == 0
+  if ne csht_plan 2 2 0 64 4 dims CSHT_ERR_DIMS
+    ret 43
+  end
+
+  note Mutant 4: pad == 65 (> CSHT_MAX_PAD)
+  if ne csht_plan 2 2 64 64 65 dims CSHT_ERR_PAD
+    ret 44
+  end
+
+  note Mutant 5: total canvas pixels > 9437184 (4x4 of 1024x1024 = 16777216 px)
+  if ne csht_plan 4 4 1024 1024 0 dims CSHT_ERR_CAP
+    ret 45
+  end
+
+  note Mutant 6: out-of-range col >= cols in csht_blit_tile
+  ct_set_grid cfg 2 2 4 4 4
+  ct_set_cell cfg 2 0
+  if ne csht_blit_tile canvas t00 cfg CSHT_ERR_CELL
+    ret 46
+  end
+
+  note Mutant 7: truncated dst buffer in csht_clear_bg and csht_blit_tile
+  short_dst = new uchar 100 0
+  if ne csht_clear_bg short_dst 20 20 bg CSHT_ERR_BUF
+    ret 47
+  end
+  ct_set_cell cfg 0 0
+  if ne csht_blit_tile short_dst t00 cfg CSHT_ERR_BUF
+    ret 48
+  end
+
+  note Mutant 8: gain == 0 in csht_diff_heatmap
+  ct_set_diff dcfg 2 2 0
+  if ne csht_diff_heatmap diff_img img_a img_b dcfg CSHT_ERR_GAIN
+    ret 49
+  end
+
+  note Mutant 9: mismatched img_a / img_b lengths in csht_diff_heatmap
+  img_short = new uchar 12 0
+  ct_set_diff dcfg 2 2 2
+  if ne csht_diff_heatmap diff_img img_a img_short dcfg CSHT_ERR_BUF
+    ret 50
+  end
+
+  note Mutant 10: truncated tile buffer in csht_blit_tile
+  short_tile = new uchar 32 0
+  ct_set_grid cfg 2 2 4 4 4
+  ct_set_cell cfg 0 0
+  if ne csht_blit_tile canvas short_tile cfg CSHT_ERR_BUF
+    ret 51
+  end
+
+  ign = write 1 t_csht_pass 0 len t_csht_pass
+  ret 0
+end

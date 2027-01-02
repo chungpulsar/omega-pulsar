@@ -1,0 +1,454 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note Pure-Omega integration & negative-control test for bin/sbom-gen.
+note Verifies --help, deterministic byte-for-byte identical SPDX 2.3 JSON across 2 runs,
+note pinned omc_sha256 & license_sha256 & units_count & MIT license, zero local home leaks,
+note and 7 negative-control mutants (all must exit non-zero and write zero output file).
+
+const O_RDONLY   int 0
+const O_WRONLY   int 1
+
+global g_pout    uchar 8
+global g_av      uchar 4096
+global g_av_n    ulong 1
+global g_av_c    ulong 1
+global g_st      uchar 4
+global g_out     uchar 16384
+global g_out_n   ulong 1
+global g_use_tmp uint  1
+
+text t_bin_rel   "./bin/sbom-gen"
+text t_bin_tmp   "/tmp/sbom-gen"
+text t_devnull   "/dev/null"
+
+text t_f_help    "--help"
+text t_f_out     "--out"
+text t_f_dir     "--dir"
+text t_f_bogus   "--bogus"
+
+text t_out_a     "/tmp/sbom_a.json"
+text t_out_b     "/tmp/sbom_b.json"
+text t_out_neg   "/tmp/sbom_neg.json"
+text t_out_trav  "/tmp/../tmp/sbom_neg.json"
+
+text t_d_dot     "."
+text t_d_tmp     "/tmp"
+text t_d_noent   "/tmp/no_such_sbom_dir"
+text t_d_trav    ".."
+text t_d_file    "LICENSE"
+
+text t_pat_usage "Usage: sbom-gen"
+text t_pat_spdx  "\"spdxVersion\": \"SPDX-2.3\""
+text t_pat_cc0   "\"dataLicense\": \"CC0-1.0\""
+text t_pat_doc   "\"SPDXID\": \"SPDXRef-DOCUMENT\""
+text t_pat_time  "\"created\": \"2026-01-01T00:00:00Z\""
+text t_pat_pkg   "\"name\": \"OmegaPulsar\""
+text t_pat_mit   "\"MIT\""
+text t_pat_units "\"units_count\":"
+text t_pat_omc   "e0589639a33a7f3abefa8d7de56f1b1ae548695a33b21530be8d82e488907ec9"
+text t_pat_lic   "6704db5c14689996439a6550957d3aeffdd3704f6bdfe676ac4faca5ee27fdaa"
+
+text t_pass      "SBOM_GEN_TEST PASS\n"
+text t_fail_pfx  "SBOM_GEN_TEST FAIL step="
+
+fn put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn cleanup_tmp to void
+  u0 = unlink t_out_a 0 len t_out_a
+  u1 = unlink t_out_b 0 len t_out_b
+  u2 = unlink t_out_neg 0 len t_out_neg
+end
+
+fn fail_step step ulong to int
+  cleanup_tmp
+  put_s 2 t_fail_pfx
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign = write 2 b 0 4
+  ret 1
+end
+
+fn fd_le buf view uchar * off ulong to int
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  b2 = uint get buf add off 2
+  b3 = uint get buf add off 3
+  ret int or or or b0 shl b1 8 shl b2 16 shl b3 24
+end
+
+fn av_reset to void
+  put g_av_n 0 2
+  put g_av_c 0 0
+end
+
+fn av_push_n s view uchar * n ulong to void
+  p = get g_av_n 0
+  put g_av p uchar and n 255
+  put g_av add p 1 uchar and shr n 8 255
+  i = ulong 0
+  while lt i n bound 2048
+    put g_av add add p 2 i get s i
+    i = add i 1
+  end
+  put g_av_n 0 add add p 2 n
+  c = add get g_av_c 0 1
+  put g_av_c 0 c
+  put g_av 0 uchar and c 255
+  put g_av 1 uchar and shr c 8 255
+end
+
+fn av_push s view uchar * to void
+  av_push_n s len s
+end
+
+fn av_push_bin to void
+  if ne get g_use_tmp 0 0
+    av_push t_bin_tmp
+  else
+    av_push t_bin_rel
+  end
+end
+
+fn contains_pat_n buf view uchar * blen ulong pat view uchar * pl ulong to int
+  if or eq pl 0 gt pl blen
+    ret 0
+  end
+  lim = add sub blen pl 1
+  i = ulong 0
+  while lt i lim bound 16384
+    ok = int 1
+    j = ulong 0
+    while lt j pl bound 256
+      if ne get buf add i j get pat j
+        ok = int 0
+        break
+      end
+      j = add j 1
+    end
+    if eq ok 1
+      ret 1
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn contains_pat buf view uchar * blen ulong pat view uchar * to int
+  ret contains_pat_n buf blen pat len pat
+end
+
+fn has_home_leak buf view uchar * blen ulong to int
+  pat = new uchar 6 0
+  put pat 0 47
+  put pat 1 104
+  put pat 2 111
+  put pat 3 109
+  put pat 4 101
+  put pat 5 47
+  ret contains_pat_n buf blen pat 6
+end
+
+fn file_exists path view uchar * to bool
+  fdl = fopen path 0 len path O_RDONLY 0
+  if lt fdl 0
+    ret false
+  end
+  ign = fclose int fdl
+  ret true
+end
+
+fn read_all_file path view uchar * dst edit uchar * cap ulong to long
+  fdl = fopen path 0 len path O_RDONLY 0
+  if lt fdl 0
+    ret -1
+  end
+  fd = int fdl
+  tot = ulong 0
+  while lt tot cap bound 1024
+    r = read fd dst tot sub cap tot
+    if lt r 0
+      ign0 = fclose fd
+      ret -2
+    end
+    if eq r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  ign1 = fclose fd
+  ret long tot
+end
+
+fn run_cmd quiet_err int to int
+  put g_out_n 0 0
+  if lt pipefds g_pout 0 8 0 0
+    ret -10
+  end
+  out_r = fd_le g_pout 0
+  out_w = fd_le g_pout 4
+  pid = fork
+  if lt pid 0
+    ign0 = fclose out_r
+    ign1 = fclose out_w
+    ret -11
+  end
+  if eq pid 0
+    if ne out_w 1
+      if lt dupfd out_w 1 0 0
+        exit 127
+      end
+      ign_cw = fclose out_w
+    end
+    if ne quiet_err 0
+      dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+      if ge dn 0
+        dn_i = int dn
+        ign_de = dupfd dn_i 2 0
+        ign_dc = fclose dn_i
+      end
+    end
+    ign_or = fclose out_r
+    ex0 = execprog g_av 0 get g_av_n 0
+    exit 127
+  end
+  ign_p = fclose out_w
+  tot = ulong 0
+  while lt tot 16380 bound 1024
+    rd = read out_r g_out tot sub 16380 tot
+    if lt rd 0
+      if eq rd -4
+        continue
+      end
+      break
+    end
+    if eq rd 0
+      break
+    end
+    tot = add tot ulong rd
+  end
+  ign_r = fclose out_r
+  put g_out_n 0 tot
+  w = waitpid int pid g_st 0 4 0
+  if ne w pid
+    ret -12
+  end
+  if ne get g_st 0 0
+    ret -13
+  end
+  ret int get g_st 1
+end
+
+fn main to int
+  if file_exists t_bin_rel
+    put g_use_tmp 0 0
+  else
+    if file_exists t_bin_tmp
+      put g_use_tmp 0 1
+    else
+      ret fail_step 1
+    end
+  end
+
+  cleanup_tmp
+
+  note Positive 1: --help exits 0 and prints usage
+  av_reset
+  av_push_bin
+  av_push t_f_help
+  rc_h = run_cmd 1
+  if ne rc_h 0
+    ret fail_step 2
+  end
+  if eq contains_pat g_out get g_out_n 0 t_pat_usage 0
+    ret fail_step 3
+  end
+  if ne has_home_leak g_out get g_out_n 0 0
+    ret fail_step 4
+  end
+
+  note Positive 2: Run A (default --dir .) -> /tmp/sbom_a.json
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_a
+  rc_a = run_cmd 1
+  if ne rc_a 0
+    ret fail_step 5
+  end
+  if ne has_home_leak g_out get g_out_n 0 0
+    ret fail_step 6
+  end
+
+  note Positive 3: Run B (explicit --dir .) -> /tmp/sbom_b.json
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_b
+  av_push t_f_dir
+  av_push t_d_dot
+  rc_b = run_cmd 1
+  if ne rc_b 0
+    ret fail_step 7
+  end
+  if ne has_home_leak g_out get g_out_n 0 0
+    ret fail_step 8
+  end
+
+  note Positive 4: Read both files and verify exact byte-for-byte identity
+  buf_a = new uchar 16384 0
+  buf_b = new uchar 16384 0
+  na_l = read_all_file t_out_a buf_a 16380
+  nb_l = read_all_file t_out_b buf_b 16380
+  if or le na_l 0 le nb_l 0
+    ret fail_step 9
+  end
+  if ne na_l nb_l
+    ret fail_step 10
+  end
+  na = ulong na_l
+  i = ulong 0
+  while lt i na bound 16384
+    if ne get buf_a i get buf_b i
+      ret fail_step 11
+    end
+    i = add i 1
+  end
+
+  note Positive 5: Verify required SPDX 2.3 fields, pinned digests, and zero local home-dir leaks
+  if eq contains_pat buf_a na t_pat_spdx 0
+    ret fail_step 12
+  end
+  if eq contains_pat buf_a na t_pat_cc0 0
+    ret fail_step 13
+  end
+  if eq contains_pat buf_a na t_pat_doc 0
+    ret fail_step 14
+  end
+  if eq contains_pat buf_a na t_pat_time 0
+    ret fail_step 15
+  end
+  if eq contains_pat buf_a na t_pat_pkg 0
+    ret fail_step 16
+  end
+  if eq contains_pat buf_a na t_pat_mit 0
+    ret fail_step 17
+  end
+  if eq contains_pat buf_a na t_pat_units 0
+    ret fail_step 18
+  end
+  if eq contains_pat buf_a na t_pat_omc 0
+    ret fail_step 19
+  end
+  if eq contains_pat buf_a na t_pat_lic 0
+    ret fail_step 20
+  end
+  if ne has_home_leak buf_a na 0
+    ret fail_step 21
+  end
+
+  note Negative Control 1: unknown flag --bogus exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_bogus
+  nc1 = run_cmd 1
+  if eq nc1 0
+    ret fail_step 30
+  end
+  if file_exists t_out_neg
+    ret fail_step 31
+  end
+
+  note Negative Control 2: missing --out exits non-zero
+  av_reset
+  av_push_bin
+  nc2 = run_cmd 1
+  if eq nc2 0
+    ret fail_step 32
+  end
+
+  note Negative Control 3: nonexistent --dir /tmp/no_such_sbom_dir exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_dir
+  av_push t_d_noent
+  nc3 = run_cmd 1
+  if eq nc3 0
+    ret fail_step 33
+  end
+  if file_exists t_out_neg
+    ret fail_step 34
+  end
+
+  note Negative Control 4: --dir /tmp (missing release/CURRENT.tsv) exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_dir
+  av_push t_d_tmp
+  nc4 = run_cmd 1
+  if eq nc4 0
+    ret fail_step 35
+  end
+  if file_exists t_out_neg
+    ret fail_step 36
+  end
+
+  note Negative Control 5: --dir .. (path traversal) exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_dir
+  av_push t_d_trav
+  nc5 = run_cmd 1
+  if eq nc5 0
+    ret fail_step 37
+  end
+  if file_exists t_out_neg
+    ret fail_step 38
+  end
+
+  note Negative Control 6: --dir LICENSE (regular file) exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_dir
+  av_push t_d_file
+  nc6 = run_cmd 1
+  if eq nc6 0
+    ret fail_step 39
+  end
+  if file_exists t_out_neg
+    ret fail_step 40
+  end
+
+  note Negative Control 7: --out with path traversal .. exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_trav
+  nc7 = run_cmd 1
+  if eq nc7 0
+    ret fail_step 41
+  end
+  if file_exists t_out_neg
+    ret fail_step 42
+  end
+
+  cleanup_tmp
+  put_s 1 t_pass
+  ret 0
+end

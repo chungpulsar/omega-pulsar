@@ -65,9 +65,14 @@ global g_om_sz_h uint 1
 global g_om_trim_s uint 1
 global g_om_trim_e uint 1
 global g_om_trim_he uint 1
+global g_om_mix_fg uchar 4096
+global g_om_mix_fg_n ulong 1
+global g_om_mix_u64_out ulong 1
+const OM_MIX_BUF_CAP ulong 4194304
+global g_om_mix_fg_buf uchar 4194304
 
 text t_om_ver_out "om-media 1.5.0\n"
-text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media audio <in.wav> --out <out.m4a>\n  om-media master <in.wav> --out <out.wav|out.m4a> [--sr <24000|48000>]\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n  om-media overlay <base.png|base.spv> <mark.png> <out.png|out.spv> [--x <px>] [--y <px>] [--opacity <0..100>] [--fps <1..120>]\n  om-media svg2png <in.svg> <out.png> [--size <WxH>] [--bg <RRGGBB>]\n  om-media jpg <in.png> --out <out.jpg> [--q <1..100>]\n  om-media jpg2png <in.jpg> --out <out.png>\n  om-media inspect <file>\n"
+text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media audio <in.wav> --out <out.m4a>\n  om-media master <in.wav> --out <out.wav|out.m4a> [--sr <24000|48000>]\n  om-media mix <bg.wav> <fg.wav> --out <out.wav> [--bg-gain <0..4096|0.0..4.0>] [--fg-gain <0..4096|0.0..4.0>] [--offset-ms <N>]\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n  om-media overlay <base.png|base.spv> <mark.png> <out.png|out.spv> [--x <px>] [--y <px>] [--opacity <0..100>] [--fps <1..120>]\n  om-media svg2png <in.svg> <out.png> [--size <WxH>] [--bg <RRGGBB>]\n  om-media jpg <in.png> --out <out.jpg> [--q <1..100>]\n  om-media jpg2png <in.jpg> --out <out.png>\n  om-media inspect <file>\n"
 
 text t_om_f_ver "--version"
 text t_om_f_vers "-V"
@@ -77,6 +82,7 @@ text t_om_c_dt "drawtext"
 text t_om_c_enc "encode"
 text t_om_c_aud "audio"
 text t_om_c_mst "master"
+text t_om_c_mix "mix"
 text t_om_c_p2s "png2spv"
 text t_om_c_sed "spv-edit"
 text t_om_c_fit "fit"
@@ -96,6 +102,9 @@ text t_om_f_shadow "--shadow"
 text t_om_f_center "--center"
 
 text t_om_f_out "--out"
+text t_om_f_bggain "--bg-gain"
+text t_om_f_fggain "--fg-gain"
+text t_om_f_offms "--offset-ms"
 text t_om_f_q "--q"
 text t_om_f_sr "--sr"
 text t_om_f_fps "--fps"
@@ -125,6 +134,7 @@ text t_om_e_dim "om-media: mismatched or odd WxH dimensions across SPV1 inputs\n
 text t_om_e_vid "om-media: H.264 video frame encode failed\n"
 text t_om_e_wav "om-media: invalid or unreadable 16-bit PCM WAV audio\n"
 text t_om_e_mst "om-media: audio mastering failed (silent or invalid input)\n"
+text t_om_e_mix "om-media: stereo WAV mix failed (invalid WAV, sample-rate mismatch, or out-of-range parameters)\n"
 text t_om_e_wout "om-media: failed to write WAV output\n"
 text t_om_e_aud "om-media: AAC-LC audio encode failed\n"
 text t_om_e_mout "om-media: failed to write MP4 output\n"
@@ -144,6 +154,8 @@ text t_om_i_k_fps "fps "
 text t_om_i_k_sr "sample_rate "
 text t_om_i_k_ch "channels "
 text t_om_i_k_dur "duration_ms "
+text t_om_ok_sp "OK "
+text t_om_sp " "
 text t_om_nl "\n"
 
 fn th_col idx uint to uint
@@ -3156,6 +3168,342 @@ end
 ret 0
 end
 
+fn om_parse_gain_q10 a view uchar * off ulong n ulong to int
+if or eq n 0 gt n 16
+ret 0
+end
+ndot = ulong 0
+dot_pos = ulong 0
+i = ulong 0
+while lt i n bound 16
+if eq get a add off i 46
+if eq ndot 0
+dot_pos = i
+end
+ndot = add ndot 1
+end
+i = add i 1
+end
+if gt ndot 1
+ret 0
+end
+if eq ndot 0
+if eq om_parse_u32_strict a off n 0
+ret 0
+end
+v = ulong get g_om_u32_out 0
+if gt v AMIX_GAIN_MAX
+ret 0
+end
+put g_om_mix_u64_out 0 v
+ret 1
+end
+if or eq dot_pos 0 ge add dot_pos 1 n
+ret 0
+end
+if gt dot_pos 4
+ret 0
+end
+int_v = ulong 0
+i = ulong 0
+while lt i dot_pos bound 4
+c = get a add off i
+if or lt c 48 gt c 57
+ret 0
+end
+int_v = add mul int_v 10 ulong sub c 48
+if gt int_v 4
+ret 0
+end
+i = add i 1
+end
+frac_len = sub sub n dot_pos 1
+frac = ulong 0
+has_nz = ulong 0
+j = ulong 0
+while lt j frac_len bound 16
+c = get a add off add dot_pos add 1 j
+if or lt c 48 gt c 57
+ret 0
+end
+d = ulong sub c 48
+if ne d 0
+has_nz = ulong 1
+end
+if lt j 4
+frac = add mul frac 10 d
+end
+j = add j 1
+end
+if and eq int_v 4 ne has_nz 0
+ret 0
+end
+rem_d = ulong 0
+if lt frac_len 4
+rem_d = sub 4 frac_len
+end
+while gt rem_d 0 bound 4
+frac = mul frac 10
+rem_d = sub rem_d 1
+end
+q10 = add mul int_v 1024 div add mul frac 1024 5000 10000
+if gt q10 AMIX_GAIN_MAX
+ret 0
+end
+put g_om_mix_u64_out 0 q10
+ret 1
+end
+
+fn om_mix_exec mix_cfg view ulong * to ulong
+mix_out = new uchar 4194304 0
+written = amix_mix_stereo_wav mix_out g_om_ins_buf g_om_mix_fg_buf mix_cfg
+if eq written 0
+ret 0
+end
+out_n = get g_om_out_n 0
+if lt om_write_buf_clean g_om_out 0 out_n mix_out written 0
+ret 0
+end
+ret written
+end
+
+fn om_cmd_mix ac ulong to int
+if or lt ac 6 gt ac 12
+put_t 2 t_om_e_arg
+ret 2
+end
+put g_om_in_n 0 0
+put g_om_mix_fg_n 0 0
+put g_om_out_n 0 0
+has_bg = uint 0
+has_fg = uint 0
+has_out = uint 0
+has_bgg = uint 0
+has_fgg = uint 0
+has_off = uint 0
+bg_gain = ulong 512
+fg_gain = ulong 1024
+offset_ms = ulong 0
+
+ai = ulong 2
+while lt ai ac bound 16
+an = om_arg_read ai
+if le an 0
+put_t 2 t_om_e_arg
+ret 2
+end
+uan = ulong an
+if eq get g_om_arg 0 45
+if eq om_tok_eq g_om_arg 0 uan t_om_f_out 1
+if or ne has_out 0 ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+on = om_arg_read add ai 1
+if or le on 0 or gt on 4090 eq get g_om_arg 0 45
+put_t 2 t_om_e_arg
+ret 2
+end
+uon = ulong on
+k = ulong 0
+while lt k uon bound 4096
+put g_om_out k get g_om_arg k
+k = add k 1
+end
+put g_om_out_n 0 uon
+has_out = uint 1
+ai = add ai 2
+else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_bggain 1
+if or ne has_bgg 0 ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+gn = om_arg_read add ai 1
+if le gn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+if eq om_parse_gain_q10 g_om_arg 0 ulong gn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+bg_gain = get g_om_mix_u64_out 0
+has_bgg = uint 1
+ai = add ai 2
+else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_fggain 1
+if or ne has_fgg 0 ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+gn = om_arg_read add ai 1
+if le gn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+if eq om_parse_gain_q10 g_om_arg 0 ulong gn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+fg_gain = get g_om_mix_u64_out 0
+has_fgg = uint 1
+ai = add ai 2
+else
+if eq om_tok_eq g_om_arg 0 uan t_om_f_offms 1
+if or ne has_off 0 ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+mn = om_arg_read add ai 1
+if le mn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+if eq om_parse_u32_strict g_om_arg 0 ulong mn 0
+put_t 2 t_om_e_arg
+ret 2
+end
+ov = ulong get g_om_u32_out 0
+if gt ov 1000000000
+put_t 2 t_om_e_arg
+ret 2
+end
+offset_ms = ov
+has_off = uint 1
+ai = add ai 2
+else
+put_t 2 t_om_e_arg
+ret 2
+end
+end
+end
+end
+else
+if gt uan 4090
+put_t 2 t_om_e_arg
+ret 2
+end
+if eq has_bg 0
+k = ulong 0
+while lt k uan bound 4096
+put g_om_in k get g_om_arg k
+k = add k 1
+end
+put g_om_in_n 0 uan
+has_bg = uint 1
+ai = add ai 1
+else
+if eq has_fg 0
+k = ulong 0
+while lt k uan bound 4096
+put g_om_mix_fg k get g_om_arg k
+k = add k 1
+end
+put g_om_mix_fg_n 0 uan
+has_fg = uint 1
+ai = add ai 1
+else
+put_t 2 t_om_e_arg
+ret 2
+end
+end
+end
+end
+
+if or eq has_bg 0 or eq has_fg 0 eq has_out 0
+put_t 2 t_om_e_arg
+ret 2
+end
+
+if lt om_read_file_to_in g_om_in 0 get g_om_in_n 0 0
+put_t 2 t_om_e_wav
+ret 1
+end
+bg_len = get g_in_len 0
+if or le bg_len AMIX_HDR_BYTES gt bg_len OM_MIX_BUF_CAP
+put_t 2 t_om_e_wav
+ret 1
+end
+bi = ulong 0
+while lt bi bg_len bound 16777216
+put g_om_ins_buf bi get g_in bi
+bi = add bi 1
+end
+
+if lt om_read_file_to_in g_om_mix_fg 0 get g_om_mix_fg_n 0 0
+put_t 2 t_om_e_wav
+ret 1
+end
+fg_len = get g_in_len 0
+if or le fg_len AMIX_HDR_BYTES gt fg_len OM_MIX_BUF_CAP
+put_t 2 t_om_e_wav
+ret 1
+end
+fi = ulong 0
+while lt fi fg_len bound 16777216
+put g_om_mix_fg_buf fi get g_in fi
+fi = add fi 1
+end
+
+bg_meta = new ulong 4 0
+if ne amix_parse_wav g_om_ins_buf bg_len bg_meta AMIX_OK
+put_t 2 t_om_e_wav
+ret 1
+end
+fg_meta = new ulong 4 0
+if ne amix_parse_wav g_om_mix_fg_buf fg_len fg_meta AMIX_OK
+put_t 2 t_om_e_wav
+ret 1
+end
+
+bg_sr = get bg_meta AMIX_META_SR
+fg_sr = get fg_meta AMIX_META_SR
+if ne bg_sr fg_sr
+put_t 2 t_om_e_mix
+ret 1
+end
+
+bg_frames = get bg_meta AMIX_META_FRAMES
+fg_frames = get fg_meta AMIX_META_FRAMES
+off_frames = div mul offset_ms bg_sr 1000
+if gt off_frames AMIX_MAX_FRAMES
+put_t 2 t_om_e_mix
+ret 1
+end
+fg_end = add off_frames fg_frames
+if gt fg_end AMIX_MAX_FRAMES
+put_t 2 t_om_e_mix
+ret 1
+end
+out_frames = bg_frames
+if gt fg_end out_frames
+out_frames = fg_end
+end
+
+tot_bytes = add AMIX_HDR_BYTES mul out_frames AMIX_FRAME_BYTES
+if gt tot_bytes OM_MIX_BUF_CAP
+put_t 2 t_om_e_mix
+ret 1
+end
+
+mix_cfg = new ulong 6 0
+amix_cfg_init mix_cfg tot_bytes bg_len fg_len bg_gain fg_gain offset_ms
+written = om_mix_exec mix_cfg
+if eq written 0
+put_t 2 t_om_e_mix
+ret 1
+end
+
+out_n = get g_om_out_n 0
+put_t 1 t_om_ok_sp
+ign_w = write 1 g_om_out 0 out_n
+put_t 1 t_om_sp
+put_u64 1 written
+put_t 1 t_om_nl
+ret 0
+end
+
 fn main to int
 crc32_init
 ac = ulong argcnt
@@ -3197,6 +3545,9 @@ ret om_cmd_audio ac
 end
 if eq om_tok_eq g_om_arg 0 un1 t_om_c_mst 1
 ret om_cmd_master ac
+end
+if eq om_tok_eq g_om_arg 0 un1 t_om_c_mix 1
+ret om_cmd_mix ac
 end
 if eq om_tok_eq g_om_arg 0 un1 t_om_c_p2s 1
 ret om_cmd_png2spv ac

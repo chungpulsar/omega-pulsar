@@ -1,0 +1,246 @@
+note SPDX-License-Identifier: MIT
+note omimg 17_contact_sheet.om: Pure-Omega RGBA Contact-Sheet & Comparison Grid Composer.
+note Composes tile grids with configurable border padding and pixel-difference heatmaps.
+note Uses CSHT_ / csht_ prefixes for zero collision with 01_io.om..16_audio_mix.om.
+
+const CSHT_OK               int 0
+const CSHT_ERR_DIMS         int 1
+const CSHT_ERR_PAD          int 2
+const CSHT_ERR_CAP          int 3
+const CSHT_ERR_BUF          int 4
+const CSHT_ERR_CELL         int 5
+const CSHT_ERR_GAIN         int 6
+
+const CSHT_MAX_COLS         ulong 16
+const CSHT_MAX_ROWS         ulong 16
+const CSHT_MAX_TILE_DIM     ulong 2048
+const CSHT_MAX_PAD          ulong 64
+const CSHT_MAX_PIXELS       ulong 9437184
+const CSHT_MAX_CANVAS_DIM   ulong 65536
+
+const CSHT_DIM_W            ulong 0
+const CSHT_DIM_H            ulong 1
+const CSHT_DIM_BYTES        ulong 2
+const CSHT_DIM_LEN          ulong 3
+
+const CSHT_CFG_COLS         ulong 0
+const CSHT_CFG_ROWS         ulong 1
+const CSHT_CFG_TILE_W       ulong 2
+const CSHT_CFG_TILE_H       ulong 3
+const CSHT_CFG_PAD          ulong 4
+const CSHT_CFG_COL          ulong 5
+const CSHT_CFG_ROW          ulong 6
+const CSHT_CFG_LEN          ulong 7
+
+const CSHT_DIFF_W           ulong 0
+const CSHT_DIFF_H           ulong 1
+const CSHT_DIFF_GAIN        ulong 2
+const CSHT_DIFF_LEN         ulong 3
+
+fn csht_pack_rgba r ulong g ulong b ulong a ulong to ulong
+  r8 = and r 255
+  g8 = and g 255
+  b8 = and b 255
+  a8 = and a 255
+  ret or or shl r8 24 shl g8 16 or shl b8 8 a8
+end
+
+fn csht_abs_diff_u8 a ulong b ulong to ulong
+  if ge a b
+    ret sub a b
+  end
+  ret sub b a
+end
+
+fn csht_clamp_u8 v ulong to uchar
+  if gt v 255
+    ret uchar 255
+  end
+  ret uchar v
+end
+
+note Plan contact-sheet canvas geometry into out_dims[0..2]:
+note   out_dims[CSHT_DIM_W]     = cols * tile_w + (cols + 1) * pad
+note   out_dims[CSHT_DIM_H]     = rows * tile_h + (rows + 1) * pad
+note   out_dims[CSHT_DIM_BYTES] = out_w * out_h * 4
+note Fail-closed: returns CSHT_OK (0) on valid plan, nonzero CSHT_ERR_* otherwise.
+fn csht_plan cols ulong rows ulong tile_w ulong tile_h ulong pad ulong out_dims edit ulong * to int
+  if lt len out_dims CSHT_DIM_LEN
+    ret CSHT_ERR_BUF
+  end
+  put out_dims CSHT_DIM_W 0
+  put out_dims CSHT_DIM_H 0
+  put out_dims CSHT_DIM_BYTES 0
+
+  if or eq cols 0 gt cols CSHT_MAX_COLS
+    ret CSHT_ERR_DIMS
+  end
+  if or eq rows 0 gt rows CSHT_MAX_ROWS
+    ret CSHT_ERR_DIMS
+  end
+  if or eq tile_w 0 gt tile_w CSHT_MAX_TILE_DIM
+    ret CSHT_ERR_DIMS
+  end
+  if or eq tile_h 0 gt tile_h CSHT_MAX_TILE_DIM
+    ret CSHT_ERR_DIMS
+  end
+  if gt pad CSHT_MAX_PAD
+    ret CSHT_ERR_PAD
+  end
+
+  out_w = add mul cols tile_w mul add cols 1 pad
+  out_h = add mul rows tile_h mul add rows 1 pad
+  total_px = mul out_w out_h
+  if gt total_px CSHT_MAX_PIXELS
+    ret CSHT_ERR_CAP
+  end
+  out_bytes = mul total_px 4
+
+  put out_dims CSHT_DIM_W out_w
+  put out_dims CSHT_DIM_H out_h
+  put out_dims CSHT_DIM_BYTES out_bytes
+  ret CSHT_OK
+end
+
+note Fill RGBA canvas dst with solid packed bg_rgba (0xRRGGBBAA).
+note Fail-closed if dimensions invalid, pixel count > 9437184, or len dst < out_w * out_h * 4.
+fn csht_clear_bg dst edit uchar * out_w ulong out_h ulong bg_rgba ulong to int
+  if or eq out_w 0 gt out_w CSHT_MAX_CANVAS_DIM
+    ret CSHT_ERR_DIMS
+  end
+  if or eq out_h 0 gt out_h CSHT_MAX_CANVAS_DIM
+    ret CSHT_ERR_DIMS
+  end
+  total_px = mul out_w out_h
+  if gt total_px CSHT_MAX_PIXELS
+    ret CSHT_ERR_CAP
+  end
+  need = mul total_px 4
+  if lt len dst need
+    ret CSHT_ERR_BUF
+  end
+
+  r = uchar and shr bg_rgba 24 255
+  g = uchar and shr bg_rgba 16 255
+  b = uchar and shr bg_rgba 8 255
+  a = uchar and bg_rgba 255
+
+  i = ulong 0
+  while lt i total_px bound 9437184
+    off = mul i 4
+    put dst off r
+    put dst add off 1 g
+    put dst add off 2 b
+    put dst add off 3 a
+    i = add i 1
+  end
+  ret CSHT_OK
+end
+
+note Blit a tile_w x tile_h RGBA tile into contact-sheet cell (col, row) with pad border.
+note cfg layout: [cols, rows, tile_w, tile_h, pad, col, row] (length >= CSHT_CFG_LEN).
+note Fail-closed on invalid plan, out-of-range (col, row), or undersized dst/tile buffers.
+fn csht_blit_tile dst edit uchar * tile view uchar * cfg view ulong * to int
+  if lt len cfg CSHT_CFG_LEN
+    ret CSHT_ERR_BUF
+  end
+
+  cols = get cfg CSHT_CFG_COLS
+  rows = get cfg CSHT_CFG_ROWS
+  tile_w = get cfg CSHT_CFG_TILE_W
+  tile_h = get cfg CSHT_CFG_TILE_H
+  pad = get cfg CSHT_CFG_PAD
+  col = get cfg CSHT_CFG_COL
+  row = get cfg CSHT_CFG_ROW
+
+  dims = new ulong 3 0
+  rc = csht_plan cols rows tile_w tile_h pad dims
+  if ne rc CSHT_OK
+    ret rc
+  end
+  if or ge col cols ge row rows
+    ret CSHT_ERR_CELL
+  end
+
+  out_w = get dims CSHT_DIM_W
+  out_bytes = get dims CSHT_DIM_BYTES
+  tile_bytes = mul mul tile_w tile_h 4
+  if lt len dst out_bytes
+    ret CSHT_ERR_BUF
+  end
+  if lt len tile tile_bytes
+    ret CSHT_ERR_BUF
+  end
+
+  ox = add pad mul col add tile_w pad
+  oy = add pad mul row add tile_h pad
+
+  y = ulong 0
+  while lt y tile_h bound 2048
+    srow = mul mul y tile_w 4
+    drow = mul add mul add oy y out_w ox 4
+    x = ulong 0
+    while lt x tile_w bound 2048
+      sp = add srow mul x 4
+      dp = add drow mul x 4
+      put dst dp get tile sp
+      put dst add dp 1 get tile add sp 1
+      put dst add dp 2 get tile add sp 2
+      put dst add dp 3 get tile add sp 3
+      x = add x 1
+    end
+    y = add y 1
+  end
+  ret CSHT_OK
+end
+
+note Generate pixel-difference heatmap RGBA image: |img_a - img_b| * gain clamped to [0..255], alpha = 255.
+note diff_cfg layout: [w, h, gain] (length >= CSHT_DIFF_LEN).
+note Fail-closed on invalid dims, gain == 0, mismatched img_a/img_b lengths, or undersized buffers.
+fn csht_diff_heatmap dst edit uchar * img_a view uchar * img_b view uchar * diff_cfg view ulong * to int
+  if lt len diff_cfg CSHT_DIFF_LEN
+    ret CSHT_ERR_BUF
+  end
+  w = get diff_cfg CSHT_DIFF_W
+  h = get diff_cfg CSHT_DIFF_H
+  gain = get diff_cfg CSHT_DIFF_GAIN
+  if or eq w 0 gt w CSHT_MAX_CANVAS_DIM
+    ret CSHT_ERR_DIMS
+  end
+  if or eq h 0 gt h CSHT_MAX_CANVAS_DIM
+    ret CSHT_ERR_DIMS
+  end
+  total_px = mul w h
+  if gt total_px CSHT_MAX_PIXELS
+    ret CSHT_ERR_CAP
+  end
+  if eq gain 0
+    ret CSHT_ERR_GAIN
+  end
+  need = mul total_px 4
+  if ne len img_a len img_b
+    ret CSHT_ERR_BUF
+  end
+  if or lt len dst need or lt len img_a need lt len img_b need
+    ret CSHT_ERR_BUF
+  end
+
+  g_eff = gain
+  if gt g_eff 255
+    g_eff = ulong 255
+  end
+
+  i = ulong 0
+  while lt i total_px bound 9437184
+    off = mul i 4
+    dr = csht_abs_diff_u8 ulong get img_a off ulong get img_b off
+    dg = csht_abs_diff_u8 ulong get img_a add off 1 ulong get img_b add off 1
+    db = csht_abs_diff_u8 ulong get img_a add off 2 ulong get img_b add off 2
+    put dst off csht_clamp_u8 mul dr g_eff
+    put dst add off 1 csht_clamp_u8 mul dg g_eff
+    put dst add off 2 csht_clamp_u8 mul db g_eff
+    put dst add off 3 255
+    i = add i 1
+  end
+  ret CSHT_OK
+end
