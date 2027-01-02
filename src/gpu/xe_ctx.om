@@ -1,0 +1,1522 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Bare-Metal Linux /dev/dri/renderD128 (Intel Arc Alchemist /
+note Battlemage Xe2 / Lunar Lake Xe2) Compute Context, 64 KiB Page-Aligned VRAM
+note Bump Allocator, DRM_IOCTL_XE_* UAPI Struct Builders & Validators
+note (VM_CREATE, GEM_CREATE, VM_BIND, EXEC_QUEUE_CREATE, EXEC), and Xe2 Compute
+note Batchbuffer (MI_BATCH_BUFFER_START, COMPUTE_WALKER / IDD, PIPE_CONTROL,
+note MI_BATCH_BUFFER_END) Builder & Validator.
+note Composes after src/gpu/xe2_arch.om. Uses XEC_ / xe_ctx_ / xe_build_ /
+note xe_validate_ / xe_bb_ / xec_ prefixes for zero symbol collision.
+note Live Intel Arc Xe/Xe2 silicon execution is BLOCKED_HARDWARE on non-Arc hosts.
+
+note =========================================================================
+note Fail-Closed Error Codes
+note =========================================================================
+const XEC_ERR_OK       uint 0
+const XEC_ERR_UNINIT   uint 1
+const XEC_ERR_BAD_ARG  uint 2
+const XEC_ERR_BAD_ARCH uint 3
+const XEC_ERR_OOM      uint 4
+const XEC_ERR_ALIGN    uint 5
+const XEC_ERR_GEOMETRY uint 6
+const XEC_ERR_OVERFLOW uint 7
+const XEC_ERR_STATE    uint 8
+
+note =========================================================================
+note Context Struct Layout (ulong[32]) & Hardware / Linux xe_drm.h Constants
+note =========================================================================
+const XEC_CTX_WORDS ulong 32
+const XEC_CTX_MAGIC ulong 0x5845324354583031
+const XEC_STATE_CLOSED ulong 0
+const XEC_STATE_READY  ulong 1
+
+const XEC_F_MAGIC         ulong 0
+const XEC_F_STATE         ulong 1
+const XEC_F_FD            ulong 2
+const XEC_F_PCI_ID        ulong 3
+const XEC_F_ARCH          ulong 4
+const XEC_F_FAMILY        ulong 5
+const XEC_F_IP_VER        ulong 6
+const XEC_F_CORES         ulong 7
+const XEC_F_VRAM_GB       ulong 8
+const XEC_F_IS_DISCRETE   ulong 9
+const XEC_F_BUDGET_BYTES  ulong 10
+const XEC_F_ALLOC_BYTES   ulong 11
+const XEC_F_VA_BASE       ulong 12
+const XEC_F_VA_CURSOR     ulong 13
+const XEC_F_VA_LIMIT      ulong 14
+const XEC_F_NEXT_HANDLE   ulong 15
+const XEC_F_VM_ID         ulong 16
+const XEC_F_EXEC_QUEUE_ID ulong 17
+const XEC_F_ALLOC_COUNT   ulong 18
+const XEC_F_LAST_ERR      ulong 19
+const XEC_F_SIMD_WIDTH    ulong 20
+const XEC_F_SLM_MAX       ulong 21
+const XEC_F_PAGE_BYTES    ulong 22
+const XEC_F_LAST_VA       ulong 23
+const XEC_F_LAST_SIZE     ulong 24
+const XEC_F_LAST_HANDLE   ulong 25
+
+note Page, alignment, and VA range constraints (64 KiB page-aligned)
+const XEC_PAGE_BYTES    ulong 65536
+const XEC_BB_ALIGN      ulong 8
+const XEC_PTR_ALIGN     ulong 8
+const XEC_VA_BASE       ulong 0x0000000100000000
+const XEC_MAX_ALLOCS    ulong 128
+const XEC_MAX_IGPU_GB   ulong 64
+
+note Linux drm/xe_drm.h ioctl struct sizes (bytes, matching XE_SZ_* in xe2_arch.om)
+const XEC_SZ_VM_CREATE         ulong 32
+const XEC_SZ_GEM_CREATE        ulong 56
+const XEC_SZ_VM_BIND           ulong 136
+const XEC_SZ_EXEC_QUEUE_CREATE ulong 48
+const XEC_SZ_EXEC              ulong 56
+const XEC_SZ_ENGINE_INST       ulong 8
+
+note Linux drm/xe_drm.h flags, ops, and limits
+const XEC_VM_CREATE_FLAGS_MASK  uint 0x0000000f
+const XEC_GEM_CREATE_FLAGS_MASK uint 0x0000000f
+const XEC_VM_BIND_FLAGS_MASK    uint 0x000000ff
+const XEC_EXEC_Q_FLAGS_MASK     uint 0x00000001
+
+const XEC_VM_BIND_OP_UNMAP_ALL  uint 3
+const XEC_VM_BIND_OP_PREFETCH   uint 4
+const XEC_MAX_PAT_INDEX         uint 31
+const XEC_MAX_SYNCS             uint 1024
+const XEC_MAX_QUEUE_WIDTH       uint 64
+const XEC_MAX_QUEUE_PLACEMENTS  uint 64
+
+note GEM_CREATE request config array indices (ulong[6])
+const XEC_GEM_WORDS    ulong 6
+const XEC_G_SIZE       ulong 0
+const XEC_G_PLACEMENT  ulong 1
+const XEC_G_FLAGS      ulong 2
+const XEC_G_VM_ID      ulong 3
+const XEC_G_CPU_CACHE  ulong 4
+
+note EXEC_QUEUE_CREATE request config array indices (ulong[6])
+const XEC_EQ_WORDS     ulong 6
+const XEC_Q_WIDTH      ulong 0
+const XEC_Q_PLACEMENTS ulong 1
+const XEC_Q_VM_ID      ulong 2
+const XEC_Q_FLAGS      ulong 3
+const XEC_Q_INSTANCES  ulong 4
+
+note EXEC request config array indices (ulong[6])
+const XEC_EX_WORDS     ulong 6
+const XEC_E_QUEUE_ID   ulong 0
+const XEC_E_BB_ADDR    ulong 1
+const XEC_E_NUM_BB     ulong 2
+const XEC_E_NUM_SYNCS  ulong 3
+const XEC_E_SYNCS_PTR  ulong 4
+
+note VM_BIND request config array indices (ulong[12])
+const XEC_BIND_WORDS     ulong 12
+const XEC_B_VM_ID        ulong 0
+const XEC_B_EXEC_Q_ID    ulong 1
+const XEC_B_OBJ          ulong 2
+const XEC_B_PAT_INDEX    ulong 3
+const XEC_B_OBJ_OFFSET   ulong 4
+const XEC_B_RANGE        ulong 5
+const XEC_B_ADDR         ulong 6
+const XEC_B_OP           ulong 7
+const XEC_B_FLAGS        ulong 8
+const XEC_B_PREFETCH_REG ulong 9
+const XEC_B_NUM_SYNCS    ulong 10
+const XEC_B_SYNCS_PTR    ulong 11
+
+note =========================================================================
+note Xe2 Batchbuffer Command Opcodes & Lengths
+note   MI_BATCH_BUFFER_START: 3 DW (DW0=0x18800101, DW1=addr_lo, DW2=addr_hi)
+note   PIPE_CONTROL:          6 DW (DW0=0x7a000004, DW1=flags, DW2..3=addr, DW4..5=imm)
+note   COMPUTE_WALKER:       40 DW (via xe2_arch.om)
+note   MI_BATCH_BUFFER_END:   1 DW (0x05000000)
+note =========================================================================
+const XEC_MI_BB_START_HDR   uint 0x18800101
+const XEC_MI_BB_START_WORDS ulong 3
+
+const XEC_PIPE_CTRL_HDR     uint 0x7a000004
+const XEC_PIPE_CTRL_WORDS   ulong 6
+const XEC_PC_DC_FLUSH       uint 0x00000020
+const XEC_PC_INST_CACHE_INV uint 0x00000800
+const XEC_PC_POST_SYNC_IMM  uint 0x00004000
+const XEC_PC_CS_STALL       uint 0x00100000
+const XEC_PC_FLAGS_MASK     uint 0x001fffff
+
+const XEC_BB_MAX_WORDS      ulong 256
+
+note Compute batchbuffer config array indices (ulong[16])
+const XEC_BBCFG_WORDS     ulong 16
+const XEC_BB_KERNEL_VA    ulong 0
+const XEC_BB_SIMD         ulong 1
+const XEC_BB_GX           ulong 2
+const XEC_BB_GY           ulong 3
+const XEC_BB_GZ           ulong 4
+const XEC_BB_LX           ulong 5
+const XEC_BB_LY           ulong 6
+const XEC_BB_LZ           ulong 7
+const XEC_BB_SLM_BYTES    ulong 8
+const XEC_BB_PC_FLAGS     ulong 9
+const XEC_BB_POST_SYNC_VA ulong 10
+const XEC_BB_IMM_LO       ulong 11
+const XEC_BB_IMM_HI       ulong 12
+const XEC_BB_CHAIN_VA     ulong 13
+const XEC_BB_OUT_WORDS    ulong 14
+
+note =========================================================================
+note Little-Endian Byte Packing Helpers (distinct xec_ prefix)
+note =========================================================================
+
+fn xec_zero buf edit uchar * n ulong to void
+  for i ulong n bound 256
+    put buf i 0
+  end
+end
+
+fn xec_put_u16 buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn xec_put_u32 buf edit uchar * off ulong v uint to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn xec_put_u64 buf edit uchar * off ulong v ulong to void
+  for i ulong 8 bound 8
+    put buf add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn xec_get_u16 buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = shl uint get buf add off 1 8
+  ret or b0 b1
+end
+
+fn xec_get_u32 buf view uchar * off ulong to uint
+  b0 = uint get buf off
+  b1 = shl uint get buf add off 1 8
+  b2 = shl uint get buf add off 2 16
+  b3 = shl uint get buf add off 3 24
+  ret or or b0 b1 or b2 b3
+end
+
+fn xec_get_u64 buf view uchar * off ulong to ulong
+  r = ulong 0
+  for i ulong 8 bound 8
+    r = or r shl ulong get buf add off i mul i 8
+  end
+  ret r
+end
+
+note =========================================================================
+note Alignment & Page-Rounding Helpers
+note =========================================================================
+
+fn xe_is_aligned addr ulong align ulong to bool
+  if eq align 0
+    ret false
+  end
+  ret eq rem addr align 0
+end
+
+fn xe_align_page size ulong to ulong
+  if eq size 0
+    ret 0
+  end
+  pg = XEC_PAGE_BYTES
+  pad = sub pg 1
+  if gt size sub ulong 0xffffffffffffffff pad
+    ret 0
+  end
+  ret mul div add size pad pg pg
+end
+
+note =========================================================================
+note Context Validation, Lifecycle & Accessors
+note =========================================================================
+
+fn xe_ctx_is_valid ctx view ulong * to bool
+  if ne get ctx XEC_F_MAGIC XEC_CTX_MAGIC
+    ret false
+  end
+  if ne get ctx XEC_F_STATE XEC_STATE_READY
+    ret false
+  end
+  pci_id = uint get ctx XEC_F_PCI_ID
+  if not xe_chip_valid pci_id
+    ret false
+  end
+  if eq get ctx XEC_F_BUDGET_BYTES 0
+    ret false
+  end
+  ret true
+end
+
+note Initialize Xe/Xe2 compute context for a known Intel Arc PCI ID.
+note For discrete GPUs, budget_gb=0 uses the chip's default VRAM capacity;
+note explicit budget_gb must be in 1..chip_vram_gb.
+note For Lunar Lake iGPUs (chip_vram_gb=0), budget_gb must be in 1..64.
+fn xe_ctx_init ctx edit ulong * pci_id uint budget_gb ulong to uint
+  for i ulong XEC_CTX_WORDS bound 32
+    put ctx i 0
+  end
+  if not xe_chip_valid pci_id
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_BAD_ARCH
+    ret XEC_ERR_BAD_ARCH
+  end
+  chip_vram = ulong xe_chip_vram_gb pci_id
+  disc = xe_chip_is_discrete pci_id
+  eff_gb = budget_gb
+  if disc
+    if eq eff_gb 0
+      eff_gb = chip_vram
+    end
+    if or eq eff_gb 0 gt eff_gb chip_vram
+      put ctx XEC_F_LAST_ERR ulong XEC_ERR_BAD_ARG
+      ret XEC_ERR_BAD_ARG
+    end
+  else
+    if or eq eff_gb 0 gt eff_gb XEC_MAX_IGPU_GB
+      put ctx XEC_F_LAST_ERR ulong XEC_ERR_BAD_ARG
+      ret XEC_ERR_BAD_ARG
+    end
+  end
+  budget = mul eff_gb 1073741824
+  put ctx XEC_F_MAGIC XEC_CTX_MAGIC
+  put ctx XEC_F_STATE XEC_STATE_READY
+  put ctx XEC_F_FD 0
+  put ctx XEC_F_PCI_ID ulong pci_id
+  put ctx XEC_F_ARCH ulong xe_chip_arch pci_id
+  put ctx XEC_F_FAMILY ulong xe_chip_family pci_id
+  put ctx XEC_F_IP_VER ulong xe_chip_ip_ver pci_id
+  put ctx XEC_F_CORES ulong xe_chip_cores pci_id
+  put ctx XEC_F_VRAM_GB eff_gb
+  if disc
+    put ctx XEC_F_IS_DISCRETE 1
+  else
+    put ctx XEC_F_IS_DISCRETE 0
+  end
+  put ctx XEC_F_BUDGET_BYTES budget
+  put ctx XEC_F_ALLOC_BYTES 0
+  put ctx XEC_F_VA_BASE XEC_VA_BASE
+  put ctx XEC_F_VA_CURSOR XEC_VA_BASE
+  put ctx XEC_F_VA_LIMIT XE_VA_BITS_LIMIT
+  put ctx XEC_F_NEXT_HANDLE 1
+  put ctx XEC_F_VM_ID 0
+  put ctx XEC_F_EXEC_QUEUE_ID 0
+  put ctx XEC_F_ALLOC_COUNT 0
+  put ctx XEC_F_LAST_ERR ulong XEC_ERR_OK
+  put ctx XEC_F_SIMD_WIDTH ulong XE_SIMD_16
+  put ctx XEC_F_SLM_MAX ulong xe_chip_slm_cap pci_id
+  put ctx XEC_F_PAGE_BYTES XEC_PAGE_BYTES
+  put ctx XEC_F_LAST_VA 0
+  put ctx XEC_F_LAST_SIZE 0
+  put ctx XEC_F_LAST_HANDLE 0
+  ret XEC_ERR_OK
+end
+
+fn xe_ctx_set_simd ctx edit ulong * simd uint to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  if eq xe_simd_to_code simd 0
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_GEOMETRY
+    ret XEC_ERR_GEOMETRY
+  end
+  put ctx XEC_F_SIMD_WIDTH ulong simd
+  put ctx XEC_F_LAST_ERR ulong XEC_ERR_OK
+  ret XEC_ERR_OK
+end
+
+fn xe_ctx_set_vm ctx edit ulong * vm_id uint to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  if eq vm_id 0
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_BAD_ARG
+    ret XEC_ERR_BAD_ARG
+  end
+  put ctx XEC_F_VM_ID ulong vm_id
+  put ctx XEC_F_LAST_ERR ulong XEC_ERR_OK
+  ret XEC_ERR_OK
+end
+
+fn xe_ctx_set_exec_queue ctx edit ulong * exec_queue_id uint to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  if eq exec_queue_id 0
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_BAD_ARG
+    ret XEC_ERR_BAD_ARG
+  end
+  put ctx XEC_F_EXEC_QUEUE_ID ulong exec_queue_id
+  put ctx XEC_F_LAST_ERR ulong XEC_ERR_OK
+  ret XEC_ERR_OK
+end
+
+fn xe_ctx_close ctx edit ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  for i ulong XEC_CTX_WORDS bound 32
+    put ctx i 0
+  end
+  ret XEC_ERR_OK
+end
+
+fn xe_ctx_last_err ctx view ulong * to uint
+  ret uint get ctx XEC_F_LAST_ERR
+end
+
+fn xe_ctx_pci_id ctx view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret uint get ctx XEC_F_PCI_ID
+end
+
+fn xe_ctx_arch ctx view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret XE_ARCH_UNKNOWN
+  end
+  ret uint get ctx XEC_F_ARCH
+end
+
+fn xe_ctx_cores ctx view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret uint get ctx XEC_F_CORES
+end
+
+fn xe_ctx_vram_gb ctx view ulong * to ulong
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx XEC_F_VRAM_GB
+end
+
+fn xe_ctx_budget_bytes ctx view ulong * to ulong
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx XEC_F_BUDGET_BYTES
+end
+
+fn xe_ctx_alloc_bytes ctx view ulong * to ulong
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx XEC_F_ALLOC_BYTES
+end
+
+fn xe_ctx_free_bytes ctx view ulong * to ulong
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  b = get ctx XEC_F_BUDGET_BYTES
+  u = get ctx XEC_F_ALLOC_BYTES
+  if ge u b
+    ret 0
+  end
+  ret sub b u
+end
+
+fn xe_ctx_va_cursor ctx view ulong * to ulong
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx XEC_F_VA_CURSOR
+end
+
+fn xe_ctx_last_va ctx view ulong * to ulong
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx XEC_F_LAST_VA
+end
+
+fn xe_ctx_last_size ctx view ulong * to ulong
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx XEC_F_LAST_SIZE
+end
+
+fn xe_ctx_last_handle ctx view ulong * to ulong
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx XEC_F_LAST_HANDLE
+end
+
+fn xe_ctx_alloc_count ctx view ulong * to ulong
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret get ctx XEC_F_ALLOC_COUNT
+end
+
+fn xe_ctx_simd ctx view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret uint get ctx XEC_F_SIMD_WIDTH
+end
+
+fn xe_ctx_vm_id ctx view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret uint get ctx XEC_F_VM_ID
+end
+
+fn xe_ctx_exec_queue_id ctx view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret 0
+  end
+  ret uint get ctx XEC_F_EXEC_QUEUE_ID
+end
+
+note =========================================================================
+note 64 KiB Page-Aligned VRAM & GPU VA Bump Allocator
+note =========================================================================
+
+fn xe_ctx_alloc_vram ctx edit ulong * req_bytes ulong to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  if eq req_bytes 0
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_BAD_ARG
+    ret XEC_ERR_BAD_ARG
+  end
+  if ge get ctx XEC_F_ALLOC_COUNT XEC_MAX_ALLOCS
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_OOM
+    ret XEC_ERR_OOM
+  end
+  aligned = xe_align_page req_bytes
+  if eq aligned 0
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_OVERFLOW
+    ret XEC_ERR_OVERFLOW
+  end
+  used = get ctx XEC_F_ALLOC_BYTES
+  budget = get ctx XEC_F_BUDGET_BYTES
+  if ge used budget
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_OOM
+    ret XEC_ERR_OOM
+  end
+  if gt aligned sub budget used
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_OOM
+    ret XEC_ERR_OOM
+  end
+  cur = get ctx XEC_F_VA_CURSOR
+  lim = get ctx XEC_F_VA_LIMIT
+  if not xe_is_aligned cur XEC_PAGE_BYTES
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_ALIGN
+    ret XEC_ERR_ALIGN
+  end
+  if ge cur lim
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_OOM
+    ret XEC_ERR_OOM
+  end
+  if gt aligned sub lim cur
+    put ctx XEC_F_LAST_ERR ulong XEC_ERR_OOM
+    ret XEC_ERR_OOM
+  end
+  handle = get ctx XEC_F_NEXT_HANDLE
+  put ctx XEC_F_NEXT_HANDLE add handle 1
+  put ctx XEC_F_VA_CURSOR add cur aligned
+  put ctx XEC_F_ALLOC_BYTES add used aligned
+  put ctx XEC_F_ALLOC_COUNT add get ctx XEC_F_ALLOC_COUNT 1
+  put ctx XEC_F_LAST_VA cur
+  put ctx XEC_F_LAST_SIZE aligned
+  put ctx XEC_F_LAST_HANDLE handle
+  put ctx XEC_F_LAST_ERR ulong XEC_ERR_OK
+  ret XEC_ERR_OK
+end
+
+fn xe_ctx_reset_vram ctx edit ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  put ctx XEC_F_ALLOC_BYTES 0
+  put ctx XEC_F_VA_CURSOR get ctx XEC_F_VA_BASE
+  put ctx XEC_F_ALLOC_COUNT 0
+  put ctx XEC_F_LAST_VA 0
+  put ctx XEC_F_LAST_SIZE 0
+  put ctx XEC_F_LAST_HANDLE 0
+  put ctx XEC_F_LAST_ERR ulong XEC_ERR_OK
+  ret XEC_ERR_OK
+end
+
+note =========================================================================
+note Linux DRM_IOCTL_XE_* UAPI Struct Builders & Validators
+note   1. DRM_IOCTL_XE_VM_CREATE         (32B = 0xc0206443)
+note   2. DRM_IOCTL_XE_GEM_CREATE        (56B = 0xc0386441)
+note   3. DRM_IOCTL_XE_VM_BIND           (136B = 0x40886445)
+note   4. DRM_IOCTL_XE_EXEC_QUEUE_CREATE (48B = 0xc0306446)
+note   5. DRM_IOCTL_XE_EXEC              (56B = 0x40386449)
+note =========================================================================
+
+note 1. struct drm_xe_vm_create (32B):
+note   [0..7]   extensions  (u64 = 0)
+note   [8..11]  flags       (u32, subset of XEC_VM_CREATE_FLAGS_MASK)
+note   [12..15] vm_id       (u32, kernel out = 0)
+note   [16..31] reserved[2] (2 x u64 = 0)
+fn xe_build_vm_create ctx view ulong * dst edit uchar * cap ulong flags uint to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  if lt cap XEC_SZ_VM_CREATE
+    ret XEC_ERR_OVERFLOW
+  end
+  if ne and flags xor XEC_VM_CREATE_FLAGS_MASK 0xffffffff 0
+    ret XEC_ERR_BAD_ARG
+  end
+  xec_zero dst XEC_SZ_VM_CREATE
+  xec_put_u64 dst 0 0
+  xec_put_u32 dst 8 flags
+  xec_put_u32 dst 12 0
+  xec_put_u64 dst 16 0
+  xec_put_u64 dst 24 0
+  ret XEC_ERR_OK
+end
+
+fn xe_validate_vm_create buf view uchar * buf_len ulong to bool
+  if lt buf_len XEC_SZ_VM_CREATE
+    ret false
+  end
+  if ne xec_get_u64 buf 0 0
+    ret false
+  end
+  flags = xec_get_u32 buf 8
+  if ne and flags xor XEC_VM_CREATE_FLAGS_MASK 0xffffffff 0
+    ret false
+  end
+  if or ne xec_get_u64 buf 16 0 ne xec_get_u64 buf 24 0
+    ret false
+  end
+  ret true
+end
+
+note 2. struct drm_xe_gem_create (56B):
+note   [0..7]   extensions  (u64 = 0)
+note   [8..15]  size        (u64, > 0, 64 KiB aligned, <= budget)
+note   [16..19] placement   (u32, non-zero memory region mask)
+note   [20..23] flags       (u32, subset of XEC_GEM_CREATE_FLAGS_MASK)
+note   [24..27] vm_id       (u32, 0 or attached VM ID)
+note   [28..31] handle      (u32, kernel out = 0)
+note   [32..33] cpu_caching (u16, WB=1 or WC=2)
+note   [34..39] pad[3]      (3 x u16 = 0)
+note   [40..55] reserved[2] (2 x u64 = 0)
+fn xe_gem_cfg_reset cfg edit ulong * to void
+  for i ulong XEC_GEM_WORDS bound 6
+    put cfg i 0
+  end
+end
+
+fn xe_gem_cfg_set cfg edit ulong * size ulong placement uint flags uint vm_id uint cpu_caching uint to void
+  put cfg XEC_G_SIZE size
+  put cfg XEC_G_PLACEMENT ulong placement
+  put cfg XEC_G_FLAGS ulong flags
+  put cfg XEC_G_VM_ID ulong vm_id
+  put cfg XEC_G_CPU_CACHE ulong cpu_caching
+end
+
+fn xe_build_gem_create ctx view ulong * dst edit uchar * cap ulong cfg view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  if lt cap XEC_SZ_GEM_CREATE
+    ret XEC_ERR_OVERFLOW
+  end
+  size = get cfg XEC_G_SIZE
+  placement = uint get cfg XEC_G_PLACEMENT
+  flags = uint get cfg XEC_G_FLAGS
+  vm_id = uint get cfg XEC_G_VM_ID
+  cpu_caching = uint get cfg XEC_G_CPU_CACHE
+  if eq size 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if not xe_is_aligned size XEC_PAGE_BYTES
+    ret XEC_ERR_ALIGN
+  end
+  if gt size get ctx XEC_F_BUDGET_BYTES
+    ret XEC_ERR_OOM
+  end
+  if eq placement 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if ne and flags xor XEC_GEM_CREATE_FLAGS_MASK 0xffffffff 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if and ne cpu_caching XE_GEM_CPU_CACHING_WB ne cpu_caching XE_GEM_CPU_CACHING_WC
+    ret XEC_ERR_BAD_ARG
+  end
+  xec_zero dst XEC_SZ_GEM_CREATE
+  xec_put_u64 dst 0 0
+  xec_put_u64 dst 8 size
+  xec_put_u32 dst 16 placement
+  xec_put_u32 dst 20 flags
+  xec_put_u32 dst 24 vm_id
+  xec_put_u32 dst 28 0
+  xec_put_u16 dst 32 cpu_caching
+  xec_put_u16 dst 34 0
+  xec_put_u16 dst 36 0
+  xec_put_u16 dst 38 0
+  xec_put_u64 dst 40 0
+  xec_put_u64 dst 48 0
+  ret XEC_ERR_OK
+end
+
+fn xe_validate_gem_create buf view uchar * buf_len ulong to bool
+  if lt buf_len XEC_SZ_GEM_CREATE
+    ret false
+  end
+  if ne xec_get_u64 buf 0 0
+    ret false
+  end
+  sz = xec_get_u64 buf 8
+  if or eq sz 0 not xe_is_aligned sz XEC_PAGE_BYTES
+    ret false
+  end
+  if eq xec_get_u32 buf 16 0
+    ret false
+  end
+  flags = xec_get_u32 buf 20
+  if ne and flags xor XEC_GEM_CREATE_FLAGS_MASK 0xffffffff 0
+    ret false
+  end
+  cc = xec_get_u16 buf 32
+  if and ne cc XE_GEM_CPU_CACHING_WB ne cc XE_GEM_CPU_CACHING_WC
+    ret false
+  end
+  if or ne xec_get_u16 buf 34 0 or ne xec_get_u16 buf 36 0 ne xec_get_u16 buf 38 0
+    ret false
+  end
+  if or ne xec_get_u64 buf 40 0 ne xec_get_u64 buf 48 0
+    ret false
+  end
+  ret true
+end
+
+note 3. struct drm_xe_vm_bind (136B, inline single bind_op at [24..103]):
+note   [0..7]     extensions          (u64 = 0)
+note   [8..11]    vm_id               (u32, non-zero)
+note   [12..15]   exec_queue_id       (u32, 0 for default VM bind engine)
+note   [16..19]   pad                 (u32 = 0)
+note   [20..23]   num_binds           (u32 = 1)
+note   [24..31]   bind.extensions     (u64 = 0)
+note   [32..35]   bind.obj            (u32, non-zero for MAP/UNMAP_ALL, 0 for UNMAP/USERPTR)
+note   [36..37]   bind.pat_index      (u16, 0..31)
+note   [38..39]   bind.pad            (u16 = 0)
+note   [40..47]   bind.obj_offset/userptr (u64, 64 KiB aligned; non-zero for USERPTR)
+note   [48..55]   bind.range          (u64, 64 KiB aligned > 0; 0 for UNMAP_ALL)
+note   [56..63]   bind.addr           (u64, 64 KiB aligned GPU VA; 0 for UNMAP_ALL)
+note   [64..67]   bind.op             (u32, 0..4)
+note   [68..71]   bind.flags          (u32, subset of XEC_VM_BIND_FLAGS_MASK)
+note   [72..75]   bind.prefetch_mem_region_instance (u32)
+note   [76..79]   bind.pad2           (u32 = 0)
+note   [80..103]  bind.reserved[3]    (3 x u64 = 0)
+note   [104..107] pad2                (u32 = 0)
+note   [108..111] num_syncs           (u32, 0..1024)
+note   [112..119] syncs               (u64, 0 if num_syncs=0 else 8B-aligned non-zero)
+note   [120..135] reserved[2]         (2 x u64 = 0)
+
+fn xe_bind_cfg_reset cfg edit ulong * to void
+  for i ulong XEC_BIND_WORDS bound 12
+    put cfg i 0
+  end
+end
+
+fn xe_bind_cfg_set_map cfg edit ulong * vm_id uint obj uint pat_index uint obj_off ulong range ulong addr ulong to void
+  put cfg XEC_B_VM_ID ulong vm_id
+  put cfg XEC_B_OBJ ulong obj
+  put cfg XEC_B_PAT_INDEX ulong pat_index
+  put cfg XEC_B_OBJ_OFFSET obj_off
+  put cfg XEC_B_RANGE range
+  put cfg XEC_B_ADDR addr
+  put cfg XEC_B_OP ulong XE_VM_BIND_OP_MAP
+end
+
+fn xe_bind_cfg_set_unmap cfg edit ulong * vm_id uint range ulong addr ulong to void
+  put cfg XEC_B_VM_ID ulong vm_id
+  put cfg XEC_B_OBJ 0
+  put cfg XEC_B_PAT_INDEX 0
+  put cfg XEC_B_OBJ_OFFSET 0
+  put cfg XEC_B_RANGE range
+  put cfg XEC_B_ADDR addr
+  put cfg XEC_B_OP ulong XE_VM_BIND_OP_UNMAP
+end
+
+fn xe_bind_cfg_set_userptr cfg edit ulong * vm_id uint pat_index uint userptr ulong range ulong addr ulong to void
+  put cfg XEC_B_VM_ID ulong vm_id
+  put cfg XEC_B_OBJ 0
+  put cfg XEC_B_PAT_INDEX ulong pat_index
+  put cfg XEC_B_OBJ_OFFSET userptr
+  put cfg XEC_B_RANGE range
+  put cfg XEC_B_ADDR addr
+  put cfg XEC_B_OP ulong XE_VM_BIND_OP_MAP_USERPTR
+end
+
+fn xe_bind_cfg_set_sync cfg edit ulong * exec_q_id uint flags uint num_syncs uint syncs_ptr ulong to void
+  put cfg XEC_B_EXEC_Q_ID ulong exec_q_id
+  put cfg XEC_B_FLAGS ulong flags
+  put cfg XEC_B_NUM_SYNCS ulong num_syncs
+  put cfg XEC_B_SYNCS_PTR syncs_ptr
+end
+
+fn xe_build_vm_bind ctx view ulong * dst edit uchar * cap ulong cfg view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  if lt cap XEC_SZ_VM_BIND
+    ret XEC_ERR_OVERFLOW
+  end
+  vm_id = uint get cfg XEC_B_VM_ID
+  eq_id = uint get cfg XEC_B_EXEC_Q_ID
+  obj = uint get cfg XEC_B_OBJ
+  pat = uint get cfg XEC_B_PAT_INDEX
+  obj_off = get cfg XEC_B_OBJ_OFFSET
+  rng = get cfg XEC_B_RANGE
+  addr = get cfg XEC_B_ADDR
+  op = uint get cfg XEC_B_OP
+  flags = uint get cfg XEC_B_FLAGS
+  pref = uint get cfg XEC_B_PREFETCH_REG
+  nsync = uint get cfg XEC_B_NUM_SYNCS
+  sptr = get cfg XEC_B_SYNCS_PTR
+  if eq vm_id 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if gt op XEC_VM_BIND_OP_PREFETCH
+    ret XEC_ERR_BAD_ARG
+  end
+  if gt pat XEC_MAX_PAT_INDEX
+    ret XEC_ERR_BAD_ARG
+  end
+  if ne and flags xor XEC_VM_BIND_FLAGS_MASK 0xffffffff 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if gt nsync XEC_MAX_SYNCS
+    ret XEC_ERR_BAD_ARG
+  end
+  if eq nsync 0
+    if ne sptr 0
+      ret XEC_ERR_BAD_ARG
+    end
+  else
+    if eq sptr 0
+      ret XEC_ERR_BAD_ARG
+    end
+    if not xe_is_aligned sptr XEC_PTR_ALIGN
+      ret XEC_ERR_ALIGN
+    end
+  end
+  if eq op XE_VM_BIND_OP_MAP
+    if eq obj 0
+      ret XEC_ERR_BAD_ARG
+    end
+    if not xe_is_aligned obj_off XEC_PAGE_BYTES
+      ret XEC_ERR_ALIGN
+    end
+  end
+  if eq op XE_VM_BIND_OP_UNMAP
+    if ne obj 0
+      ret XEC_ERR_BAD_ARG
+    end
+  end
+  if eq op XE_VM_BIND_OP_MAP_USERPTR
+    if or ne obj 0 eq obj_off 0
+      ret XEC_ERR_BAD_ARG
+    end
+    if not xe_is_aligned obj_off XEC_PAGE_BYTES
+      ret XEC_ERR_ALIGN
+    end
+  end
+  if eq op XEC_VM_BIND_OP_UNMAP_ALL
+    if or eq obj 0 or ne rng 0 ne addr 0
+      ret XEC_ERR_BAD_ARG
+    end
+  else
+    if eq rng 0
+      ret XEC_ERR_BAD_ARG
+    end
+    if or not xe_is_aligned rng XEC_PAGE_BYTES not xe_is_aligned addr XEC_PAGE_BYTES
+      ret XEC_ERR_ALIGN
+    end
+    vbase = get ctx XEC_F_VA_BASE
+    vlim = get ctx XEC_F_VA_LIMIT
+    if or lt addr vbase ge addr vlim
+      ret XEC_ERR_BAD_ARG
+    end
+    if gt rng sub vlim addr
+      ret XEC_ERR_OVERFLOW
+    end
+  end
+  xec_zero dst XEC_SZ_VM_BIND
+  xec_put_u64 dst 0 0
+  xec_put_u32 dst 8 vm_id
+  xec_put_u32 dst 12 eq_id
+  xec_put_u32 dst 16 0
+  xec_put_u32 dst 20 1
+  xec_put_u64 dst 24 0
+  xec_put_u32 dst 32 obj
+  xec_put_u16 dst 36 pat
+  xec_put_u16 dst 38 0
+  xec_put_u64 dst 40 obj_off
+  xec_put_u64 dst 48 rng
+  xec_put_u64 dst 56 addr
+  xec_put_u32 dst 64 op
+  xec_put_u32 dst 68 flags
+  xec_put_u32 dst 72 pref
+  xec_put_u32 dst 76 0
+  xec_put_u64 dst 80 0
+  xec_put_u64 dst 88 0
+  xec_put_u64 dst 96 0
+  xec_put_u32 dst 104 0
+  xec_put_u32 dst 108 nsync
+  xec_put_u64 dst 112 sptr
+  xec_put_u64 dst 120 0
+  xec_put_u64 dst 128 0
+  ret XEC_ERR_OK
+end
+
+fn xe_validate_vm_bind buf view uchar * buf_len ulong to bool
+  if lt buf_len XEC_SZ_VM_BIND
+    ret false
+  end
+  if or ne xec_get_u64 buf 0 0 ne xec_get_u32 buf 16 0
+    ret false
+  end
+  if eq xec_get_u32 buf 8 0
+    ret false
+  end
+  if ne xec_get_u32 buf 20 1
+    ret false
+  end
+  if or ne xec_get_u64 buf 24 0 ne xec_get_u16 buf 38 0
+    ret false
+  end
+  if ne xec_get_u32 buf 76 0
+    ret false
+  end
+  if or ne xec_get_u64 buf 80 0 or ne xec_get_u64 buf 88 0 ne xec_get_u64 buf 96 0
+    ret false
+  end
+  if or ne xec_get_u32 buf 104 0 or ne xec_get_u64 buf 120 0 ne xec_get_u64 buf 128 0
+    ret false
+  end
+  obj = xec_get_u32 buf 32
+  pat = xec_get_u16 buf 36
+  obj_off = xec_get_u64 buf 40
+  rng = xec_get_u64 buf 48
+  addr = xec_get_u64 buf 56
+  op = xec_get_u32 buf 64
+  flags = xec_get_u32 buf 68
+  nsync = xec_get_u32 buf 108
+  sptr = xec_get_u64 buf 112
+  if or gt op XEC_VM_BIND_OP_PREFETCH gt pat XEC_MAX_PAT_INDEX
+    ret false
+  end
+  if ne and flags xor XEC_VM_BIND_FLAGS_MASK 0xffffffff 0
+    ret false
+  end
+  if gt nsync XEC_MAX_SYNCS
+    ret false
+  end
+  if eq nsync 0
+    if ne sptr 0
+      ret false
+    end
+  else
+    if or eq sptr 0 not xe_is_aligned sptr XEC_PTR_ALIGN
+      ret false
+    end
+  end
+  if eq op XE_VM_BIND_OP_MAP
+    if or eq obj 0 not xe_is_aligned obj_off XEC_PAGE_BYTES
+      ret false
+    end
+  end
+  if eq op XE_VM_BIND_OP_UNMAP
+    if ne obj 0
+      ret false
+    end
+  end
+  if eq op XE_VM_BIND_OP_MAP_USERPTR
+    if or ne obj 0 or eq obj_off 0 not xe_is_aligned obj_off XEC_PAGE_BYTES
+      ret false
+    end
+  end
+  if eq op XEC_VM_BIND_OP_UNMAP_ALL
+    if or eq obj 0 or ne rng 0 ne addr 0
+      ret false
+    end
+  else
+    if or eq rng 0 or not xe_is_aligned rng XEC_PAGE_BYTES not xe_is_aligned addr XEC_PAGE_BYTES
+      ret false
+    end
+    if or lt addr XEC_VA_BASE ge addr XE_VA_BITS_LIMIT
+      ret false
+    end
+    if gt rng sub XE_VA_BITS_LIMIT addr
+      ret false
+    end
+  end
+  ret true
+end
+
+note 4. struct drm_xe_exec_queue_create (48B):
+note   [0..7]   extensions     (u64 = 0)
+note   [8..9]   width          (u16, 1..64)
+note   [10..11] num_placements (u16, 1..64)
+note   [12..15] vm_id          (u32, non-zero)
+note   [16..19] flags          (u32, subset of XEC_EXEC_Q_FLAGS_MASK)
+note   [20..23] exec_queue_id  (u32, kernel out = 0)
+note   [24..31] instances      (u64, non-zero 8B-aligned ptr)
+note   [32..47] reserved[2]    (2 x u64 = 0)
+fn xe_build_engine_instance dst edit uchar * cap ulong cls uint inst uint gt_id uint to uint
+  if lt cap XEC_SZ_ENGINE_INST
+    ret XEC_ERR_OVERFLOW
+  end
+  if gt cls XE_ENGINE_CLASS_VM_BIND
+    ret XEC_ERR_BAD_ARG
+  end
+  if or gt inst 65535 gt gt_id 65535
+    ret XEC_ERR_BAD_ARG
+  end
+  xec_zero dst XEC_SZ_ENGINE_INST
+  xec_put_u16 dst 0 cls
+  xec_put_u16 dst 2 inst
+  xec_put_u16 dst 4 gt_id
+  xec_put_u16 dst 6 0
+  ret XEC_ERR_OK
+end
+
+fn xe_eq_cfg_reset cfg edit ulong * to void
+  for i ulong XEC_EQ_WORDS bound 6
+    put cfg i 0
+  end
+end
+
+fn xe_eq_cfg_set cfg edit ulong * width uint num_placements uint vm_id uint flags uint instances_ptr ulong to void
+  put cfg XEC_Q_WIDTH ulong width
+  put cfg XEC_Q_PLACEMENTS ulong num_placements
+  put cfg XEC_Q_VM_ID ulong vm_id
+  put cfg XEC_Q_FLAGS ulong flags
+  put cfg XEC_Q_INSTANCES instances_ptr
+end
+
+fn xe_build_exec_queue_create ctx view ulong * dst edit uchar * cap ulong cfg view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  if lt cap XEC_SZ_EXEC_QUEUE_CREATE
+    ret XEC_ERR_OVERFLOW
+  end
+  width = uint get cfg XEC_Q_WIDTH
+  num_placements = uint get cfg XEC_Q_PLACEMENTS
+  vm_id = uint get cfg XEC_Q_VM_ID
+  flags = uint get cfg XEC_Q_FLAGS
+  instances_ptr = get cfg XEC_Q_INSTANCES
+  if or eq width 0 gt width XEC_MAX_QUEUE_WIDTH
+    ret XEC_ERR_BAD_ARG
+  end
+  if or eq num_placements 0 gt num_placements XEC_MAX_QUEUE_PLACEMENTS
+    ret XEC_ERR_BAD_ARG
+  end
+  if eq vm_id 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if ne and flags xor XEC_EXEC_Q_FLAGS_MASK 0xffffffff 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if eq instances_ptr 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if not xe_is_aligned instances_ptr XEC_PTR_ALIGN
+    ret XEC_ERR_ALIGN
+  end
+  xec_zero dst XEC_SZ_EXEC_QUEUE_CREATE
+  xec_put_u64 dst 0 0
+  xec_put_u16 dst 8 width
+  xec_put_u16 dst 10 num_placements
+  xec_put_u32 dst 12 vm_id
+  xec_put_u32 dst 16 flags
+  xec_put_u32 dst 20 0
+  xec_put_u64 dst 24 instances_ptr
+  xec_put_u64 dst 32 0
+  xec_put_u64 dst 40 0
+  ret XEC_ERR_OK
+end
+
+fn xe_validate_exec_queue_create buf view uchar * buf_len ulong to bool
+  if lt buf_len XEC_SZ_EXEC_QUEUE_CREATE
+    ret false
+  end
+  if ne xec_get_u64 buf 0 0
+    ret false
+  end
+  w = xec_get_u16 buf 8
+  np = xec_get_u16 buf 10
+  if or eq w 0 gt w XEC_MAX_QUEUE_WIDTH
+    ret false
+  end
+  if or eq np 0 gt np XEC_MAX_QUEUE_PLACEMENTS
+    ret false
+  end
+  if eq xec_get_u32 buf 12 0
+    ret false
+  end
+  flags = xec_get_u32 buf 16
+  if ne and flags xor XEC_EXEC_Q_FLAGS_MASK 0xffffffff 0
+    ret false
+  end
+  inst_ptr = xec_get_u64 buf 24
+  if or eq inst_ptr 0 not xe_is_aligned inst_ptr XEC_PTR_ALIGN
+    ret false
+  end
+  if or ne xec_get_u64 buf 32 0 ne xec_get_u64 buf 40 0
+    ret false
+  end
+  ret true
+end
+
+note 5. struct drm_xe_exec (56B):
+note   [0..7]   extensions       (u64 = 0)
+note   [8..11]  exec_queue_id    (u32, non-zero)
+note   [12..15] num_syncs        (u32, 0..1024)
+note   [16..23] syncs            (u64, 0 if num_syncs=0 else 8B-aligned non-zero)
+note   [24..31] address          (u64, non-zero 8B-aligned GPU VA or array ptr)
+note   [32..33] num_batch_buffer (u16, 1..64)
+note   [34..39] pad[3]           (3 x u16 = 0)
+note   [40..55] reserved[2]      (2 x u64 = 0)
+fn xe_exec_cfg_reset cfg edit ulong * to void
+  for i ulong XEC_EX_WORDS bound 6
+    put cfg i 0
+  end
+end
+
+fn xe_exec_cfg_set cfg edit ulong * exec_queue_id uint bb_addr ulong num_bb uint num_syncs uint syncs_ptr ulong to void
+  put cfg XEC_E_QUEUE_ID ulong exec_queue_id
+  put cfg XEC_E_BB_ADDR bb_addr
+  put cfg XEC_E_NUM_BB ulong num_bb
+  put cfg XEC_E_NUM_SYNCS ulong num_syncs
+  put cfg XEC_E_SYNCS_PTR syncs_ptr
+end
+
+fn xe_build_exec ctx view ulong * dst edit uchar * cap ulong cfg view ulong * to uint
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  if lt cap XEC_SZ_EXEC
+    ret XEC_ERR_OVERFLOW
+  end
+  exec_queue_id = uint get cfg XEC_E_QUEUE_ID
+  bb_addr = get cfg XEC_E_BB_ADDR
+  num_bb = uint get cfg XEC_E_NUM_BB
+  num_syncs = uint get cfg XEC_E_NUM_SYNCS
+  syncs_ptr = get cfg XEC_E_SYNCS_PTR
+  if eq exec_queue_id 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if or eq num_bb 0 gt num_bb XEC_MAX_QUEUE_WIDTH
+    ret XEC_ERR_BAD_ARG
+  end
+  if eq bb_addr 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if not xe_is_aligned bb_addr XEC_BB_ALIGN
+    ret XEC_ERR_ALIGN
+  end
+  if eq num_bb 1
+    if or lt bb_addr get ctx XEC_F_VA_BASE ge bb_addr get ctx XEC_F_VA_LIMIT
+      ret XEC_ERR_BAD_ARG
+    end
+  end
+  if gt num_syncs XEC_MAX_SYNCS
+    ret XEC_ERR_BAD_ARG
+  end
+  if eq num_syncs 0
+    if ne syncs_ptr 0
+      ret XEC_ERR_BAD_ARG
+    end
+  else
+    if eq syncs_ptr 0
+      ret XEC_ERR_BAD_ARG
+    end
+    if not xe_is_aligned syncs_ptr XEC_PTR_ALIGN
+      ret XEC_ERR_ALIGN
+    end
+  end
+  xec_zero dst XEC_SZ_EXEC
+  xec_put_u64 dst 0 0
+  xec_put_u32 dst 8 exec_queue_id
+  xec_put_u32 dst 12 num_syncs
+  xec_put_u64 dst 16 syncs_ptr
+  xec_put_u64 dst 24 bb_addr
+  xec_put_u16 dst 32 num_bb
+  xec_put_u16 dst 34 0
+  xec_put_u16 dst 36 0
+  xec_put_u16 dst 38 0
+  xec_put_u64 dst 40 0
+  xec_put_u64 dst 48 0
+  ret XEC_ERR_OK
+end
+
+fn xe_validate_exec buf view uchar * buf_len ulong to bool
+  if lt buf_len XEC_SZ_EXEC
+    ret false
+  end
+  if ne xec_get_u64 buf 0 0
+    ret false
+  end
+  if eq xec_get_u32 buf 8 0
+    ret false
+  end
+  nsync = xec_get_u32 buf 12
+  sptr = xec_get_u64 buf 16
+  addr = xec_get_u64 buf 24
+  nbb = xec_get_u16 buf 32
+  if gt nsync XEC_MAX_SYNCS
+    ret false
+  end
+  if eq nsync 0
+    if ne sptr 0
+      ret false
+    end
+  else
+    if or eq sptr 0 not xe_is_aligned sptr XEC_PTR_ALIGN
+      ret false
+    end
+  end
+  if or eq nbb 0 gt nbb XEC_MAX_QUEUE_WIDTH
+    ret false
+  end
+  if or eq addr 0 not xe_is_aligned addr XEC_BB_ALIGN
+    ret false
+  end
+  if eq nbb 1
+    if or lt addr XEC_VA_BASE ge addr XE_VA_BITS_LIMIT
+      ret false
+    end
+  end
+  if or ne xec_get_u16 buf 34 0 or ne xec_get_u16 buf 36 0 ne xec_get_u16 buf 38 0
+    ret false
+  end
+  if or ne xec_get_u64 buf 40 0 ne xec_get_u64 buf 48 0
+    ret false
+  end
+  ret true
+end
+
+note =========================================================================
+note Xe2 Compute Batchbuffer Command Builders & Validators
+note   - MI_BATCH_BUFFER_START (3 DW)
+note   - COMPUTE_WALKER / INTERFACE_DESCRIPTOR_DATA (40 DW via xe2_arch.om)
+note   - PIPE_CONTROL (6 DW)
+note   - MI_BATCH_BUFFER_END (1 DW)
+note =========================================================================
+
+fn xe_bb_emit_start bb edit uint * cap ulong cur edit ulong * target_va ulong to uint
+  if or eq target_va 0 ge target_va XE_VA_BITS_LIMIT
+    ret XEC_ERR_BAD_ARG
+  end
+  if lt target_va XEC_VA_BASE
+    ret XEC_ERR_BAD_ARG
+  end
+  if not xe_is_aligned target_va XEC_BB_ALIGN
+    ret XEC_ERR_ALIGN
+  end
+  pos = get cur 0
+  if gt add pos XEC_MI_BB_START_WORDS cap
+    ret XEC_ERR_OVERFLOW
+  end
+  put bb pos XEC_MI_BB_START_HDR
+  put bb add pos 1 uint and target_va 0xffffffff
+  put bb add pos 2 uint shr target_va 32
+  put cur 0 add pos XEC_MI_BB_START_WORDS
+  ret XEC_ERR_OK
+end
+
+fn xe_bb_emit_pipe_control bb edit uint * cap ulong cur edit ulong * flags uint post_sync_va ulong imm64 ulong to uint
+  if eq flags 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if ne and flags xor XEC_PC_FLAGS_MASK 0xffffffff 0
+    ret XEC_ERR_BAD_ARG
+  end
+  has_ps = ne and flags XEC_PC_POST_SYNC_IMM 0
+  if has_ps
+    if or lt post_sync_va XEC_VA_BASE ge post_sync_va XE_VA_BITS_LIMIT
+      ret XEC_ERR_BAD_ARG
+    end
+    if not xe_is_aligned post_sync_va XEC_BB_ALIGN
+      ret XEC_ERR_ALIGN
+    end
+  else
+    if ne post_sync_va 0
+      ret XEC_ERR_BAD_ARG
+    end
+  end
+  pos = get cur 0
+  if gt add pos XEC_PIPE_CTRL_WORDS cap
+    ret XEC_ERR_OVERFLOW
+  end
+  put bb pos XEC_PIPE_CTRL_HDR
+  put bb add pos 1 flags
+  put bb add pos 2 uint and post_sync_va 0xffffffff
+  put bb add pos 3 uint shr post_sync_va 32
+  put bb add pos 4 uint and imm64 0xffffffff
+  put bb add pos 5 uint shr imm64 32
+  put cur 0 add pos XEC_PIPE_CTRL_WORDS
+  ret XEC_ERR_OK
+end
+
+fn xe_bb_validate_start bb view uint * pos ulong nwords ulong to bool
+  if gt add pos XEC_MI_BB_START_WORDS nwords
+    ret false
+  end
+  if ne get bb pos XEC_MI_BB_START_HDR
+    ret false
+  end
+  lo = ulong get bb add pos 1
+  hi = ulong get bb add pos 2
+  va = or lo shl hi 32
+  if or lt va XEC_VA_BASE ge va XE_VA_BITS_LIMIT
+    ret false
+  end
+  if not xe_is_aligned va XEC_BB_ALIGN
+    ret false
+  end
+  ret true
+end
+
+fn xe_bb_validate_pipe_control bb view uint * pos ulong nwords ulong to bool
+  if gt add pos XEC_PIPE_CTRL_WORDS nwords
+    ret false
+  end
+  if ne get bb pos XEC_PIPE_CTRL_HDR
+    ret false
+  end
+  flags = get bb add pos 1
+  if eq flags 0
+    ret false
+  end
+  if ne and flags xor XEC_PC_FLAGS_MASK 0xffffffff 0
+    ret false
+  end
+  lo = ulong get bb add pos 2
+  hi = ulong get bb add pos 3
+  va = or lo shl hi 32
+  has_ps = ne and flags XEC_PC_POST_SYNC_IMM 0
+  if has_ps
+    if or lt va XEC_VA_BASE ge va XE_VA_BITS_LIMIT
+      ret false
+    end
+    if not xe_is_aligned va XEC_BB_ALIGN
+      ret false
+    end
+  else
+    if ne va 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn xe_bb_cfg_reset cfg edit ulong * to void
+  for i ulong XEC_BBCFG_WORDS bound 16
+    put cfg i 0
+  end
+  put cfg XEC_BB_SIMD ulong XE_SIMD_16
+  put cfg XEC_BB_GX 1
+  put cfg XEC_BB_GY 1
+  put cfg XEC_BB_GZ 1
+  put cfg XEC_BB_LX 16
+  put cfg XEC_BB_LY 1
+  put cfg XEC_BB_LZ 1
+  put cfg XEC_BB_PC_FLAGS ulong or XEC_PC_CS_STALL XEC_PC_DC_FLUSH
+end
+
+fn xe_bb_cfg_set_kernel cfg edit ulong * kernel_va ulong simd uint slm_bytes uint to void
+  put cfg XEC_BB_KERNEL_VA kernel_va
+  put cfg XEC_BB_SIMD ulong simd
+  put cfg XEC_BB_SLM_BYTES ulong slm_bytes
+end
+
+fn xe_bb_cfg_set_grid cfg edit ulong * gx uint gy uint gz uint lx uint ly uint lz uint to void
+  put cfg XEC_BB_GX ulong gx
+  put cfg XEC_BB_GY ulong gy
+  put cfg XEC_BB_GZ ulong gz
+  put cfg XEC_BB_LX ulong lx
+  put cfg XEC_BB_LY ulong ly
+  put cfg XEC_BB_LZ ulong lz
+end
+
+fn xe_bb_cfg_set_sync cfg edit ulong * pc_flags uint post_sync_va ulong imm_lo uint imm_hi uint chain_va ulong to void
+  put cfg XEC_BB_PC_FLAGS ulong pc_flags
+  put cfg XEC_BB_POST_SYNC_VA post_sync_va
+  put cfg XEC_BB_IMM_LO ulong imm_lo
+  put cfg XEC_BB_IMM_HI ulong imm_hi
+  put cfg XEC_BB_CHAIN_VA chain_va
+end
+
+fn xe_bb_cfg_out_words cfg view ulong * to ulong
+  ret get cfg XEC_BB_OUT_WORDS
+end
+
+note Build a full Xe2 compute batchbuffer into bb[0..cap):
+note   COMPUTE_WALKER (40 DW, with embedded validated IDD)
+note   + PIPE_CONTROL (6 DW)
+note   + optional MI_BATCH_BUFFER_START (3 DW, when chain_va != 0)
+note   + MI_BATCH_BUFFER_END (1 DW)
+note Writes emitted DWord count into cfg[XEC_BB_OUT_WORDS].
+fn xe_build_compute_bb ctx view ulong * bb edit uint * cap ulong cfg edit ulong * to uint
+  put cfg XEC_BB_OUT_WORDS 0
+  if not xe_ctx_is_valid ctx
+    ret XEC_ERR_UNINIT
+  end
+  kva = get cfg XEC_BB_KERNEL_VA
+  simd = uint get cfg XEC_BB_SIMD
+  gx = uint get cfg XEC_BB_GX
+  gy = uint get cfg XEC_BB_GY
+  gz = uint get cfg XEC_BB_GZ
+  lx = uint get cfg XEC_BB_LX
+  ly = uint get cfg XEC_BB_LY
+  lz = uint get cfg XEC_BB_LZ
+  slm = uint get cfg XEC_BB_SLM_BYTES
+  pc_flags = uint get cfg XEC_BB_PC_FLAGS
+  ps_va = get cfg XEC_BB_POST_SYNC_VA
+  imm_lo = uint get cfg XEC_BB_IMM_LO
+  imm_hi = uint get cfg XEC_BB_IMM_HI
+  chain_va = get cfg XEC_BB_CHAIN_VA
+
+  if eq kva 0
+    ret XEC_ERR_BAD_ARG
+  end
+  if not xe_is_aligned kva XE_KERNEL_ALIGN
+    ret XEC_ERR_ALIGN
+  end
+  if or lt kva get ctx XEC_F_VA_BASE ge kva get ctx XEC_F_VA_LIMIT
+    ret XEC_ERR_BAD_ARG
+  end
+
+  cw = new uint XE_CW_WORDS 0
+  xe_walker_init cw
+  if not xe_walker_set_simd cw simd
+    ret XEC_ERR_GEOMETRY
+  end
+  if not xe_walker_set_grid cw gx gy gz lx ly lz
+    ret XEC_ERR_GEOMETRY
+  end
+  idd = new uint XE_IDD_WORDS 0
+  xe_idd_init idd
+  if not xe_idd_set_kernel idd kva
+    ret XEC_ERR_ALIGN
+  end
+  tot = uint mul mul ulong lx ulong ly ulong lz
+  if not xe_idd_set_threads idd tot simd
+    ret XEC_ERR_GEOMETRY
+  end
+  if not xe_idd_set_slm idd slm
+    ret XEC_ERR_GEOMETRY
+  end
+  if not xe_idd_validate idd simd tot
+    ret XEC_ERR_GEOMETRY
+  end
+  if not xe_idd_copy_to_walker idd cw
+    ret XEC_ERR_STATE
+  end
+  if not xe_walker_validate cw
+    ret XEC_ERR_GEOMETRY
+  end
+
+  cur = new ulong 1 0
+  if not xe_bb_emit_walker bb cap cur cw
+    ret XEC_ERR_OVERFLOW
+  end
+  imm64 = or ulong imm_lo shl ulong imm_hi 32
+  rc_pc = xe_bb_emit_pipe_control bb cap cur pc_flags ps_va imm64
+  if ne rc_pc XEC_ERR_OK
+    ret rc_pc
+  end
+  if ne chain_va 0
+    rc_st = xe_bb_emit_start bb cap cur chain_va
+    if ne rc_st XEC_ERR_OK
+      ret rc_st
+    end
+  end
+  if not xe_bb_emit_end bb cap cur
+    ret XEC_ERR_OVERFLOW
+  end
+  put cfg XEC_BB_OUT_WORDS get cur 0
+  ret XEC_ERR_OK
+end
+
+note Validate an Xe2 compute batchbuffer DWord stream end-to-end.
+note Requires >= 1 valid COMPUTE_WALKER, valid PIPE_CONTROL / MI_BATCH_BUFFER_START
+note packets, exact MI_BATCH_BUFFER_END termination, and zero trailing garbage.
+fn xe_validate_compute_bb bb view uint * nwords ulong to bool
+  if or eq nwords 0 gt nwords XEC_BB_MAX_WORDS
+    ret false
+  end
+  cw_hdr = or shl XE_CW_OPCODE 16 XE_CW_LEN_FIELD
+  cw_tmp = new uint XE_CW_WORDS 0
+  pos = ulong 0
+  seen_walker = uint 0
+  seen_end = uint 0
+  while lt pos nwords bound 256
+    dw = get bb pos
+    if eq dw XE_MI_NOOP
+      pos = add pos 1
+    else
+      if eq dw XE_MI_BATCH_BUFFER_END
+        seen_end = 1
+        pos = add pos 1
+        if ne pos nwords
+          ret false
+        end
+      else
+        if eq dw cw_hdr
+          if gt add pos XE_CW_WORDS nwords
+            ret false
+          end
+          for j ulong XE_CW_WORDS bound 40
+            put cw_tmp j get bb add pos j
+          end
+          if not xe_walker_validate cw_tmp
+            ret false
+          end
+          seen_walker = add seen_walker 1
+          pos = add pos XE_CW_WORDS
+        else
+          if eq dw XEC_PIPE_CTRL_HDR
+            if not xe_bb_validate_pipe_control bb pos nwords
+              ret false
+            end
+            pos = add pos XEC_PIPE_CTRL_WORDS
+          else
+            if eq dw XEC_MI_BB_START_HDR
+              if not xe_bb_validate_start bb pos nwords
+                ret false
+              end
+              pos = add pos XEC_MI_BB_START_WORDS
+            else
+              ret false
+            end
+          end
+        end
+      end
+    end
+  end
+  if or eq seen_end 0 eq seen_walker 0
+    ret false
+  end
+  ret true
+end

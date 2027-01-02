@@ -1,18 +1,25 @@
 note SPDX-License-Identifier: MIT
-note OmegaPulsar Pure-Omega Closed-Loop Image & Audio Quality Analyzer / Auto-Tuner (bin/auto-tune).
+note OmegaPulsar Pure-Omega Closed-Loop Image, Audio & Video Quality Analyzer / Auto-Tuner (bin/auto-tune).
 note Composes after src/img/{01_io,02_deflate,03_png}.om.
 note Usage:
 note   auto-tune --wav <file.wav>
 note   auto-tune --png <file.png>
+note   auto-tune --spv <file.spv>
 note   auto-tune --version | --help
 
 global at_arg uchar 512
+global at_qoi_idx uchar 256
+global at_prev_y uchar *
+global at_spv_fluma ulong 1
+global at_spv_frng ulong 1
+global at_spv_fdiff ulong 1
 
 text at_t_ver "omega-auto-tune 1.0.0\n"
-text at_t_help "Usage: auto-tune [--wav <file.wav> | --png <file.png> | --version | --help]\nAnalyzes 16-bit PCM WAV or PNG quality and emits a plain-text autotune block.\n"
+text at_t_help "Usage: auto-tune [--wav <file.wav> | --png <file.png> | --spv <file.spv> | --version | --help]\nAnalyzes 16-bit PCM WAV, PNG, or SPV1 video quality and emits a plain-text autotune block.\n"
 
 text at_f_wav "--wav"
 text at_f_png "--png"
+text at_f_spv "--spv"
 text at_f_ver "--version"
 text at_f_v "-v"
 text at_f_help "--help"
@@ -21,7 +28,7 @@ text at_f_h "-h"
 text at_t_err_hdr "error\nmessage "
 text at_t_nl "\n"
 
-text at_e_usage "usage: expected --wav <file>, --png <file>, --version, or --help"
+text at_e_usage "usage: expected --wav <file>, --png <file>, --spv <file>, --version, or --help"
 text at_e_flag "unknown argument"
 text at_e_open "failed to read input file"
 text at_e_wav_trunc "truncated or empty wav file"
@@ -29,11 +36,22 @@ text at_e_wav_magic "invalid wav header (expected RIFF/WAVE)"
 text at_e_wav_fmt "unsupported or missing wav fmt chunk (require 16-bit PCM 1-2ch 8k-96kHz)"
 text at_e_wav_data "missing or invalid wav data chunk"
 text at_e_png_dec "invalid or unsupported png file"
+text at_e_spv_hdr "invalid or truncated spv1 header"
+text at_e_spv_frame "corrupt or truncated spv1 frame payload"
+text at_e_spv_alloc "failed to allocate spv1 frame buffer"
 
 text at_k_hdr_wav "autotune wav\n"
 text at_k_hdr_png "autotune png\n"
+text at_k_hdr_spv "autotune spv\n"
 text at_k_status "status "
+text at_k_frames "frames "
 text at_k_score "score "
+text at_k_fps_n "fps_num "
+text at_k_fps_d "fps_den "
+text at_k_mdelta "mean_delta "
+text at_k_xdelta "max_delta "
+text at_k_frozen "frozen_frames "
+text at_k_flicker "flicker_frames "
 text at_k_sr "sample_rate "
 text at_k_ch "channels "
 text at_k_dur "duration_ms "
@@ -577,6 +595,380 @@ put_t 1 at_v_retry
 ret 1
 end
 
+fn at_rd_u64_le off ulong to ulong
+lo = rd_u32_le off
+hi = rd_u32_le add off 4
+ret or lo shl hi 32
+end
+
+fn at_qoi_hash r ulong g ulong b ulong a ulong to ulong
+ret and add add mul r 3 mul g 5 add mul b 7 mul a 11 63
+end
+
+fn at_qoi_clear_idx to void
+i = ulong 0
+while lt i 256 bound 256
+put at_qoi_idx i 0
+i = add i 1
+end
+end
+
+note Decode QOI frame at g_in[fo..fo+fl), compute luma/range and frame-to-frame delta against at_prev_y.
+fn at_spv_decode_frame fo ulong fl ulong exp_w ulong exp_h ulong has_prev ulong to int
+if lt fl 22
+ret -1
+end
+if or ne get g_in fo 113 or ne get g_in add fo 1 111 or ne get g_in add fo 2 105 ne get g_in add fo 3 102
+ret -1
+end
+qw = rd_u32_be add fo 4
+qh = rd_u32_be add fo 8
+if or ne qw exp_w ne qh exp_h
+ret -1
+end
+ch = ulong get g_in add fo 12
+cs = ulong get g_in add fo 13
+if and ne ch 3 ne ch 4
+ret -1
+end
+if gt cs 1
+ret -1
+end
+
+at_qoi_clear_idx
+r = ulong 0
+g = ulong 0
+b = ulong 0
+a = ulong 255
+run = ulong 0
+p = add fo 14
+end_lim = sub add fo fl 8
+tot_px = mul exp_w exp_h
+
+sum_y = ulong 0
+min_y = ulong 255
+max_y = ulong 0
+diff_sum = ulong 0
+
+i = ulong 0
+while lt i tot_px bound 67108864
+if gt run 0
+run = sub run 1
+else
+if ge p end_lim
+ret -1
+end
+b1 = ulong get g_in p
+p = add p 1
+if eq b1 254
+if gt add p 3 end_lim
+ret -1
+end
+r = ulong get g_in p
+g = ulong get g_in add p 1
+b = ulong get g_in add p 2
+p = add p 3
+else
+if eq b1 255
+if gt add p 4 end_lim
+ret -1
+end
+r = ulong get g_in p
+g = ulong get g_in add p 1
+b = ulong get g_in add p 2
+a = ulong get g_in add p 3
+p = add p 4
+else
+tag = and b1 192
+if eq tag 0
+idx = mul and b1 63 4
+r = ulong get at_qoi_idx idx
+g = ulong get at_qoi_idx add idx 1
+b = ulong get at_qoi_idx add idx 2
+a = ulong get at_qoi_idx add idx 3
+else
+if eq tag 64
+r = and sub add add r 256 and shr b1 4 3 2 255
+g = and sub add add g 256 and shr b1 2 3 2 255
+b = and sub add add b 256 and b1 3 2 255
+else
+if eq tag 128
+if ge p end_lim
+ret -1
+end
+b2 = ulong get g_in p
+p = add p 1
+vg = and b1 63
+r = and sub add add add r 512 vg and shr b2 4 15 40 255
+g = and sub add add g 256 vg 32 255
+b = and sub add add add b 512 vg and b2 15 40 255
+else
+run = and b1 63
+end
+end
+end
+end
+end
+hi = mul at_qoi_hash r g b a 4
+put at_qoi_idx hi uchar r
+put at_qoi_idx add hi 1 uchar g
+put at_qoi_idx add hi 2 uchar b
+put at_qoi_idx add hi 3 uchar a
+end
+
+lv = shr add add mul 77 r mul 150 g mul 29 b 8
+sum_y = add sum_y lv
+if lt lv min_y
+min_y = lv
+end
+if gt lv max_y
+max_y = lv
+end
+if ne has_prev 0
+plv = ulong get at_prev_y i
+diff_sum = add diff_sum at_abs_u64 lv plv
+end
+put at_prev_y i uchar lv
+i = add i 1
+end
+
+put at_spv_fluma 0 div sum_y tot_px
+put at_spv_frng 0 sub max_y min_y
+put at_spv_fdiff 0 diff_sum
+ret 0
+end
+
+fn at_analyze_spv to int
+tot = get g_in_len 0
+if lt tot 32
+at_err at_e_spv_hdr
+ret 1
+end
+note Verify SPV1 magic (83, 80, 86, 49)
+if or ne get g_in 0 83 or ne get g_in 1 80 or ne get g_in 2 86 ne get g_in 3 49
+at_err at_e_spv_hdr
+ret 1
+end
+
+w = rd_u32_le 4
+h = rd_u32_le 8
+fps_n = rd_u32_le 12
+fps_d = rd_u32_le 16
+nf = rd_u32_le 20
+rsv = rd_u32_le 28
+
+if or eq w 0 gt w 8192
+at_err at_e_spv_hdr
+ret 1
+end
+if or eq h 0 gt h 8192
+at_err at_e_spv_hdr
+ret 1
+end
+np = mul w h
+if gt np 67108864
+at_err at_e_spv_hdr
+ret 1
+end
+if or eq fps_n 0 eq fps_d 0
+at_err at_e_spv_hdr
+ret 1
+end
+if or eq nf 0 gt nf 65536
+at_err at_e_spv_hdr
+ret 1
+end
+if ne rsv 0
+at_err at_e_spv_hdr
+ret 1
+end
+
+hdr_end = add 32 mul nf 12
+if gt hdr_end tot
+at_err at_e_spv_hdr
+ret 1
+end
+
+note Validate frame table entries before decoding
+fi = ulong 0
+while lt fi nf bound 65536
+ep = add 32 mul fi 12
+fo = at_rd_u64_le ep
+fl = rd_u32_le add ep 8
+if or lt fo hdr_end or lt fl 22 or gt fo tot gt fl sub tot fo
+at_err at_e_spv_hdr
+ret 1
+end
+fi = add fi 1
+end
+
+rc = enlarge at_prev_y np
+if lt rc 0
+at_err at_e_spv_alloc
+ret 1
+end
+
+sum_luma = ulong 0
+sum_rng = ulong 0
+sum_delta = ulong 0
+max_delta = ulong 0
+max_ljump = ulong 0
+frozen_cnt = ulong 0
+flicker_cnt = ulong 0
+prev_fluma = ulong 0
+
+fi = ulong 0
+while lt fi nf bound 65536
+ep = add 32 mul fi 12
+fo = at_rd_u64_le ep
+fl = rd_u32_le add ep 8
+has_p = ulong 0
+if gt fi 0
+has_p = ulong 1
+end
+if lt at_spv_decode_frame fo fl w h has_p 0
+at_err at_e_spv_frame
+ret 1
+end
+fluma = get at_spv_fluma 0
+frng = get at_spv_frng 0
+fdiff = get at_spv_fdiff 0
+sum_luma = add sum_luma fluma
+sum_rng = add sum_rng frng
+
+if gt fi 0
+md = div fdiff np
+lj = at_abs_u64 fluma prev_fluma
+sum_delta = add sum_delta md
+if gt md max_delta
+max_delta = md
+end
+if gt lj max_ljump
+max_ljump = lj
+end
+if lt mul fdiff 100 mul np 50
+frozen_cnt = add frozen_cnt 1
+end
+if or ge md 48 ge lj 40
+flicker_cnt = add flicker_cnt 1
+end
+end
+prev_fluma = fluma
+fi = add fi 1
+end
+
+avg_luma = div sum_luma nf
+avg_rng = div sum_rng nf
+mean_delta = ulong 0
+verdict = ulong 0
+score = ulong 100
+
+if eq nf 1
+if lt avg_rng 16
+verdict = ulong 2
+score = ulong 10
+else
+verdict = ulong 1
+score = ulong 65
+end
+else
+trans = sub nf 1
+mean_delta = div sum_delta trans
+frozen_pct = div mul frozen_cnt 100 trans
+flicker_pct = div mul flicker_cnt 100 trans
+
+if or eq frozen_cnt trans or and lt avg_rng 8 lt max_delta 2 and ge flicker_pct 50 ge max_delta 96
+verdict = ulong 2
+if ge flicker_pct 50
+score = ulong 15
+else
+score = ulong 10
+end
+else
+need_tune = ulong 0
+pen = ulong 0
+if or ge frozen_pct 30 lt mean_delta 2
+need_tune = ulong 1
+pen = add pen 25
+end
+if or gt flicker_cnt 0 or ge max_delta 48 ge max_ljump 40
+need_tune = ulong 1
+pen = add pen 30
+end
+if or lt avg_luma 24 gt avg_luma 232
+need_tune = ulong 1
+pen = add pen 20
+end
+if lt avg_rng 32
+need_tune = ulong 1
+pen = add pen 15
+end
+
+if ne need_tune 0
+verdict = ulong 1
+if gt pen 75
+score = ulong 25
+else
+score = sub 100 pen
+if ge score 80
+score = ulong 75
+end
+end
+else
+verdict = ulong 0
+if gt frozen_cnt 0
+pen = add pen 5
+end
+if gt max_delta 32
+pen = add pen 5
+end
+if or lt avg_luma 48 gt avg_luma 208
+pen = add pen 5
+end
+if gt pen 20
+score = ulong 80
+else
+score = sub 100 pen
+end
+end
+end
+end
+
+put_t 1 at_k_hdr_spv
+put_t 1 at_k_status
+if eq verdict 0
+put_t 1 at_v_pass
+else
+if eq verdict 1
+put_t 1 at_v_tune
+else
+put_t 1 at_v_fail
+end
+end
+at_kv_u64 at_k_frames nf
+at_kv_u64 at_k_score score
+at_kv_u64 at_k_w w
+at_kv_u64 at_k_h h
+at_kv_u64 at_k_fps_n fps_n
+at_kv_u64 at_k_fps_d fps_d
+at_kv_u64 at_k_luma avg_luma
+at_kv_u64 at_k_mdelta mean_delta
+at_kv_u64 at_k_xdelta max_delta
+at_kv_u64 at_k_frozen frozen_cnt
+at_kv_u64 at_k_flicker flicker_cnt
+put_t 1 at_k_act
+if eq verdict 0
+put_t 1 at_v_none
+ret 0
+end
+if eq verdict 1
+put_t 1 at_v_refine
+ret 0
+end
+put_t 1 at_v_retry
+ret 1
+end
+
 fn main to int
 ac = argcnt
 if le ac 1
@@ -612,6 +1004,13 @@ at_err at_e_open
 ret 1
 end
 ret at_analyze_png
+end
+if eq at_arg_eq 1 at_f_spv 1
+if lt at_load_file 2 0
+at_err at_e_open
+ret 1
+end
+ret at_analyze_spv
 end
 at_err at_e_flag
 ret 2

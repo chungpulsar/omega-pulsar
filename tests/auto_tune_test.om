@@ -27,6 +27,7 @@ text t_bin "./bin/auto-tune"
 text t_devnull "/dev/null"
 text t_f_wav "--wav"
 text t_f_png "--png"
+text t_f_spv "--spv"
 text t_f_ver "--version"
 text t_f_help "--help"
 text t_f_bogus "--bogus"
@@ -40,10 +41,19 @@ text t_p_png_ok "/tmp/at_test_ok.png"
 text t_p_png_tune "/tmp/at_test_tune.png"
 text t_p_png_flat "/tmp/at_test_flat.png"
 text t_p_png_bad "/tmp/at_test_bad.png"
+text t_p_spv_ok "/tmp/at_test_ok.spv"
+text t_p_spv_tune "/tmp/at_test_tune.spv"
+text t_p_spv_frozen "/tmp/at_test_frozen.spv"
+text t_p_spv_flicker "/tmp/at_test_flicker.spv"
+text t_p_spv_bad "/tmp/at_test_bad.spv"
+text t_p_spv_trunc "/tmp/at_test_trunc.spv"
 
 text t_s_ver "omega-auto-tune"
 text t_s_hdr_wav "autotune wav\n"
 text t_s_hdr_png "autotune png\n"
+text t_s_hdr_spv "autotune spv\n"
+text t_s_frames6 "frames 6\n"
+text t_s_score "score "
 text t_s_pass "status PASS\n"
 text t_s_tune "status TUNE\n"
 text t_s_fail "status FAIL\n"
@@ -67,6 +77,12 @@ text t_f8 "AUTO_TUNE_TEST FAIL: NC flat PNG FAIL/retry\n"
 text t_f9 "AUTO_TUNE_TEST FAIL: NC --bogus flag\n"
 text t_f10 "AUTO_TUNE_TEST FAIL: NC missing file\n"
 text t_f11 "AUTO_TUNE_TEST FAIL: --version/--help\n"
+text t_f12 "AUTO_TUNE_TEST FAIL: valid smooth SPV1 PASS\n"
+text t_f13 "AUTO_TUNE_TEST FAIL: moderate flicker SPV1 TUNE/refine\n"
+text t_f14 "AUTO_TUNE_TEST FAIL: NC frozen SPV1 FAIL/retry\n"
+text t_f15 "AUTO_TUNE_TEST FAIL: NC severe flicker SPV1 FAIL/retry\n"
+text t_f16 "AUTO_TUNE_TEST FAIL: NC corrupt SPV1 magic\n"
+text t_f17 "AUTO_TUNE_TEST FAIL: NC truncated SPV1\n"
 text t_fw "AUTO_TUNE_TEST FAIL: fixture write\n"
 
 fn put_s fd int s view uchar * to void
@@ -214,6 +230,11 @@ buf_u8 and shr v 24 255
 buf_u8 and shr v 16 255
 buf_u8 and shr v 8 255
 buf_u8 and v 255
+end
+
+fn buf_u64_le v ulong to void
+buf_u32_le and v 4294967295
+buf_u32_le shr v 32
 end
 
 fn write_buf_file path view uchar * to int
@@ -464,6 +485,120 @@ end
 ret write_buf_file path
 end
 
+note mode: 0=smooth PASS, 1=moderate flicker TUNE, 2=frozen FAIL, 3=severe flicker FAIL, 4=bad magic, 5=truncated
+fn make_spv path view uchar * mode ulong to int
+buf_reset
+if eq mode 4
+buf_u8 66
+buf_u8 65
+buf_u8 68
+buf_u8 49
+k = ulong 0
+while lt k 44 bound 64
+buf_u8 add 48 rem k 10
+k = add k 1
+end
+ret write_buf_file path
+end
+
+w = ulong 16
+h = ulong 16
+nf = ulong 6
+hdr_end = add 32 mul nf 12
+frame_sz = add 22 mul mul w h 4
+
+note SPV1 magic + 32-byte header
+buf_u8 83
+buf_u8 80
+buf_u8 86
+buf_u8 49
+buf_u32_le w
+buf_u32_le h
+buf_u32_le 24
+buf_u32_le 1
+buf_u32_le nf
+buf_u32_le 0
+buf_u32_le 0
+
+note Frame table (nf entries x 12 bytes)
+fi = ulong 0
+while lt fi nf bound 16
+fo = add hdr_end mul fi frame_sz
+buf_u64_le fo
+buf_u32_le frame_sz
+fi = add fi 1
+end
+
+if eq mode 5
+note Truncated: write only 32 bytes instead of 6 QOI frames
+k = ulong 0
+while lt k 32 bound 64
+buf_u8 0
+k = add k 1
+end
+ret write_buf_file path
+end
+
+fi = ulong 0
+while lt fi nf bound 16
+note QOI header (14 bytes)
+buf_u8 113
+buf_u8 111
+buf_u8 105
+buf_u8 102
+buf_u32_be w
+buf_u32_be h
+buf_u8 3
+buf_u8 0
+
+y = ulong 0
+while lt y h bound 32
+x = ulong 0
+while lt x w bound 32
+v = ulong 128
+if eq mode 0
+v = add add 40 mul x 8 mul fi 12
+else
+if eq mode 1
+base = add 40 mul x 6
+if eq fi 3
+v = add base 95
+else
+v = add base mul fi 10
+end
+else
+if eq mode 2
+v = add 40 mul x 8
+else
+if eq and fi 1 0
+v = add 15 mul x 2
+else
+v = add 200 mul x 2
+end
+end
+end
+end
+if gt v 255
+v = ulong 255
+end
+buf_u8 254
+buf_u8 v
+buf_u8 v
+buf_u8 v
+x = add x 1
+end
+y = add y 1
+end
+
+note QOI 8-byte end marker
+buf_u32_be 0
+buf_u32_be 1
+fi = add fi 1
+end
+
+ret write_buf_file path
+end
+
 fn main to int
 note Generate synthetic fixtures in /tmp
 if lt make_wav t_p_wav_ok 0 0
@@ -497,6 +632,30 @@ end
 if lt make_bad_png t_p_png_bad 0
 put_s 2 t_fw
 ret 27
+end
+if lt make_spv t_p_spv_ok 0 0
+put_s 2 t_fw
+ret 28
+end
+if lt make_spv t_p_spv_tune 1 0
+put_s 2 t_fw
+ret 29
+end
+if lt make_spv t_p_spv_frozen 2 0
+put_s 2 t_fw
+ret 30
+end
+if lt make_spv t_p_spv_flicker 3 0
+put_s 2 t_fw
+ret 31
+end
+if lt make_spv t_p_spv_bad 4 0
+put_s 2 t_fw
+ret 32
+end
+if lt make_spv t_p_spv_trunc 5 0
+put_s 2 t_fw
+ret 33
 end
 
 note Test 1: Valid balanced WAV -> exit 0, status PASS, action none
@@ -636,6 +795,78 @@ rc11b = run_cmd 0
 if ne rc11b 0
 put_s 2 t_f11
 ret 12
+end
+
+note Test 12: Valid smooth-motion SPV1 -> exit 0, status PASS, frames 6, action none
+av_reset
+av_push t_bin
+av_push t_f_spv
+av_push t_p_spv_ok
+rc12 = run_cmd 0
+n12 = get g_out_n 0
+if or ne rc12 0 or eq contains_pat g_out n12 t_s_hdr_spv 0 or eq contains_pat g_out n12 t_s_pass 0 or eq contains_pat g_out n12 t_s_frames6 0 or eq contains_pat g_out n12 t_s_score 0 eq contains_pat g_out n12 t_s_act_none 0
+put_s 2 t_f12
+ret 13
+end
+
+note Test 13: Moderate flicker SPV1 -> exit 0, status TUNE, frames 6, action refine
+av_reset
+av_push t_bin
+av_push t_f_spv
+av_push t_p_spv_tune
+rc13 = run_cmd 0
+n13 = get g_out_n 0
+if or ne rc13 0 or eq contains_pat g_out n13 t_s_hdr_spv 0 or eq contains_pat g_out n13 t_s_tune 0 or eq contains_pat g_out n13 t_s_frames6 0 eq contains_pat g_out n13 t_s_act_refine 0
+put_s 2 t_f13
+ret 14
+end
+
+note Negative-control 7: Frozen/flatline SPV1 -> non-zero exit, status FAIL, action retry
+av_reset
+av_push t_bin
+av_push t_f_spv
+av_push t_p_spv_frozen
+rc14 = run_cmd 0
+n14 = get g_out_n 0
+if or eq rc14 0 or eq contains_pat g_out n14 t_s_hdr_spv 0 or eq contains_pat g_out n14 t_s_fail 0 eq contains_pat g_out n14 t_s_act_retry 0
+put_s 2 t_f14
+ret 15
+end
+
+note Negative-control 8: Severe flicker SPV1 -> non-zero exit, status FAIL, action retry
+av_reset
+av_push t_bin
+av_push t_f_spv
+av_push t_p_spv_flicker
+rc15 = run_cmd 0
+n15 = get g_out_n 0
+if or eq rc15 0 or eq contains_pat g_out n15 t_s_hdr_spv 0 or eq contains_pat g_out n15 t_s_fail 0 eq contains_pat g_out n15 t_s_act_retry 0
+put_s 2 t_f15
+ret 16
+end
+
+note Negative-control 9: Corrupt SPV1 magic -> non-zero exit, error block
+av_reset
+av_push t_bin
+av_push t_f_spv
+av_push t_p_spv_bad
+rc16 = run_cmd 1
+n16 = get g_out_n 0
+if or eq rc16 0 eq contains_pat g_out n16 t_s_err 0
+put_s 2 t_f16
+ret 17
+end
+
+note Negative-control 10: Truncated SPV1 -> non-zero exit, error block
+av_reset
+av_push t_bin
+av_push t_f_spv
+av_push t_p_spv_trunc
+rc17 = run_cmd 1
+n17 = get g_out_n 0
+if or eq rc17 0 eq contains_pat g_out n17 t_s_err 0
+put_s 2 t_f17
+ret 18
 end
 
 put_s 1 t_ok

@@ -1,0 +1,657 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + 10 negative-control mutants for:
+note   src/gpu/xe_ctx.om (Intel Arc / Xe2 Linux DRM_IOCTL_XE_* compute context,
+note                      64 KiB VRAM bump allocator, 5 DRM_IOCTL_XE_* UAPI struct
+note                      builders & validators, Xe2 compute batchbuffer builder
+note                      & validator).
+note Composes with src/gpu/xe2_arch.om + src/gpu/xe2_enc.om + src/gpu/xe_ctx.om.
+note Live Intel Arc Xe/Xe2 silicon execution is BLOCKED_HARDWARE on non-Arc hosts.
+
+text t_xe_ctx_pass "XE_CTX_TEST PASS\n"
+text t_xe_ctx_fail "XE_CTX_TEST FAIL step="
+
+fn xect_fail step ulong to int
+  ign = write 2 t_xe_ctx_fail 0 len t_xe_ctx_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn test_xe_lifecycle_and_vram to int
+  ctx = new ulong XEC_CTX_WORDS 0
+
+  note 1. Init for Intel Arc B580 (BMG-G21, Xe2, 20 Xe2-cores, 12 GB default)
+  if ne xe_ctx_init ctx XE_PCI_BMG_B580 0 XEC_ERR_OK
+    ret xect_fail 1
+  end
+  if not xe_ctx_is_valid ctx
+    ret xect_fail 2
+  end
+  if or ne xe_ctx_pci_id ctx XE_PCI_BMG_B580 ne xe_ctx_arch ctx XE_ARCH_BATTLEMAGE
+    ret xect_fail 3
+  end
+  if or ne xe_ctx_cores ctx 20 ne xe_ctx_vram_gb ctx 12
+    ret xect_fail 4
+  end
+  if ne xe_ctx_budget_bytes ctx mul ulong 12 1073741824
+    ret xect_fail 5
+  end
+  if ne xe_ctx_simd ctx XE_SIMD_16
+    ret xect_fail 6
+  end
+
+  note 2. 64 KiB page-aligned VRAM bump allocations (1B -> 65536B, 65537B -> 131072B)
+  if ne xe_ctx_alloc_vram ctx 1 XEC_ERR_OK
+    ret xect_fail 7
+  end
+  if or ne xe_ctx_last_va ctx XEC_VA_BASE ne xe_ctx_last_size ctx 65536
+    ret xect_fail 8
+  end
+  if ne xe_ctx_last_handle ctx 1
+    ret xect_fail 9
+  end
+  if ne xe_ctx_alloc_vram ctx 65537 XEC_ERR_OK
+    ret xect_fail 10
+  end
+  if or ne xe_ctx_last_va ctx add XEC_VA_BASE 65536 ne xe_ctx_last_size ctx 131072
+    ret xect_fail 11
+  end
+  if or ne xe_ctx_last_handle ctx 2 ne xe_ctx_alloc_count ctx 2
+    ret xect_fail 12
+  end
+  if ne xe_ctx_alloc_bytes ctx 196608
+    ret xect_fail 13
+  end
+  if ne xe_ctx_va_cursor ctx add XEC_VA_BASE 196608
+    ret xect_fail 14
+  end
+  if ne xe_ctx_free_bytes ctx sub mul ulong 12 1073741824 196608
+    ret xect_fail 15
+  end
+
+  note 3. Reset VRAM bump allocator & re-allocate cleanly from XEC_VA_BASE
+  if ne xe_ctx_reset_vram ctx XEC_ERR_OK
+    ret xect_fail 16
+  end
+  if or ne xe_ctx_alloc_bytes ctx 0 ne xe_ctx_alloc_count ctx 0
+    ret xect_fail 17
+  end
+  if or ne xe_ctx_va_cursor ctx XEC_VA_BASE ne xe_ctx_free_bytes ctx mul ulong 12 1073741824
+    ret xect_fail 18
+  end
+  if ne xe_ctx_alloc_vram ctx 4096 XEC_ERR_OK
+    ret xect_fail 19
+  end
+  if or ne xe_ctx_last_va ctx XEC_VA_BASE ne xe_ctx_last_size ctx 65536
+    ret xect_fail 20
+  end
+
+  note 4. SIMD32, VM ID, Exec Queue ID setters & close lifecycle
+  if ne xe_ctx_set_simd ctx XE_SIMD_32 XEC_ERR_OK
+    ret xect_fail 21
+  end
+  if ne xe_ctx_simd ctx XE_SIMD_32
+    ret xect_fail 22
+  end
+  if or ne xe_ctx_set_vm ctx 7 XEC_ERR_OK ne xe_ctx_vm_id ctx 7
+    ret xect_fail 23
+  end
+  if or ne xe_ctx_set_exec_queue ctx 11 XEC_ERR_OK ne xe_ctx_exec_queue_id ctx 11
+    ret xect_fail 24
+  end
+  if ne xe_ctx_close ctx XEC_ERR_OK
+    ret xect_fail 25
+  end
+  if xe_ctx_is_valid ctx
+    ret xect_fail 26
+  end
+
+  note 5. Lunar Lake Xe2 iGPU unified memory init (explicit 8 GB budget)
+  if ne xe_ctx_init ctx XE_PCI_LNL_140V 8 XEC_ERR_OK
+    ret xect_fail 27
+  end
+  if or ne xe_ctx_arch ctx XE_ARCH_LUNARLAKE ne xe_ctx_vram_gb ctx 8
+    ret xect_fail 28
+  end
+  if ne xe_ctx_cores ctx 8
+    ret xect_fail 29
+  end
+  ret 0
+end
+
+fn test_xe_ioctl_packets to int
+  ctx = new ulong XEC_CTX_WORDS 0
+  if ne xe_ctx_init ctx XE_PCI_BMG_B580 12 XEC_ERR_OK
+    ret xect_fail 30
+  end
+
+  note 1. DRM_IOCTL_XE_VM_CREATE (32B)
+  p_vm = new uchar 64 0xff
+  vm_flags = or XE_VM_CREATE_SCRATCH_PAGE XE_VM_CREATE_LR_MODE
+  if ne xe_build_vm_create ctx p_vm 64 vm_flags XEC_ERR_OK
+    ret xect_fail 31
+  end
+  if not xe_validate_vm_create p_vm 64
+    ret xect_fail 32
+  end
+  if or ne xec_get_u64 p_vm 0 0 ne xec_get_u32 p_vm 8 vm_flags
+    ret xect_fail 33
+  end
+  if or ne xec_get_u32 p_vm 12 0 or ne xec_get_u64 p_vm 16 0 ne xec_get_u64 p_vm 24 0
+    ret xect_fail 34
+  end
+
+  note 2. DRM_IOCTL_XE_GEM_CREATE (56B)
+  p_gem = new uchar 64 0xff
+  gcfg = new ulong XEC_GEM_WORDS 0
+  xe_gem_cfg_reset gcfg
+  xe_gem_cfg_set gcfg 262144 2 4 7 XE_GEM_CPU_CACHING_WC
+  if ne xe_build_gem_create ctx p_gem 64 gcfg XEC_ERR_OK
+    ret xect_fail 35
+  end
+  if not xe_validate_gem_create p_gem 64
+    ret xect_fail 36
+  end
+  if or ne xec_get_u64 p_gem 0 0 ne xec_get_u64 p_gem 8 262144
+    ret xect_fail 37
+  end
+  if or ne xec_get_u32 p_gem 16 2 or ne xec_get_u32 p_gem 20 4 ne xec_get_u32 p_gem 24 7
+    ret xect_fail 38
+  end
+  if or ne xec_get_u32 p_gem 28 0 ne xec_get_u16 p_gem 32 XE_GEM_CPU_CACHING_WC
+    ret xect_fail 39
+  end
+  if or ne xec_get_u16 p_gem 34 0 or ne xec_get_u64 p_gem 40 0 ne xec_get_u64 p_gem 48 0
+    ret xect_fail 40
+  end
+
+  note 3. DRM_IOCTL_XE_VM_BIND (136B) - MAP, UNMAP, MAP_USERPTR
+  p_bind = new uchar 160 0xff
+  bcfg = new ulong XEC_BIND_WORDS 0
+  sync_ptr = ulong 0x00007f0000004000
+  xe_bind_cfg_reset bcfg
+  xe_bind_cfg_set_map bcfg 7 3 2 0 262144 XEC_VA_BASE
+  xe_bind_cfg_set_sync bcfg 0 1 1 sync_ptr
+  if ne xe_build_vm_bind ctx p_bind 160 bcfg XEC_ERR_OK
+    ret xect_fail 41
+  end
+  if not xe_validate_vm_bind p_bind 160
+    ret xect_fail 42
+  end
+  if or ne xec_get_u32 p_bind 8 7 ne xec_get_u32 p_bind 20 1
+    ret xect_fail 43
+  end
+  if or ne xec_get_u32 p_bind 32 3 ne xec_get_u16 p_bind 36 2
+    ret xect_fail 44
+  end
+  if or ne xec_get_u64 p_bind 48 262144 ne xec_get_u64 p_bind 56 XEC_VA_BASE
+    ret xect_fail 45
+  end
+  if or ne xec_get_u32 p_bind 64 XE_VM_BIND_OP_MAP ne xec_get_u32 p_bind 68 1
+    ret xect_fail 46
+  end
+  if or ne xec_get_u32 p_bind 108 1 ne xec_get_u64 p_bind 112 sync_ptr
+    ret xect_fail 47
+  end
+
+  note UNMAP mode
+  xe_bind_cfg_reset bcfg
+  xe_bind_cfg_set_unmap bcfg 7 262144 XEC_VA_BASE
+  if ne xe_build_vm_bind ctx p_bind 160 bcfg XEC_ERR_OK
+    ret xect_fail 48
+  end
+  if not xe_validate_vm_bind p_bind 160
+    ret xect_fail 49
+  end
+
+  note MAP_USERPTR mode
+  xe_bind_cfg_reset bcfg
+  xe_bind_cfg_set_userptr bcfg 7 1 0x00007f0000010000 65536 add XEC_VA_BASE 262144
+  if ne xe_build_vm_bind ctx p_bind 160 bcfg XEC_ERR_OK
+    ret xect_fail 50
+  end
+  if not xe_validate_vm_bind p_bind 160
+    ret xect_fail 51
+  end
+
+  note 4. DRM_IOCTL_XE_EXEC_QUEUE_CREATE (48B) + engine instance (8B)
+  p_inst = new uchar 16 0xff
+  if ne xe_build_engine_instance p_inst 16 XE_ENGINE_CLASS_COMPUTE 0 0 XEC_ERR_OK
+    ret xect_fail 52
+  end
+  if or ne xec_get_u16 p_inst 0 XE_ENGINE_CLASS_COMPUTE ne xec_get_u16 p_inst 6 0
+    ret xect_fail 53
+  end
+  p_eq = new uchar 64 0xff
+  eqcfg = new ulong XEC_EQ_WORDS 0
+  inst_ptr = ulong 0x00007f0000002000
+  xe_eq_cfg_reset eqcfg
+  xe_eq_cfg_set eqcfg 1 1 7 1 inst_ptr
+  if ne xe_build_exec_queue_create ctx p_eq 64 eqcfg XEC_ERR_OK
+    ret xect_fail 54
+  end
+  if not xe_validate_exec_queue_create p_eq 64
+    ret xect_fail 55
+  end
+  if or ne xec_get_u16 p_eq 8 1 or ne xec_get_u16 p_eq 10 1 ne xec_get_u32 p_eq 12 7
+    ret xect_fail 56
+  end
+  if or ne xec_get_u32 p_eq 16 1 or ne xec_get_u32 p_eq 20 0 ne xec_get_u64 p_eq 24 inst_ptr
+    ret xect_fail 57
+  end
+
+  note 5. DRM_IOCTL_XE_EXEC (56B)
+  p_ex = new uchar 64 0xff
+  excfg = new ulong XEC_EX_WORDS 0
+  bb_va = add XEC_VA_BASE 524288
+  xe_exec_cfg_reset excfg
+  xe_exec_cfg_set excfg 11 bb_va 1 1 sync_ptr
+  if ne xe_build_exec ctx p_ex 64 excfg XEC_ERR_OK
+    ret xect_fail 58
+  end
+  if not xe_validate_exec p_ex 64
+    ret xect_fail 59
+  end
+  if or ne xec_get_u32 p_ex 8 11 ne xec_get_u32 p_ex 12 1
+    ret xect_fail 60
+  end
+  if or ne xec_get_u64 p_ex 16 sync_ptr or ne xec_get_u64 p_ex 24 bb_va ne xec_get_u16 p_ex 32 1
+    ret xect_fail 61
+  end
+  ret 0
+end
+
+fn test_e2e_xe2_compute_bb to int
+  note 1. Encode a real Xe2 vector-add EU kernel via xe2_enc.om
+  xei_reset
+  sb0 = xei_swsb 0 0 XEI_SWSB_SET
+  sb1 = xei_swsb 0 1 XEI_SWSB_SET
+  w0 = xei_swsb 0 0 XEI_SWSB_DST
+  w1 = xei_swsb 0 1 XEI_SWSB_DST
+  if not xei_send_ugm_load XEI_EXEC_16 10 2 1 sb0
+    ret xect_fail 65
+  end
+  if not xei_send_ugm_load XEI_EXEC_16 11 4 1 sb1
+    ret xect_fail 66
+  end
+  if not xei_add XEI_EXEC_16 XEI_TYPE_F 12 10 11 w0
+    ret xect_fail 67
+  end
+  if not xei_send_ugm_store XEI_EXEC_16 6 12 1 w1
+    ret xect_fail 68
+  end
+  if not xei_send_eot XEI_EXEC_16 0 0
+    ret xect_fail 69
+  end
+  if or ne xei_get_err XEI_ERR_NONE ne xei_get_insns 5
+    ret xect_fail 70
+  end
+
+  note 2. Init Arc B580 context & allocate VRAM for kernel, post-sync fence, primary/secondary BBs
+  ctx = new ulong XEC_CTX_WORDS 0
+  if ne xe_ctx_init ctx XE_PCI_BMG_B580 12 XEC_ERR_OK
+    ret xect_fail 71
+  end
+  if ne xe_ctx_alloc_vram ctx mul xei_get_insns 16 XEC_ERR_OK
+    ret xect_fail 72
+  end
+  va_kern = xe_ctx_last_va ctx
+  if ne xe_ctx_alloc_vram ctx 4096 XEC_ERR_OK
+    ret xect_fail 73
+  end
+  va_fence = xe_ctx_last_va ctx
+  if ne xe_ctx_alloc_vram ctx 4096 XEC_ERR_OK
+    ret xect_fail 74
+  end
+  va_bb_chain = xe_ctx_last_va ctx
+
+  note 3. Build chained SIMD16 compute batchbuffer:
+  note    COMPUTE_WALKER(40) + PIPE_CONTROL(6) + MI_BATCH_BUFFER_START(3) + END(1) = 50 DW
+  bb = new uint 128 0
+  cfg = new ulong XEC_BBCFG_WORDS 0
+  xe_bb_cfg_reset cfg
+  xe_bb_cfg_set_kernel cfg va_kern XE_SIMD_16 16384
+  xe_bb_cfg_set_grid cfg 64 1 1 256 1 1
+  pc_fl = or or XEC_PC_CS_STALL XEC_PC_DC_FLUSH XEC_PC_POST_SYNC_IMM
+  xe_bb_cfg_set_sync cfg pc_fl va_fence 0x12345678 0 va_bb_chain
+  if ne xe_build_compute_bb ctx bb 128 cfg XEC_ERR_OK
+    ret xect_fail 75
+  end
+  if ne xe_bb_cfg_out_words cfg 50
+    ret xect_fail 76
+  end
+  if not xe_validate_compute_bb bb xe_bb_cfg_out_words cfg
+    ret xect_fail 77
+  end
+  note Verify PIPE_CONTROL at DW40, MI_BATCH_BUFFER_START at DW46, END at DW49
+  if or ne get bb 40 XEC_PIPE_CTRL_HDR ne get bb 41 pc_fl
+    ret xect_fail 78
+  end
+  if ne get bb 44 0x12345678
+    ret xect_fail 79
+  end
+  if or ne get bb 46 XEC_MI_BB_START_HDR ne get bb 49 XE_MI_BATCH_BUFFER_END
+    ret xect_fail 80
+  end
+
+  note 4. Build non-chained SIMD32 compute batchbuffer with 64 KiB SLM (47 DW)
+  xe_bb_cfg_reset cfg
+  xe_bb_cfg_set_kernel cfg va_kern XE_SIMD_32 65536
+  xe_bb_cfg_set_grid cfg 32 32 1 16 16 1
+  xe_bb_cfg_set_sync cfg or XEC_PC_CS_STALL XEC_PC_INST_CACHE_INV 0 0 0 0
+  if ne xe_build_compute_bb ctx bb 128 cfg XEC_ERR_OK
+    ret xect_fail 81
+  end
+  if ne xe_bb_cfg_out_words cfg 47
+    ret xect_fail 82
+  end
+  if not xe_validate_compute_bb bb xe_bb_cfg_out_words cfg
+    ret xect_fail 83
+  end
+  ret 0
+end
+
+fn test_xe_negative_control_mutants to int
+  pkt = new uchar 160 0
+  bb = new uint 128 0
+  gcfg = new ulong XEC_GEM_WORDS 0
+  eqcfg = new ulong XEC_EQ_WORDS 0
+  excfg = new ulong XEC_EX_WORDS 0
+  bcfg = new ulong XEC_BIND_WORDS 0
+  bbcfg = new ulong XEC_BBCFG_WORDS 0
+  xe_gem_cfg_reset gcfg
+  xe_eq_cfg_reset eqcfg
+  xe_exec_cfg_reset excfg
+  xe_bind_cfg_reset bcfg
+  xe_bb_cfg_reset bbcfg
+
+  note Mutant 1: Uninitialized context fails closed on every operation
+  uninit = new ulong XEC_CTX_WORDS 0
+  if ne xe_ctx_alloc_vram uninit 65536 XEC_ERR_UNINIT
+    ret xect_fail 100
+  end
+  if ne xe_ctx_reset_vram uninit XEC_ERR_UNINIT
+    ret xect_fail 101
+  end
+  if ne xe_build_vm_create uninit pkt 64 0 XEC_ERR_UNINIT
+    ret xect_fail 102
+  end
+  xe_gem_cfg_set gcfg 65536 2 0 1 XE_GEM_CPU_CACHING_WC
+  if ne xe_build_gem_create uninit pkt 64 gcfg XEC_ERR_UNINIT
+    ret xect_fail 103
+  end
+  if ne xe_build_vm_bind uninit pkt 160 bcfg XEC_ERR_UNINIT
+    ret xect_fail 104
+  end
+  xe_eq_cfg_set eqcfg 1 1 1 0 0x1000
+  if ne xe_build_exec_queue_create uninit pkt 64 eqcfg XEC_ERR_UNINIT
+    ret xect_fail 105
+  end
+  xe_exec_cfg_set excfg 1 XEC_VA_BASE 1 0 0
+  if ne xe_build_exec uninit pkt 64 excfg XEC_ERR_UNINIT
+    ret xect_fail 106
+  end
+  if ne xe_build_compute_bb uninit bb 128 bbcfg XEC_ERR_UNINIT
+    ret xect_fail 107
+  end
+  if ne xe_ctx_close uninit XEC_ERR_UNINIT
+    ret xect_fail 108
+  end
+
+  note Setup valid Arc B580 (12 GB) context for remaining mutants
+  ctx = new ulong XEC_CTX_WORDS 0
+  if ne xe_ctx_init ctx XE_PCI_BMG_B580 12 XEC_ERR_OK
+    ret xect_fail 109
+  end
+
+  note Mutant 2: 0-byte VRAM allocation & u64 page-rounding overflow fail closed
+  if ne xe_ctx_alloc_vram ctx 0 XEC_ERR_BAD_ARG
+    ret xect_fail 110
+  end
+  if ne xe_ctx_alloc_vram ctx 0xffffffffffff0001 XEC_ERR_OVERFLOW
+    ret xect_fail 111
+  end
+  if ne xe_align_page 0xffffffffffff0001 0
+    ret xect_fail 112
+  end
+
+  note Mutant 3: OOM exceeding VRAM budget (13 GiB > 12 GiB) leaves state intact
+  thirteen_gib = mul ulong 13 1073741824
+  if ne xe_ctx_alloc_vram ctx thirteen_gib XEC_ERR_OOM
+    ret xect_fail 113
+  end
+  if or ne xe_ctx_alloc_bytes ctx 0 ne xe_ctx_alloc_count ctx 0
+    ret xect_fail 114
+  end
+
+  note Mutant 4: Unsupported PCI ID, over-budget discrete init, and 0-budget iGPU init
+  bad_ctx = new ulong XEC_CTX_WORDS 0
+  if ne xe_ctx_init bad_ctx 0x1234 8 XEC_ERR_BAD_ARCH
+    ret xect_fail 115
+  end
+  if ne xe_ctx_init bad_ctx XE_PCI_BMG_B580 24 XEC_ERR_BAD_ARG
+    ret xect_fail 116
+  end
+  if ne xe_ctx_init bad_ctx XE_PCI_LNL_140V 0 XEC_ERR_BAD_ARG
+    ret xect_fail 117
+  end
+
+  note Mutant 5: Invalid ioctl flags & cpu_caching fail closed
+  if ne xe_build_vm_create ctx pkt 64 0x80 XEC_ERR_BAD_ARG
+    ret xect_fail 118
+  end
+  xe_gem_cfg_set gcfg 65536 2 0x10 1 XE_GEM_CPU_CACHING_WC
+  if ne xe_build_gem_create ctx pkt 64 gcfg XEC_ERR_BAD_ARG
+    ret xect_fail 119
+  end
+  xe_gem_cfg_set gcfg 65536 2 0 1 0
+  if ne xe_build_gem_create ctx pkt 64 gcfg XEC_ERR_BAD_ARG
+    ret xect_fail 120
+  end
+  xe_gem_cfg_set gcfg 65536 2 0 1 3
+  if ne xe_build_gem_create ctx pkt 64 gcfg XEC_ERR_BAD_ARG
+    ret xect_fail 121
+  end
+  xe_eq_cfg_set eqcfg 1 1 7 0x04 0x1000
+  if ne xe_build_exec_queue_create ctx pkt 64 eqcfg XEC_ERR_BAD_ARG
+    ret xect_fail 122
+  end
+
+  note Mutant 6: Unaligned / null / zero arguments on ioctl builders
+  xe_gem_cfg_set gcfg 4096 2 0 1 XE_GEM_CPU_CACHING_WC
+  if ne xe_build_gem_create ctx pkt 64 gcfg XEC_ERR_ALIGN
+    ret xect_fail 123
+  end
+  xe_gem_cfg_set gcfg 0 2 0 1 XE_GEM_CPU_CACHING_WC
+  if ne xe_build_gem_create ctx pkt 64 gcfg XEC_ERR_BAD_ARG
+    ret xect_fail 124
+  end
+  xe_bind_cfg_reset bcfg
+  xe_bind_cfg_set_map bcfg 7 0 0 0 65536 XEC_VA_BASE
+  if ne xe_build_vm_bind ctx pkt 160 bcfg XEC_ERR_BAD_ARG
+    ret xect_fail 125
+  end
+  xe_bind_cfg_set_map bcfg 7 3 0 0 65536 add XEC_VA_BASE 4096
+  if ne xe_build_vm_bind ctx pkt 160 bcfg XEC_ERR_ALIGN
+    ret xect_fail 126
+  end
+  xe_eq_cfg_set eqcfg 1 1 7 0 0
+  if ne xe_build_exec_queue_create ctx pkt 64 eqcfg XEC_ERR_BAD_ARG
+    ret xect_fail 127
+  end
+  xe_eq_cfg_set eqcfg 1 1 7 0 0x1004
+  if ne xe_build_exec_queue_create ctx pkt 64 eqcfg XEC_ERR_ALIGN
+    ret xect_fail 128
+  end
+  xe_exec_cfg_set excfg 11 0 1 0 0
+  if ne xe_build_exec ctx pkt 64 excfg XEC_ERR_BAD_ARG
+    ret xect_fail 129
+  end
+  xe_exec_cfg_set excfg 11 add XEC_VA_BASE 4 1 0 0
+  if ne xe_build_exec ctx pkt 64 excfg XEC_ERR_ALIGN
+    ret xect_fail 130
+  end
+  xe_exec_cfg_set excfg 11 XEC_VA_BASE 1 0 0x1000
+  if ne xe_build_exec ctx pkt 64 excfg XEC_ERR_BAD_ARG
+    ret xect_fail 131
+  end
+
+  note Mutant 7: Truncated output buffers fail closed with XEC_ERR_OVERFLOW
+  if ne xe_build_vm_create ctx pkt 31 0 XEC_ERR_OVERFLOW
+    ret xect_fail 132
+  end
+  xe_gem_cfg_set gcfg 65536 2 0 1 XE_GEM_CPU_CACHING_WC
+  if ne xe_build_gem_create ctx pkt 55 gcfg XEC_ERR_OVERFLOW
+    ret xect_fail 133
+  end
+  xe_bind_cfg_reset bcfg
+  xe_bind_cfg_set_map bcfg 7 3 0 0 65536 XEC_VA_BASE
+  if ne xe_build_vm_bind ctx pkt 135 bcfg XEC_ERR_OVERFLOW
+    ret xect_fail 134
+  end
+  xe_eq_cfg_set eqcfg 1 1 7 0 0x1000
+  if ne xe_build_exec_queue_create ctx pkt 47 eqcfg XEC_ERR_OVERFLOW
+    ret xect_fail 135
+  end
+  xe_exec_cfg_set excfg 11 XEC_VA_BASE 1 0 0
+  if ne xe_build_exec ctx pkt 55 excfg XEC_ERR_OVERFLOW
+    ret xect_fail 136
+  end
+  xe_bb_cfg_reset bbcfg
+  xe_bb_cfg_set_kernel bbcfg XEC_VA_BASE XE_SIMD_16 0
+  if ne xe_build_compute_bb ctx bb 40 bbcfg XEC_ERR_OVERFLOW
+    ret xect_fail 137
+  end
+
+  note Mutant 8: Corrupted serialized ioctl structs fail xe_validate_* closed
+  if ne xe_build_vm_create ctx pkt 64 0 XEC_ERR_OK
+    ret xect_fail 138
+  end
+  put pkt 16 1
+  if xe_validate_vm_create pkt 64
+    ret xect_fail 139
+  end
+  xe_gem_cfg_set gcfg 65536 2 0 1 XE_GEM_CPU_CACHING_WC
+  if ne xe_build_gem_create ctx pkt 64 gcfg XEC_ERR_OK
+    ret xect_fail 140
+  end
+  put pkt 34 1
+  if xe_validate_gem_create pkt 64
+    ret xect_fail 141
+  end
+  if ne xe_build_vm_bind ctx pkt 160 bcfg XEC_ERR_OK
+    ret xect_fail 142
+  end
+  put pkt 104 1
+  if xe_validate_vm_bind pkt 160
+    ret xect_fail 143
+  end
+  xe_eq_cfg_set eqcfg 1 1 7 0 0x1000
+  if ne xe_build_exec_queue_create ctx pkt 64 eqcfg XEC_ERR_OK
+    ret xect_fail 144
+  end
+  put pkt 40 1
+  if xe_validate_exec_queue_create pkt 64
+    ret xect_fail 145
+  end
+  xe_exec_cfg_set excfg 11 XEC_VA_BASE 1 0 0
+  if ne xe_build_exec ctx pkt 64 excfg XEC_ERR_OK
+    ret xect_fail 146
+  end
+  put pkt 34 1
+  if xe_validate_exec pkt 64
+    ret xect_fail 147
+  end
+
+  note Mutant 9: Invalid batchbuffer geometry, alignment, or PIPE_CONTROL/START args
+  xe_bb_cfg_reset bbcfg
+  xe_bb_cfg_set_kernel bbcfg add XEC_VA_BASE 32 XE_SIMD_16 0
+  if ne xe_build_compute_bb ctx bb 128 bbcfg XEC_ERR_ALIGN
+    ret xect_fail 148
+  end
+  xe_bb_cfg_set_kernel bbcfg XEC_VA_BASE 8 0
+  if ne xe_build_compute_bb ctx bb 128 bbcfg XEC_ERR_GEOMETRY
+    ret xect_fail 149
+  end
+  xe_bb_cfg_set_kernel bbcfg XEC_VA_BASE XE_SIMD_16 262144
+  if ne xe_build_compute_bb ctx bb 128 bbcfg XEC_ERR_GEOMETRY
+    ret xect_fail 150
+  end
+  xe_bb_cfg_set_kernel bbcfg XEC_VA_BASE XE_SIMD_16 0
+  xe_bb_cfg_set_grid bbcfg 1 1 1 32 32 2
+  if ne xe_build_compute_bb ctx bb 128 bbcfg XEC_ERR_GEOMETRY
+    ret xect_fail 151
+  end
+  xe_bb_cfg_set_grid bbcfg 1 1 1 16 1 1
+  xe_bb_cfg_set_sync bbcfg 0 0 0 0 0
+  if ne xe_build_compute_bb ctx bb 128 bbcfg XEC_ERR_BAD_ARG
+    ret xect_fail 152
+  end
+  xe_bb_cfg_set_sync bbcfg XEC_PC_POST_SYNC_IMM add XEC_VA_BASE 4 1 0 0
+  if ne xe_build_compute_bb ctx bb 128 bbcfg XEC_ERR_ALIGN
+    ret xect_fail 153
+  end
+  xe_bb_cfg_set_sync bbcfg XEC_PC_CS_STALL 0 0 0 add XEC_VA_BASE 4
+  if ne xe_build_compute_bb ctx bb 128 bbcfg XEC_ERR_ALIGN
+    ret xect_fail 154
+  end
+
+  note Mutant 10: Corrupted batchbuffer DWord streams fail xe_validate_compute_bb closed
+  xe_bb_cfg_reset bbcfg
+  xe_bb_cfg_set_kernel bbcfg XEC_VA_BASE XE_SIMD_16 0
+  if ne xe_build_compute_bb ctx bb 128 bbcfg XEC_ERR_OK
+    ret xect_fail 155
+  end
+  bb_n = xe_bb_cfg_out_words bbcfg
+  note 10a. Missing MI_BATCH_BUFFER_END
+  if xe_validate_compute_bb bb sub bb_n 1
+    ret xect_fail 156
+  end
+  note 10b. Trailing garbage after MI_BATCH_BUFFER_END
+  put bb bb_n XE_MI_NOOP
+  if xe_validate_compute_bb bb add bb_n 1
+    ret xect_fail 157
+  end
+  note 10c. Corrupted COMPUTE_WALKER reserved DW17
+  put bb 17 0xdeadbeef
+  if xe_validate_compute_bb bb bb_n
+    ret xect_fail 158
+  end
+  note 10d. Batchbuffer without COMPUTE_WALKER (PIPE_CONTROL + END only)
+  cur = new ulong 1 0
+  if ne xe_bb_emit_pipe_control bb 128 cur XEC_PC_CS_STALL 0 0 XEC_ERR_OK
+    ret xect_fail 159
+  end
+  if not xe_bb_emit_end bb 128 cur
+    ret xect_fail 160
+  end
+  if xe_validate_compute_bb bb get cur 0
+    ret xect_fail 161
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_xe_lifecycle_and_vram
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_xe_ioctl_packets
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_e2e_xe2_compute_bb
+  if ne r2 0
+    ret r2
+  end
+  r3 = test_xe_negative_control_mutants
+  if ne r3 0
+    ret r3
+  end
+  ign = write 1 t_xe_ctx_pass 0 len t_xe_ctx_pass
+  ret 0
+end
