@@ -519,6 +519,19 @@ end
 if eq key_is t_p_note 1
 continue
 end
+if eq key_is t_p_worker 1
+vn = sub ve vs
+if or eq vn 0 gt vn 511
+err_line t_epbad
+ret 1
+end
+if eq get g_wrkset 0 0
+copy_bytes add M_PRE vs M_WRK vn
+put g_wrkn 0 vn
+put g_wrkset 0 1
+end
+continue
+end
 if eq key_is t_p_maxw 1
 val_to_gval
 if eq parse_num 1 0 get g_valn 0 1
@@ -676,6 +689,178 @@ put g_slotset 0 1
 ret 0
 end
 
+fn chk_entry lbl view uchar * p view uchar * is_exec int to void
+ign_l = write 1 lbl 0 len lbl
+copy_text M_WRK p
+ok = int 0
+if eq is_exec 1
+ok = executable M_WRK len p
+else
+fd = fopen g_m M_WRK len p 0 0
+if ge fd 0
+ign_c = fclose int fd
+ok = int 1
+end
+end
+if eq ok 1
+ign_o = write 1 t_chk_ok 0 len t_chk_ok
+else
+ign_m = write 1 t_chk_miss 0 len t_chk_miss
+end
+end
+
+fn chk_scan_pre tot ulong plen ulong to long
+if eq tot 0
+copy_bytes M_MODEL M_WRK plen
+ret long plen
+end
+put g_pren 0 tot
+nslots = ulong 0
+pos = ulong 0
+while lt pos tot bound 65536
+lstart = pos
+lend = pos
+while lt lend tot bound 65536
+if eq get g_m add M_PRE lend 10
+break
+end
+lend = add lend 1
+end
+pos = add lend 1
+lend = rtrim_blanks M_PRE lstart lend 2
+lstart = skip_blanks M_PRE lstart lend
+if eq lstart lend
+continue
+end
+if eq get g_m add M_PRE lstart 35
+continue
+end
+tab = lend
+i = lstart
+while lt i lend bound 65536
+if eq get g_m add M_PRE i 9
+if eq tab lend
+tab = i
+end
+end
+i = add i 1
+end
+if eq tab lend
+continue
+end
+ks = lstart
+ke = tab
+while gt ke ks bound 65536
+if eq get g_m add M_PRE sub ke 1 32
+ke = sub ke 1
+else
+break
+end
+end
+vs = skip_blanks M_PRE (add tab 1) lend
+ve = rtrim_blanks M_PRE vs lend 1
+put g_ks 0 ks
+put g_ke 0 ke
+put g_vs 0 vs
+put g_ve 0 ve
+sl = path_slot
+if ge sl 0
+nslots = add nslots 1
+vn = sub ve vs
+if or eq vn 0 gt vn 8191
+copy_bytes M_MODEL M_WRK plen
+ret long plen
+end
+copy_bytes (add M_PRE vs) M_WRK vn
+if eq readable 4 0 vn 0
+ret long vn
+end
+end
+end
+if eq nslots 0
+copy_bytes M_MODEL M_WRK plen
+ret long plen
+end
+ret -1
+end
+
+fn chk_one_preset to void
+n = get g_ppathn 0
+if or eq n 0 gt add n 11 8192
+ret
+end
+ml = len t_mdir
+copy_text M_MODEL t_mdir
+copy_bytes M_PPATH (add M_MODEL ml) n
+copy_text (add M_MODEL add ml n) t_tsv
+plen = add add ml n 4
+missn = long -1
+fdl = fopen g_m add M_MODEL 0 plen O_RDONLY 0
+if lt fdl 0
+copy_bytes M_MODEL M_WRK plen
+missn = long plen
+else
+fd = int fdl
+tot = ulong 0
+bad = int 0
+while true bound 100000
+k = read fd g_m add M_PRE tot sub 65536 tot
+if eq k -4
+continue
+end
+if lt k 0
+bad = 1
+break
+end
+if eq k 0
+break
+end
+tot = add tot ulong k
+if ge tot 65536
+bad = 1
+break
+end
+end
+ign_c = fclose fd
+if eq bad 1
+copy_bytes M_MODEL M_WRK plen
+missn = long plen
+else
+missn = chk_scan_pre tot plen
+end
+end
+ign_p = write 1 t_chk_pre 0 len t_chk_pre
+ign_n = write 1 g_m add M_PPATH 0 n
+if lt missn 0
+ign_ok = write 1 t_chk_sp_ok 0 len t_chk_sp_ok
+else
+ign_ms = write 1 t_chk_sp_miss 0 len t_chk_sp_miss
+ign_mp = write 1 g_m add M_WRK 0 ulong missn
+ign_nl = write 1 t_nl 0 1
+end
+end
+
+fn chk_presets to void
+put g_arg2n 0 0
+while eq next_model_sorted 1 bound 10000
+chk_one_preset
+copy_bytes M_PPATH M_ARG2 get g_ppathn 0
+put g_arg2n 0 get g_ppathn 0
+end
+end
+
+fn run_check to int
+ign_h = write 1 t_chk_hdr 0 len t_chk_hdr
+chk_entry t_chk_ctl t_dev_ctl 0
+chk_entry t_chk_dev t_dev_gpu 0
+chk_entry t_chk_uvm t_dev_uvm 0
+chk_entry t_chk_f3 t_f3wrk 1
+chk_entry t_chk_lx t_lxwrk 1
+chk_entry t_chk_mm t_bin_mm 1
+chk_presets
+ret 0
+end
+
 fn main to int
 no_core
 pa = parse_args
@@ -701,6 +886,9 @@ end
 if eq get g_query 0 7
 ignv = write 1 t_verstr 0 len t_verstr
 ret 0
+end
+if eq get g_query 0 8
+ret run_check
 end
 ce = check_edit
 if ne ce 0

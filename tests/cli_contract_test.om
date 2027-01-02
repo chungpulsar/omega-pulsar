@@ -28,6 +28,16 @@ text t_s_wl   "src/ui/06_plat_wayland.om"
 text t_s_drm  "src/ui/07_plat_drm.om"
 text t_s_alsa "src/ui/08_audio_alsa.om"
 text t_models "--models"
+text t_check "--check"
+text t_exp_chk "check\ngpu_ctl "
+text t_exp_pre "\npreset "
+text t_e_chk "CLI_CONTRACT_TEST FAIL: --check contract mismatch\n"
+text t_fvram "--vram"
+text t_v_100 "100"
+text t_v_8192 "8192"
+text t_v_131073 "131073"
+text t_v_bogus "bogus"
+text t_e_vram "CLI_CONTRACT_TEST FAIL: --vram validation mismatch\n"
 text t_agent "--agent"
 text t_recipe "--recipe"
 text t_ver "--version"
@@ -175,6 +185,31 @@ end
 i = add i 1
 end
 ret 1
+end
+
+fn has_substr n ulong pat view uchar * to int
+pl = len pat
+if lt n pl
+ret 0
+end
+lim = add sub n pl 1
+i = ulong 0
+while lt i lim bound 65536
+if eq get g_buf i get pat 0
+m = ulong 1
+while lt m pl bound 128
+if ne get g_buf add i m get pat m
+break
+end
+m = add m 1
+end
+if eq m pl
+ret 1
+end
+end
+i = add i 1
+end
+ret 0
 end
 
 fn scan_no_substr path view uchar * pat view uchar * to int
@@ -514,6 +549,74 @@ if ge fopen t_m_out 0 len t_m_out O_RDONLY 0 0
 z_co1 = unlink t_m_out 0 len t_m_out
 put_s 2 t_e_med
 ret 31
+end
+
+note 8. --check must exit 0 and emit 'check\ngpu_ctl ' plain-text block with 'preset ' lines
+av_reset
+av_push t_cli
+av_push t_check
+rc_chk = run_capture
+n_chk = read_tmp
+if or ne rc_chk 0 or le n_chk 0 or ne starts_with ulong n_chk t_exp_chk 1 ne has_substr ulong n_chk t_exp_pre 1
+put_s 2 t_e_chk
+ret 32
+end
+
+note 9. --vram negative controls (out-of-range / bogus) and valid --vram 8192 --check
+av_reset
+av_push t_cli
+av_push t_fvram
+av_push t_v_100
+av_push t_models
+rc_vr1 = run_capture_fd 2
+ign_vr1 = read_tmp
+if eq rc_vr1 0
+put_s 2 t_e_vram
+ret 33
+end
+av_reset
+av_push t_cli
+av_push t_fvram
+av_push t_v_bogus
+av_push t_models
+rc_vr2 = run_capture_fd 2
+ign_vr2 = read_tmp
+if eq rc_vr2 0
+put_s 2 t_e_vram
+ret 34
+end
+av_reset
+av_push t_cli
+av_push t_fvram
+av_push t_v_131073
+av_push t_models
+rc_vr3 = run_capture_fd 2
+ign_vr3 = read_tmp
+if eq rc_vr3 0
+put_s 2 t_e_vram
+ret 35
+end
+av_reset
+av_push t_cli
+av_push t_fvram
+av_push t_v_8192
+av_push t_check
+rc_vr4 = run_capture
+n_vr4 = read_tmp
+if or ne rc_vr4 0 or le n_vr4 0 or ne starts_with ulong n_vr4 t_exp_chk 1 ne has_substr ulong n_vr4 t_exp_pre 1
+put_s 2 t_e_vram
+ret 36
+end
+av_reset
+av_push t_cli
+av_push t_agent
+av_push t_fvram
+av_push t_v_100
+rc_vr5 = run_capture
+n_vr5 = read_tmp
+if or eq rc_vr5 0 or le n_vr5 0 ne starts_with ulong n_vr5 t_exp_err 1
+put_s 2 t_e_vram
+ret 37
 end
 
 put_s 1 t_ok
