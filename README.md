@@ -185,6 +185,7 @@ With a prompt, OmegaPulsar runs one generation, prints `out/NNNN.png (X.XXs)` (o
 | `--strength <float>` | Edit strength `0.0..1.0` (`0.95` masked default, `0.75` unmasked). |
 | `--video` / `--frames N` / `--fps N` / `--audio` | Video (`1..256` frames, `1..60` fps) and stereo 24 kHz `.wav` output (`ltx25-22b`). |
 | `--models` | Emit available presets from `models/*.tsv` and exit `0`. |
+| `--check` | Offline preflight check of NVIDIA device nodes and Pure-Omega binaries (`exit 0`). |
 | `--recipe <id\|last>` | Print a saved recipe from `recipes.tsv` (`last` for latest). |
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md` & [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). |
 | `--pipe` | Line-delimited warm-VRAM `stdin`/`stdout` protocol used by `omegapulsar-ui` / `omegapulsar-drm`. |
@@ -229,6 +230,12 @@ omega-pulsar/
 - **`0.7.0` – `0.8.0`** *(per [ADR-0006](docs/adr/0006-two-model-prompt-only-reset.md))* — Two-model distilled roster (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K`), zero userspace shared libraries (`not a dynamic executable`), direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00 runtime + in-memory SPIR-V 1.3 → 128-bit `SM_89` Tensor-Core SASS compiler (`143.24 TFLOPs`).
 - **`1.0.0`** *(per [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md))* — Lunar Bokeh & Darkroom Studio UI + 5-metric local GPU monitor drawer, `2×16 MiB` async `STAGE` DMA (`flux3-klein` `512²` `0.94s` warm / `3.02s` cold, `1024²` `2.99s` warm), full-VRAM `ltx25-22b` DiT+VAE residency (`3.41s` warm / `10.75s` cold with stereo audio), 100% offline binaries (`--pull` & all URLs removed), zero-socket Linux DRM/KMS + raw ALSA backend (`omegapulsar-drm`), Pure-Omega ITU-T H.264 + ISO AAC-LC scripted recorder (`omegapulsar-rec`), Pure-Omega media CLI (`bin/om-media`), 100% Pure-Omega report/gate toolchain, 127-check fail-closed `UB_AUDIT_TEST`, and frozen `1.0.0` CLI/IPC/TSV schemas across all `8/8` static ELFs.
 - **`1.1.0`** — Omega `2.1.7` toolchain upgrade, `flux3-klein` `0.66s` warm (`512²`) / `2.45s` (`1024²`) + persistent `--daemon` mode, `ltx25-22b` `2.21s` warm video / `4.57s` + BigVGAN stereo audio (including audio connector BF16 fix, >6 s scratch fix, and RFC 9639 24 kHz FLAC rate fix), `THEME_PULSAR` relativistic cosmic UI theme, V1b SVG brand kit (`docs/BRAND-AND-LOGO.md`), and Pure-Omega `bin/om-media` vector & video suite (`fit`, `overlay`, `svg2png`, `png2spv`, `spv-edit`, `encode`) + `omegapulsar-rec --spv`.
+
+## Guides & Contributing
+
+- [Getting Started (60-Second Setup)](docs/GETTING-STARTED.md) — exact local weight paths, `--check` preflight, 8–24 GB VRAM tiers, and `worker=` custom presets.
+- [Agent-Native Media Studio](docs/AGENT-STUDIO.md) — `--daemon` (`0.66 s`), `--agent`, `--pipe`, masked edits, and `bin/om-media` recipes for coding agents.
+- [Contributing](CONTRIBUTING.md) — Pure-Omega `2.1.7` rules, `0 Python`, `src/UNITS.tsv`, and verification gates.
 
 ## License
 
