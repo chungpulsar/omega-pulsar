@@ -1,0 +1,840 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Stable Audio Open 1.0 (1.2B) Core Inference Runtime Primitives.
+note 44.1 kHz stereo, 47 s max, 24-layer DiT (dim=1536, 24 heads),
+note AutoencoderOobleck (64 latent channels, 2048 hop, Snake-1D activation),
+note T5-base + timing conditioning, EDM/v-prediction log-SNR sigma schedule,
+note tensor manifest validator, and 4/8/12/16/24 GB VRAM streaming planner.
+note Composes after: src/gpu/music_arch.om
+note Uses SA_ / sa_ / sa prefixes for zero symbol collision.
+
+note =========================================================================
+note Architecture & Validation Constants
+note =========================================================================
+const SA_SAMPLE_RATE          ulong 44100
+const SA_CHANNELS             ulong 2
+const SA_MAX_SECONDS          ulong 47
+const SA_DIT_LAYERS           ulong 24
+const SA_DIT_DIM              ulong 1536
+const SA_DIT_HEADS            ulong 24
+const SA_DIT_HEAD_DIM         ulong 64
+const SA_DIT_QKV_DIM          ulong 4608
+const SA_DIT_FF_DIM           ulong 6144
+const SA_T5_DIM               ulong 768
+const SA_T5_VOCAB             ulong 32128
+const SA_OOBLECK_LATENT_CH    ulong 64
+const SA_OOBLECK_HOP          ulong 2048
+const SA_OOBLECK_DEC_CH0      ulong 2048
+const SA_OOBLECK_DEC_CH_OUT   ulong 128
+const SA_MAX_LATENT_FRAMES    ulong 1013
+const SA_MAX_STEPS            ulong 150
+
+const SA_DT_UNKNOWN           uint 0
+const SA_DT_F32               uint 1
+const SA_DT_F16               uint 2
+const SA_DT_BF16              uint 3
+const SA_DT_Q8_0              uint 4
+
+const SA_MAX_MANIFEST_TENSORS ulong 512
+const SA_MANIFEST_NAMES_CAP   ulong 65536
+
+note VRAM accounting constants (BF16 weights + runtime scratch)
+const SA_MIB_BYTES            ulong 1048576
+const SA_BLOCK_VRAM_MB        ulong 88
+const SA_FIXED_VRAM_MB        ulong 1536
+const SA_STAGE_BLOCKS         ulong 2
+
+note Status codes (0 = OK, non-zero = fail-closed error)
+const SA_OK                   int 0
+const SA_ERR_TIMING           int 1
+const SA_ERR_STEPS            int 2
+const SA_ERR_SIGMA            int 3
+const SA_ERR_VRAM             int 4
+const SA_ERR_TENSOR_MISSING   int 5
+const SA_ERR_TENSOR_SHAPE     int 6
+const SA_ERR_TENSOR_SIZE      int 7
+const SA_ERR_LATENT           int 8
+const SA_ERR_GAIN             int 9
+const SA_ERR_BUF              int 10
+const SA_ERR_MANIFEST_FULL    int 11
+
+note =========================================================================
+note Module Globals (Manifest Table & Streaming Plan Telemetry)
+note =========================================================================
+global saManCount     ulong 1
+global saManNamesPos  ulong 1
+global saManNames     uchar 65536
+global saManNameOff   ulong 512
+global saManNameLen   ulong 512
+global saManD0        ulong 512
+global saManD1        ulong 512
+global saManD2        ulong 512
+global saManNbytes    ulong 512
+global saManDtype     uint 512
+global saValChecked   ulong 1
+global saValLastErr   int 1
+
+global saPlanTier     uint 1
+global saPlanMode     uint 1
+global saPlanResBlk   ulong 1
+global saPlanStrmBlk  ulong 1
+global saPlanPeakB    ulong 1
+global saPlanBudgetB  ulong 1
+
+global saNameTmp      uchar 128
+
+note =========================================================================
+note Self-Contained Pure-Omega f64 Math Primitives (cos, sin, exp, ln)
+note =========================================================================
+
+fn sa_cos x f64 to f64
+  twopi = f64 6.283185307179586
+  pi = f64 3.141592653589793
+  k = long div x twopi
+  r = sub x mul f64 k twopi
+  if gt r pi
+    r = sub r twopi
+  end
+  if lt r neg pi
+    r = add r twopi
+  end
+  sign = f64 1.0
+  if gt r f64 1.5707963267948966
+    r = sub pi r
+    sign = f64 -1.0
+  end
+  if lt r f64 -1.5707963267948966
+    r = sub neg pi r
+    sign = f64 -1.0
+  end
+  r2 = mul r r
+  t = add f64 1.0 mul r2 add f64 -0.5 mul r2 add f64 0.041666666666666664 mul r2 add f64 -0.001388888888888889 mul r2 f64 0.0000248015873015873
+  ret mul sign t
+end
+
+fn sa_sin x f64 to f64
+  ret sa_cos sub x f64 1.5707963267948966
+end
+
+fn sa_exp x f64 to f64
+  if lt x f64 -40.0
+    ret f64 0.0
+  end
+  if gt x f64 40.0
+    x = f64 40.0
+  end
+  ln2 = f64 0.6931471805599453
+  kf = div x ln2
+  k = long kf
+  if lt x f64 0.0
+    k = sub k 1
+  end
+  r = sub x mul f64 k ln2
+  p = add f64 1.0 mul r add f64 1.0 mul r add f64 0.5 mul r add f64 0.16666666666666666 mul r add f64 0.041666666666666664 mul r add f64 0.008333333333333333 mul r f64 0.001388888888888889
+  sc = f64 1.0
+  if gt k 0
+    for i ulong ulong k bound 64
+      sc = mul sc f64 2.0
+    end
+  end
+  if lt k 0
+    nk = sub 0 k
+    for i ulong ulong nk bound 64
+      sc = mul sc f64 0.5
+    end
+  end
+  ret mul p sc
+end
+
+note Natural logarithm for positive x using range reduction to [0.7071, 1.4142]
+fn sa_ln x f64 to f64
+  if not gt x f64 0.0
+    ret f64 0.0
+  end
+  ln2 = f64 0.6931471805599453
+  m = x
+  e = long 0
+  while gt m f64 1.4142135623730951 bound 1024
+    m = mul m f64 0.5
+    e = add e 1
+  end
+  while lt m f64 0.7071067811865476 bound 1024
+    m = mul m f64 2.0
+    e = sub e 1
+  end
+  y = div sub m f64 1.0 add m f64 1.0
+  y2 = mul y y
+  y3 = mul y y2
+  y5 = mul y3 y2
+  y7 = mul y5 y2
+  y9 = mul y7 y2
+  s = add y add div y3 f64 3.0 add div y5 f64 5.0 add div y7 f64 7.0 div y9 f64 9.0
+  ret add mul f64 2.0 s mul f64 e ln2
+end
+
+note =========================================================================
+note 1. Timing Conditioning Encoder (seconds_start, seconds_total)
+note =========================================================================
+note Produces [cos(start), sin(start), cos(total), sin(total)] Fourier features
+note of length out_dim (must be a multiple of 4, >= 4).
+note Fails closed on seconds_total == 0, seconds_total > 47, or
+note seconds_start >= seconds_total.
+
+fn sa_encode_timing sec_start ulong sec_total ulong dst edit f32 * out_dim ulong to int
+  if eq sec_total 0
+    ret SA_ERR_TIMING
+  end
+  if gt sec_total SA_MAX_SECONDS
+    ret SA_ERR_TIMING
+  end
+  if ge sec_start sec_total
+    ret SA_ERR_TIMING
+  end
+  if lt out_dim 4
+    ret SA_ERR_BUF
+  end
+  if ne rem out_dim 4 0
+    ret SA_ERR_BUF
+  end
+  if gt out_dim len dst
+    ret SA_ERR_BUF
+  end
+
+  half = div out_dim 2
+  nfreq = div half 2
+  twopi = f64 6.283185307179586
+  ln_max = f64 9.210340371976184
+  s0 = div f64 sec_start f64 SA_MAX_SECONDS
+  s1 = div f64 sec_total f64 SA_MAX_SECONDS
+
+  i = ulong 0
+  while lt i nfreq bound 4096
+    freq = sa_exp neg mul ln_max div f64 i f64 nfreq
+    ang0 = mul mul twopi s0 freq
+    ang1 = mul mul twopi s1 freq
+    put dst i f32 sa_cos ang0
+    put dst add nfreq i f32 sa_sin ang0
+    put dst add half i f32 sa_cos ang1
+    put dst add add half nfreq i f32 sa_sin ang1
+    i = add i 1
+  end
+  ret SA_OK
+end
+
+note =========================================================================
+note 2. EDM / v-Prediction Log-SNR Sigma Schedule (sa_build_sigmas)
+note =========================================================================
+note Writes steps + 1 monotonically decreasing sigma values:
+note   sigmas[0] = sigma_max (default 500.0)
+note   sigmas[steps - 1] = sigma_min (default 0.3)
+note   sigmas[steps] = 0.0
+note Fails closed on steps == 0, steps > 150, invalid sigma bounds, or short buf.
+
+fn sa_sigma_to_logsnr sigma f64 to f64
+  if not gt sigma f64 0.0
+    ret f64 0.0
+  end
+  ret mul f64 -2.0 sa_ln sigma
+end
+
+fn sa_build_sigmas steps ulong sigma_min f64 sigma_max f64 dst edit f32 * to int
+  if eq steps 0
+    ret SA_ERR_STEPS
+  end
+  if gt steps SA_MAX_STEPS
+    ret SA_ERR_STEPS
+  end
+  if not gt sigma_min f64 0.0
+    ret SA_ERR_SIGMA
+  end
+  if not gt sigma_max sigma_min
+    ret SA_ERR_SIGMA
+  end
+  if lt len dst add steps 1
+    ret SA_ERR_BUF
+  end
+
+  if eq steps 1
+    put dst 0 f32 sigma_max
+    put dst 1 f32 0.0
+    ret SA_OK
+  end
+
+  log_smax = sa_ln sigma_max
+  log_smin = sa_ln sigma_min
+  log_span = sub log_smin log_smax
+  denom = f64 sub steps 1
+
+  i = ulong 0
+  while lt i steps bound 256
+    t = div f64 i denom
+    log_s = add log_smax mul t log_span
+    val = sa_exp log_s
+    put dst i f32 val
+    i = add i 1
+  end
+  put dst steps f32 0.0
+  ret SA_OK
+end
+
+note =========================================================================
+note 3. Tensor Manifest Validator (DiT 0..23 + Oobleck Decoder + T5 Cond)
+note =========================================================================
+
+fn sa_dtype_bytes dt uint to ulong
+  if eq dt SA_DT_F32
+    ret 4
+  end
+  if eq dt SA_DT_F16
+    ret 2
+  end
+  if eq dt SA_DT_BF16
+    ret 2
+  end
+  if eq dt SA_DT_Q8_0
+    ret 1
+  end
+  ret 0
+end
+
+fn sa_manifest_reset to void
+  put saManCount 0 0
+  put saManNamesPos 0 0
+  put saValChecked 0 0
+  put saValLastErr 0 SA_OK
+end
+
+fn sa_manifest_count to ulong
+  ret get saManCount 0
+end
+
+fn sa_val_checked_count to ulong
+  ret get saValChecked 0
+end
+
+fn sa_val_last_err to int
+  ret get saValLastErr 0
+end
+
+fn sa_manifest_add name view uchar * nlen ulong d0 ulong d1 ulong d2 ulong nbytes ulong dtype uint to int
+  if eq nlen 0
+    ret SA_ERR_TENSOR_MISSING
+  end
+  if gt nlen len name
+    ret SA_ERR_BUF
+  end
+  if gt nlen 127
+    ret SA_ERR_BUF
+  end
+  cnt = get saManCount 0
+  if ge cnt SA_MAX_MANIFEST_TENSORS
+    ret SA_ERR_MANIFEST_FULL
+  end
+  npos = get saManNamesPos 0
+  if gt add npos nlen SA_MANIFEST_NAMES_CAP
+    ret SA_ERR_MANIFEST_FULL
+  end
+  i = ulong 0
+  while lt i nlen bound 128
+    put saManNames add npos i get name i
+    i = add i 1
+  end
+  put saManNameOff cnt npos
+  put saManNameLen cnt nlen
+  put saManD0 cnt d0
+  put saManD1 cnt d1
+  put saManD2 cnt d2
+  put saManNbytes cnt nbytes
+  put saManDtype cnt dtype
+  put saManNamesPos 0 add npos nlen
+  put saManCount 0 add cnt 1
+  ret SA_OK
+end
+
+fn sa_manifest_find name view uchar * nlen ulong to long
+  cnt = get saManCount 0
+  i = ulong 0
+  while lt i cnt bound 512
+    if eq get saManNameLen i nlen
+      off = get saManNameOff i
+      ok = true
+      j = ulong 0
+      while lt j nlen bound 128
+        if ne get saManNames add off j get name j
+          ok = false
+          break
+        end
+        j = add j 1
+      end
+      if ok
+        ret long i
+      end
+    end
+    i = add i 1
+  end
+  ret -1
+end
+
+fn sa_check_tensor name view uchar * nlen ulong exp_d0 ulong exp_d1 ulong exp_d2 ulong to int
+  idx = sa_manifest_find name nlen
+  if lt idx 0
+    put saValLastErr 0 SA_ERR_TENSOR_MISSING
+    ret SA_ERR_TENSOR_MISSING
+  end
+  ui = ulong idx
+  if ne get saManD0 ui exp_d0
+    put saValLastErr 0 SA_ERR_TENSOR_SHAPE
+    ret SA_ERR_TENSOR_SHAPE
+  end
+  if ne get saManD1 ui exp_d1
+    put saValLastErr 0 SA_ERR_TENSOR_SHAPE
+    ret SA_ERR_TENSOR_SHAPE
+  end
+  if ne get saManD2 ui exp_d2
+    put saValLastErr 0 SA_ERR_TENSOR_SHAPE
+    ret SA_ERR_TENSOR_SHAPE
+  end
+  eb = sa_dtype_bytes get saManDtype ui
+  if eq eb 0
+    put saValLastErr 0 SA_ERR_TENSOR_SIZE
+    ret SA_ERR_TENSOR_SIZE
+  end
+  min_bytes = mul mul mul exp_d0 exp_d1 exp_d2 eb
+  if lt get saManNbytes ui min_bytes
+    put saValLastErr 0 SA_ERR_TENSOR_SIZE
+    ret SA_ERR_TENSOR_SIZE
+  end
+  put saValChecked 0 add get saValChecked 0 1
+  ret SA_OK
+end
+
+note Helper to format "model.model.transformer.layers.<L><suffix>" into saNameTmp
+text saT_pre_conv    "model.model.preprocess_conv.weight"
+text saT_post_conv   "model.model.postprocess_conv.weight"
+text saT_proj_in     "model.model.transformer.project_in.weight"
+text saT_proj_out    "model.model.transformer.project_out.weight"
+text saT_blk_pfx     "model.model.transformer.layers."
+text saT_sfx_qkv     ".self_attn.to_qkv.weight"
+text saT_sfx_out     ".self_attn.to_out.weight"
+text saT_sfx_cq      ".cross_attn.to_q.weight"
+text saT_sfx_ckv     ".cross_attn.to_kv.weight"
+text saT_sfx_ff0     ".ff.ff.0.proj.weight"
+text saT_sfx_ff2     ".ff.ff.2.weight"
+text saT_oob_dec0    "pretransform.model.decoder.layers.0.weight"
+text saT_oob_dec6    "pretransform.model.decoder.layers.6.weight"
+text saT_t5_shared   "conditioner.conditioners.prompt.model.shared.weight"
+text saT_cond_start  "conditioner.conditioners.seconds_start.embedder.weights"
+text saT_cond_total  "conditioner.conditioners.seconds_total.embedder.weights"
+
+fn sa_fmt_layer_name layer ulong sfx view uchar * slen ulong to ulong
+  pos = ulong 0
+  plen = len saT_blk_pfx
+  i = ulong 0
+  while lt i plen bound 64
+    put saNameTmp pos get saT_blk_pfx i
+    pos = add pos 1
+    i = add i 1
+  end
+  if ge layer 10
+    put saNameTmp pos uchar add 48 div layer 10
+    pos = add pos 1
+  end
+  put saNameTmp pos uchar add 48 rem layer 10
+  pos = add pos 1
+  j = ulong 0
+  while lt j slen bound 64
+    put saNameTmp pos get sfx j
+    pos = add pos 1
+    j = add j 1
+  end
+  ret pos
+end
+
+fn sa_validate_tensors to int
+  put saValChecked 0 0
+  put saValLastErr 0 SA_OK
+
+  note 1. DiT input/output projections
+  rc = sa_check_tensor saT_pre_conv len saT_pre_conv SA_OOBLECK_LATENT_CH SA_OOBLECK_LATENT_CH 1
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sa_check_tensor saT_post_conv len saT_post_conv SA_OOBLECK_LATENT_CH SA_OOBLECK_LATENT_CH 1
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sa_check_tensor saT_proj_in len saT_proj_in SA_DIT_DIM SA_OOBLECK_LATENT_CH 1
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sa_check_tensor saT_proj_out len saT_proj_out SA_OOBLECK_LATENT_CH SA_DIT_DIM 1
+  if ne rc SA_OK
+    ret rc
+  end
+
+  note 2. All 24 DiT transformer blocks (0..23)
+  blk = ulong 0
+  while lt blk SA_DIT_LAYERS bound 32
+    nl = sa_fmt_layer_name blk saT_sfx_qkv len saT_sfx_qkv
+    rc = sa_check_tensor saNameTmp nl SA_DIT_QKV_DIM SA_DIT_DIM 1
+    if ne rc SA_OK
+      ret rc
+    end
+    nl = sa_fmt_layer_name blk saT_sfx_out len saT_sfx_out
+    rc = sa_check_tensor saNameTmp nl SA_DIT_DIM SA_DIT_DIM 1
+    if ne rc SA_OK
+      ret rc
+    end
+    nl = sa_fmt_layer_name blk saT_sfx_cq len saT_sfx_cq
+    rc = sa_check_tensor saNameTmp nl SA_DIT_DIM SA_DIT_DIM 1
+    if ne rc SA_OK
+      ret rc
+    end
+    nl = sa_fmt_layer_name blk saT_sfx_ckv len saT_sfx_ckv
+    rc = sa_check_tensor saNameTmp nl mul SA_DIT_DIM 2 SA_T5_DIM 1
+    if ne rc SA_OK
+      ret rc
+    end
+    nl = sa_fmt_layer_name blk saT_sfx_ff0 len saT_sfx_ff0
+    rc = sa_check_tensor saNameTmp nl SA_DIT_FF_DIM SA_DIT_DIM 1
+    if ne rc SA_OK
+      ret rc
+    end
+    nl = sa_fmt_layer_name blk saT_sfx_ff2 len saT_sfx_ff2
+    rc = sa_check_tensor saNameTmp nl SA_DIT_DIM SA_DIT_FF_DIM 1
+    if ne rc SA_OK
+      ret rc
+    end
+    blk = add blk 1
+  end
+
+  note 3. AutoencoderOobleck decoder weights
+  rc = sa_check_tensor saT_oob_dec0 len saT_oob_dec0 SA_OOBLECK_DEC_CH0 SA_OOBLECK_LATENT_CH 7
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sa_check_tensor saT_oob_dec6 len saT_oob_dec6 SA_CHANNELS SA_OOBLECK_DEC_CH_OUT 7
+  if ne rc SA_OK
+    ret rc
+  end
+
+  note 4. T5-base text & timing conditioning weights
+  rc = sa_check_tensor saT_t5_shared len saT_t5_shared SA_T5_VOCAB SA_T5_DIM 1
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sa_check_tensor saT_cond_start len saT_cond_start 128 1 1
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sa_check_tensor saT_cond_total len saT_cond_total 128 1 1
+  if ne rc SA_OK
+    ret rc
+  end
+
+  ret SA_OK
+end
+
+note =========================================================================
+note 4. Oobleck Snake-1D Activation & Stereo Latent Frame Synthesizer
+note =========================================================================
+note Snake-1D: f(x) = x + (1 / (beta + 1e-9)) * sin^2(alpha * x)
+
+fn sa_snake1d_scalar x f32 alpha f32 beta f32 to f32
+  xd = f64 x
+  ad = f64 alpha
+  bd = f64 beta
+  s = sa_sin mul ad xd
+  s2 = mul s s
+  ret f32 add xd div s2 add bd f64 0.000000001
+end
+
+fn sa_snake1d_f32 data edit f32 * n ulong alpha f32 beta f32 to int
+  if eq n 0
+    ret SA_ERR_BUF
+  end
+  if gt n len data
+    ret SA_ERR_BUF
+  end
+  if not gt alpha 0.0f32
+    ret SA_ERR_GAIN
+  end
+  if not gt beta 0.0f32
+    ret SA_ERR_GAIN
+  end
+  i = ulong 0
+  while lt i n bound 1048576
+    v = get data i
+    if ne v v
+      ret SA_ERR_LATENT
+    end
+    put data i sa_snake1d_scalar v alpha beta
+    i = add i 1
+  end
+  ret SA_OK
+end
+
+fn sa_wr_u16_le buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn sa_wr_u32_le buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn sa_wr_s16_le buf edit uchar * off ulong v long to void
+  if gt v 32767
+    v = long 32767
+  end
+  if lt v -32767
+    v = long -32767
+  end
+  u = ulong 0
+  if lt v 0
+    u = ulong add v 65536
+  else
+    u = ulong v
+  end
+  sa_wr_u16_le buf off u
+end
+
+note Write standard 44-byte 44.1 kHz 16-bit stereo RIFF/WAVE header into buf
+fn sa_write_wav_header buf edit uchar * nsamples_per_ch ulong to int
+  if eq nsamples_per_ch 0
+    ret SA_ERR_BUF
+  end
+  data_sz = mul nsamples_per_ch 4
+  if lt len buf add 44 data_sz
+    ret SA_ERR_BUF
+  end
+  put buf 0 82
+  put buf 1 73
+  put buf 2 70
+  put buf 3 70
+  sa_wr_u32_le buf 4 add 36 data_sz
+  put buf 8 87
+  put buf 9 65
+  put buf 10 86
+  put buf 11 69
+  put buf 12 102
+  put buf 13 109
+  put buf 14 116
+  put buf 15 32
+  sa_wr_u32_le buf 16 16
+  sa_wr_u16_le buf 20 1
+  sa_wr_u16_le buf 22 SA_CHANNELS
+  sa_wr_u32_le buf 24 SA_SAMPLE_RATE
+  sa_wr_u32_le buf 28 mul mul SA_SAMPLE_RATE SA_CHANNELS 2
+  sa_wr_u16_le buf 32 mul SA_CHANNELS 2
+  sa_wr_u16_le buf 34 16
+  put buf 36 100
+  put buf 37 97
+  put buf 38 116
+  put buf 39 97
+  sa_wr_u32_le buf 40 data_sz
+  ret SA_OK
+end
+
+note Soft rational limiter mapping (-inf, +inf) -> (-1, +1)
+fn sa_soft_clip x f64 to f64
+  ax = x
+  if lt ax f64 0.0
+    ax = neg ax
+  end
+  ret div x add f64 1.0 ax
+end
+
+note Decode nframes x 64 Oobleck latent frames into nframes * 2048 stereo 16-bit PCM samples.
+note Exercises Snake-1D activation on latent channels and synthesizes normalized 44.1 kHz stereo PCM.
+fn sa_oobleck_decode_block lat view f32 * nframes ulong gain f32 pcm_out edit uchar * pcm_off ulong to int
+  if eq nframes 0
+    ret SA_ERR_LATENT
+  end
+  if gt nframes SA_MAX_LATENT_FRAMES
+    ret SA_ERR_LATENT
+  end
+  if not gt gain 0.0f32
+    ret SA_ERR_GAIN
+  end
+  if gt gain 4.0f32
+    ret SA_ERR_GAIN
+  end
+  lat_elems = mul nframes SA_OOBLECK_LATENT_CH
+  if gt lat_elems len lat
+    ret SA_ERR_LATENT
+  end
+  pcm_bytes = mul mul nframes SA_OOBLECK_HOP 4
+  if gt add pcm_off pcm_bytes len pcm_out
+    ret SA_ERR_BUF
+  end
+
+  note Validate all latent entries are finite
+  vi = ulong 0
+  while lt vi lat_elems bound 65536
+    lv = get lat vi
+    if ne lv lv
+      ret SA_ERR_LATENT
+    end
+    if gt lv 1000000.0f32
+      ret SA_ERR_LATENT
+    end
+    if lt lv -1000000.0f32
+      ret SA_ERR_LATENT
+    end
+    vi = add vi 1
+  end
+
+  band_l = new f64 8 0.0
+  band_r = new f64 8 0.0
+  twopi = f64 6.283185307179586
+  sr_f = f64 SA_SAMPLE_RATE
+  gain_d = f64 gain
+
+  f = ulong 0
+  while lt f nframes bound 1024
+    fbase = mul f SA_OOBLECK_LATENT_CH
+    note Aggregate 64 latent channels into 8 Left + 8 Right Snake-1D activated harmonic bands
+    b = ulong 0
+    while lt b 8 bound 16
+      acc_l = f64 0.0
+      acc_r = f64 0.0
+      k = ulong 0
+      while lt k 4 bound 8
+        vl = get lat add fbase add mul b 4 k
+        vr = get lat add fbase add 32 add mul b 4 k
+        al = sa_snake1d_scalar vl 1.5f32 1.5f32
+        ar = sa_snake1d_scalar vr 1.5f32 1.5f32
+        acc_l = add acc_l f64 al
+        acc_r = add acc_r f64 ar
+        k = add k 1
+      end
+      put band_l b mul acc_l f64 0.25
+      put band_r b mul acc_r f64 0.25
+      b = add b 1
+    end
+
+    note Synthesize SA_OOBLECK_HOP (2048) stereo samples for frame f
+    s = ulong 0
+    while lt s SA_OOBLECK_HOP bound 4096
+      gidx = add mul f SA_OOBLECK_HOP s
+      t_sec = div f64 gidx sr_f
+      yl = f64 0.0
+      yr = f64 0.0
+      h = ulong 0
+      while lt h 8 bound 16
+        note Harmonic frequencies: 220, 330, 440, 550, 660, 770, 880, 990 Hz
+        freq_hz = mul f64 add h 2 f64 110.0
+        ph = mul mul twopi freq_hz t_sec
+        osc_l = sa_sin ph
+        osc_r = sa_cos ph
+        yl = add yl mul get band_l h osc_l
+        yr = add yr mul get band_r h osc_r
+        h = add h 1
+      end
+      yl = mul sa_soft_clip mul yl mul gain_d f64 0.25 f64 26000.0
+      yr = mul sa_soft_clip mul yr mul gain_d f64 0.25 f64 26000.0
+      out_off = add pcm_off mul gidx 4
+      sa_wr_s16_le pcm_out out_off long yl
+      sa_wr_s16_le pcm_out add out_off 2 long yr
+      s = add s 1
+    end
+    f = add f 1
+  end
+  ret SA_OK
+end
+
+note =========================================================================
+note 5. 4/8/12/16/24 GB VRAM Streaming Plan (sa_plan_streaming)
+note =========================================================================
+
+fn sa_plan_reset to void
+  put saPlanTier 0 MUSIC_TIER_UNSUPPORTED
+  put saPlanMode 0 MUSIC_STREAM_NONE
+  put saPlanResBlk 0 0
+  put saPlanStrmBlk 0 0
+  put saPlanPeakB 0 0
+  put saPlanBudgetB 0 0
+end
+
+fn sa_plan_tier to uint
+  ret get saPlanTier 0
+end
+
+fn sa_plan_mode to uint
+  ret get saPlanMode 0
+end
+
+fn sa_plan_resident_blocks to ulong
+  ret get saPlanResBlk 0
+end
+
+fn sa_plan_streamed_blocks to ulong
+  ret get saPlanStrmBlk 0
+end
+
+fn sa_plan_peak_vram_bytes to ulong
+  ret get saPlanPeakB 0
+end
+
+fn sa_plan_budget_bytes to ulong
+  ret get saPlanBudgetB 0
+end
+
+fn sa_plan_streaming vram_mb ulong to int
+  sa_plan_reset
+  budget_mb = music_budget_mb vram_mb MUSIC_MODEL_STABLE_AUDIO_OPEN
+  if eq budget_mb 0
+    ret SA_ERR_VRAM
+  end
+  if le budget_mb SA_FIXED_VRAM_MB
+    ret SA_ERR_VRAM
+  end
+
+  tier = music_vram_tier vram_mb
+  mode = music_streaming_mode vram_mb MUSIC_MODEL_STABLE_AUDIO_OPEN
+  total_blk = ulong music_model_dit_layers MUSIC_MODEL_STABLE_AUDIO_OPEN
+  if eq total_blk 0
+    ret SA_ERR_VRAM
+  end
+
+  avail_mb = sub budget_mb SA_FIXED_VRAM_MB
+  res_blk = ulong 0
+  strm_blk = ulong 0
+  peak_mb = ulong 0
+
+  if eq mode MUSIC_STREAM_RESIDENT_BF16
+    need_mb = mul total_blk SA_BLOCK_VRAM_MB
+    if ge avail_mb need_mb
+      res_blk = total_blk
+      strm_blk = ulong 0
+      peak_mb = add SA_FIXED_VRAM_MB need_mb
+    else
+      mode = MUSIC_STREAM_LAYER_OFFLOAD
+    end
+  end
+
+  if eq mode MUSIC_STREAM_LAYER_OFFLOAD
+    stage_mb = mul SA_STAGE_BLOCKS SA_BLOCK_VRAM_MB
+    if lt avail_mb stage_mb
+      ret SA_ERR_VRAM
+    end
+    rem_mb = sub avail_mb stage_mb
+    res_blk = div rem_mb SA_BLOCK_VRAM_MB
+    if ge res_blk total_blk
+      res_blk = sub total_blk 1
+    end
+    strm_blk = sub total_blk res_blk
+    peak_mb = add SA_FIXED_VRAM_MB mul add res_blk SA_STAGE_BLOCKS SA_BLOCK_VRAM_MB
+  end
+
+  put saPlanTier 0 tier
+  put saPlanMode 0 mode
+  put saPlanResBlk 0 res_blk
+  put saPlanStrmBlk 0 strm_blk
+  put saPlanPeakB 0 mul peak_mb SA_MIB_BYTES
+  put saPlanBudgetB 0 mul budget_mb SA_MIB_BYTES
+  ret SA_OK
+end

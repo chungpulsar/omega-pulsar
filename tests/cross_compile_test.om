@@ -31,6 +31,7 @@ text t_cli_mac "/tmp/sp_xc_cli_a64macos"
 text t_mp4_mac "/tmp/sp_xc_mp4_a64macos"
 text t_bad_mp4 "/tmp/sp_xc_bad.mp4"
 text t_bad_tgt "/tmp/sp_xc_bad_tgt"
+text t_mac_unit "/tmp/sp_xc_mac_unit"
 text t_devnull "/dev/null"
 
 text t_tgt_pfx "target "
@@ -41,6 +42,8 @@ text t_a64 "a64linux"
 text t_mac "a64macos"
 text t_bad_src "target bogustarget\nom2\nfn main to int\nret 0\nend\n"
 text t_bad_hdr "BAD!"
+text t_mac_stub "global g_m uchar 4096\nconst M_PWD ulong 0\n"
+text t_mac_main "\nfn main to int\nif ne os_linux_to_darwin_open_flags 0 OS_O_RDONLY\nret 1\nend\nif ne os_linux_to_darwin_open_flags 577 1537\nret 2\nend\nif ne os_linux_to_darwin_open_flags 192 2560\nret 3\nend\nif ne os_linux_to_darwin_open_flags 1024 OS_O_APPEND\nret 4\nend\nif ne os_linux_to_darwin_open_flags 2048 OS_O_NONBLOCK\nret 5\nend\nif ne os_linux_to_darwin_open_flags 2 OS_O_RDWR\nret 6\nend\nif ne os_linux_to_darwin_open_flags 4096 OS_O_INVALID\nret 7\nend\nif ne os_linux_to_darwin_open_flags 65536 OS_O_INVALID\nret 8\nend\nif ne os_linux_to_darwin_open_flags 524288 OS_O_INVALID\nret 9\nend\nif ne os_linux_to_darwin_open_flags 4161 OS_O_INVALID\nret 10\nend\nif ne os_linux_to_darwin_open_flags 3 OS_O_INVALID\nret 11\nend\nif ne RLIMIT_CORE 4\nret 12\nend\nif ne len OS_OPENER_PATH 13\nret 13\nend\nif ne len OS_FONT_DIR_SYS 21\nret 14\nend\nif ne len OS_FONT_DIR_LOCAL 14\nret 15\nend\nret 0\nend\n"
 
 text t_f_tgt "--target"
 text t_f_out "--out"
@@ -294,6 +297,19 @@ end
 ret xc_finish_compile tgt dst 0
 end
 
+fn xc_compile_mac_unit dst view uchar * to int
+if lt xc_begin t_x86 0
+ret -1
+end
+ofd = get xc_src_fd 0
+ign0 = write ofd t_mac_stub 0 len t_mac_stub
+if lt xc_append t_os_mac 0 0
+ret -1
+end
+ign1 = write ofd t_mac_main 0 len t_mac_main
+ret xc_finish_compile t_x86 dst 0
+end
+
 fn xc_read_hdr path view uchar * to int
 fdl = fopen path 0 len path O_RDONLY 0
 if lt fdl 0
@@ -356,6 +372,7 @@ z5 = unlink t_cli_mac 0 len t_cli_mac
 z6 = unlink t_mp4_mac 0 len t_mp4_mac
 z7 = unlink t_bad_mp4 0 len t_bad_mp4
 z8 = unlink t_bad_tgt 0 len t_bad_tgt
+z9 = unlink t_mac_unit 0 len t_mac_unit
 end
 
 fn xc_abort code int to int
@@ -453,6 +470,16 @@ ign_sw = write int sfd t_bad_src 0 len t_bad_src
 put xc_src_fd 0 int sfd
 if eq xc_finish_compile t_empty t_bad_tgt 1 0
 ret xc_abort 41
+end
+
+note 5. Host unit verification of Darwin arm64 open-flag translation & constants
+if ne xc_compile_mac_unit t_mac_unit 0
+ret xc_abort 50
+end
+xc_av_reset
+xc_av_push t_mac_unit len t_mac_unit
+if ne xc_spawn -1 1 0
+ret xc_abort 51
 end
 
 xc_cleanup

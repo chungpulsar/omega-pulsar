@@ -22,6 +22,9 @@ text t_ut_sthm "glacial_theme"
 text t_ut_ok "UI_OFFSCREEN_TEST PASS\n"
 text t_ut_ev_mv "M 640 400"
 text t_ut_ev_bad "Z 1 2"
+text t_ut_at_empty ""
+text t_ut_at_miss "nonexistent_autotune_input.wav"
+text t_ut_at_png "src/ui/icon.png"
 
 fn ut_render to void
 sp_emit_frame 1280 800
@@ -278,6 +281,42 @@ put g_msk_cnt 0 0
 put g_sd_mode 0 0
 if ge sd_build_req 1 0
 ret 25
+end
+
+note Negative control: Auto-Tune MUST fail closed cleanly on empty or missing path without crashing
+if ge sd_run_autotune t_ut_at_empty 0 0 0
+ret 26
+end
+if ge sd_run_autotune t_ut_at_miss len t_ut_at_miss 1 0
+ret 27
+end
+if or ne get g_at_has 0 0 ne get g_at_running 0 0
+ret 28
+end
+
+note Positive check: Auto-Tune on src/ui/icon.png parses PASS/score and renders Inspector telemetry badge
+if eq sd_run_autotune t_ut_at_png len t_ut_at_png 0 0
+at_wait = uint 0
+while lt at_wait 100 bound 100
+at_pr = sd_poll_autotune
+if ne at_pr 0
+break
+end
+ign_sl = sleepns 5000000
+at_wait = add at_wait 1
+end
+if or eq get g_at_has 0 0 or eq get g_at_status 0 AT_ST_NONE eq get g_at_score 0 0
+ret 29
+end
+put g_sp_tuning 0 1
+put g_sp_adv 0 0
+put g_sp_tab 0 0
+put g_sd_mode 0 0
+ut_render
+h_at = ut_fb_fnv64
+if eq h_at h7
+ret 30
+end
 end
 
 put_t 1 t_ut_ok

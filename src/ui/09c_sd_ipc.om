@@ -1571,3 +1571,374 @@ tb_app t_sd_loaded_p
 tb_app_slice g_cur_id 0 get g_cur_id_n 0
 sp_set_toast g_tbuf 2000
 end
+
+note Non-blocking One-Click Auto-Tune / Audio Master subprocess helper (zero /bin/sh, fail-closed)
+const AT_ST_NONE uint 0
+const AT_ST_PASS uint 1
+const AT_ST_TUNE uint 2
+const AT_ST_FAIL uint 3
+
+global g_at_running uint 1
+global g_at_fd int 1
+global g_at_pid long 1
+global g_at_pipe uchar 8
+global g_at_wst uchar 4
+global g_at_pkt uchar 2048
+global g_at_pkt_n ulong 1
+global g_at_pkt_c ulong 1
+global g_at_bin uchar 1024
+global g_at_rbuf uchar 2048
+global g_at_rlen ulong 1
+global g_at_has uint 1
+global g_at_status uint 1
+global g_at_score uint 1
+global g_at_badge uchar 32
+global g_at_badge_n ulong 1
+
+text t_at_bin_rel "/bin/auto-tune"
+text t_at_bin_loc "./bin/auto-tune"
+text t_at_f_png "--png"
+text t_at_f_wav "--wav"
+text t_at_f_mst "--master-if-needed"
+text t_at_k_st "status "
+text t_at_k_sc "score "
+text t_at_v_pass "PASS"
+text t_at_v_tune "TUNE"
+text t_at_v_fail "FAIL"
+text t_at_b_pass "AT PASS "
+text t_at_b_tune "AT TUNE "
+text t_at_b_fail "AT FAIL "
+
+fn sd_at_pkt_reset to void
+put g_at_pkt_n 0 2
+put g_at_pkt_c 0 0
+end
+
+fn sd_at_pkt_add a view uchar * off ulong n ulong to void
+p = get g_at_pkt_n 0
+if gt add add p 2 n 2046
+ret
+end
+put g_at_pkt p uchar and n 255
+put g_at_pkt add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 1024
+put g_at_pkt add add p 2 i get a add off i
+i = add i 1
+end
+put g_at_pkt_n 0 add add p 2 n
+put g_at_pkt_c 0 add get g_at_pkt_c 0 1
+end
+
+fn sd_at_pkt_finish to ulong
+c = get g_at_pkt_c 0
+put g_at_pkt 0 uchar and c 255
+put g_at_pkt 1 uchar and shr c 8 255
+ret get g_at_pkt_n 0
+end
+
+fn sd_stop_autotune to void
+if eq get g_at_running 0 0
+ret
+end
+pid = get g_at_pid 0
+if gt pid 0
+ign_k = killpid int pid SD_SIGKILL
+wr = waitpid int pid g_at_wst 0 4 0
+while eq wr -4 bound 16
+wr = waitpid int pid g_at_wst 0 4 0
+end
+put g_at_pid 0 0
+end
+fd = get g_at_fd 0
+if ge fd 0
+ign_c = fclose fd
+put g_at_fd 0 -1
+end
+put g_at_running 0 0
+put g_at_rlen 0 0
+end
+
+fn sd_at_match_pfx buf view uchar * pos ulong n ulong pfx view uchar * to uint
+pl = len pfx
+if gt add pos pl n
+ret 0
+end
+i = ulong 0
+while lt i pl bound 32
+if ne get buf add pos i get pfx i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn sd_at_format_badge st uint sc uint to void
+if gt sc 100
+sc = uint 100
+end
+p = ulong 0
+if eq st AT_ST_PASS
+i = ulong 0
+while lt i len t_at_b_pass bound 16
+put g_at_badge p get t_at_b_pass i
+p = add p 1
+i = add i 1
+end
+else
+if eq st AT_ST_TUNE
+i = ulong 0
+while lt i len t_at_b_tune bound 16
+put g_at_badge p get t_at_b_tune i
+p = add p 1
+i = add i 1
+end
+else
+i = ulong 0
+while lt i len t_at_b_fail bound 16
+put g_at_badge p get t_at_b_fail i
+p = add p 1
+i = add i 1
+end
+end
+end
+if ge sc 100
+put g_at_badge p uchar 49
+put g_at_badge add p 1 uchar 48
+put g_at_badge add p 2 uchar 48
+p = add p 3
+else
+if ge sc 10
+put g_at_badge p uchar add 48 div sc 10
+put g_at_badge add p 1 uchar add 48 rem sc 10
+p = add p 2
+else
+put g_at_badge p uchar add 48 sc
+p = add p 1
+end
+end
+put g_at_badge_n 0 p
+put g_at_status 0 st
+put g_at_score 0 sc
+put g_at_has 0 1
+end
+
+fn sd_at_parse_output to uint
+n = get g_at_rlen 0
+if eq n 0
+ret 0
+end
+st = uint AT_ST_NONE
+sc = uint 0
+has_sc = uint 0
+pos = ulong 0
+lines = uint 0
+while and lt pos n lt lines 64 bound 64
+eol = pos
+while and lt eol n ne get g_at_rbuf eol 10 bound 2048
+eol = add eol 1
+end
+if eq sd_at_match_pfx g_at_rbuf pos eol t_at_k_st 1
+vp = add pos len t_at_k_st
+if eq sd_at_match_pfx g_at_rbuf vp eol t_at_v_pass 1
+st = uint AT_ST_PASS
+else
+if eq sd_at_match_pfx g_at_rbuf vp eol t_at_v_tune 1
+st = uint AT_ST_TUNE
+else
+if eq sd_at_match_pfx g_at_rbuf vp eol t_at_v_fail 1
+st = uint AT_ST_FAIL
+end
+end
+end
+end
+if eq sd_at_match_pfx g_at_rbuf pos eol t_at_k_sc 1
+vp2 = add pos len t_at_k_sc
+v = ulong 0
+dig = uint 0
+while lt vp2 eol bound 16
+c = get g_at_rbuf vp2
+if and ge c 48 le c 57
+v = add mul v 10 ulong sub c 48
+dig = add dig 1
+else
+break
+end
+vp2 = add vp2 1
+end
+if gt dig 0
+if gt v 100
+v = ulong 100
+end
+sc = uint v
+has_sc = uint 1
+end
+end
+pos = add eol 1
+lines = add lines 1
+end
+if and ne st AT_ST_NONE ne has_sc 0
+sd_at_format_badge st sc
+ret 1
+end
+ret 0
+end
+
+fn sd_poll_autotune to uint
+if eq get g_at_running 0 0
+ret 0
+end
+fd = get g_at_fd 0
+pid = get g_at_pid 0
+eof = uint 0
+iter = uint 0
+while lt iter 8 bound 8
+r = waitio fd 1 0
+if le r 0
+break
+end
+cur = get g_at_rlen 0
+if ge cur 2040
+eof = uint 1
+break
+end
+rd = read fd g_at_rbuf cur sub 2040 cur
+if gt rd 0
+put g_at_rlen 0 add cur ulong rd
+else
+if eq rd -4
+iter = add iter 1
+continue
+end
+eof = uint 1
+break
+end
+iter = add iter 1
+end
+done = uint 0
+if eq eof 0
+wr = waitpid int pid g_at_wst 0 4 SD_WNOHANG
+if eq wr pid
+done = uint 1
+end
+else
+wr2 = waitpid int pid g_at_wst 0 4 0
+while eq wr2 -4 bound 16
+wr2 = waitpid int pid g_at_wst 0 4 0
+end
+done = uint 1
+end
+if eq done 0
+ret 0
+end
+if eq eof 0
+d_it = uint 0
+while lt d_it 4 bound 4
+dr = waitio fd 1 0
+if le dr 0
+break
+end
+cur2 = get g_at_rlen 0
+if ge cur2 2040
+break
+end
+drd = read fd g_at_rbuf cur2 sub 2040 cur2
+if le drd 0
+break
+end
+put g_at_rlen 0 add cur2 ulong drd
+d_it = add d_it 1
+end
+end
+ign_c = fclose fd
+put g_at_fd 0 -1
+put g_at_pid 0 0
+put g_at_running 0 0
+sig = and uint get g_at_wst 0 127
+code = uint get g_at_wst 1
+if or ne sig 0 ne code 0
+ret 2
+end
+if eq sd_at_parse_output 1
+ret 1
+end
+ret 2
+end
+
+fn sd_run_autotune path view uchar * plen ulong is_audio uint to int
+if or eq plen 0 gt plen 960
+ret -1
+end
+if ne faccess path 0 plen 4 0
+ret -1
+end
+bn = ulong 0
+dl = get g_sd_dlen 0
+if gt dl 0
+i = ulong 0
+while and lt i dl lt bn 980 bound 1024
+put g_at_bin bn get g_sd_dir i
+bn = add bn 1
+i = add i 1
+end
+j = ulong 0
+while and lt j len t_at_bin_rel lt bn 1010 bound 32
+put g_at_bin bn get t_at_bin_rel j
+bn = add bn 1
+j = add j 1
+end
+else
+j = ulong 0
+while and lt j len t_at_bin_loc lt bn 1010 bound 32
+put g_at_bin bn get t_at_bin_loc j
+bn = add bn 1
+j = add j 1
+end
+end
+if ne faccess g_at_bin 0 bn 1 0
+ret -1
+end
+sd_stop_autotune
+sd_at_pkt_reset
+sd_at_pkt_add g_at_bin 0 bn
+if ne is_audio 0
+sd_at_pkt_add t_at_f_wav 0 len t_at_f_wav
+sd_at_pkt_add path 0 plen
+sd_at_pkt_add t_at_f_mst 0 len t_at_f_mst
+else
+sd_at_pkt_add t_at_f_png 0 len t_at_f_png
+sd_at_pkt_add path 0 plen
+end
+pklen = sd_at_pkt_finish
+if lt pipefds g_at_pipe 0 8 0 0
+ret -1
+end
+out_r = sd_fd_le g_at_pipe 0
+out_w = sd_fd_le g_at_pipe 4
+pid = fork
+if lt pid 0
+ign1 = fclose out_r
+ign2 = fclose out_w
+ret -1
+end
+if eq pid 0
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+end
+ignc1 = fclose out_r
+if ne out_w 1
+ignc2 = fclose out_w
+end
+ex = execprog g_at_pkt 0 pklen
+exit 127
+end
+ignp = fclose out_w
+put g_at_fd 0 out_r
+put g_at_pid 0 pid
+put g_at_rlen 0 0
+put g_at_running 0 1
+ret 0
+end

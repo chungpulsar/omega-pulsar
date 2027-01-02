@@ -1,0 +1,535 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/stable_audio.om (Stable Audio Open 1.0 1.2B timing encoder,
+note   EDM log-SNR sigma schedule, tensor manifest validator, Oobleck Snake-1D
+note   activation & stereo PCM synthesis verified against music_verify_wav, and
+note   4/8/12/16/24 GB VRAM streaming planner).
+
+text t_sa_pass "STABLE_AUDIO_TEST PASS\n"
+text t_sa_fail "STABLE_AUDIO_TEST FAIL step="
+
+fn sat_fail step ulong to int
+  ign = write 2 t_sa_fail 0 len t_sa_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn sat_abs_f64 x f64 to f64
+  if lt x f64 0.0
+    ret neg x
+  end
+  ret x
+end
+
+fn sat_add_bf16 name view uchar * nlen ulong d0 ulong d1 ulong d2 ulong to int
+  nb = mul mul mul d0 d1 d2 ulong 2
+  ret sa_manifest_add name nlen d0 d1 d2 nb SA_DT_BF16
+end
+
+note Helper: populate canonical Stable Audio Open 1.0 tensor manifest (153 tensors)
+note skip_blk = 999 means include all blocks; trunc_oob = 1 shrinks decoder.0 nbytes;
+note bad_shape_t5 = 1 corrupts T5 shared shape.
+fn sat_populate_manifest skip_blk ulong trunc_oob ulong bad_shape_t5 ulong to int
+  sa_manifest_reset
+  rc = sat_add_bf16 saT_pre_conv len saT_pre_conv 64 64 1
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sat_add_bf16 saT_post_conv len saT_post_conv 64 64 1
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sat_add_bf16 saT_proj_in len saT_proj_in 1536 64 1
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sat_add_bf16 saT_proj_out len saT_proj_out 64 1536 1
+  if ne rc SA_OK
+    ret rc
+  end
+
+  blk = ulong 0
+  while lt blk SA_DIT_LAYERS bound 32
+    nl = sa_fmt_layer_name blk saT_sfx_qkv len saT_sfx_qkv
+    rc = sat_add_bf16 saNameTmp nl 4608 1536 1
+    if ne rc SA_OK
+      ret rc
+    end
+    nl = sa_fmt_layer_name blk saT_sfx_out len saT_sfx_out
+    rc = sat_add_bf16 saNameTmp nl 1536 1536 1
+    if ne rc SA_OK
+      ret rc
+    end
+    nl = sa_fmt_layer_name blk saT_sfx_cq len saT_sfx_cq
+    rc = sat_add_bf16 saNameTmp nl 1536 1536 1
+    if ne rc SA_OK
+      ret rc
+    end
+    nl = sa_fmt_layer_name blk saT_sfx_ckv len saT_sfx_ckv
+    rc = sat_add_bf16 saNameTmp nl 3072 768 1
+    if ne rc SA_OK
+      ret rc
+    end
+    nl = sa_fmt_layer_name blk saT_sfx_ff0 len saT_sfx_ff0
+    rc = sat_add_bf16 saNameTmp nl 6144 1536 1
+    if ne rc SA_OK
+      ret rc
+    end
+    if ne blk skip_blk
+      nl = sa_fmt_layer_name blk saT_sfx_ff2 len saT_sfx_ff2
+      rc = sat_add_bf16 saNameTmp nl 1536 6144 1
+      if ne rc SA_OK
+        ret rc
+      end
+    end
+    blk = add blk 1
+  end
+
+  oob0_bytes = mul mul mul ulong 2048 64 7 2
+  if ne trunc_oob 0
+    oob0_bytes = sub oob0_bytes 64
+  end
+  rc = sa_manifest_add saT_oob_dec0 len saT_oob_dec0 2048 64 7 oob0_bytes SA_DT_BF16
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sat_add_bf16 saT_oob_dec6 len saT_oob_dec6 2 128 7
+  if ne rc SA_OK
+    ret rc
+  end
+
+  t5_d1 = ulong 768
+  if ne bad_shape_t5 0
+    t5_d1 = ulong 512
+  end
+  rc = sa_manifest_add saT_t5_shared len saT_t5_shared 32128 t5_d1 1 mul mul ulong 32128 768 2 SA_DT_BF16
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sat_add_bf16 saT_cond_start len saT_cond_start 128 1 1
+  if ne rc SA_OK
+    ret rc
+  end
+  rc = sat_add_bf16 saT_cond_total len saT_cond_total 128 1 1
+  if ne rc SA_OK
+    ret rc
+  end
+  ret SA_OK
+end
+
+fn test_sa_timing to int
+  emb_a = new f32 256 0.0f32
+  emb_b = new f32 256 0.0f32
+  rc = sa_encode_timing 0 30 emb_a 256
+  if ne rc SA_OK
+    ret sat_fail 1
+  end
+  rc = sa_encode_timing 5 47 emb_b 256
+  if ne rc SA_OK
+    ret sat_fail 2
+  end
+
+  note Check cos^2 + sin^2 == 1.0 for both start and total halves
+  i = ulong 0
+  while lt i 64 bound 128
+    c0 = f64 get emb_b i
+    s0 = f64 get emb_b add 64 i
+    n0 = add mul c0 c0 mul s0 s0
+    if gt sat_abs_f64 sub n0 f64 1.0 f64 0.001
+      ret sat_fail 3
+    end
+    c1 = f64 get emb_b add 128 i
+    s1 = f64 get emb_b add 192 i
+    n1 = add mul c1 c1 mul s1 s1
+    if gt sat_abs_f64 sub n1 f64 1.0 f64 0.001
+      ret sat_fail 4
+    end
+    i = add i 1
+  end
+
+  note Ensure distinct (start, total) produce distinct embeddings
+  diff_cnt = ulong 0
+  j = ulong 0
+  while lt j 256 bound 512
+    d = sat_abs_f64 sub f64 get emb_a j f64 get emb_b j
+    if gt d f64 0.001
+      diff_cnt = add diff_cnt 1
+    end
+    j = add j 1
+  end
+  if lt diff_cnt 32
+    ret sat_fail 5
+  end
+  ret 0
+end
+
+fn sat_check_sigma_schedule steps ulong to int
+  sig = new f32 160 0.0f32
+  rc = sa_build_sigmas steps f64 0.3 f64 500.0 sig
+  if ne rc SA_OK
+    ret sat_fail 10
+  end
+  s_first = f64 get sig 0
+  s_last = f64 get sig sub steps 1
+  s_end = f64 get sig steps
+  if gt sat_abs_f64 sub s_first f64 500.0 f64 0.5
+    ret sat_fail 11
+  end
+  if gt sat_abs_f64 sub s_last f64 0.3 f64 0.002
+    ret sat_fail 12
+  end
+  if ne s_end f64 0.0
+    ret sat_fail 13
+  end
+
+  note Verify strictly monotonically decreasing sigmas and increasing log-SNR
+  i = ulong 0
+  while lt i steps bound 256
+    a = f64 get sig i
+    b = f64 get sig add i 1
+    if not gt a b
+      ret sat_fail 14
+    end
+    if lt add i 1 steps
+      ls_a = sa_sigma_to_logsnr a
+      ls_b = sa_sigma_to_logsnr b
+      if not lt ls_a ls_b
+        ret sat_fail 15
+      end
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn test_sa_sigmas to int
+  r20 = sat_check_sigma_schedule 20
+  if ne r20 0
+    ret r20
+  end
+  r50 = sat_check_sigma_schedule 50
+  if ne r50 0
+    ret r50
+  end
+  r100 = sat_check_sigma_schedule 100
+  if ne r100 0
+    ret r100
+  end
+  ret 0
+end
+
+fn test_sa_streaming_plans to int
+  note 4 GB tier: layer offload, resident + streamed == 24, streamed > 0, peak <= budget
+  rc = sa_plan_streaming 4096
+  if ne rc SA_OK
+    ret sat_fail 20
+  end
+  if ne sa_plan_tier MUSIC_TIER_4GB
+    ret sat_fail 21
+  end
+  if ne sa_plan_mode MUSIC_STREAM_LAYER_OFFLOAD
+    ret sat_fail 22
+  end
+  if ne add sa_plan_resident_blocks sa_plan_streamed_blocks 24
+    ret sat_fail 23
+  end
+  if eq sa_plan_streamed_blocks 0
+    ret sat_fail 24
+  end
+  if gt sa_plan_peak_vram_bytes sa_plan_budget_bytes
+    ret sat_fail 25
+  end
+
+  note 8 GB tier: all 24 DiT blocks resident BF16
+  rc = sa_plan_streaming 8192
+  if ne rc SA_OK
+    ret sat_fail 26
+  end
+  if ne sa_plan_tier MUSIC_TIER_8GB
+    ret sat_fail 27
+  end
+  if ne sa_plan_mode MUSIC_STREAM_RESIDENT_BF16
+    ret sat_fail 28
+  end
+  if ne sa_plan_resident_blocks 24
+    ret sat_fail 29
+  end
+  if ne sa_plan_streamed_blocks 0
+    ret sat_fail 30
+  end
+  if gt sa_plan_peak_vram_bytes sa_plan_budget_bytes
+    ret sat_fail 31
+  end
+
+  note 12 GB tier: resident BF16
+  rc = sa_plan_streaming 12288
+  if ne rc SA_OK
+    ret sat_fail 32
+  end
+  if ne sa_plan_tier MUSIC_TIER_12GB
+    ret sat_fail 33
+  end
+  if ne sa_plan_resident_blocks 24
+    ret sat_fail 34
+  end
+
+  note 16 GB tier: resident BF16
+  rc = sa_plan_streaming 16384
+  if ne rc SA_OK
+    ret sat_fail 35
+  end
+  if ne sa_plan_tier MUSIC_TIER_16GB
+    ret sat_fail 36
+  end
+  if ne sa_plan_resident_blocks 24
+    ret sat_fail 37
+  end
+
+  note 24 GB tier: resident BF16
+  rc = sa_plan_streaming 24576
+  if ne rc SA_OK
+    ret sat_fail 38
+  end
+  if ne sa_plan_tier MUSIC_TIER_24GB_PLUS
+    ret sat_fail 39
+  end
+  if ne sa_plan_resident_blocks 24
+    ret sat_fail 40
+  end
+  if ne sa_plan_peak_vram_bytes mul 3648 SA_MIB_BYTES
+    ret sat_fail 41
+  end
+  ret 0
+end
+
+fn test_sa_tensor_manifest to int
+  rc = sat_populate_manifest 999 0 0
+  if ne rc SA_OK
+    ret sat_fail 45
+  end
+  if ne sa_manifest_count 153
+    ret sat_fail 46
+  end
+  rc = sa_validate_tensors
+  if ne rc SA_OK
+    ret sat_fail 47
+  end
+  if ne sa_val_checked_count 153
+    ret sat_fail 48
+  end
+  ret 0
+end
+
+fn test_sa_snake_and_oobleck_wav to int
+  note Verify Snake-1D activation accuracy: f(x) = x + (1/beta)*sin^2(alpha*x)
+  arr = new f32 4 0.0f32
+  put arr 0 0.0f32
+  put arr 1 1.5707963f32
+  put arr 2 3.1415927f32
+  put arr 3 -0.7853982f32
+  rc = sa_snake1d_f32 arr 4 1.0f32 1.0f32
+  if ne rc SA_OK
+    ret sat_fail 50
+  end
+  note f(0) == 0.0
+  if gt sat_abs_f64 f64 get arr 0 f64 0.0001
+    ret sat_fail 51
+  end
+  note f(pi/2) == pi/2 + 1.0 = 2.5707963
+  if gt sat_abs_f64 sub f64 get arr 1 f64 2.5707963 f64 0.001
+    ret sat_fail 52
+  end
+  note f(pi) == pi + 0.0 = 3.1415927
+  if gt sat_abs_f64 sub f64 get arr 2 f64 3.1415927 f64 0.001
+    ret sat_fail 53
+  end
+  note f(-pi/4) == -pi/4 + 0.5 = -0.2853982
+  if gt sat_abs_f64 sub f64 get arr 3 f64 -0.2853982 f64 0.001
+    ret sat_fail 54
+  end
+
+  note Synthesize 2 latent frames (2 x 64 = 128 f32) -> 4096 stereo samples @ 44.1 kHz
+  nframes = ulong 2
+  lat = new f32 128 0.0f32
+  i = ulong 0
+  while lt i 128 bound 256
+    ph = mul f64 add i 1 f64 0.37
+    v = mul f64 0.85 sa_sin ph
+    put lat i f32 v
+    i = add i 1
+  end
+
+  nsamp_ch = mul nframes SA_OOBLECK_HOP
+  wav_len = add 44 mul nsamp_ch 4
+  wav = new uchar 16428 0
+  rc = sa_write_wav_header wav nsamp_ch
+  if ne rc SA_OK
+    ret sat_fail 55
+  end
+  rc = sa_oobleck_decode_block lat nframes 1.0f32 wav 44
+  if ne rc SA_OK
+    ret sat_fail 56
+  end
+
+  note Verify decoded stereo WAV with music_verify_wav oracle!
+  vrc = music_verify_wav wav wav_len
+  if ne vrc MUSIC_WAV_OK
+    ret sat_fail 57
+  end
+  if ne music_wav_last_sr 44100
+    ret sat_fail 58
+  end
+  if ne music_wav_last_ch 2
+    ret sat_fail 59
+  end
+  if ne music_wav_last_bps 16
+    ret sat_fail 60
+  end
+  if ne music_wav_last_nsamp 8192
+    ret sat_fail 61
+  end
+  if lt music_wav_last_mean_abs 1000
+    ret sat_fail 62
+  end
+  if lt music_wav_last_span 8000
+    ret sat_fail 63
+  end
+  if ne music_wav_last_clip_pct 0
+    ret sat_fail 64
+  end
+  ret 0
+end
+
+fn test_sa_negative_mutants to int
+  emb = new f32 256 0.0f32
+  sig = new f32 256 0.0f32
+  lat = new f32 128 0.5f32
+  wav = new uchar 16428 0
+
+  note Mutant 1: seconds_total = 0
+  if ne sa_encode_timing 0 0 emb 256 SA_ERR_TIMING
+    ret sat_fail 70
+  end
+
+  note Mutant 2: seconds_total = 48 (> 47 s max)
+  if ne sa_encode_timing 0 48 emb 256 SA_ERR_TIMING
+    ret sat_fail 71
+  end
+
+  note Mutant 3: seconds_start >= seconds_total (equal and greater)
+  if ne sa_encode_timing 10 10 emb 256 SA_ERR_TIMING
+    ret sat_fail 72
+  end
+  if ne sa_encode_timing 25 10 emb 256 SA_ERR_TIMING
+    ret sat_fail 73
+  end
+
+  note Mutant 4: steps = 0 and steps = 200 (> 150 max)
+  if ne sa_build_sigmas 0 f64 0.3 f64 500.0 sig SA_ERR_STEPS
+    ret sat_fail 74
+  end
+  if ne sa_build_sigmas 200 f64 0.3 f64 500.0 sig SA_ERR_STEPS
+    ret sat_fail 75
+  end
+
+  note Mutant 5: Invalid sigma bounds (sigma_min <= 0 or sigma_max <= sigma_min)
+  if ne sa_build_sigmas 20 f64 0.0 f64 500.0 sig SA_ERR_SIGMA
+    ret sat_fail 76
+  end
+  if ne sa_build_sigmas 20 f64 500.0 f64 0.3 sig SA_ERR_SIGMA
+    ret sat_fail 77
+  end
+
+  note Mutant 6: Undersized VRAM (2048 MiB) fails closed
+  if ne sa_plan_streaming 2048 SA_ERR_VRAM
+    ret sat_fail 78
+  end
+  if ne sa_plan_tier MUSIC_TIER_UNSUPPORTED
+    ret sat_fail 79
+  end
+  if ne sa_plan_resident_blocks 0
+    ret sat_fail 80
+  end
+
+  note Mutant 7: Missing tensor in manifest (omit DiT layer 23 ff.2)
+  ign = sat_populate_manifest 23 0 0
+  if ne sa_validate_tensors SA_ERR_TENSOR_MISSING
+    ret sat_fail 81
+  end
+
+  note Mutant 8: Truncated/undersized tensor in manifest & corrupt shape
+  ign = sat_populate_manifest 999 1 0
+  if ne sa_validate_tensors SA_ERR_TENSOR_SIZE
+    ret sat_fail 82
+  end
+  ign = sat_populate_manifest 999 0 1
+  if ne sa_validate_tensors SA_ERR_TENSOR_SHAPE
+    ret sat_fail 83
+  end
+
+  note Mutant 9: Zero-length latent buffer & short latent buffer
+  if ne sa_oobleck_decode_block lat 0 1.0f32 wav 44 SA_ERR_LATENT
+    ret sat_fail 84
+  end
+  short_lat = new f32 32 0.5f32
+  if ne sa_oobleck_decode_block short_lat 1 1.0f32 wav 44 SA_ERR_LATENT
+    ret sat_fail 85
+  end
+
+  note Mutant 10: NaN & out-of-bounds gain (0.0, -1.0, 5.0, qNaN) + NaN in Snake-1D
+  if ne sa_oobleck_decode_block lat 1 0.0f32 wav 44 SA_ERR_GAIN
+    ret sat_fail 86
+  end
+  if ne sa_oobleck_decode_block lat 1 -1.0f32 wav 44 SA_ERR_GAIN
+    ret sat_fail 87
+  end
+  if ne sa_oobleck_decode_block lat 1 5.0f32 wav 44 SA_ERR_GAIN
+    ret sat_fail 88
+  end
+  qnan = bitcast f32 uint 2143289344
+  if ne sa_oobleck_decode_block lat 1 qnan wav 44 SA_ERR_GAIN
+    ret sat_fail 89
+  end
+  if ne sa_snake1d_f32 lat 4 qnan 1.0f32 SA_ERR_GAIN
+    ret sat_fail 90
+  end
+  put lat 0 qnan
+  if ne sa_oobleck_decode_block lat 1 1.0f32 wav 44 SA_ERR_LATENT
+    ret sat_fail 91
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_sa_timing
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_sa_sigmas
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_sa_streaming_plans
+  if ne r2 0
+    ret r2
+  end
+  r3 = test_sa_tensor_manifest
+  if ne r3 0
+    ret r3
+  end
+  r4 = test_sa_snake_and_oobleck_wav
+  if ne r4 0
+    ret r4
+  end
+  r5 = test_sa_negative_mutants
+  if ne r5 0
+    ret r5
+  end
+  ign = write 1 t_sa_pass 0 len t_sa_pass
+  ret 0
+end

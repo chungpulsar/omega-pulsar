@@ -1,9 +1,64 @@
 note SPDX-License-Identifier: MIT
 note src/os/00_macos.om: Apple Silicon (a64macos) OS shim layer for omegapulsar CLI.
 note Uses a64macos-supported host words (fopen/fclose/envcnt/envread) and fails closed
-note with -38 (-ENOSYS) for Linux-only process/directory host words in omc 2.1.0.
+note with -38 (-ENOSYS) for Linux-only process/directory host words in omc 2.1.7.
+
+note Darwin arm64 (a64macos) open(2) flags (<sys/fcntl.h>)
+const OS_O_RDONLY uint 0
+const OS_O_WRONLY uint 1
+const OS_O_RDWR uint 2
+const OS_O_NONBLOCK uint 4
+const OS_O_APPEND uint 8
+const OS_O_CREAT uint 512
+const OS_O_TRUNC uint 1024
+const OS_O_EXCL uint 2048
+const OS_O_INVALID uint 4294967295
+
+note Linux open(2) input flags for fail-closed translation
+const OS_LIN_O_ACCMODE uint 3
+const OS_LIN_O_CREAT uint 64
+const OS_LIN_O_EXCL uint 128
+const OS_LIN_O_TRUNC uint 512
+const OS_LIN_O_APPEND uint 1024
+const OS_LIN_O_NONBLOCK uint 2048
+const OS_LIN_O_KNOWN uint 3779
+
+note Darwin arm64 resource limit & system path constants
+const RLIMIT_CORE int 4
+text OS_OPENER_PATH "/usr/bin/open"
+text OS_FONT_DIR_SYS "/System/Library/Fonts"
+text OS_FONT_DIR_LOCAL "/Library/Fonts"
 
 global g_os_env uchar 4096
+
+note Fail-closed translator from Linux open(2) flags to Darwin arm64 open(2) flags.
+note Returns OS_O_INVALID (0xFFFFFFFF) if any unknown flag bit or invalid access mode is set.
+fn os_linux_to_darwin_open_flags flags uint to uint
+if ne and flags OS_LIN_O_KNOWN flags
+ret OS_O_INVALID
+end
+acc = and flags OS_LIN_O_ACCMODE
+if eq acc 3
+ret OS_O_INVALID
+end
+res = acc
+if ne and flags OS_LIN_O_CREAT 0
+res = or res OS_O_CREAT
+end
+if ne and flags OS_LIN_O_EXCL 0
+res = or res OS_O_EXCL
+end
+if ne and flags OS_LIN_O_TRUNC 0
+res = or res OS_O_TRUNC
+end
+if ne and flags OS_LIN_O_APPEND 0
+res = or res OS_O_APPEND
+end
+if ne and flags OS_LIN_O_NONBLOCK 0
+res = or res OS_O_NONBLOCK
+end
+ret res
+end
 
 fn os_cwd_pwd to long
 c = envcnt
