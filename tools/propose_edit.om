@@ -1,0 +1,1562 @@
+note SPDX-License-Identifier: MIT
+note OmegaPulsar Pure-Omega Human-Gated Masked-Edit Proposal Queue & Outside-Mask Guard (bin/propose-edit).
+note Composes after src/img/{01_io,02_deflate,03_png,08_sha256}.om.
+note Enforces INTELLIGENCE != AUTHORITY: never overwrites original image unless human runs --accept.
+
+const PE_MAX_ROWS ulong 256
+const PE_ID_STRIDE ulong 64
+const PE_PATH_STRIDE ulong 512
+const PE_SHA_STRIDE ulong 64
+const PE_REG_STRIDE ulong 64
+const PE_PR_STRIDE ulong 512
+const PE_RSN_STRIDE ulong 256
+
+const PE_ST_PENDING_MASK ulong 0
+const PE_ST_PENDING_REVIEW ulong 1
+const PE_ST_ACCEPTED ulong 2
+const PE_ST_REJECTED ulong 3
+const PE_ST_REJECTED_OUTSIDE ulong 4
+const PE_ST_FAILED ulong 5
+const PE_ST_STALE_BASE ulong 6
+
+const PE_MODE_NONE ulong 0
+const PE_MODE_PROPOSE ulong 1
+const PE_MODE_VERIFY ulong 2
+const PE_MODE_ACCEPT ulong 3
+const PE_MODE_REJECT ulong 4
+const PE_MODE_LIST ulong 5
+
+global pe_arg uchar 1024
+global pe_mode ulong 1
+
+global pe_id uchar 64
+global pe_id_n ulong 1
+global pe_has_id ulong 1
+
+global pe_orig uchar 512
+global pe_orig_n ulong 1
+global pe_has_orig ulong 1
+
+global pe_prop uchar 512
+global pe_prop_n ulong 1
+global pe_has_prop ulong 1
+
+global pe_text uchar 512
+global pe_text_n ulong 1
+global pe_has_text ulong 1
+
+global pe_reg uchar 64
+global pe_reg_n ulong 1
+global pe_has_reg ulong 1
+
+global pe_qpath uchar 512
+global pe_qpath_n ulong 1
+global pe_has_qpath ulong 1
+
+global pe_rx ulong 1
+global pe_ry ulong 1
+global pe_rw ulong 1
+global pe_rh ulong 1
+
+global pe_sha_tmp uchar 64
+global pe_orig_rgba uchar *
+global pe_orig_w ulong 1
+global pe_orig_h ulong 1
+global pe_diff_px ulong 1
+global pe_has_diff ulong 1
+
+global pe_c_x0 ulong 16
+global pe_c_y0 ulong 16
+global pe_c_x1 ulong 16
+global pe_c_y1 ulong 16
+
+global pe_row_cnt ulong 1
+global pe_r_id uchar 16384
+global pe_r_id_n ulong 256
+global pe_r_st ulong 256
+global pe_r_orig uchar 131072
+global pe_r_orig_n ulong 256
+global pe_r_sha uchar 16384
+global pe_r_sha_n ulong 256
+global pe_r_reg uchar 16384
+global pe_r_reg_n ulong 256
+global pe_r_prop uchar 131072
+global pe_r_prop_n ulong 256
+global pe_r_pr uchar 131072
+global pe_r_pr_n ulong 256
+global pe_r_rsn uchar 65536
+global pe_r_rsn_n ulong 256
+
+global pe_reg_fmt uchar 64
+global pe_reg_fmt_n ulong 1
+
+text pe_t_ver "propose-edit 1.3.0\n"
+text pe_t_help "Usage: propose-edit --propose-mask --id <id> --orig <orig.png> --text <prompt> [--region x,y,w,h] [--queue <tsv>]\n       propose-edit --verify-proposal --id <id> --orig <orig.png> --prop <prop.png> --region x,y,w,h [--queue <tsv>]\n       propose-edit --accept --id <id> [--queue <tsv>]\n       propose-edit --reject --id <id> [--queue <tsv>]\n       propose-edit --list [--queue <tsv>]\n       propose-edit --version | --help\n"
+text pe_t_def_q "proposals.tsv"
+text pe_t_tsv_hdr "id\tstatus\torig_path\torig_sha256\tmask_region\tprop_path\tprompt\treason\n"
+text pe_t_dash "-"
+
+text pe_f_propose "--propose-mask"
+text pe_f_verify "--verify-proposal"
+text pe_f_accept "--accept"
+text pe_f_reject "--reject"
+text pe_f_list "--list"
+text pe_f_id "--id"
+text pe_f_orig "--orig"
+text pe_f_prop "--prop"
+text pe_f_text "--text"
+text pe_f_region "--region"
+text pe_f_queue "--queue"
+text pe_f_ver "--version"
+text pe_f_v "-v"
+text pe_f_help "--help"
+text pe_f_h "-h"
+
+text pe_t_err_hdr "error\nmessage "
+text pe_t_nl "\n"
+
+text pe_st_pm "PENDING_MASK"
+text pe_st_pr "PENDING_REVIEW"
+text pe_st_ac "ACCEPTED"
+text pe_st_rj "REJECTED"
+text pe_st_ro "REJECTED_OUTSIDE_MASK"
+text pe_st_fl "FAILED"
+text pe_st_sb "STALE_BASE"
+
+text pe_k_prop "proposal "
+text pe_k_status "status "
+text pe_k_orig "orig_path "
+text pe_k_sha "orig_sha256 "
+text pe_k_reg "mask_region "
+text pe_k_ppath "prop_path "
+text pe_k_prompt "prompt "
+text pe_k_reason "reason "
+text pe_k_diff "outside_diff_px "
+
+text pe_r_proposed "proposed"
+text pe_r_clean "outside_mask_clean"
+text pe_r_outside "outside_mask_pixel_changed"
+text pe_r_stale "orig_sha256_mismatch"
+text pe_r_dim "dimension_mismatch"
+text pe_r_corrupt "corrupt_png"
+text pe_r_accepted "accepted_by_human"
+text pe_r_rejected "rejected_by_human"
+
+text pe_e_usage "usage: expected --propose-mask, --verify-proposal, --accept, --reject, --list, --version, or --help"
+text pe_e_flag "unknown or invalid argument"
+text pe_e_missing "missing required argument"
+text pe_e_region "invalid or out-of-bounds region"
+text pe_e_open_orig "failed to read orig png file"
+text pe_e_open_prop "failed to read prop png file"
+text pe_e_png_orig "invalid or corrupt orig png file"
+text pe_e_png_prop "invalid or corrupt prop png file"
+text pe_e_dim "png dimension mismatch or unsupported size"
+text pe_e_notfound "proposal id not found in queue"
+text pe_e_state "invalid proposal state for accept (requires PENDING_REVIEW)"
+text pe_e_qfull "proposal queue is full"
+text pe_e_qwrite "failed to write proposal queue"
+text pe_e_copy "failed to write accepted proposal to orig_path"
+text pe_e_mem "out of memory"
+
+fn pe_err msg view uchar * to void
+put_t 1 pe_t_err_hdr
+put_t 1 msg
+put_t 1 pe_t_nl
+end
+
+fn pe_arg_eq idx ulong s view uchar * to int
+n = argread idx pe_arg 0 1020
+if ne n long len s
+ret 0
+end
+i = ulong 0
+sn = len s
+while lt i sn bound 64
+if ne get pe_arg i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn pe_buf_eq a view uchar * aoff ulong an ulong b view uchar * boff ulong bn ulong to int
+if ne an bn
+ret 0
+end
+i = ulong 0
+while lt i an bound 1024
+if ne get a add aoff i get b add boff i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+const PE_F_ID ulong 0
+const PE_F_ORIG ulong 1
+const PE_F_SHA ulong 2
+const PE_F_REG ulong 3
+const PE_F_PROP ulong 4
+const PE_F_PR ulong 5
+const PE_F_RSN ulong 6
+
+fn pe_field_stride f ulong to ulong
+if eq f PE_F_ID
+ret PE_ID_STRIDE
+end
+if eq f PE_F_ORIG
+ret PE_PATH_STRIDE
+end
+if eq f PE_F_SHA
+ret PE_SHA_STRIDE
+end
+if eq f PE_F_REG
+ret PE_REG_STRIDE
+end
+if eq f PE_F_PROP
+ret PE_PATH_STRIDE
+end
+if eq f PE_F_PR
+ret PE_PR_STRIDE
+end
+ret PE_RSN_STRIDE
+end
+
+fn pe_put_fbyte f ulong pos ulong c uchar to void
+if eq f PE_F_ID
+put pe_r_id pos c
+else
+if eq f PE_F_ORIG
+put pe_r_orig pos c
+else
+if eq f PE_F_SHA
+put pe_r_sha pos c
+else
+if eq f PE_F_REG
+put pe_r_reg pos c
+else
+if eq f PE_F_PROP
+put pe_r_prop pos c
+else
+if eq f PE_F_PR
+put pe_r_pr pos c
+else
+put pe_r_rsn pos c
+end
+end
+end
+end
+end
+end
+end
+
+fn pe_put_flen f ulong idx ulong n ulong to void
+if eq f PE_F_ID
+put pe_r_id_n idx n
+else
+if eq f PE_F_ORIG
+put pe_r_orig_n idx n
+else
+if eq f PE_F_SHA
+put pe_r_sha_n idx n
+else
+if eq f PE_F_REG
+put pe_r_reg_n idx n
+else
+if eq f PE_F_PROP
+put pe_r_prop_n idx n
+else
+if eq f PE_F_PR
+put pe_r_pr_n idx n
+else
+put pe_r_rsn_n idx n
+end
+end
+end
+end
+end
+end
+end
+
+fn pe_set_field idx ulong f ulong src view uchar * soff ulong n ulong to void
+st = pe_field_stride f
+cn = n
+if gt cn st
+cn = st
+end
+base = mul idx st
+i = ulong 0
+while lt i cn bound 1024
+c = get src add soff i
+if or eq c 9 or eq c 10 eq c 13
+c = uchar 32
+end
+pe_put_fbyte f add base i c
+i = add i 1
+end
+pe_put_flen f idx cn
+end
+
+fn pe_set_field_in idx ulong f ulong soff ulong n ulong to void
+st = pe_field_stride f
+cn = n
+if gt cn st
+cn = st
+end
+base = mul idx st
+i = ulong 0
+while lt i cn bound 1024
+c = get g_in add soff i
+if or eq c 9 or eq c 10 eq c 13
+c = uchar 32
+end
+pe_put_fbyte f add base i c
+i = add i 1
+end
+pe_put_flen f idx cn
+end
+
+fn pe_set_path1 src view uchar * soff ulong n ulong to int
+if or eq n 0 gt n 4090
+ret -1
+end
+i = ulong 0
+while lt i n bound 4096
+put g_path1 i get src add soff i
+i = add i 1
+end
+put g_path1_n 0 n
+ret 0
+end
+
+fn pe_set_path2 src view uchar * soff ulong n ulong to int
+if or eq n 0 gt n 4090
+ret -1
+end
+i = ulong 0
+while lt i n bound 4096
+put g_path2 i get src add soff i
+i = add i 1
+end
+put g_path2_n 0 n
+ret 0
+end
+
+fn pe_hash_in to void
+sh_begin
+n = get g_in_len 0
+i = ulong 0
+while lt i n bound 67108864
+sh_push_byte get g_in i
+i = add i 1
+end
+sh_finish
+j = ulong 0
+while lt j 64 bound 64
+put pe_sha_tmp j get sh_hex j
+j = add j 1
+end
+end
+
+fn pe_in_eq_text off ulong n ulong t view uchar * to int
+if ne n len t
+ret 0
+end
+i = ulong 0
+while lt i n bound 64
+if ne get g_in add off i get t i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn pe_st_from_in off ulong n ulong to ulong
+if eq pe_in_eq_text off n pe_st_pm 1
+ret PE_ST_PENDING_MASK
+end
+if eq pe_in_eq_text off n pe_st_pr 1
+ret PE_ST_PENDING_REVIEW
+end
+if eq pe_in_eq_text off n pe_st_ac 1
+ret PE_ST_ACCEPTED
+end
+if eq pe_in_eq_text off n pe_st_rj 1
+ret PE_ST_REJECTED
+end
+if eq pe_in_eq_text off n pe_st_ro 1
+ret PE_ST_REJECTED_OUTSIDE
+end
+if eq pe_in_eq_text off n pe_st_fl 1
+ret PE_ST_FAILED
+end
+if eq pe_in_eq_text off n pe_st_sb 1
+ret PE_ST_STALE_BASE
+end
+ret PE_ST_FAILED
+end
+
+fn pe_put_status fd int st ulong to void
+if eq st PE_ST_PENDING_MASK
+put_t fd pe_st_pm
+else
+if eq st PE_ST_PENDING_REVIEW
+put_t fd pe_st_pr
+else
+if eq st PE_ST_ACCEPTED
+put_t fd pe_st_ac
+else
+if eq st PE_ST_REJECTED
+put_t fd pe_st_rj
+else
+if eq st PE_ST_REJECTED_OUTSIDE
+put_t fd pe_st_ro
+else
+if eq st PE_ST_STALE_BASE
+put_t fd pe_st_sb
+else
+put_t fd pe_st_fl
+end
+end
+end
+end
+end
+end
+end
+
+fn pe_out_bytes buf view uchar * off ulong n ulong to void
+i = ulong 0
+while lt i n bound 1024
+out_u8 ulong get buf add off i
+i = add i 1
+end
+end
+
+fn pe_out_text s view uchar * to void
+n = len s
+i = ulong 0
+while lt i n bound 1024
+out_u8 ulong get s i
+i = add i 1
+end
+end
+
+fn pe_out_status st ulong to void
+if eq st PE_ST_PENDING_MASK
+pe_out_text pe_st_pm
+else
+if eq st PE_ST_PENDING_REVIEW
+pe_out_text pe_st_pr
+else
+if eq st PE_ST_ACCEPTED
+pe_out_text pe_st_ac
+else
+if eq st PE_ST_REJECTED
+pe_out_text pe_st_rj
+else
+if eq st PE_ST_REJECTED_OUTSIDE
+pe_out_text pe_st_ro
+else
+if eq st PE_ST_STALE_BASE
+pe_out_text pe_st_sb
+else
+pe_out_text pe_st_fl
+end
+end
+end
+end
+end
+end
+end
+
+fn pe_fmt_u64 v ulong to void
+if eq v 0
+p = get pe_reg_fmt_n 0
+if lt p 63
+put pe_reg_fmt p 48
+put pe_reg_fmt_n 0 add p 1
+end
+ret
+end
+k = ulong 0
+n = v
+while gt n 0 bound 32
+put g_dig k uchar add 48 rem n 10
+n = div n 10
+k = add k 1
+end
+while gt k 0 bound 32
+k = sub k 1
+p = get pe_reg_fmt_n 0
+if lt p 63
+put pe_reg_fmt p get g_dig k
+put pe_reg_fmt_n 0 add p 1
+end
+end
+end
+
+fn pe_fmt_region rx ulong ry ulong rw ulong rh ulong to void
+put pe_reg_fmt_n 0 0
+pe_fmt_u64 rx
+p = get pe_reg_fmt_n 0
+put pe_reg_fmt p 44
+put pe_reg_fmt_n 0 add p 1
+pe_fmt_u64 ry
+p = get pe_reg_fmt_n 0
+put pe_reg_fmt p 44
+put pe_reg_fmt_n 0 add p 1
+pe_fmt_u64 rw
+p = get pe_reg_fmt_n 0
+put pe_reg_fmt p 44
+put pe_reg_fmt_n 0 add p 1
+pe_fmt_u64 rh
+end
+
+fn pe_parse_u64 buf view uchar * off ulong endp ulong to long
+if ge off endp
+ret -1
+end
+v = ulong 0
+i = off
+while lt i endp bound 32
+c = get buf i
+if or lt c 48 gt c 57
+ret -1
+end
+d = ulong sub c 48
+if gt v 10000000
+ret -1
+end
+v = add mul v 10 d
+i = add i 1
+end
+ret long v
+end
+
+fn pe_parse_region buf view uchar * n ulong to int
+if or eq n 0 gt n 63
+ret -1
+end
+c0 = ulong 0
+c1 = ulong 0
+c2 = ulong 0
+nc = ulong 0
+i = ulong 0
+while lt i n bound 64
+if eq get buf i 44
+if eq nc 0
+c0 = i
+else
+if eq nc 1
+c1 = i
+else
+if eq nc 2
+c2 = i
+else
+ret -1
+end
+end
+end
+nc = add nc 1
+end
+i = add i 1
+end
+if ne nc 3
+ret -1
+end
+v0 = pe_parse_u64 buf 0 c0
+v1 = pe_parse_u64 buf add c0 1 c1
+v2 = pe_parse_u64 buf add c1 1 c2
+v3 = pe_parse_u64 buf add c2 1 n
+if or lt v0 0 or lt v1 0 or le v2 0 le v3 0
+ret -1
+end
+put pe_rx 0 ulong v0
+put pe_ry 0 ulong v1
+put pe_rw 0 ulong v2
+put pe_rh 0 ulong v3
+ret 0
+end
+
+fn pe_region_in_bounds w ulong h ulong to int
+rx = get pe_rx 0
+ry = get pe_ry 0
+rw = get pe_rw 0
+rh = get pe_rh 0
+if or eq rw 0 eq rh 0
+ret 0
+end
+if or gt add rx rw w gt add ry rh h
+ret 0
+end
+ret 1
+end
+
+fn pe_queue_load to int
+put pe_row_cnt 0 0
+if lt pe_set_path1 pe_qpath 0 get pe_qpath_n 0 0
+ret -1
+end
+if lt file_read_all 1 0
+ret 0
+end
+tot = get g_in_len 0
+pos = ulong 0
+while lt pos tot bound 1024
+ls = pos
+while and lt pos tot ne get g_in pos 10 bound 4096
+pos = add pos 1
+end
+lend = pos
+if and gt lend ls eq get g_in sub lend 1 13
+lend = sub lend 1
+end
+if lt pos tot
+pos = add pos 1
+end
+if eq lend ls
+continue
+end
+if eq get g_in ls 35
+continue
+end
+
+note Split up to 8 tab-separated columns
+c_s0 = ls
+c_e0 = ls
+c_s1 = ls
+c_e1 = ls
+c_s2 = ls
+c_e2 = ls
+c_s3 = ls
+c_e3 = ls
+c_s4 = ls
+c_e4 = ls
+c_s5 = ls
+c_e5 = ls
+c_s6 = ls
+c_e6 = ls
+c_s7 = ls
+c_e7 = lend
+
+col = ulong 0
+cs = ls
+p = ls
+while lt p lend bound 4096
+if eq get g_in p 9
+if eq col 0
+c_s0 = cs
+c_e0 = p
+else
+if eq col 1
+c_s1 = cs
+c_e1 = p
+else
+if eq col 2
+c_s2 = cs
+c_e2 = p
+else
+if eq col 3
+c_s3 = cs
+c_e3 = p
+else
+if eq col 4
+c_s4 = cs
+c_e4 = p
+else
+if eq col 5
+c_s5 = cs
+c_e5 = p
+else
+if eq col 6
+c_s6 = cs
+c_e6 = p
+end
+end
+end
+end
+end
+end
+end
+col = add col 1
+cs = add p 1
+end
+p = add p 1
+end
+if eq col 7
+c_s7 = cs
+c_e7 = lend
+else
+continue
+end
+
+note Skip header line ("id\tstatus\t...")
+if and eq sub c_e0 c_s0 2 and eq get g_in c_s0 105 eq get g_in add c_s0 1 100
+continue
+end
+
+idx = get pe_row_cnt 0
+if ge idx PE_MAX_ROWS
+break
+end
+pe_set_field_in idx PE_F_ID c_s0 sub c_e0 c_s0
+put pe_r_st idx pe_st_from_in c_s1 sub c_e1 c_s1
+pe_set_field_in idx PE_F_ORIG c_s2 sub c_e2 c_s2
+pe_set_field_in idx PE_F_SHA c_s3 sub c_e3 c_s3
+pe_set_field_in idx PE_F_REG c_s4 sub c_e4 c_s4
+pe_set_field_in idx PE_F_PROP c_s5 sub c_e5 c_s5
+pe_set_field_in idx PE_F_PR c_s6 sub c_e6 c_s6
+pe_set_field_in idx PE_F_RSN c_s7 sub c_e7 c_s7
+put pe_row_cnt 0 add idx 1
+end
+ret 0
+end
+
+fn pe_queue_save to int
+rcnt = get pe_row_cnt 0
+out_reset
+est = add 128 mul rcnt 2048
+if lt out_reserve est 0
+ret -1
+end
+pe_out_text pe_t_tsv_hdr
+i = ulong 0
+while lt i rcnt bound 256
+pe_out_bytes pe_r_id mul i PE_ID_STRIDE get pe_r_id_n i
+out_u8 9
+pe_out_status get pe_r_st i
+out_u8 9
+pe_out_bytes pe_r_orig mul i PE_PATH_STRIDE get pe_r_orig_n i
+out_u8 9
+pe_out_bytes pe_r_sha mul i PE_SHA_STRIDE get pe_r_sha_n i
+out_u8 9
+pe_out_bytes pe_r_reg mul i PE_REG_STRIDE get pe_r_reg_n i
+out_u8 9
+pe_out_bytes pe_r_prop mul i PE_PATH_STRIDE get pe_r_prop_n i
+out_u8 9
+pe_out_bytes pe_r_pr mul i PE_PR_STRIDE get pe_r_pr_n i
+out_u8 9
+pe_out_bytes pe_r_rsn mul i PE_RSN_STRIDE get pe_r_rsn_n i
+out_u8 10
+i = add i 1
+end
+if lt pe_set_path1 pe_qpath 0 get pe_qpath_n 0 0
+ret -1
+end
+ret file_write_all 1
+end
+
+fn pe_find_row idbuf view uchar * idn ulong to long
+rcnt = get pe_row_cnt 0
+i = ulong 0
+while lt i rcnt bound 256
+if eq pe_buf_eq pe_r_id mul i PE_ID_STRIDE get pe_r_id_n i idbuf 0 idn 1
+ret long i
+end
+i = add i 1
+end
+ret -1
+end
+
+fn pe_print_row idx ulong include_diff ulong to void
+put_t 1 pe_k_prop
+ign0 = write 1 pe_r_id mul idx PE_ID_STRIDE get pe_r_id_n idx
+put_t 1 pe_t_nl
+
+put_t 1 pe_k_status
+pe_put_status 1 get pe_r_st idx
+put_t 1 pe_t_nl
+
+put_t 1 pe_k_orig
+ign1 = write 1 pe_r_orig mul idx PE_PATH_STRIDE get pe_r_orig_n idx
+put_t 1 pe_t_nl
+
+put_t 1 pe_k_sha
+ign2 = write 1 pe_r_sha mul idx PE_SHA_STRIDE get pe_r_sha_n idx
+put_t 1 pe_t_nl
+
+put_t 1 pe_k_reg
+ign3 = write 1 pe_r_reg mul idx PE_REG_STRIDE get pe_r_reg_n idx
+put_t 1 pe_t_nl
+
+put_t 1 pe_k_ppath
+ign4 = write 1 pe_r_prop mul idx PE_PATH_STRIDE get pe_r_prop_n idx
+put_t 1 pe_t_nl
+
+put_t 1 pe_k_prompt
+ign5 = write 1 pe_r_pr mul idx PE_PR_STRIDE get pe_r_pr_n idx
+put_t 1 pe_t_nl
+
+put_t 1 pe_k_reason
+ign6 = write 1 pe_r_rsn mul idx PE_RSN_STRIDE get pe_r_rsn_n idx
+put_t 1 pe_t_nl
+
+if ne include_diff 0
+put_t 1 pe_k_diff
+put_u64 1 get pe_diff_px 0
+put_t 1 pe_t_nl
+end
+end
+
+fn pe_px_luma o ulong to ulong
+r = ulong get g_rgba o
+g = ulong get g_rgba add o 1
+b = ulong get g_rgba add o 2
+ret shr add add mul 77 r mul 150 g mul 29 b 8
+end
+
+fn pe_abs_u64 a ulong b ulong to ulong
+if ge a b
+ret sub a b
+end
+ret sub b a
+end
+
+fn pe_snap_start raw_a ulong raw_b ulong dim ulong to ulong
+if lt dim 64
+ret 0
+end
+sx = mul div raw_a 64 64
+ex = mul div add raw_b 63 64 64
+sw = ulong 64
+if gt ex sx
+sw = sub ex sx
+end
+if lt sw 64
+sw = ulong 64
+end
+max_w = mul div dim 64 64
+if gt sw max_w
+sw = max_w
+end
+if gt add sx sw dim
+sx = mul div sub dim sw 64 64
+end
+ret sx
+end
+
+fn pe_snap_len raw_a ulong raw_b ulong dim ulong to ulong
+if lt dim 64
+ret dim
+end
+sx = mul div raw_a 64 64
+ex = mul div add raw_b 63 64 64
+sw = ulong 64
+if gt ex sx
+sw = sub ex sx
+end
+if lt sw 64
+sw = ulong 64
+end
+max_w = mul div dim 64 64
+if gt sw max_w
+sw = max_w
+end
+ret sw
+end
+
+fn pe_auto_propose_region w ulong h ulong to void
+min_score = ulong 1000000
+weak_idx = ulong 0
+gy = ulong 0
+while lt gy 4 bound 4
+y0 = div mul gy h 4
+y1 = div mul add gy 1 h 4
+gx = ulong 0
+while lt gx 4 bound 4
+x0 = div mul gx w 4
+x1 = div mul add gx 1 w 4
+ci = add mul gy 4 gx
+put pe_c_x0 ci x0
+put pe_c_y0 ci y0
+put pe_c_x1 ci x1
+put pe_c_y1 ci y1
+c_np = mul sub x1 x0 sub y1 y0
+c_sum = ulong 0
+c_min = ulong 255
+c_max = ulong 0
+c_grad = ulong 0
+c_gcnt = ulong 0
+cy = y0
+while lt cy y1 bound 1024
+crow = mul cy w
+cx = x0
+while lt cx x1 bound 1024
+co = mul add crow cx 4
+clv = pe_px_luma co
+c_sum = add c_sum clv
+if lt clv c_min
+c_min = clv
+end
+if gt clv c_max
+c_max = clv
+end
+if and lt add cx 1 x1 lt add cy 1 y1
+clx = pe_px_luma add co 4
+cly = pe_px_luma mul add add crow w cx 4
+c_grad = add c_grad add pe_abs_u64 clv clx pe_abs_u64 clv cly
+c_gcnt = add c_gcnt 1
+end
+cx = add cx 1
+end
+cy = add cy 1
+end
+c_mean = div c_sum c_np
+c_rng = sub c_max c_min
+c_sharp = ulong 0
+if gt c_gcnt 0
+c_sharp = div c_grad c_gcnt
+end
+score = add c_rng mul c_sharp 2
+if or lt c_mean 24 gt c_mean 232
+score = div score 2
+end
+if lt score min_score
+min_score = score
+weak_idx = ci
+end
+gx = add gx 1
+end
+gy = add gy 1
+end
+wx0 = get pe_c_x0 weak_idx
+wy0 = get pe_c_y0 weak_idx
+wx1 = get pe_c_x1 weak_idx
+wy1 = get pe_c_y1 weak_idx
+put pe_rx 0 pe_snap_start wx0 wx1 w
+put pe_ry 0 pe_snap_start wy0 wy1 h
+put pe_rw 0 pe_snap_len wx0 wx1 w
+put pe_rh 0 pe_snap_len wy0 wy1 h
+end
+
+fn pe_do_propose to int
+if or eq get pe_has_id 0 0 or eq get pe_has_orig 0 0 eq get pe_has_text 0 0
+pe_err pe_e_missing
+ret 2
+end
+if ne get pe_has_reg 0 0
+if lt pe_parse_region pe_reg get pe_reg_n 0 0
+pe_err pe_e_region
+ret 2
+end
+end
+if lt pe_set_path1 pe_orig 0 get pe_orig_n 0 0
+pe_err pe_e_open_orig
+ret 1
+end
+if lt file_read_all 1 0
+pe_err pe_e_open_orig
+ret 1
+end
+pe_hash_in
+if lt png_decode 0
+pe_err pe_e_png_orig
+ret 1
+end
+w = get g_w 0
+h = get g_h 0
+if or lt w 4 or lt h 4 or gt w 4096 gt h 4096
+pe_err pe_e_dim
+ret 1
+end
+if ne get pe_has_reg 0 0
+if eq pe_region_in_bounds w h 0
+pe_err pe_e_region
+ret 2
+end
+else
+pe_auto_propose_region w h
+end
+pe_fmt_region get pe_rx 0 get pe_ry 0 get pe_rw 0 get pe_rh 0
+
+ign_l = pe_queue_load
+ridx = pe_find_row pe_id get pe_id_n 0
+idx = ulong 0
+if lt ridx 0
+idx = get pe_row_cnt 0
+if ge idx PE_MAX_ROWS
+pe_err pe_e_qfull
+ret 1
+end
+put pe_row_cnt 0 add idx 1
+else
+idx = ulong ridx
+end
+
+pe_set_field idx PE_F_ID pe_id 0 get pe_id_n 0
+put pe_r_st idx PE_ST_PENDING_MASK
+pe_set_field idx PE_F_ORIG pe_orig 0 get pe_orig_n 0
+pe_set_field idx PE_F_SHA pe_sha_tmp 0 64
+pe_set_field idx PE_F_REG pe_reg_fmt 0 get pe_reg_fmt_n 0
+pe_set_field idx PE_F_PROP pe_t_dash 0 len pe_t_dash
+pe_set_field idx PE_F_PR pe_text 0 get pe_text_n 0
+pe_set_field idx PE_F_RSN pe_r_proposed 0 len pe_r_proposed
+
+if lt pe_queue_save 0
+pe_err pe_e_qwrite
+ret 1
+end
+pe_print_row idx 0
+ret 0
+end
+
+fn pe_do_verify to int
+if or eq get pe_has_id 0 0 or eq get pe_has_orig 0 0 or eq get pe_has_prop 0 0 eq get pe_has_reg 0 0
+pe_err pe_e_missing
+ret 2
+end
+if lt pe_parse_region pe_reg get pe_reg_n 0 0
+pe_err pe_e_region
+ret 2
+end
+
+ign_l = pe_queue_load
+ridx = pe_find_row pe_id get pe_id_n 0
+
+if lt pe_set_path1 pe_orig 0 get pe_orig_n 0 0
+pe_err pe_e_open_orig
+ret 1
+end
+if lt file_read_all 1 0
+pe_err pe_e_open_orig
+ret 1
+end
+pe_hash_in
+
+note If row exists in queue, verify orig_sha256 matches pinned hash (else STALE_BASE)
+if ge ridx 0
+idx_e = ulong ridx
+if eq pe_buf_eq pe_r_sha mul idx_e PE_SHA_STRIDE get pe_r_sha_n idx_e pe_sha_tmp 0 64 0
+put pe_r_st idx_e PE_ST_STALE_BASE
+pe_set_field idx_e PE_F_RSN pe_r_stale 0 len pe_r_stale
+ign_s0 = pe_queue_save
+pe_print_row idx_e 0
+ret 1
+end
+end
+
+if lt png_decode 0
+if ge ridx 0
+idx_f0 = ulong ridx
+put pe_r_st idx_f0 PE_ST_FAILED
+pe_set_field idx_f0 PE_F_RSN pe_r_corrupt 0 len pe_r_corrupt
+ign_sf0 = pe_queue_save
+end
+pe_err pe_e_png_orig
+ret 1
+end
+ow = get g_w 0
+oh = get g_h 0
+if or lt ow 4 or lt oh 4 or gt ow 4096 gt oh 4096
+pe_err pe_e_dim
+ret 1
+end
+if eq pe_region_in_bounds ow oh 0
+pe_err pe_e_region
+ret 2
+end
+
+note Snapshot orig RGBA before decoding prop
+nb = mul mul ow oh 4
+erc = enlarge pe_orig_rgba nb
+if lt erc 0
+pe_err pe_e_mem
+ret 1
+end
+ci = ulong 0
+while lt ci nb bound 67108864
+put pe_orig_rgba ci get g_rgba ci
+ci = add ci 1
+end
+put pe_orig_w 0 ow
+put pe_orig_h 0 oh
+
+if lt pe_set_path2 pe_prop 0 get pe_prop_n 0 0
+pe_err pe_e_open_prop
+ret 1
+end
+if lt file_read_all 2 0
+pe_err pe_e_open_prop
+ret 1
+end
+if lt png_decode 0
+if ge ridx 0
+idx_f1 = ulong ridx
+put pe_r_st idx_f1 PE_ST_FAILED
+pe_set_field idx_f1 PE_F_RSN pe_r_corrupt 0 len pe_r_corrupt
+ign_sf1 = pe_queue_save
+end
+pe_err pe_e_png_prop
+ret 1
+end
+pw = get g_w 0
+ph = get g_h 0
+if or ne pw ow ne ph oh
+if ge ridx 0
+idx_f2 = ulong ridx
+put pe_r_st idx_f2 PE_ST_FAILED
+pe_set_field idx_f2 PE_F_RSN pe_r_dim 0 len pe_r_dim
+ign_sf2 = pe_queue_save
+end
+pe_err pe_e_dim
+ret 1
+end
+
+note Outside-mask pixel guard: EVERY pixel strictly outside (rx,ry,rw,rh) MUST be 100% identical
+rx = get pe_rx 0
+ry = get pe_ry 0
+rx1 = add rx get pe_rw 0
+ry1 = add ry get pe_rh 0
+diff = ulong 0
+y = ulong 0
+while lt y oh bound 4096
+row = mul y ow
+x = ulong 0
+while lt x ow bound 4096
+in_x = and ge x rx lt x rx1
+in_y = and ge y ry lt y ry1
+if eq and in_x in_y 0
+o = mul add row x 4
+dr = ne get pe_orig_rgba o get g_rgba o
+dg = ne get pe_orig_rgba add o 1 get g_rgba add o 1
+db = ne get pe_orig_rgba add o 2 get g_rgba add o 2
+da = ne get pe_orig_rgba add o 3 get g_rgba add o 3
+if or dr or dg or db da
+diff = add diff 1
+end
+end
+x = add x 1
+end
+y = add y 1
+end
+put pe_diff_px 0 diff
+
+pe_fmt_region rx ry get pe_rw 0 get pe_rh 0
+
+idx = ulong 0
+if lt ridx 0
+idx = get pe_row_cnt 0
+if ge idx PE_MAX_ROWS
+pe_err pe_e_qfull
+ret 1
+end
+put pe_row_cnt 0 add idx 1
+pe_set_field idx PE_F_ID pe_id 0 get pe_id_n 0
+pe_set_field idx PE_F_ORIG pe_orig 0 get pe_orig_n 0
+pe_set_field idx PE_F_SHA pe_sha_tmp 0 64
+pe_set_field idx PE_F_PR pe_t_dash 0 len pe_t_dash
+else
+idx = ulong ridx
+end
+
+pe_set_field idx PE_F_REG pe_reg_fmt 0 get pe_reg_fmt_n 0
+pe_set_field idx PE_F_PROP pe_prop 0 get pe_prop_n 0
+
+if gt diff 0
+put pe_r_st idx PE_ST_REJECTED_OUTSIDE
+pe_set_field idx PE_F_RSN pe_r_outside 0 len pe_r_outside
+if lt pe_queue_save 0
+pe_err pe_e_qwrite
+ret 1
+end
+pe_print_row idx 1
+ret 1
+end
+
+put pe_r_st idx PE_ST_PENDING_REVIEW
+pe_set_field idx PE_F_RSN pe_r_clean 0 len pe_r_clean
+if lt pe_queue_save 0
+pe_err pe_e_qwrite
+ret 1
+end
+pe_print_row idx 1
+ret 0
+end
+
+fn pe_do_accept to int
+if eq get pe_has_id 0 0
+pe_err pe_e_missing
+ret 2
+end
+ign_l = pe_queue_load
+ridx = pe_find_row pe_id get pe_id_n 0
+if lt ridx 0
+pe_err pe_e_notfound
+ret 1
+end
+idx = ulong ridx
+if ne get pe_r_st idx PE_ST_PENDING_REVIEW
+pe_err pe_e_state
+ret 1
+end
+
+note Verify current orig_path SHA-256 still matches pinned orig_sha256
+if lt pe_set_path1 pe_r_orig mul idx PE_PATH_STRIDE get pe_r_orig_n idx 0
+pe_err pe_e_open_orig
+ret 1
+end
+if lt file_read_all 1 0
+put pe_r_st idx PE_ST_STALE_BASE
+pe_set_field idx PE_F_RSN pe_r_stale 0 len pe_r_stale
+ign_s1 = pe_queue_save
+pe_print_row idx 0
+ret 1
+end
+pe_hash_in
+if eq pe_buf_eq pe_r_sha mul idx PE_SHA_STRIDE get pe_r_sha_n idx pe_sha_tmp 0 64 0
+put pe_r_st idx PE_ST_STALE_BASE
+pe_set_field idx PE_F_RSN pe_r_stale 0 len pe_r_stale
+ign_s2 = pe_queue_save
+pe_print_row idx 0
+ret 1
+end
+
+note Read prop_path completely before overwriting orig_path
+if lt pe_set_path2 pe_r_prop mul idx PE_PATH_STRIDE get pe_r_prop_n idx 0
+pe_err pe_e_open_prop
+ret 1
+end
+if lt file_read_all 2 0
+pe_err pe_e_open_prop
+ret 1
+end
+plen = get g_in_len 0
+if eq plen 0
+pe_err pe_e_open_prop
+ret 1
+end
+out_reset
+if lt out_reserve plen 0
+pe_err pe_e_mem
+ret 1
+end
+k = ulong 0
+while lt k plen bound 67108864
+put g_out k get g_in k
+k = add k 1
+end
+put g_out_len 0 plen
+
+if lt pe_set_path1 pe_r_orig mul idx PE_PATH_STRIDE get pe_r_orig_n idx 0
+pe_err pe_e_copy
+ret 1
+end
+if lt file_write_all 1 0
+pe_err pe_e_copy
+ret 1
+end
+
+put pe_r_st idx PE_ST_ACCEPTED
+pe_set_field idx PE_F_RSN pe_r_accepted 0 len pe_r_accepted
+if lt pe_queue_save 0
+pe_err pe_e_qwrite
+ret 1
+end
+pe_print_row idx 0
+ret 0
+end
+
+fn pe_do_reject to int
+if eq get pe_has_id 0 0
+pe_err pe_e_missing
+ret 2
+end
+ign_l = pe_queue_load
+ridx = pe_find_row pe_id get pe_id_n 0
+if lt ridx 0
+pe_err pe_e_notfound
+ret 1
+end
+idx = ulong ridx
+put pe_r_st idx PE_ST_REJECTED
+pe_set_field idx PE_F_RSN pe_r_rejected 0 len pe_r_rejected
+if lt pe_queue_save 0
+pe_err pe_e_qwrite
+ret 1
+end
+pe_print_row idx 0
+ret 0
+end
+
+fn pe_do_list to int
+ign_l = pe_queue_load
+rcnt = get pe_row_cnt 0
+i = ulong 0
+while lt i rcnt bound 256
+if gt i 0
+put_t 1 pe_t_nl
+end
+pe_print_row i 0
+i = add i 1
+end
+ret 0
+end
+
+fn main to int
+ac = ulong argcnt
+if le ac 1
+pe_err pe_e_usage
+ret 2
+end
+if eq ac 2
+if or eq pe_arg_eq 1 pe_f_ver 1 eq pe_arg_eq 1 pe_f_v 1
+put_t 1 pe_t_ver
+ret 0
+end
+if or eq pe_arg_eq 1 pe_f_help 1 eq pe_arg_eq 1 pe_f_h 1
+put_t 1 pe_t_help
+ret 0
+end
+end
+
+put pe_mode 0 PE_MODE_NONE
+put pe_has_id 0 0
+put pe_id_n 0 0
+put pe_has_orig 0 0
+put pe_orig_n 0 0
+put pe_has_prop 0 0
+put pe_prop_n 0 0
+put pe_has_text 0 0
+put pe_text_n 0 0
+put pe_has_reg 0 0
+put pe_reg_n 0 0
+put pe_has_qpath 0 0
+put pe_qpath_n 0 0
+
+ai = ulong 1
+while lt ai ac bound 64
+if eq pe_arg_eq ai pe_f_propose 1
+if ne get pe_mode 0 PE_MODE_NONE
+pe_err pe_e_flag
+ret 2
+end
+put pe_mode 0 PE_MODE_PROPOSE
+ai = add ai 1
+else
+if eq pe_arg_eq ai pe_f_verify 1
+if ne get pe_mode 0 PE_MODE_NONE
+pe_err pe_e_flag
+ret 2
+end
+put pe_mode 0 PE_MODE_VERIFY
+ai = add ai 1
+else
+if eq pe_arg_eq ai pe_f_accept 1
+if ne get pe_mode 0 PE_MODE_NONE
+pe_err pe_e_flag
+ret 2
+end
+put pe_mode 0 PE_MODE_ACCEPT
+ai = add ai 1
+if and lt ai ac eq get pe_has_id 0 0
+vn_a = argread ai pe_arg 0 63
+if and gt vn_a 0 ne get pe_arg 0 45
+uvn_a = ulong vn_a
+k = ulong 0
+while lt k uvn_a bound 64
+put pe_id k get pe_arg k
+k = add k 1
+end
+put pe_id_n 0 uvn_a
+put pe_has_id 0 1
+ai = add ai 1
+end
+end
+else
+if eq pe_arg_eq ai pe_f_reject 1
+if ne get pe_mode 0 PE_MODE_NONE
+pe_err pe_e_flag
+ret 2
+end
+put pe_mode 0 PE_MODE_REJECT
+ai = add ai 1
+if and lt ai ac eq get pe_has_id 0 0
+vn_r = argread ai pe_arg 0 63
+if and gt vn_r 0 ne get pe_arg 0 45
+uvn_r = ulong vn_r
+k = ulong 0
+while lt k uvn_r bound 64
+put pe_id k get pe_arg k
+k = add k 1
+end
+put pe_id_n 0 uvn_r
+put pe_has_id 0 1
+ai = add ai 1
+end
+end
+else
+if eq pe_arg_eq ai pe_f_list 1
+if ne get pe_mode 0 PE_MODE_NONE
+pe_err pe_e_flag
+ret 2
+end
+put pe_mode 0 PE_MODE_LIST
+ai = add ai 1
+else
+if eq pe_arg_eq ai pe_f_id 1
+if or ne get pe_has_id 0 0 ge add ai 1 ac
+pe_err pe_e_flag
+ret 2
+end
+vn = argread add ai 1 pe_arg 0 63
+if or le vn 0 gt vn 63
+pe_err pe_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 64
+put pe_id k get pe_arg k
+k = add k 1
+end
+put pe_id_n 0 uvn
+put pe_has_id 0 1
+ai = add ai 2
+else
+if eq pe_arg_eq ai pe_f_orig 1
+if or ne get pe_has_orig 0 0 ge add ai 1 ac
+pe_err pe_e_flag
+ret 2
+end
+vn = argread add ai 1 pe_arg 0 510
+if or le vn 0 gt vn 510
+pe_err pe_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put pe_orig k get pe_arg k
+k = add k 1
+end
+put pe_orig_n 0 uvn
+put pe_has_orig 0 1
+ai = add ai 2
+else
+if eq pe_arg_eq ai pe_f_prop 1
+if or ne get pe_has_prop 0 0 ge add ai 1 ac
+pe_err pe_e_flag
+ret 2
+end
+vn = argread add ai 1 pe_arg 0 510
+if or le vn 0 gt vn 510
+pe_err pe_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put pe_prop k get pe_arg k
+k = add k 1
+end
+put pe_prop_n 0 uvn
+put pe_has_prop 0 1
+ai = add ai 2
+else
+if eq pe_arg_eq ai pe_f_text 1
+if or ne get pe_has_text 0 0 ge add ai 1 ac
+pe_err pe_e_flag
+ret 2
+end
+vn = argread add ai 1 pe_arg 0 510
+if or le vn 0 gt vn 510
+pe_err pe_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put pe_text k get pe_arg k
+k = add k 1
+end
+put pe_text_n 0 uvn
+put pe_has_text 0 1
+ai = add ai 2
+else
+if eq pe_arg_eq ai pe_f_region 1
+if or ne get pe_has_reg 0 0 ge add ai 1 ac
+pe_err pe_e_flag
+ret 2
+end
+vn = argread add ai 1 pe_arg 0 63
+if or le vn 0 gt vn 63
+pe_err pe_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 64
+put pe_reg k get pe_arg k
+k = add k 1
+end
+put pe_reg_n 0 uvn
+put pe_has_reg 0 1
+ai = add ai 2
+else
+if eq pe_arg_eq ai pe_f_queue 1
+if or ne get pe_has_qpath 0 0 ge add ai 1 ac
+pe_err pe_e_flag
+ret 2
+end
+vn = argread add ai 1 pe_arg 0 510
+if or le vn 0 gt vn 510
+pe_err pe_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put pe_qpath k get pe_arg k
+k = add k 1
+end
+put pe_qpath_n 0 uvn
+put pe_has_qpath 0 1
+ai = add ai 2
+else
+pe_err pe_e_flag
+ret 2
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+end
+
+if eq get pe_has_qpath 0 0
+dn = len pe_t_def_q
+k = ulong 0
+while lt k dn bound 32
+put pe_qpath k get pe_t_def_q k
+k = add k 1
+end
+put pe_qpath_n 0 dn
+end
+
+m = get pe_mode 0
+if eq m PE_MODE_PROPOSE
+ret pe_do_propose
+end
+if eq m PE_MODE_VERIFY
+ret pe_do_verify
+end
+if eq m PE_MODE_ACCEPT
+ret pe_do_accept
+end
+if eq m PE_MODE_REJECT
+ret pe_do_reject
+end
+if eq m PE_MODE_LIST
+ret pe_do_list
+end
+pe_err pe_e_usage
+ret 2
+end

@@ -706,3 +706,54 @@ end
 i = add i 1
 end
 end
+
+note Image format detection and RGB24 -> RGBA32 helpers for transparent JPEG/PNG --ref/--init auto-decode.
+const WIO_IMG_UNKNOWN ulong 0
+const WIO_IMG_PNG     ulong 1
+const WIO_IMG_JPEG    ulong 2
+
+fn wio_is_jpeg_magic buf view uchar * n ulong to bool
+if or lt n 3 lt len buf 3
+ret false
+end
+ret and eq get buf 0 255 and eq get buf 1 216 eq get buf 2 255
+end
+
+fn wio_is_png_magic buf view uchar * n ulong to bool
+if or lt n 8 lt len buf 8
+ret false
+end
+if or ne get buf 0 137 or ne get buf 1 80 or ne get buf 2 78 ne get buf 3 71
+ret false
+end
+ret and eq get buf 4 13 and eq get buf 5 10 and eq get buf 6 26 eq get buf 7 10
+end
+
+fn wio_detect_img_fmt buf view uchar * n ulong to ulong
+if wio_is_jpeg_magic buf n
+ret WIO_IMG_JPEG
+end
+if wio_is_png_magic buf n
+ret WIO_IMG_PNG
+end
+ret WIO_IMG_UNKNOWN
+end
+
+fn wio_rgb_to_rgba rgb view uchar * w ulong h ulong dst edit uchar * to bool
+if or eq w 0 or eq h 0 or gt w 4096 gt h 4096
+ret false
+end
+npix = mul w h
+if or lt len rgb mul npix 3 lt len dst mul npix 4
+ret false
+end
+for p ulong npix bound 16777216
+sp = mul p 3
+dp = mul p 4
+put dst dp get rgb sp
+put dst add dp 1 get rgb add sp 1
+put dst add dp 2 get rgb add sp 2
+put dst add dp 3 255
+end
+ret true
+end
