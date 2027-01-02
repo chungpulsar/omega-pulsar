@@ -1,0 +1,602 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Intel Xe2 128-bit EU Instruction Encoder Foundation.
+note
+note Encodes 128-bit (lo64, hi64 = 4 x uint) instructions into a 16B-aligned
+note code buffer with fail-closed validation on GRF bounds (r0..r255),
+note exec size (SIMD1..SIMD32), data types (UD/D/F/HF), SWSB byte packing,
+note alignment, and buffer overflow.
+note
+note Uses XEI_ / xei_ prefixes for zero collision with other src/gpu/*.om units.
+note Live Intel Arc Xe/Xe2 silicon execution is BLOCKED_HARDWARE on non-Arc hosts;
+note instruction field slots and LSC descriptors follow a clean-room Gen12+/Xe2
+note contract and are provisional until verified on physical Arc hardware.
+note
+note 128-bit Instruction Word Layout (little-endian 4 x uint):
+note   w0 (bits [31:0]):
+note     [6:0]   opcode (7 bits)
+note     [10:7]  flag/pred control (4 bits)
+note     [13:11] exec_size (0=SIMD1, 1=SIMD2, 2=SIMD4, 3=SIMD8, 4=SIMD16, 5=SIMD32)
+note     [17:14] cond_mod / math_fn / sync_fc (4 bits)
+note     [20:18] dst_type (0=UD, 1=D, 2=F, 3=HF)
+note     [23:21] src0_type (0=UD, 1=D, 2=F, 3=HF)
+note     [31:24] SWSB byte (8 bits, 0..255)
+note   w1 (bits [63:32]):
+note     [7:0]   dst_reg (r0..r255)
+note     [15:8]  src0_reg (r0..r255)
+note     [23:16] src1_reg (r0..r255)
+note     [26:24] src1_type (0=UD, 1=D, 2=F, 3=HF)
+note     [29:27] src2_type (0=UD, 1=D, 2=F, 3=HF)
+note     [30]    is_imm (1 = 32-bit immediate in w2)
+note     [31]    eot (1 = End-Of-Thread marker on send_eot)
+note   w2 (bits [95:64]):
+note     mad: [7:0] src2_reg; mov_imm: imm32; jmpi: rel_bytes;
+note     send/send_eot: 32-bit message descriptor (bit 31 = EOT); sync_bar: bar_id
+note   w3 (bits [127:96]):
+note     send/send_eot: [3:0] SFID, [11:4] src1_reg; cmp/sel: [3:0] flag_reg, [7:4] cond
+
+const XEI_CODE_CAP  ulong 131072
+const XEI_MAX_INSNS ulong 8192
+const XEI_MAX_GRF   uint 255
+
+note Error codes
+const XEI_ERR_NONE     uint 0
+const XEI_ERR_REG      uint 1
+const XEI_ERR_EXEC     uint 2
+const XEI_ERR_TYPE     uint 3
+const XEI_ERR_SWSB     uint 4
+const XEI_ERR_OPERAND  uint 5
+const XEI_ERR_OVERFLOW uint 6
+const XEI_ERR_ALIGN    uint 7
+
+note Execution sizes (SIMD1..SIMD32)
+const XEI_EXEC_1       uint 0
+const XEI_EXEC_2       uint 1
+const XEI_EXEC_4       uint 2
+const XEI_EXEC_8       uint 3
+const XEI_EXEC_16      uint 4
+const XEI_EXEC_32      uint 5
+const XEI_EXEC_INVALID uint 0xff
+
+note Data types
+const XEI_TYPE_UD uint 0
+const XEI_TYPE_D  uint 1
+const XEI_TYPE_F  uint 2
+const XEI_TYPE_HF uint 3
+
+note SWSB modes (8-bit Software Scoreboard byte)
+const XEI_SWSB_REGDIST uint 0
+const XEI_SWSB_SET     uint 1
+const XEI_SWSB_SRC     uint 2
+const XEI_SWSB_DST     uint 3
+const XEI_SWSB_BOTH    uint 4
+const XEI_SWSB_INVALID uint 0xffffffff
+
+note Gen12+/Xe2 EU opcodes (7-bit primary opcode field)
+const XEI_OP_SYNC uint 0x01
+const XEI_OP_JMPI uint 0x20
+const XEI_OP_SEND uint 0x31
+const XEI_OP_MATH uint 0x38
+const XEI_OP_ADD  uint 0x40
+const XEI_OP_MUL  uint 0x41
+const XEI_OP_MAD  uint 0x5b
+const XEI_OP_NOP  uint 0x60
+const XEI_OP_MOV  uint 0x61
+const XEI_OP_SEL  uint 0x62
+const XEI_OP_AND  uint 0x65
+const XEI_OP_OR   uint 0x66
+const XEI_OP_XOR  uint 0x67
+const XEI_OP_SHR  uint 0x68
+const XEI_OP_SHL  uint 0x69
+const XEI_OP_CMP  uint 0x70
+
+note Conditional modifier codes (for cmp)
+const XEI_COND_NONE uint 0
+const XEI_COND_Z    uint 1
+const XEI_COND_NZ   uint 2
+const XEI_COND_G    uint 3
+const XEI_COND_GE   uint 4
+const XEI_COND_L    uint 5
+const XEI_COND_LE   uint 6
+
+note Extended math sub-functions
+const XEI_MATH_INV  uint 1
+const XEI_MATH_LOG  uint 2
+const XEI_MATH_EXP  uint 3
+const XEI_MATH_SQRT uint 4
+const XEI_MATH_RSQ  uint 5
+
+note Sync sub-functions
+const XEI_SYNC_NOP uint 0
+const XEI_SYNC_BAR uint 4
+
+note Shared Function IDs (SFID) & LSC message opcodes
+const XEI_SFID_TS   uint 0x03
+const XEI_SFID_UGM  uint 0x0d
+const XEI_SFID_SLM  uint 0x0e
+
+const XEI_LSC_LOAD  uint 0x00
+const XEI_LSC_STORE uint 0x04
+const XEI_EOT_BIT   uint 0x80000000
+
+global xeiCode uchar 131072
+global xeiIp   ulong 1
+global xeiErr  uint 1
+global xeiDefSwsb uint 1
+
+note =========================================================================
+note SWSB (Software Scoreboard) 8-bit Dependency Byte Packer & Unpackers
+note   mode=0 (REGDIST): 0x00..0x07 (reg_dist 0..7, sbid=0)
+note   mode=1 (SET):     0x80..0x9f (sbid 0..31, reg_dist=0)
+note   mode=2 (SRC):     0x20..0x3f (sbid 0..31, reg_dist=0)
+note   mode=3 (DST):     0x40..0x5f (sbid 0..31, reg_dist=0)
+note   mode=4 (BOTH):    0x60..0x7f (sbid 0..31, reg_dist=0)
+note =========================================================================
+
+fn xei_swsb reg_dist uint sbid uint mode uint to uint
+  if eq mode XEI_SWSB_REGDIST
+    if or gt reg_dist 7 gt sbid 0
+      ret XEI_SWSB_INVALID
+    end
+    ret reg_dist
+  end
+  if or gt mode XEI_SWSB_BOTH or gt sbid 31 gt reg_dist 0
+    ret XEI_SWSB_INVALID
+  end
+  if eq mode XEI_SWSB_SET
+    ret or uint 0x80 sbid
+  end
+  if eq mode XEI_SWSB_SRC
+    ret or uint 0x20 sbid
+  end
+  if eq mode XEI_SWSB_DST
+    ret or uint 0x40 sbid
+  end
+  ret or uint 0x60 sbid
+end
+
+fn xei_swsb_valid swsb uint to bool
+  ret le swsb 255
+end
+
+fn xei_swsb_mode swsb uint to uint
+  if gt swsb 255
+    ret 0xff
+  end
+  if lt swsb 8
+    ret XEI_SWSB_REGDIST
+  end
+  top = and swsb 0xe0
+  if eq top 0x80
+    ret XEI_SWSB_SET
+  end
+  if eq top 0x20
+    ret XEI_SWSB_SRC
+  end
+  if eq top 0x40
+    ret XEI_SWSB_DST
+  end
+  if eq top 0x60
+    ret XEI_SWSB_BOTH
+  end
+  ret 0xff
+end
+
+fn xei_swsb_sbid swsb uint to uint
+  if or gt swsb 255 lt swsb 0x20
+    ret 0
+  end
+  ret and swsb 0x1f
+end
+
+fn xei_swsb_dist swsb uint to uint
+  if gt swsb 7
+    ret 0
+  end
+  ret swsb
+end
+
+note =========================================================================
+note State Management, Validation & Packing Helpers
+note =========================================================================
+
+fn xei_pack_lo64 w0 uint w1 uint to ulong
+  ret or ulong w0 shl ulong w1 32
+end
+
+fn xei_pack_hi64 w2 uint w3 uint to ulong
+  ret or ulong w2 shl ulong w3 32
+end
+
+fn xei_exec_from_width width uint to uint
+  if eq width 1
+    ret XEI_EXEC_1
+  end
+  if eq width 2
+    ret XEI_EXEC_2
+  end
+  if eq width 4
+    ret XEI_EXEC_4
+  end
+  if eq width 8
+    ret XEI_EXEC_8
+  end
+  if eq width 16
+    ret XEI_EXEC_16
+  end
+  if eq width 32
+    ret XEI_EXEC_32
+  end
+  ret XEI_EXEC_INVALID
+end
+
+fn xei_fail err uint to bool
+  if eq get xeiErr 0 XEI_ERR_NONE
+    put xeiErr 0 err
+  end
+  ret false
+end
+
+fn xei_chk_reg r uint to bool
+  if gt r XEI_MAX_GRF
+    ret xei_fail XEI_ERR_REG
+  end
+  ret true
+end
+
+fn xei_chk_exec ex uint to bool
+  if gt ex XEI_EXEC_32
+    ret xei_fail XEI_ERR_EXEC
+  end
+  ret true
+end
+
+fn xei_chk_type dt uint to bool
+  if gt dt XEI_TYPE_HF
+    ret xei_fail XEI_ERR_TYPE
+  end
+  ret true
+end
+
+fn xei_chk_swsb swsb uint to bool
+  if not xei_swsb_valid swsb
+    ret xei_fail XEI_ERR_SWSB
+  end
+  ret true
+end
+
+fn xei_reset to void
+  put xeiIp 0 0
+  put xeiErr 0 XEI_ERR_NONE
+  put xeiDefSwsb 0 0
+end
+
+fn xei_get_insns to ulong
+  ret get xeiIp 0
+end
+
+fn xei_get_err to uint
+  ret get xeiErr 0
+end
+
+fn xei_clear_err to void
+  put xeiErr 0 XEI_ERR_NONE
+end
+
+fn xei_set_def_swsb swsb uint to bool
+  if not xei_chk_swsb swsb
+    ret false
+  end
+  put xeiDefSwsb 0 swsb
+  ret true
+end
+
+fn xei_get_def_swsb to uint
+  ret get xeiDefSwsb 0
+end
+
+fn xei_emit_raw w0 uint w1 uint w2 uint w3 uint to bool
+  ip = get xeiIp 0
+  pos = mul ip 16
+  if gt add pos 16 XEI_CODE_CAP
+    ret xei_fail XEI_ERR_OVERFLOW
+  end
+  for i ulong 4 bound 4
+    sh = mul i 8
+    put xeiCode add pos i uchar and shr w0 sh 255
+    put xeiCode add add pos 4 i uchar and shr w1 sh 255
+    put xeiCode add add pos 8 i uchar and shr w2 sh 255
+    put xeiCode add add pos 12 i uchar and shr w3 sh 255
+  end
+  put xeiIp 0 add ip 1
+  ret true
+end
+
+fn xei_insn_word idx ulong word_idx ulong to uint
+  if or ge idx get xeiIp 0 ge word_idx 4
+    ret 0
+  end
+  pos = add mul idx 16 mul word_idx 4
+  v = uint 0
+  for i ulong 4 bound 4
+    v = or v shl uint get xeiCode add pos i mul i 8
+  end
+  ret v
+end
+
+fn xei_insn_lo64 idx ulong to ulong
+  ret xei_pack_lo64 xei_insn_word idx 0 xei_insn_word idx 1
+end
+
+fn xei_insn_hi64 idx ulong to ulong
+  ret xei_pack_hi64 xei_insn_word idx 2 xei_insn_word idx 3
+end
+
+fn xei_copy_code dst edit uchar * cap ulong to ulong
+  if ne get xeiErr 0 XEI_ERR_NONE
+    ret 0
+  end
+  nbytes = mul get xeiIp 0 16
+  if gt nbytes cap
+    ign = xei_fail XEI_ERR_OVERFLOW
+    ret 0
+  end
+  for i ulong nbytes bound 131072
+    put dst i get xeiCode i
+  end
+  ret nbytes
+end
+
+fn xei_mk_w0 op uint ex uint mod uint dt uint swsb uint to uint
+  a = or and op 0x7f shl and ex 7 11
+  b = or shl and mod 0x0f 14 shl and dt 7 18
+  c = or shl and dt 7 21 shl and swsb 0xff 24
+  ret or or a b c
+end
+
+fn xei_mk_w1 dst uint src0 uint src1 uint dt uint is_imm uint to uint
+  a = or and dst 0xff shl and src0 0xff 8
+  b = or shl and src1 0xff 16 shl and dt 7 24
+  c = or shl and dt 7 27 shl and is_imm 1 30
+  ret or or a b c
+end
+
+note Internal 2-src ALU emitter
+fn xei_emit_alu2 op uint ex uint dt uint dst uint s0 uint s1 uint swsb uint to bool
+  if or not xei_chk_exec ex not xei_chk_type dt
+    ret false
+  end
+  if or not xei_chk_swsb swsb or not xei_chk_reg dst or not xei_chk_reg s0 not xei_chk_reg s1
+    ret false
+  end
+  w0 = xei_mk_w0 op ex 0 dt swsb
+  w1 = xei_mk_w1 dst s0 s1 dt 0
+  ret xei_emit_raw w0 w1 0 0
+end
+
+note =========================================================================
+note Core Xe2 Compute EU Instruction Encoders
+note =========================================================================
+
+fn xei_nop swsb uint to bool
+  if not xei_chk_swsb swsb
+    ret false
+  end
+  w0 = xei_mk_w0 XEI_OP_NOP XEI_EXEC_1 0 XEI_TYPE_UD swsb
+  ret xei_emit_raw w0 0 0 0
+end
+
+fn xei_mov ex uint dt uint dst uint src0 uint swsb uint to bool
+  if or not xei_chk_exec ex not xei_chk_type dt
+    ret false
+  end
+  if or not xei_chk_swsb swsb or not xei_chk_reg dst not xei_chk_reg src0
+    ret false
+  end
+  w0 = xei_mk_w0 XEI_OP_MOV ex 0 dt swsb
+  w1 = xei_mk_w1 dst src0 0 dt 0
+  ret xei_emit_raw w0 w1 0 0
+end
+
+fn xei_mov_imm ex uint dt uint dst uint imm uint swsb uint to bool
+  if or not xei_chk_exec ex not xei_chk_type dt
+    ret false
+  end
+  if or not xei_chk_swsb swsb not xei_chk_reg dst
+    ret false
+  end
+  w0 = xei_mk_w0 XEI_OP_MOV ex 0 dt swsb
+  w1 = xei_mk_w1 dst 0 0 dt 1
+  ret xei_emit_raw w0 w1 imm 0
+end
+
+fn xei_add ex uint dt uint dst uint s0 uint s1 uint swsb uint to bool
+  ret xei_emit_alu2 XEI_OP_ADD ex dt dst s0 s1 swsb
+end
+
+fn xei_mul ex uint dt uint dst uint s0 uint s1 uint swsb uint to bool
+  ret xei_emit_alu2 XEI_OP_MUL ex dt dst s0 s1 swsb
+end
+
+fn xei_mad ex uint dt uint dst uint s0 uint s1 uint s2 uint swsb uint to bool
+  if or not xei_chk_exec ex not xei_chk_type dt
+    ret false
+  end
+  if or not xei_chk_swsb swsb or not xei_chk_reg dst or not xei_chk_reg s0 or not xei_chk_reg s1 not xei_chk_reg s2
+    ret false
+  end
+  w0 = xei_mk_w0 XEI_OP_MAD ex 0 dt swsb
+  w1 = xei_mk_w1 dst s0 s1 dt 0
+  ret xei_emit_raw w0 w1 and s2 0xff 0
+end
+
+fn xei_and ex uint dt uint dst uint s0 uint s1 uint swsb uint to bool
+  ret xei_emit_alu2 XEI_OP_AND ex dt dst s0 s1 swsb
+end
+
+fn xei_or ex uint dt uint dst uint s0 uint s1 uint swsb uint to bool
+  ret xei_emit_alu2 XEI_OP_OR ex dt dst s0 s1 swsb
+end
+
+fn xei_xor ex uint dt uint dst uint s0 uint s1 uint swsb uint to bool
+  ret xei_emit_alu2 XEI_OP_XOR ex dt dst s0 s1 swsb
+end
+
+fn xei_shl ex uint dt uint dst uint s0 uint s1 uint swsb uint to bool
+  ret xei_emit_alu2 XEI_OP_SHL ex dt dst s0 s1 swsb
+end
+
+fn xei_shr ex uint dt uint dst uint s0 uint s1 uint swsb uint to bool
+  ret xei_emit_alu2 XEI_OP_SHR ex dt dst s0 s1 swsb
+end
+
+fn xei_cmp ex uint dt uint cond uint flag_r uint s0 uint s1 uint swsb uint to bool
+  if or not xei_chk_exec ex not xei_chk_type dt
+    ret false
+  end
+  if or not xei_chk_swsb swsb or not xei_chk_reg s0 not xei_chk_reg s1
+    ret false
+  end
+  if or eq cond XEI_COND_NONE or gt cond XEI_COND_LE gt flag_r 3
+    ret xei_fail XEI_ERR_OPERAND
+  end
+  w0 = xei_mk_w0 XEI_OP_CMP ex cond dt swsb
+  w0 = or w0 shl flag_r 7
+  w1 = xei_mk_w1 0 s0 s1 dt 0
+  w3 = or and flag_r 3 shl cond 4
+  ret xei_emit_raw w0 w1 0 w3
+end
+
+fn xei_sel ex uint dt uint flag_r uint dst uint s0 uint s1 uint swsb uint to bool
+  if or not xei_chk_exec ex not xei_chk_type dt
+    ret false
+  end
+  if or not xei_chk_swsb swsb or not xei_chk_reg dst or not xei_chk_reg s0 not xei_chk_reg s1
+    ret false
+  end
+  if gt flag_r 3
+    ret xei_fail XEI_ERR_OPERAND
+  end
+  w0 = xei_mk_w0 XEI_OP_SEL ex 0 dt swsb
+  w0 = or w0 shl flag_r 7
+  w1 = xei_mk_w1 dst s0 s1 dt 0
+  ret xei_emit_raw w0 w1 0 and flag_r 3
+end
+
+fn xei_math ex uint dt uint fn_id uint dst uint s0 uint swsb uint to bool
+  if or not xei_chk_exec ex not xei_chk_type dt
+    ret false
+  end
+  if or not xei_chk_swsb swsb or not xei_chk_reg dst not xei_chk_reg s0
+    ret false
+  end
+  if or eq fn_id 0 gt fn_id XEI_MATH_RSQ
+    ret xei_fail XEI_ERR_OPERAND
+  end
+  w0 = xei_mk_w0 XEI_OP_MATH ex fn_id dt swsb
+  w1 = xei_mk_w1 dst s0 0 dt 0
+  ret xei_emit_raw w0 w1 0 0
+end
+
+note =========================================================================
+note LSC Message Descriptor & Send / Barrier / Branch / EOT Encoders
+note   desc[5:0]   = LSC opcode (0x00=load, 0x04=store)
+note   desc[11:9]  = data size (2 = D32)
+note   desc[15:12] = addr size (2 = A32 for SLM, 3 = A64 for UGM)
+note   desc[23:20] = msg_len (1..15)
+note   desc[31]    = EOT bit (1 = terminate thread)
+note =========================================================================
+
+fn xei_lsc_desc op uint data_sz uint addr_sz uint msg_len uint to uint
+  a = or and op 0x3f shl and data_sz 7 9
+  b = or shl and addr_sz 7 12 shl and msg_len 0x0f 20
+  ret or a b
+end
+
+fn xei_send ex uint sfid uint dst uint s0 uint s1 uint desc uint swsb uint to bool
+  if or not xei_chk_exec ex not xei_chk_swsb swsb
+    ret false
+  end
+  if or not xei_chk_reg dst or not xei_chk_reg s0 not xei_chk_reg s1
+    ret false
+  end
+  if gt sfid 15
+    ret xei_fail XEI_ERR_OPERAND
+  end
+  w0 = xei_mk_w0 XEI_OP_SEND ex sfid XEI_TYPE_UD swsb
+  w1 = xei_mk_w1 dst s0 s1 XEI_TYPE_UD 0
+  if ne and desc XEI_EOT_BIT 0
+    w1 = or w1 XEI_EOT_BIT
+  end
+  w3 = or and sfid 0x0f shl and s1 0xff 4
+  ret xei_emit_raw w0 w1 desc w3
+end
+
+fn xei_send_ugm_load ex uint dst uint addr_r uint msg_len uint swsb uint to bool
+  if or eq msg_len 0 gt msg_len 15
+    ret xei_fail XEI_ERR_OPERAND
+  end
+  desc = xei_lsc_desc XEI_LSC_LOAD 2 3 msg_len
+  ret xei_send ex XEI_SFID_UGM dst addr_r 0 desc swsb
+end
+
+fn xei_send_ugm_store ex uint addr_r uint data_r uint msg_len uint swsb uint to bool
+  if or eq msg_len 0 gt msg_len 15
+    ret xei_fail XEI_ERR_OPERAND
+  end
+  desc = xei_lsc_desc XEI_LSC_STORE 2 3 msg_len
+  ret xei_send ex XEI_SFID_UGM 0 addr_r data_r desc swsb
+end
+
+fn xei_send_slm_load ex uint dst uint addr_r uint msg_len uint swsb uint to bool
+  if or eq msg_len 0 gt msg_len 15
+    ret xei_fail XEI_ERR_OPERAND
+  end
+  desc = xei_lsc_desc XEI_LSC_LOAD 2 2 msg_len
+  ret xei_send ex XEI_SFID_SLM dst addr_r 0 desc swsb
+end
+
+fn xei_send_slm_store ex uint addr_r uint data_r uint msg_len uint swsb uint to bool
+  if or eq msg_len 0 gt msg_len 15
+    ret xei_fail XEI_ERR_OPERAND
+  end
+  desc = xei_lsc_desc XEI_LSC_STORE 2 2 msg_len
+  ret xei_send ex XEI_SFID_SLM 0 addr_r data_r desc swsb
+end
+
+fn xei_sync_bar ex uint bar_id uint swsb uint to bool
+  if or not xei_chk_exec ex not xei_chk_swsb swsb
+    ret false
+  end
+  if gt bar_id 15
+    ret xei_fail XEI_ERR_OPERAND
+  end
+  w0 = xei_mk_w0 XEI_OP_SYNC ex XEI_SYNC_BAR XEI_TYPE_UD swsb
+  ret xei_emit_raw w0 0 bar_id 0
+end
+
+fn xei_jmpi rel_bytes int swsb uint to bool
+  if not xei_chk_swsb swsb
+    ret false
+  end
+  l_rel = long rel_bytes
+  if lt l_rel 0
+    l_rel = add l_rel 4294967296
+  end
+  u_rel = uint l_rel
+  if ne and u_rel 15 0
+    ret xei_fail XEI_ERR_ALIGN
+  end
+  w0 = xei_mk_w0 XEI_OP_JMPI XEI_EXEC_1 0 XEI_TYPE_D swsb
+  ret xei_emit_raw w0 0 u_rel 0
+end
+
+fn xei_send_eot ex uint src0 uint swsb uint to bool
+  if or not xei_chk_exec ex or not xei_chk_reg src0 not xei_chk_swsb swsb
+    ret false
+  end
+  w0 = xei_mk_w0 XEI_OP_SEND ex XEI_SFID_TS XEI_TYPE_UD swsb
+  w1 = or xei_mk_w1 0 src0 0 XEI_TYPE_UD 0 XEI_EOT_BIT
+  w2 = XEI_EOT_BIT
+  w3 = and XEI_SFID_TS 0x0f
+  ret xei_emit_raw w0 w1 w2 w3
+end

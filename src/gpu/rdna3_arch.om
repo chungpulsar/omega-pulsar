@@ -1,0 +1,486 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega AMD RDNA 3 / RDNA 4 (GFX11 / GFX12) Architecture Table,
+note Linux /dev/kfd (AMDKFD_IOC_*) constants, and 64-byte HSA AQL Packet Builder/Validator.
+note Uses amd_ / RDNA3_ prefixes for zero collision with NVIDIA/Vulkan src/gpu/*.om modules.
+note Live AMD RDNA 3/4 silicon execution is BLOCKED_HARDWARE on non-AMD hosts.
+
+note AMD GFX11 (RDNA 3) and GFX12 (RDNA 4) architecture IDs
+const RDNA3_GFX_NAVI31 ulong 0x1100
+const RDNA3_GFX_NAVI32 ulong 0x1101
+const RDNA3_GFX_NAVI33 ulong 0x1102
+const RDNA3_GFX_NAVI44 ulong 0x1200
+const RDNA3_GFX_NAVI48 ulong 0x1201
+
+const RDNA3_CHIP_COUNT ulong 5
+const RDNA3_WAVE_SIZE ulong 32
+const RDNA3_MAX_WORKGROUP_SIZE uint 1024
+const RDNA3_MAX_LDS_BYTES uint 65536
+const RDNA3_KERNEL_ALIGN ulong 64
+const RDNA3_KERNARG_ALIGN ulong 8
+const RDNA3_VA_BITS_LIMIT ulong 281474976710656
+
+note Linux /dev/kfd ioctl construction (_IOC: dir[31:30] | size[29:16] | type[15:8] | nr[7:0])
+const RDNA3_KFD_IOC_TYPE uint 0x4b
+const RDNA3_KFD_IOC_NONE uint 0
+const RDNA3_KFD_IOC_WRITE uint 1
+const RDNA3_KFD_IOC_READ uint 2
+const RDNA3_KFD_IOC_RW uint 3
+
+note Exact Linux x86_64 UAPI values from include/uapi/linux/kfd_ioctl.h (ABI 1.23)
+note Note: CREATE_QUEUE grew from 88B (0xc0584b02, ABI 1.16) to 96B (0xc0604b02, ABI 1.22+).
+const RDNA3_KFD_IOC_GET_VERSION uint 0x80084b01
+const RDNA3_KFD_IOC_CREATE_QUEUE uint 0xc0604b02
+const RDNA3_KFD_IOC_DESTROY_QUEUE uint 0xc0084b03
+const RDNA3_KFD_IOC_ACQUIRE_VM uint 0x40084b15
+const RDNA3_KFD_IOC_ALLOC_MEMORY_OF_GPU uint 0xc0284b16
+const RDNA3_KFD_IOC_FREE_MEMORY_OF_GPU uint 0x40084b17
+const RDNA3_KFD_IOC_MAP_MEMORY_TO_GPU uint 0xc0184b18
+const RDNA3_KFD_IOC_UNMAP_MEMORY_FROM_GPU uint 0xc0184b19
+
+note KFD queue types
+const RDNA3_KFD_QUEUE_TYPE_COMPUTE uint 0
+const RDNA3_KFD_QUEUE_TYPE_SDMA uint 1
+const RDNA3_KFD_QUEUE_TYPE_COMPUTE_AQL uint 2
+
+note KFD memory allocation flags
+const RDNA3_KFD_MEM_VRAM uint 1
+const RDNA3_KFD_MEM_GTT uint 2
+const RDNA3_KFD_MEM_USERPTR uint 4
+const RDNA3_KFD_MEM_DOORBELL uint 8
+const RDNA3_KFD_MEM_AQL_QUEUE uint 0x08000000
+const RDNA3_KFD_MEM_PUBLIC uint 0x20000000
+const RDNA3_KFD_MEM_EXECUTABLE uint 0x40000000
+const RDNA3_KFD_MEM_WRITABLE uint 0x80000000
+
+note HSA AQL packet constants (64 bytes = 16 x uint32)
+const RDNA3_AQL_PACKET_WORDS ulong 16
+const RDNA3_AQL_PACKET_BYTES ulong 64
+const RDNA3_HSA_PACKET_TYPE_INVALID uint 1
+const RDNA3_HSA_PACKET_TYPE_KERNEL_DISPATCH uint 2
+const RDNA3_HSA_PACKET_TYPE_BARRIER_AND uint 3
+const RDNA3_HSA_FENCE_SCOPE_NONE uint 0
+const RDNA3_HSA_FENCE_SCOPE_AGENT uint 1
+const RDNA3_HSA_FENCE_SCOPE_SYSTEM uint 2
+
+note GFX11/GFX12 chip table (idx 0..4):
+note   0: Navi 31 (0x1100) RX 7900 XTX/XT   96/84 CUs  24/20 GB
+note   1: Navi 32 (0x1101) RX 7800 XT/7700 60/54 CUs  16/12 GB
+note   2: Navi 33 (0x1102) RX 7600         32 CUs      8 GB
+note   3: Navi 48 (0x1201) RX 9070 XT/9070 64/56 CUs  16 GB
+note   4: Navi 44 (0x1200) RX 9060 XT      32 CUs      8/16 GB
+global amdChipGfxId ulong 5
+global amdChipGen ulong 5
+global amdChipMinCus ulong 5
+global amdChipMaxCus ulong 5
+global amdChipMinVramGb ulong 5
+global amdChipMaxVramGb ulong 5
+global amdChipLdsBytes ulong 5
+global amdChipWaveSize ulong 5
+global amdTableReady ulong 1
+
+fn amd_init_table to void
+  if ne get amdTableReady 0 0
+    ret
+  end
+  put amdChipGfxId 0 RDNA3_GFX_NAVI31
+  put amdChipGen 0 11
+  put amdChipMinCus 0 84
+  put amdChipMaxCus 0 96
+  put amdChipMinVramGb 0 20
+  put amdChipMaxVramGb 0 24
+  put amdChipLdsBytes 0 ulong RDNA3_MAX_LDS_BYTES
+  put amdChipWaveSize 0 RDNA3_WAVE_SIZE
+
+  put amdChipGfxId 1 RDNA3_GFX_NAVI32
+  put amdChipGen 1 11
+  put amdChipMinCus 1 54
+  put amdChipMaxCus 1 60
+  put amdChipMinVramGb 1 12
+  put amdChipMaxVramGb 1 16
+  put amdChipLdsBytes 1 ulong RDNA3_MAX_LDS_BYTES
+  put amdChipWaveSize 1 RDNA3_WAVE_SIZE
+
+  put amdChipGfxId 2 RDNA3_GFX_NAVI33
+  put amdChipGen 2 11
+  put amdChipMinCus 2 32
+  put amdChipMaxCus 2 32
+  put amdChipMinVramGb 2 8
+  put amdChipMaxVramGb 2 8
+  put amdChipLdsBytes 2 ulong RDNA3_MAX_LDS_BYTES
+  put amdChipWaveSize 2 RDNA3_WAVE_SIZE
+
+  put amdChipGfxId 3 RDNA3_GFX_NAVI48
+  put amdChipGen 3 12
+  put amdChipMinCus 3 56
+  put amdChipMaxCus 3 64
+  put amdChipMinVramGb 3 16
+  put amdChipMaxVramGb 3 16
+  put amdChipLdsBytes 3 ulong RDNA3_MAX_LDS_BYTES
+  put amdChipWaveSize 3 RDNA3_WAVE_SIZE
+
+  put amdChipGfxId 4 RDNA3_GFX_NAVI44
+  put amdChipGen 4 12
+  put amdChipMinCus 4 32
+  put amdChipMaxCus 4 32
+  put amdChipMinVramGb 4 8
+  put amdChipMaxVramGb 4 16
+  put amdChipLdsBytes 4 ulong RDNA3_MAX_LDS_BYTES
+  put amdChipWaveSize 4 RDNA3_WAVE_SIZE
+
+  put amdTableReady 0 1
+end
+
+fn amd_lookup_chip_idx gfx_id ulong to long
+  amd_init_table
+  for i ulong RDNA3_CHIP_COUNT bound 8
+    if eq get amdChipGfxId i gfx_id
+      ret long i
+    end
+  end
+  ret -1
+end
+
+fn amd_is_gfx11 gfx_id ulong to bool
+  if eq gfx_id RDNA3_GFX_NAVI31
+    ret true
+  end
+  if eq gfx_id RDNA3_GFX_NAVI32
+    ret true
+  end
+  if eq gfx_id RDNA3_GFX_NAVI33
+    ret true
+  end
+  ret false
+end
+
+fn amd_is_gfx12 gfx_id ulong to bool
+  if eq gfx_id RDNA3_GFX_NAVI44
+    ret true
+  end
+  if eq gfx_id RDNA3_GFX_NAVI48
+    ret true
+  end
+  ret false
+end
+
+fn amd_is_supported gfx_id ulong to bool
+  ret ge amd_lookup_chip_idx gfx_id 0
+end
+
+fn amd_chip_gen gfx_id ulong to ulong
+  idx = amd_lookup_chip_idx gfx_id
+  if lt idx 0
+    ret 0
+  end
+  ret get amdChipGen ulong idx
+end
+
+fn amd_chip_min_cus gfx_id ulong to ulong
+  idx = amd_lookup_chip_idx gfx_id
+  if lt idx 0
+    ret 0
+  end
+  ret get amdChipMinCus ulong idx
+end
+
+fn amd_chip_max_cus gfx_id ulong to ulong
+  idx = amd_lookup_chip_idx gfx_id
+  if lt idx 0
+    ret 0
+  end
+  ret get amdChipMaxCus ulong idx
+end
+
+fn amd_chip_min_vram_gb gfx_id ulong to ulong
+  idx = amd_lookup_chip_idx gfx_id
+  if lt idx 0
+    ret 0
+  end
+  ret get amdChipMinVramGb ulong idx
+end
+
+fn amd_chip_max_vram_gb gfx_id ulong to ulong
+  idx = amd_lookup_chip_idx gfx_id
+  if lt idx 0
+    ret 0
+  end
+  ret get amdChipMaxVramGb ulong idx
+end
+
+fn amd_chip_lds_bytes gfx_id ulong to ulong
+  idx = amd_lookup_chip_idx gfx_id
+  if lt idx 0
+    ret 0
+  end
+  ret get amdChipLdsBytes ulong idx
+end
+
+fn amd_chip_wave_size gfx_id ulong to ulong
+  idx = amd_lookup_chip_idx gfx_id
+  if lt idx 0
+    ret 0
+  end
+  ret get amdChipWaveSize ulong idx
+end
+
+fn amd_chip_sku_ok gfx_id ulong cus ulong vram_gb ulong to bool
+  if eq gfx_id RDNA3_GFX_NAVI31
+    if and eq cus 96 eq vram_gb 24
+      ret true
+    end
+    ret and eq cus 84 eq vram_gb 20
+  end
+  if eq gfx_id RDNA3_GFX_NAVI32
+    if and eq cus 60 eq vram_gb 16
+      ret true
+    end
+    ret and eq cus 54 eq vram_gb 12
+  end
+  if eq gfx_id RDNA3_GFX_NAVI33
+    ret and eq cus 32 eq vram_gb 8
+  end
+  if eq gfx_id RDNA3_GFX_NAVI48
+    if and eq cus 64 eq vram_gb 16
+      ret true
+    end
+    ret and eq cus 56 eq vram_gb 16
+  end
+  if eq gfx_id RDNA3_GFX_NAVI44
+    if and eq cus 32 eq vram_gb 8
+      ret true
+    end
+    ret and eq cus 32 eq vram_gb 16
+  end
+  ret false
+end
+
+note =========================================================================
+note Linux /dev/kfd ioctl encoder helper
+note =========================================================================
+
+fn amd_kfd_ioc dir uint nr uint sz uint to uint
+  a = or shl and dir 3 30 shl and sz 0x3fff 16
+  b = or shl RDNA3_KFD_IOC_TYPE 8 and nr 0xff
+  ret or a b
+end
+
+note =========================================================================
+note 64-byte HSA AQL Kernel Dispatch Packet (16 x uint32, HSA_LARGE_MODEL)
+note   w[0]      header[15:0] | setup[31:16]
+note   w[1]      workgroup_size_x[15:0] | workgroup_size_y[31:16]
+note   w[2]      workgroup_size_z[15:0] | reserved0[31:16]
+note   w[3..5]   grid_size_x, grid_size_y, grid_size_z
+note   w[6]      private_segment_size
+note   w[7]      group_segment_size (LDS bytes, <= 65536)
+note   w[8..9]   kernel_object (64-bit, non-zero, 64B-aligned)
+note   w[10..11] kernarg_address (64-bit, 8B-aligned)
+note   w[12..13] reserved2 (must be 0)
+note   w[14..15] completion_signal (64-bit)
+note =========================================================================
+
+fn amd_aql_get_u64 pkt view uint * word_idx ulong to ulong
+  lo = ulong get pkt word_idx
+  hi = ulong get pkt add word_idx 1
+  ret or lo shl hi 32
+end
+
+fn amd_aql_put_u64 pkt edit uint * word_idx ulong val ulong to void
+  put pkt word_idx uint and val 0xffffffff
+  put pkt add word_idx 1 uint shr val 32
+end
+
+fn amd_aql_init pkt edit uint * dims uint barrier uint acq uint rel uint to bool
+  if or lt dims 1 gt dims 3
+    ret false
+  end
+  if gt barrier 1
+    ret false
+  end
+  if or gt acq 2 gt rel 2
+    ret false
+  end
+  for i ulong RDNA3_AQL_PACKET_WORDS bound 16
+    put pkt i 0
+  end
+  hdr = or RDNA3_HSA_PACKET_TYPE_KERNEL_DISPATCH shl barrier 8
+  hdr = or hdr shl acq 9
+  hdr = or hdr shl rel 11
+  put pkt 0 or hdr shl dims 16
+  ret true
+end
+
+fn amd_aql_set_dims pkt edit uint * wgx uint wgy uint wgz uint gx uint gy uint gz uint to bool
+  if or eq wgx 0 or eq wgy 0 eq wgz 0
+    ret false
+  end
+  if or gt wgx 65535 or gt wgy 65535 gt wgz 65535
+    ret false
+  end
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  dims = and shr get pkt 0 16 3
+  if or lt dims 1 gt dims 3
+    ret false
+  end
+  if eq dims 1
+    if or ne wgy 1 or ne wgz 1 or ne gy 1 ne gz 1
+      ret false
+    end
+  end
+  if eq dims 2
+    if or ne wgz 1 ne gz 1
+      ret false
+    end
+  end
+  total = mul mul ulong wgx ulong wgy ulong wgz
+  if gt total ulong RDNA3_MAX_WORKGROUP_SIZE
+    ret false
+  end
+  put pkt 1 or wgx shl wgy 16
+  put pkt 2 wgz
+  put pkt 3 gx
+  put pkt 4 gy
+  put pkt 5 gz
+  ret true
+end
+
+fn amd_aql_set_mem pkt edit uint * priv_bytes uint group_bytes uint to bool
+  if gt group_bytes RDNA3_MAX_LDS_BYTES
+    ret false
+  end
+  put pkt 6 priv_bytes
+  put pkt 7 group_bytes
+  ret true
+end
+
+fn amd_aql_set_kernel pkt edit uint * kernel_obj ulong kernarg_addr ulong to bool
+  if or eq kernel_obj 0 ge kernel_obj RDNA3_VA_BITS_LIMIT
+    ret false
+  end
+  if ne and kernel_obj 63 0
+    ret false
+  end
+  if ge kernarg_addr RDNA3_VA_BITS_LIMIT
+    ret false
+  end
+  if ne and kernarg_addr 7 0
+    ret false
+  end
+  amd_aql_put_u64 pkt 8 kernel_obj
+  amd_aql_put_u64 pkt 10 kernarg_addr
+  ret true
+end
+
+fn amd_aql_set_signal pkt edit uint * sig_handle ulong to bool
+  amd_aql_put_u64 pkt 14 sig_handle
+  ret true
+end
+
+fn amd_aql_get_type pkt view uint * to uint
+  ret and get pkt 0 0xff
+end
+
+fn amd_aql_get_dims pkt view uint * to uint
+  ret and shr get pkt 0 16 3
+end
+
+fn amd_aql_get_group_bytes pkt view uint * to uint
+  ret get pkt 7
+end
+
+fn amd_aql_get_wg_threads pkt view uint * to ulong
+  wgx = ulong and get pkt 1 0xffff
+  wgy = ulong and shr get pkt 1 16 0xffff
+  wgz = ulong and get pkt 2 0xffff
+  ret mul mul wgx wgy wgz
+end
+
+fn amd_aql_get_kernel_obj pkt view uint * to ulong
+  ret amd_aql_get_u64 pkt 8
+end
+
+fn amd_aql_get_kernarg_addr pkt view uint * to ulong
+  ret amd_aql_get_u64 pkt 10
+end
+
+fn amd_aql_get_signal pkt view uint * to ulong
+  ret amd_aql_get_u64 pkt 14
+end
+
+fn amd_aql_validate pkt view uint * to bool
+  w0 = get pkt 0
+  hdr = and w0 0xffff
+  setup = shr w0 16
+  ptype = and hdr 0xff
+  if ne ptype RDNA3_HSA_PACKET_TYPE_KERNEL_DISPATCH
+    ret false
+  end
+  if ne and hdr 0xe000 0
+    ret false
+  end
+  acq = and shr hdr 9 3
+  rel = and shr hdr 11 3
+  if or gt acq 2 gt rel 2
+    ret false
+  end
+  if ne and setup 0xfffc 0
+    ret false
+  end
+  dims = and setup 3
+  if or lt dims 1 gt dims 3
+    ret false
+  end
+  w1 = get pkt 1
+  w2 = get pkt 2
+  if ne shr w2 16 0
+    ret false
+  end
+  wgx = and w1 0xffff
+  wgy = shr w1 16
+  wgz = and w2 0xffff
+  if or eq wgx 0 or eq wgy 0 eq wgz 0
+    ret false
+  end
+  total = mul mul ulong wgx ulong wgy ulong wgz
+  if gt total ulong RDNA3_MAX_WORKGROUP_SIZE
+    ret false
+  end
+  gx = get pkt 3
+  gy = get pkt 4
+  gz = get pkt 5
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  if eq dims 1
+    if or ne wgy 1 or ne wgz 1 or ne gy 1 ne gz 1
+      ret false
+    end
+  end
+  if eq dims 2
+    if or ne wgz 1 ne gz 1
+      ret false
+    end
+  end
+  if gt get pkt 7 RDNA3_MAX_LDS_BYTES
+    ret false
+  end
+  kobj = amd_aql_get_u64 pkt 8
+  if or eq kobj 0 ge kobj RDNA3_VA_BITS_LIMIT
+    ret false
+  end
+  if ne and kobj 63 0
+    ret false
+  end
+  karg = amd_aql_get_u64 pkt 10
+  if ge karg RDNA3_VA_BITS_LIMIT
+    ret false
+  end
+  if ne and karg 7 0
+    ret false
+  end
+  if ne amd_aql_get_u64 pkt 12 0
+    ret false
+  end
+  ret true
+end

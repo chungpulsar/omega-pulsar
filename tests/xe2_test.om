@@ -1,0 +1,526 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/xe2_arch.om (Intel Arc ACM/BMG/LNL table, DRM xe ioctls, COMPUTE_WALKER, IDD)
+note   src/gpu/xe2_enc.om  (Intel Xe2 128-bit EU instruction encoder & SWSB packer)
+note Live Intel Arc Xe/Xe2 silicon execution is BLOCKED_HARDWARE on non-Arc hosts.
+
+text t_xe2_pass "XE2_TEST PASS\n"
+text t_xe2_fail "XE2_TEST FAIL step="
+
+fn xe2_fail step ulong to int
+  ign = write 2 t_xe2_fail 0 len t_xe2_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn xe2_chk_insn idx ulong w0 uint w1 uint w2 uint w3 uint to bool
+  if ne xei_insn_word idx 0 w0
+    ret false
+  end
+  if ne xei_insn_word idx 1 w1
+    ret false
+  end
+  if ne xei_insn_word idx 2 w2
+    ret false
+  end
+  if ne xei_insn_word idx 3 w3
+    ret false
+  end
+  if ne xei_insn_lo64 idx xei_pack_lo64 w0 w1
+    ret false
+  end
+  if ne xei_insn_hi64 idx xei_pack_hi64 w2 w3
+    ret false
+  end
+  ret true
+end
+
+fn test_xe_chips_and_ioctls to int
+  note ACM-G10: Arc A770 (32 Xe-cores, 16 GB) & A750 (28 Xe-cores, 8 GB)
+  if ne xe_chip_arch XE_PCI_ACM_A770 XE_ARCH_ALCHEMIST
+    ret xe2_fail 1
+  end
+  if ne xe_chip_family XE_PCI_ACM_A770 XE_FAMILY_ACM_G10
+    ret xe2_fail 2
+  end
+  if ne xe_chip_cores XE_PCI_ACM_A770 32
+    ret xe2_fail 3
+  end
+  if ne xe_chip_vram_gb XE_PCI_ACM_A770 16
+    ret xe2_fail 4
+  end
+  if or not xe_chip_is_discrete XE_PCI_ACM_A770 xe_is_xe2 XE_PCI_ACM_A770
+    ret xe2_fail 5
+  end
+  if or ne xe_chip_cores XE_PCI_ACM_A750 28 ne xe_chip_vram_gb XE_PCI_ACM_A750 8
+    ret xe2_fail 6
+  end
+
+  note ACM-G11: Arc A380 (8 Xe-cores, 6 GB)
+  if or ne xe_chip_family XE_PCI_ACM_A380 XE_FAMILY_ACM_G11 ne xe_chip_cores XE_PCI_ACM_A380 8
+    ret xe2_fail 7
+  end
+  if or ne xe_chip_vram_gb XE_PCI_ACM_A380 6 not xe_is_xe_hpg XE_PCI_ACM_A380
+    ret xe2_fail 8
+  end
+
+  note BMG-G21: Arc B580 (20 Xe2-cores, 12 GB) & B570 (18 Xe2-cores, 10 GB)
+  if or ne xe_chip_arch XE_PCI_BMG_B580 XE_ARCH_BATTLEMAGE ne xe_chip_family XE_PCI_BMG_B580 XE_FAMILY_BMG_G21
+    ret xe2_fail 9
+  end
+  if or ne xe_chip_cores XE_PCI_BMG_B580 20 ne xe_chip_vram_gb XE_PCI_BMG_B580 12
+    ret xe2_fail 10
+  end
+  if or not xe_is_xe2 XE_PCI_BMG_B580 not xe_chip_is_discrete XE_PCI_BMG_B580
+    ret xe2_fail 11
+  end
+  if or ne xe_chip_cores XE_PCI_BMG_B570 18 ne xe_chip_vram_gb XE_PCI_BMG_B570 10
+    ret xe2_fail 12
+  end
+
+  note LNL-M: Lunar Lake Xe2 iGPU (0x64a0: 8 Xe2-cores, 0x6420: 7 Xe2-cores, unified memory)
+  if or ne xe_chip_arch XE_PCI_LNL_140V XE_ARCH_LUNARLAKE ne xe_chip_cores XE_PCI_LNL_140V 8
+    ret xe2_fail 13
+  end
+  if or not xe_is_xe2 XE_PCI_LNL_140V xe_chip_is_discrete XE_PCI_LNL_140V
+    ret xe2_fail 14
+  end
+  if or ne xe_chip_vram_gb XE_PCI_LNL_140V 0 ne xe_chip_cores XE_PCI_LNL_BASE 7
+    ret xe2_fail 15
+  end
+  if ne xe_chip_slm_cap XE_PCI_BMG_B580 XE_MAX_SLM_BYTES
+    ret xe2_fail 16
+  end
+
+  note Linux DRM xe ioctl constants verified algebraically against drm/xe_drm.h
+  if ne xe_ioc XE_DRM_IOC_RW XE_DRM_NR_DEVICE_QUERY XE_SZ_DEVICE_QUERY XE_IOCTL_DEVICE_QUERY
+    ret xe2_fail 20
+  end
+  if ne xe_ioc XE_DRM_IOC_RW XE_DRM_NR_GEM_CREATE XE_SZ_GEM_CREATE XE_IOCTL_GEM_CREATE
+    ret xe2_fail 21
+  end
+  if ne xe_ioc XE_DRM_IOC_RW XE_DRM_NR_GEM_MMAP_OFFSET XE_SZ_GEM_MMAP_OFFSET XE_IOCTL_GEM_MMAP_OFFSET
+    ret xe2_fail 22
+  end
+  if ne xe_ioc XE_DRM_IOC_RW XE_DRM_NR_VM_CREATE XE_SZ_VM_CREATE XE_IOCTL_VM_CREATE
+    ret xe2_fail 23
+  end
+  if ne xe_ioc XE_DRM_IOC_WRITE XE_DRM_NR_VM_BIND XE_SZ_VM_BIND XE_IOCTL_VM_BIND
+    ret xe2_fail 24
+  end
+  if ne xe_ioc XE_DRM_IOC_RW XE_DRM_NR_EXEC_QUEUE_CREATE XE_SZ_EXEC_QUEUE_CREATE XE_IOCTL_EXEC_QUEUE_CREATE
+    ret xe2_fail 25
+  end
+  if ne xe_ioc XE_DRM_IOC_WRITE XE_DRM_NR_EXEC XE_SZ_EXEC XE_IOCTL_EXEC
+    ret xe2_fail 26
+  end
+  if ne xe_ioc XE_DRM_IOC_RW XE_DRM_NR_WAIT_USER_FENCE XE_SZ_WAIT_USER_FENCE XE_IOCTL_WAIT_USER_FENCE
+    ret xe2_fail 27
+  end
+  note Linux UAPI drm/xe_drm.h defines DRM_XE_ENGINE_CLASS_COMPUTE = 4
+  if ne XE_ENGINE_CLASS_COMPUTE 4
+    ret xe2_fail 28
+  end
+  if or not xe_engine_class_is_compute 4 xe_engine_class_is_compute 3
+    ret xe2_fail 29
+  end
+  if ne xe_mi_batch_buffer_end 0x05000000
+    ret xe2_fail 30
+  end
+  ret 0
+end
+
+fn test_xe_walker_and_idd to int
+  cw = new uint 40 0
+  xe_walker_init cw
+  if not xe_walker_set_grid cw 64 16 1 16 16 2
+    ret xe2_fail 40
+  end
+  if not xe_walker_set_simd cw 16
+    ret xe2_fail 41
+  end
+  if ne xe_walker_simd cw 16
+    ret xe2_fail 42
+  end
+  if not xe_walker_set_kernel cw 0x0000001000010040
+    ret xe2_fail 43
+  end
+  if ne xe_walker_kernel_va cw 0x0000001000010040
+    ret xe2_fail 44
+  end
+  if not xe_walker_set_slm cw 131072
+    ret xe2_fail 45
+  end
+  if ne xe_walker_slm cw 131072
+    ret xe2_fail 46
+  end
+  if not xe_walker_validate cw
+    ret xe2_fail 47
+  end
+  note Check 512 threads / SIMD16 = 32 threads in group
+  if ne and get cw add XE_CW_IDD_DW 5 0x3ff 32
+    ret xe2_fail 48
+  end
+  note Switch to SIMD32: 512 / 32 = 16 threads in group
+  if not xe_walker_set_simd cw 32
+    ret xe2_fail 49
+  end
+  if ne and get cw add XE_CW_IDD_DW 5 0x3ff 16
+    ret xe2_fail 50
+  end
+  if not xe_walker_validate cw
+    ret xe2_fail 51
+  end
+  note Standalone INTERFACE_DESCRIPTOR_DATA (8 DW) round-trip
+  idd = new uint 8 0
+  xe_idd_init idd
+  if not xe_idd_set_kernel idd 0x0000002000040000
+    ret xe2_fail 52
+  end
+  if not xe_idd_set_threads idd 256 32
+    ret xe2_fail 53
+  end
+  if not xe_idd_set_slm idd 65536
+    ret xe2_fail 54
+  end
+  if not xe_idd_validate idd 32 256
+    ret xe2_fail 55
+  end
+  if not xe_walker_set_grid cw 8 8 1 16 16 1
+    ret xe2_fail 56
+  end
+  if not xe_idd_copy_to_walker idd cw
+    ret xe2_fail 57
+  end
+  if not xe_walker_validate cw
+    ret xe2_fail 58
+  end
+  note Emit walker + MI_BATCH_BUFFER_END into batchbuffer
+  bb = new uint 48 0
+  cur = new ulong 1 0
+  if not xe_bb_emit_walker bb 48 cur cw
+    ret xe2_fail 59
+  end
+  if not xe_bb_emit_end bb 48 cur
+    ret xe2_fail 60
+  end
+  if ne get cur 0 41
+    ret xe2_fail 61
+  end
+  if ne get bb 40 0x05000000
+    ret xe2_fail 62
+  end
+  ret 0
+end
+
+fn test_xe2_encoder to int
+  note SWSB packer & unpackers
+  sb_d = xei_swsb 3 0 XEI_SWSB_REGDIST
+  sb_s = xei_swsb 0 12 XEI_SWSB_SET
+  sb_r = xei_swsb 0 7 XEI_SWSB_SRC
+  sb_w = xei_swsb 0 9 XEI_SWSB_DST
+  sb_b = xei_swsb 0 15 XEI_SWSB_BOTH
+  if or ne sb_d 3 ne xei_swsb_dist sb_d 3
+    ret xe2_fail 70
+  end
+  if or ne sb_s 0x8c ne xei_swsb_mode sb_s XEI_SWSB_SET
+    ret xe2_fail 71
+  end
+  if or ne xei_swsb_sbid sb_s 12 ne xei_swsb_mode sb_r XEI_SWSB_SRC
+    ret xe2_fail 72
+  end
+  if or ne xei_swsb_mode sb_w XEI_SWSB_DST ne xei_swsb_mode sb_b XEI_SWSB_BOTH
+    ret xe2_fail 73
+  end
+
+  note Build a complete Xe2 compute kernel covering every required instruction
+  xei_reset
+  if not xei_nop 0
+    ret xe2_fail 74
+  end
+  if not xei_mov XEI_EXEC_16 XEI_TYPE_UD 1 0 sb_d
+    ret xe2_fail 75
+  end
+  if not xei_mov_imm XEI_EXEC_16 XEI_TYPE_F 2 0x3f800000 0
+    ret xe2_fail 76
+  end
+  if not xei_add XEI_EXEC_32 XEI_TYPE_F 3 1 2 sb_d
+    ret xe2_fail 77
+  end
+  if not xei_mul XEI_EXEC_16 XEI_TYPE_HF 4 2 3 0
+    ret xe2_fail 78
+  end
+  if not xei_mad XEI_EXEC_16 XEI_TYPE_F 5 2 3 4 sb_d
+    ret xe2_fail 79
+  end
+  if not xei_and XEI_EXEC_16 XEI_TYPE_UD 6 1 2 0
+    ret xe2_fail 80
+  end
+  if not xei_or XEI_EXEC_16 XEI_TYPE_UD 7 6 1 0
+    ret xe2_fail 81
+  end
+  if not xei_xor XEI_EXEC_16 XEI_TYPE_UD 8 7 6 0
+    ret xe2_fail 82
+  end
+  if not xei_shl XEI_EXEC_16 XEI_TYPE_UD 9 8 1 0
+    ret xe2_fail 83
+  end
+  if not xei_shr XEI_EXEC_16 XEI_TYPE_D 10 9 1 0
+    ret xe2_fail 84
+  end
+  if not xei_cmp XEI_EXEC_16 XEI_TYPE_F XEI_COND_G 1 5 2 0
+    ret xe2_fail 85
+  end
+  if not xei_sel XEI_EXEC_16 XEI_TYPE_F 1 11 5 2 0
+    ret xe2_fail 86
+  end
+  if not xei_math XEI_EXEC_16 XEI_TYPE_F XEI_MATH_INV 12 11 sb_s
+    ret xe2_fail 87
+  end
+  if not xei_math XEI_EXEC_16 XEI_TYPE_F XEI_MATH_RSQ 13 12 sb_r
+    ret xe2_fail 88
+  end
+  if not xei_math XEI_EXEC_16 XEI_TYPE_F XEI_MATH_EXP 14 13 sb_b
+    ret xe2_fail 89
+  end
+  if not xei_send_ugm_load XEI_EXEC_16 20 1 1 sb_s
+    ret xe2_fail 90
+  end
+  if not xei_send_slm_store XEI_EXEC_16 6 20 1 sb_w
+    ret xe2_fail 91
+  end
+  if not xei_sync_bar XEI_EXEC_16 0 0
+    ret xe2_fail 92
+  end
+  if not xei_send_slm_load XEI_EXEC_16 22 6 1 sb_s
+    ret xe2_fail 93
+  end
+  if not xei_send_ugm_store XEI_EXEC_16 1 22 1 sb_r
+    ret xe2_fail 94
+  end
+  if not xei_jmpi -32 0
+    ret xe2_fail 95
+  end
+  if not xei_send_eot XEI_EXEC_16 22 sb_d
+    ret xe2_fail 96
+  end
+
+  note Verify exact emitted encodings for key instructions
+  if ne xei_get_insns 23
+    ret xe2_fail 97
+  end
+  if not xe2_chk_insn 0 xei_mk_w0 XEI_OP_NOP XEI_EXEC_1 0 XEI_TYPE_UD 0 0 0 0
+    ret xe2_fail 98
+  end
+  if not xe2_chk_insn 2 xei_mk_w0 XEI_OP_MOV XEI_EXEC_16 0 XEI_TYPE_F 0 xei_mk_w1 2 0 0 XEI_TYPE_F 1 0x3f800000 0
+    ret xe2_fail 99
+  end
+  if not xe2_chk_insn 5 xei_mk_w0 XEI_OP_MAD XEI_EXEC_16 0 XEI_TYPE_F sb_d xei_mk_w1 5 2 3 XEI_TYPE_F 0 4 0
+    ret xe2_fail 100
+  end
+  if ne and xei_insn_word 16 3 0x0f XEI_SFID_UGM
+    ret xe2_fail 101
+  end
+  if ne and xei_insn_word 17 3 0x0f XEI_SFID_SLM
+    ret xe2_fail 102
+  end
+  if ne xei_insn_word 21 2 0xffffffe0
+    ret xe2_fail 103
+  end
+  note Verify EOT bit in both w1[31] and desc[31] and Thread Spawner SFID
+  if eq and xei_insn_word 22 1 XEI_EOT_BIT 0
+    ret xe2_fail 104
+  end
+  if eq and xei_insn_word 22 2 XEI_EOT_BIT 0
+    ret xe2_fail 105
+  end
+  if ne and xei_insn_word 22 3 0x0f XEI_SFID_TS
+    ret xe2_fail 106
+  end
+  if ne xei_get_err XEI_ERR_NONE
+    ret xe2_fail 107
+  end
+  buf = new uchar 512 0
+  copied = xei_copy_code buf 512
+  if ne copied 368
+    ret xe2_fail 108
+  end
+  ret 0
+end
+
+fn test_xe2_mutants to int
+  cw = new uint 40 0
+
+  note Mutant 1: unknown PCI chip ID must fail closed
+  if ne xe_lookup_chip_idx 0x1234 -1
+    ret xe2_fail 120
+  end
+  if or xe_chip_valid 0x1234 ne xe_chip_arch 0x1234 XE_ARCH_UNKNOWN
+    ret xe2_fail 121
+  end
+  if or ne xe_chip_cores 0x0000 0 ne xe_chip_slm_cap 0x1234 0
+    ret xe2_fail 122
+  end
+
+  note Mutant 2: invalid SIMD width (12, 8, 64) must fail closed
+  xe_walker_init cw
+  ign_g = xe_walker_set_grid cw 4 4 1 16 16 1
+  ign_k = xe_walker_set_kernel cw 0x10000040
+  if or xe_walker_set_simd cw 12 or xe_walker_set_simd cw 8 xe_walker_set_simd cw 64
+    ret xe2_fail 123
+  end
+  put cw 1 or and get cw 1 0x3fffffff shl uint 3 30
+  if xe_walker_validate cw
+    ret xe2_fail 124
+  end
+
+  note Mutant 3: >1024 threads/group (32x32x2=2048) and zero grid dim must fail closed
+  xe_walker_init cw
+  ign_k2 = xe_walker_set_kernel cw 0x10000040
+  if xe_walker_set_grid cw 1 1 1 32 32 2
+    ret xe2_fail 125
+  end
+  if xe_walker_set_grid cw 0 1 1 16 1 1
+    ret xe2_fail 126
+  end
+  put cw 6 or or uint 31 shl uint 31 10 shl uint 1 20
+  put cw 16 or uint 7 shl uint 2048 16
+  if xe_walker_validate cw
+    ret xe2_fail 127
+  end
+
+  note Mutant 4: misaligned kernel start pointer (not 64B aligned) & zero pointer must fail closed
+  xe_walker_init cw
+  if or xe_walker_set_kernel cw 0x10000020 xe_walker_set_kernel cw 0
+    ret xe2_fail 128
+  end
+  put cw XE_CW_IDD_DW 0x10000020
+  if xe_walker_validate cw
+    ret xe2_fail 129
+  end
+
+  note Mutant 5: SLM > 131072 bytes (131073) must fail closed
+  xe_walker_init cw
+  ign_k3 = xe_walker_set_kernel cw 0x10000040
+  if xe_walker_set_slm cw 131073
+    ret xe2_fail 130
+  end
+  put cw add XE_CW_IDD_DW 6 131073
+  if xe_walker_validate cw
+    ret xe2_fail 131
+  end
+
+  note Mutant 6: out-of-range GRF (256) must fail closed without emitting
+  xei_reset
+  if xei_mov XEI_EXEC_16 XEI_TYPE_UD 256 1 0
+    ret xe2_fail 132
+  end
+  if or ne xei_get_err XEI_ERR_REG ne xei_get_insns 0
+    ret xe2_fail 133
+  end
+  xei_reset
+  if xei_mad XEI_EXEC_16 XEI_TYPE_F 1 2 3 256 0
+    ret xe2_fail 134
+  end
+  if ne xei_get_err XEI_ERR_REG
+    ret xe2_fail 135
+  end
+  xei_reset
+  if xei_send_eot XEI_EXEC_16 256 0
+    ret xe2_fail 136
+  end
+  if ne xei_get_err XEI_ERR_REG
+    ret xe2_fail 137
+  end
+
+  note Mutant 7: corrupted COMPUTE_WALKER opcode (0x7001) & reserved tail DW39 != 0
+  xe_walker_init cw
+  ign_k4 = xe_walker_set_kernel cw 0x10000040
+  put cw 0 or shl uint 0x7001 16 XE_CW_LEN_FIELD
+  if xe_walker_validate cw
+    ret xe2_fail 138
+  end
+  xe_walker_init cw
+  ign_k5 = xe_walker_set_kernel cw 0x10000040
+  put cw 39 1
+  if xe_walker_validate cw
+    ret xe2_fail 139
+  end
+
+  note Mutant 8: invalid SWSB (256, reg_dist=8, sbid=32, mode=5) must fail closed
+  if ne xei_swsb 8 0 XEI_SWSB_REGDIST XEI_SWSB_INVALID
+    ret xe2_fail 140
+  end
+  if ne xei_swsb 0 32 XEI_SWSB_SET XEI_SWSB_INVALID
+    ret xe2_fail 141
+  end
+  if ne xei_swsb 0 0 5 XEI_SWSB_INVALID
+    ret xe2_fail 142
+  end
+  xei_reset
+  if xei_nop 256
+    ret xe2_fail 143
+  end
+  if ne xei_get_err XEI_ERR_SWSB
+    ret xe2_fail 144
+  end
+
+  note Mutant 9: invalid exec size / type & misaligned jmpi & copy_code overflow
+  xei_reset
+  if or ne xei_exec_from_width 12 XEI_EXEC_INVALID xei_mov 6 XEI_TYPE_UD 1 0 0
+    ret xe2_fail 145
+  end
+  if ne xei_get_err XEI_ERR_EXEC
+    ret xe2_fail 146
+  end
+  xei_reset
+  if xei_add XEI_EXEC_16 4 1 2 3 0
+    ret xe2_fail 147
+  end
+  if ne xei_get_err XEI_ERR_TYPE
+    ret xe2_fail 148
+  end
+  xei_reset
+  if xei_jmpi 8 0
+    ret xe2_fail 149
+  end
+  if ne xei_get_err XEI_ERR_ALIGN
+    ret xe2_fail 150
+  end
+  xei_reset
+  ign_n = xei_nop 0
+  small = new uchar 8 0
+  if ne xei_copy_code small 8 0
+    ret xe2_fail 151
+  end
+  if ne xei_get_err XEI_ERR_OVERFLOW
+    ret xe2_fail 152
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_xe_chips_and_ioctls
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_xe_walker_and_idd
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_xe2_encoder
+  if ne r2 0
+    ret r2
+  end
+  r3 = test_xe2_mutants
+  if ne r3 0
+    ret r3
+  end
+  ign = write 1 t_xe2_pass 0 len t_xe2_pass
+  ret 0
+end

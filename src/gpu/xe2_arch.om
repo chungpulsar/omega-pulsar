@@ -1,0 +1,681 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Intel Arc (Alchemist Xe-HPG / Battlemage Xe2 / Lunar Lake Xe2)
+note Direct-to-Silicon /dev/dri/renderD128 (DRM_IOCTL_XE_*) & COMPUTE_WALKER Module.
+note
+note Covers:
+note   - PCI/IP chip table: ACM-G10 (A770/A750), ACM-G11 (A380),
+note     BMG-G21 (B580/B570), LNL-M (Xe2 iGPU 0x64a0/0x6420).
+note   - Linux xe DRM ioctl constants (verified against Linux UAPI drm/xe_drm.h).
+note     NOTE: In Linux UAPI drm/xe_drm.h, DRM_XE_ENGINE_CLASS_COMPUTE = 4
+note     (3 is DRM_XE_ENGINE_CLASS_VIDEO_ENHANCE).
+note   - Intel Xe2 COMPUTE_WALKER (40 x uint = 160B) + INTERFACE_DESCRIPTOR_DATA
+note     (8 x uint = 32B) builder & fail-closed validator + MI_BATCH_BUFFER_END.
+note
+note Uses XE_ / xe_ prefixes for zero collision with other src/gpu/*.om units.
+note Live Intel Arc Xe/Xe2 silicon execution is BLOCKED_HARDWARE on non-Arc hosts;
+note COMPUTE_WALKER/IDD DWord offsets are provisional clean-room layouts pending
+note verification on physical Arc hardware.
+
+text t_xe_render_node "/dev/dri/renderD128"
+
+note PCI Vendor & Architecture IDs
+const XE_PCI_VENDOR_INTEL uint 0x8086
+
+const XE_ARCH_UNKNOWN    uint 0
+const XE_ARCH_ALCHEMIST  uint 1
+const XE_ARCH_BATTLEMAGE uint 2
+const XE_ARCH_LUNARLAKE  uint 3
+
+const XE_FAMILY_UNKNOWN uint 0
+const XE_FAMILY_ACM_G10 uint 1
+const XE_FAMILY_ACM_G11 uint 2
+const XE_FAMILY_BMG_G21 uint 3
+const XE_FAMILY_LNL_M   uint 4
+
+note Canonical Intel Arc PCI Device IDs
+const XE_PCI_ACM_A770 uint 0x56a0
+const XE_PCI_ACM_A750 uint 0x56a1
+const XE_PCI_ACM_A380 uint 0x56a5
+const XE_PCI_BMG_B580 uint 0xe20b
+const XE_PCI_BMG_B570 uint 0xe20c
+const XE_PCI_LNL_140V uint 0x64a0
+const XE_PCI_LNL_BASE uint 0x6420
+
+note IP Version tags (major * 100 + minor)
+const XE_IP_ACM_G10 uint 1255
+const XE_IP_ACM_G11 uint 1255
+const XE_IP_BMG_G21 uint 2001
+const XE_IP_LNL_M   uint 2004
+
+const XE_CHIP_COUNT ulong 7
+
+note =========================================================================
+note Linux DRM xe UAPI ioctl constants (x86_64 ABI, verified from drm/xe_drm.h)
+note   _IOC(dir, type, nr, size) = (dir<<30) | (size<<16) | (type<<8) | nr
+note   dir: _IOC_WRITE = 1, _IOC_READ = 2, _IOWR = 3
+note   type = 'd' (0x64), DRM_COMMAND_BASE = 0x40
+note =========================================================================
+const XE_DRM_IOC_WRITE    uint 1
+const XE_DRM_IOC_READ     uint 2
+const XE_DRM_IOC_RW       uint 3
+const XE_DRM_IOCTL_BASE   uint 0x64
+const XE_DRM_COMMAND_BASE uint 0x40
+
+const XE_DRM_NR_DEVICE_QUERY      uint 0x00
+const XE_DRM_NR_GEM_CREATE        uint 0x01
+const XE_DRM_NR_GEM_MMAP_OFFSET   uint 0x02
+const XE_DRM_NR_VM_CREATE         uint 0x03
+const XE_DRM_NR_VM_BIND           uint 0x05
+const XE_DRM_NR_EXEC_QUEUE_CREATE uint 0x06
+const XE_DRM_NR_EXEC              uint 0x09
+const XE_DRM_NR_WAIT_USER_FENCE   uint 0x0a
+
+const XE_SZ_DEVICE_QUERY      uint 40
+const XE_SZ_GEM_CREATE        uint 56
+const XE_SZ_GEM_MMAP_OFFSET   uint 40
+const XE_SZ_VM_CREATE         uint 32
+const XE_SZ_VM_BIND           uint 136
+const XE_SZ_EXEC_QUEUE_CREATE uint 48
+const XE_SZ_EXEC              uint 56
+const XE_SZ_WAIT_USER_FENCE   uint 72
+
+const XE_IOCTL_DEVICE_QUERY      uint 0xc0286440
+const XE_IOCTL_GEM_CREATE        uint 0xc0386441
+const XE_IOCTL_GEM_MMAP_OFFSET   uint 0xc0286442
+const XE_IOCTL_VM_CREATE         uint 0xc0206443
+const XE_IOCTL_VM_BIND           uint 0x40886445
+const XE_IOCTL_EXEC_QUEUE_CREATE uint 0xc0306446
+const XE_IOCTL_EXEC              uint 0x40386449
+const XE_IOCTL_WAIT_USER_FENCE   uint 0xc048644a
+
+note DRM xe Engine Classes (Linux UAPI drm/xe_drm.h)
+const XE_ENGINE_CLASS_RENDER        uint 0
+const XE_ENGINE_CLASS_COPY          uint 1
+const XE_ENGINE_CLASS_VIDEO_DECODE  uint 2
+const XE_ENGINE_CLASS_VIDEO_ENHANCE uint 3
+const XE_ENGINE_CLASS_COMPUTE       uint 4
+const XE_ENGINE_CLASS_VM_BIND       uint 5
+
+note DRM xe Device Query types
+const XE_QUERY_ENGINES     uint 0
+const XE_QUERY_MEM_REGIONS uint 1
+const XE_QUERY_CONFIG      uint 2
+const XE_QUERY_GT_LIST     uint 3
+const XE_QUERY_HWCONFIG    uint 4
+const XE_QUERY_GT_TOPOLOGY uint 5
+
+note DRM xe GEM / VM / Sync / User-Fence flags
+const XE_GEM_CPU_CACHING_WB      uint 1
+const XE_GEM_CPU_CACHING_WC      uint 2
+const XE_VM_CREATE_SCRATCH_PAGE  uint 1
+const XE_VM_CREATE_LR_MODE       uint 2
+const XE_VM_BIND_OP_MAP          uint 0
+const XE_VM_BIND_OP_UNMAP        uint 1
+const XE_VM_BIND_OP_MAP_USERPTR  uint 2
+const XE_SYNC_TYPE_SYNCOBJ       uint 0
+const XE_SYNC_TYPE_USER_FENCE    uint 2
+const XE_SYNC_FLAG_SIGNAL        uint 1
+const XE_UFENCE_WAIT_OP_EQ       uint 0
+const XE_UFENCE_WAIT_OP_GTE      uint 3
+
+note =========================================================================
+note COMPUTE_WALKER (40 DW = 160B) & INTERFACE_DESCRIPTOR_DATA (8 DW = 32B)
+note DW0[31:16] = XE_CW_OPCODE (0x7002), DW0[7:0] = DWordLength (40 - 2 = 38)
+note Embedded INTERFACE_DESCRIPTOR_DATA resides at DW18..DW25.
+note =========================================================================
+const XE_CW_OPCODE       uint 0x7002
+const XE_CW_WORDS        ulong 40
+const XE_CW_BYTES        ulong 160
+const XE_CW_LEN_FIELD    uint 38
+const XE_CW_IDD_DW       ulong 18
+
+const XE_IDD_WORDS       ulong 8
+const XE_IDD_BYTES       ulong 32
+
+const XE_MI_NOOP             uint 0x00000000
+const XE_MI_BATCH_BUFFER_END uint 0x05000000
+
+const XE_SIMD_16         uint 16
+const XE_SIMD_32         uint 32
+const XE_SIMD_CODE_16    uint 1
+const XE_SIMD_CODE_32    uint 2
+
+const XE_MAX_GRID_X      uint 2147483647
+const XE_MAX_GRID_YZ     uint 65535
+const XE_MAX_TG_THREADS  uint 1024
+const XE_MAX_SLM_BYTES   uint 131072
+const XE_KERNEL_ALIGN    ulong 64
+const XE_VA_BITS_LIMIT   ulong 0x0100000000000000
+const XE_SLM_CODE_BAD    uint 0xff
+
+note Chip table globals (idx 0..6)
+global xeChipPci    uint 7
+global xeChipArch   uint 7
+global xeChipFamily uint 7
+global xeChipIpVer  uint 7
+global xeChipCores  uint 7
+global xeChipVramGb uint 7
+global xeChipDisc   uint 7
+global xeTableReady uint 1
+
+fn xe_set_chip idx ulong pci uint arch uint fam uint ip uint cores uint vram uint disc uint to void
+  put xeChipPci idx pci
+  put xeChipArch idx arch
+  put xeChipFamily idx fam
+  put xeChipIpVer idx ip
+  put xeChipCores idx cores
+  put xeChipVramGb idx vram
+  put xeChipDisc idx disc
+end
+
+fn xe_init_table to void
+  if ne get xeTableReady 0 0
+    ret
+  end
+  xe_set_chip 0 XE_PCI_ACM_A770 XE_ARCH_ALCHEMIST  XE_FAMILY_ACM_G10 XE_IP_ACM_G10 32 16 1
+  xe_set_chip 1 XE_PCI_ACM_A750 XE_ARCH_ALCHEMIST  XE_FAMILY_ACM_G10 XE_IP_ACM_G10 28  8 1
+  xe_set_chip 2 XE_PCI_ACM_A380 XE_ARCH_ALCHEMIST  XE_FAMILY_ACM_G11 XE_IP_ACM_G11  8  6 1
+  xe_set_chip 3 XE_PCI_BMG_B580 XE_ARCH_BATTLEMAGE XE_FAMILY_BMG_G21 XE_IP_BMG_G21 20 12 1
+  xe_set_chip 4 XE_PCI_BMG_B570 XE_ARCH_BATTLEMAGE XE_FAMILY_BMG_G21 XE_IP_BMG_G21 18 10 1
+  xe_set_chip 5 XE_PCI_LNL_140V XE_ARCH_LUNARLAKE  XE_FAMILY_LNL_M   XE_IP_LNL_M    8  0 0
+  xe_set_chip 6 XE_PCI_LNL_BASE XE_ARCH_LUNARLAKE  XE_FAMILY_LNL_M   XE_IP_LNL_M    7  0 0
+  put xeTableReady 0 1
+end
+
+fn xe_lookup_chip_idx pci_id uint to long
+  xe_init_table
+  for i ulong XE_CHIP_COUNT bound 8
+    if eq get xeChipPci i pci_id
+      ret long i
+    end
+  end
+  ret -1
+end
+
+fn xe_chip_valid pci_id uint to bool
+  ret ge xe_lookup_chip_idx pci_id 0
+end
+
+fn xe_chip_arch pci_id uint to uint
+  idx = xe_lookup_chip_idx pci_id
+  if lt idx 0
+    ret XE_ARCH_UNKNOWN
+  end
+  ret get xeChipArch ulong idx
+end
+
+fn xe_chip_family pci_id uint to uint
+  idx = xe_lookup_chip_idx pci_id
+  if lt idx 0
+    ret XE_FAMILY_UNKNOWN
+  end
+  ret get xeChipFamily ulong idx
+end
+
+fn xe_chip_ip_ver pci_id uint to uint
+  idx = xe_lookup_chip_idx pci_id
+  if lt idx 0
+    ret 0
+  end
+  ret get xeChipIpVer ulong idx
+end
+
+fn xe_chip_cores pci_id uint to uint
+  idx = xe_lookup_chip_idx pci_id
+  if lt idx 0
+    ret 0
+  end
+  ret get xeChipCores ulong idx
+end
+
+fn xe_chip_vram_gb pci_id uint to uint
+  idx = xe_lookup_chip_idx pci_id
+  if lt idx 0
+    ret 0
+  end
+  ret get xeChipVramGb ulong idx
+end
+
+fn xe_chip_is_discrete pci_id uint to bool
+  idx = xe_lookup_chip_idx pci_id
+  if lt idx 0
+    ret false
+  end
+  ret ne get xeChipDisc ulong idx 0
+end
+
+fn xe_is_xe_hpg pci_id uint to bool
+  a = xe_chip_arch pci_id
+  ret or eq a XE_ARCH_ALCHEMIST eq a XE_ARCH_BATTLEMAGE
+end
+
+fn xe_is_xe2 pci_id uint to bool
+  a = xe_chip_arch pci_id
+  ret or eq a XE_ARCH_BATTLEMAGE eq a XE_ARCH_LUNARLAKE
+end
+
+fn xe_chip_slm_cap pci_id uint to uint
+  if not xe_chip_valid pci_id
+    ret 0
+  end
+  ret XE_MAX_SLM_BYTES
+end
+
+note =========================================================================
+note DRM ioctl helper
+note =========================================================================
+
+fn xe_ioc dir uint nr uint sz uint to uint
+  d = shl and dir 3 30
+  s = shl and sz 0x3fff 16
+  t = shl XE_DRM_IOCTL_BASE 8
+  n = and add XE_DRM_COMMAND_BASE nr 255
+  ret or or d s or t n
+end
+
+fn xe_engine_class_is_compute cls uint to bool
+  ret eq cls XE_ENGINE_CLASS_COMPUTE
+end
+
+note =========================================================================
+note SLM Size Encoding (0..131072 bytes = 0..128 KiB per Xe2-core)
+note Codes: 0=0K, 1=1K, 2=2K, 3=4K, 4=8K, 5=16K, 6=32K, 7=64K, 8=96K, 9=128K
+note =========================================================================
+
+fn xe_slm_encode slm_bytes uint to uint
+  if gt slm_bytes XE_MAX_SLM_BYTES
+    ret XE_SLM_CODE_BAD
+  end
+  if eq slm_bytes 0
+    ret 0
+  end
+  if le slm_bytes 1024
+    ret 1
+  end
+  if le slm_bytes 2048
+    ret 2
+  end
+  if le slm_bytes 4096
+    ret 3
+  end
+  if le slm_bytes 8192
+    ret 4
+  end
+  if le slm_bytes 16384
+    ret 5
+  end
+  if le slm_bytes 32768
+    ret 6
+  end
+  if le slm_bytes 65536
+    ret 7
+  end
+  if le slm_bytes 98304
+    ret 8
+  end
+  ret 9
+end
+
+fn xe_simd_to_code simd uint to uint
+  if eq simd XE_SIMD_16
+    ret XE_SIMD_CODE_16
+  end
+  if eq simd XE_SIMD_32
+    ret XE_SIMD_CODE_32
+  end
+  ret 0
+end
+
+fn xe_code_to_simd code uint to uint
+  if eq code XE_SIMD_CODE_16
+    ret XE_SIMD_16
+  end
+  if eq code XE_SIMD_CODE_32
+    ret XE_SIMD_32
+  end
+  ret 0
+end
+
+fn xe_threads_per_group total_threads uint simd uint to uint
+  if or eq total_threads 0 gt total_threads XE_MAX_TG_THREADS
+    ret 0
+  end
+  if eq xe_simd_to_code simd 0
+    ret 0
+  end
+  ret div add total_threads sub simd 1 simd
+end
+
+note =========================================================================
+note INTERFACE_DESCRIPTOR_DATA (8 x uint = 32 bytes)
+note   IDD[0]: KernelStartPointer[31:0]  (bits [5:0] MBZ, 64B aligned)
+note   IDD[1]: KernelStartPointer[63:32]
+note   IDD[2]: FP / Rounding / Exception flags
+note   IDD[3]: SamplerCount / SamplerStatePointer
+note   IDD[4]: BindingTableEntryCount / BindingTablePointer
+note   IDD[5]: [9:0] ThreadsInTG, [20:16] SLMSizeCode, [21] BarrierEnable
+note   IDD[6]: Exact SLM size in bytes (0..131072)
+note   IDD[7]: Dispatch flags / MOCS / Reserved MBZ
+note =========================================================================
+
+fn xe_idd_init idd edit uint * to void
+  for i ulong XE_IDD_WORDS bound 8
+    put idd i 0
+  end
+  put idd 5 1
+end
+
+fn xe_idd_set_kernel idd edit uint * kernel_va ulong to bool
+  if or eq kernel_va 0 or ge kernel_va XE_VA_BITS_LIMIT ne and kernel_va 63 0
+    ret false
+  end
+  put idd 0 uint and kernel_va 0xffffffff
+  put idd 1 uint shr kernel_va 32
+  ret true
+end
+
+fn xe_idd_kernel_va idd view uint * to ulong
+  lo = ulong get idd 0
+  hi = ulong get idd 1
+  ret or lo shl hi 32
+end
+
+fn xe_idd_set_slm idd edit uint * slm_bytes uint to bool
+  code = xe_slm_encode slm_bytes
+  if eq code XE_SLM_CODE_BAD
+    ret false
+  end
+  d5 = get idd 5
+  d5 = and d5 0xffc0ffff
+  d5 = or d5 shl code 16
+  if gt slm_bytes 0
+    d5 = or d5 shl uint 1 21
+  else
+    d5 = and d5 not shl uint 1 21
+  end
+  put idd 5 d5
+  put idd 6 slm_bytes
+  ret true
+end
+
+fn xe_idd_set_threads idd edit uint * total_threads uint simd uint to bool
+  nt = xe_threads_per_group total_threads simd
+  if eq nt 0
+    ret false
+  end
+  d5 = get idd 5
+  d5 = or and d5 0xfffffc00 and nt 0x3ff
+  put idd 5 d5
+  ret true
+end
+
+fn xe_idd_validate idd view uint * simd uint total_threads uint to bool
+  kva = xe_idd_kernel_va idd
+  if or eq kva 0 or ge kva XE_VA_BITS_LIMIT ne and kva 63 0
+    ret false
+  end
+  want_nt = xe_threads_per_group total_threads simd
+  if eq want_nt 0
+    ret false
+  end
+  d5 = get idd 5
+  got_nt = and d5 0x3ff
+  if ne got_nt want_nt
+    ret false
+  end
+  slm_b = get idd 6
+  want_slm = xe_slm_encode slm_b
+  if eq want_slm XE_SLM_CODE_BAD
+    ret false
+  end
+  got_slm = and shr d5 16 0x1f
+  if ne got_slm want_slm
+    ret false
+  end
+  if ne get idd 7 0
+    ret false
+  end
+  ret true
+end
+
+fn xe_idd_copy_to_walker idd view uint * cw edit uint * to bool
+  if ne get idd 7 0
+    ret false
+  end
+  for i ulong XE_IDD_WORDS bound 8
+    put cw add XE_CW_IDD_DW i get idd i
+  end
+  ret true
+end
+
+note =========================================================================
+note COMPUTE_WALKER (40 x uint = 160 bytes)
+note   DW0:     [31:16]=0x7002 (opcode), [7:0]=38 (40-2)
+note   DW1:     [31:30]=SIMD code (1=16, 2=32), [17]=LocalXYZ, [0]=GenLocalID
+note   DW2..4:  IndirectDataLength, IndirectDataStartAddr lo/hi
+note   DW5:     ExecutionMask (0xffffffff)
+note   DW6:     [9:0]=lx-1, [19:10]=ly-1, [29:20]=lz-1
+note   DW7..9:  ThreadGroupIDStart X/Y/Z
+note   DW10..12: ThreadGroupIDDimension X/Y/Z (gx, gy, gz)
+note   DW13..14: Right/Bottom ExecutionMask (0xffffffff)
+note   DW15:    [1:0]=MessageSIMD code, [3:2]=SIMDSize code
+note   DW16:    [2:0]=EmitLocal, [26:16]=total local threads (lx*ly*lz)
+note   DW17:    Reserved MBZ
+note   DW18..25: Embedded INTERFACE_DESCRIPTOR_DATA (8 DW)
+note   DW26..29: PostSync data
+note   DW30..37: Inline data
+note   DW38..39: Reserved MBZ
+note =========================================================================
+
+fn xe_walker_init cw edit uint * to void
+  for i ulong XE_CW_WORDS bound 40
+    put cw i 0
+  end
+  put cw 0 or shl XE_CW_OPCODE 16 XE_CW_LEN_FIELD
+  put cw 1 or shl XE_SIMD_CODE_16 30 or shl uint 1 17 1
+  put cw 5 0xffffffff
+  put cw 6 0
+  put cw 10 1
+  put cw 11 1
+  put cw 12 1
+  put cw 13 0xffffffff
+  put cw 14 0xffffffff
+  put cw 15 or XE_SIMD_CODE_16 shl XE_SIMD_CODE_16 2
+  put cw 16 or uint 7 shl uint 1 16
+  put cw add XE_CW_IDD_DW 5 1
+end
+
+fn xe_walker_simd cw view uint * to uint
+  code = and shr get cw 1 30 3
+  ret xe_code_to_simd code
+end
+
+fn xe_walker_kernel_va cw view uint * to ulong
+  lo = ulong get cw XE_CW_IDD_DW
+  hi = ulong get cw add XE_CW_IDD_DW 1
+  ret or lo shl hi 32
+end
+
+fn xe_walker_slm cw view uint * to uint
+  ret get cw add XE_CW_IDD_DW 6
+end
+
+fn xe_walker_set_simd cw edit uint * simd uint to bool
+  code = xe_simd_to_code simd
+  if eq code 0
+    ret false
+  end
+  tot = and shr get cw 16 16 0x7ff
+  if or eq tot 0 gt tot XE_MAX_TG_THREADS
+    ret false
+  end
+  nt = xe_threads_per_group tot simd
+  if eq nt 0
+    ret false
+  end
+  d1 = and get cw 1 0x3fffffff
+  put cw 1 or d1 shl code 30
+  d15 = and get cw 15 0xfffffff0
+  put cw 15 or or d15 code shl code 2
+  d5 = get cw add XE_CW_IDD_DW 5
+  d5 = or and d5 0xfffffc00 and nt 0x3ff
+  put cw add XE_CW_IDD_DW 5 d5
+  ret true
+end
+
+fn xe_walker_set_grid cw edit uint * gx uint gy uint gz uint lx uint ly uint lz uint to bool
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  if or gt gx XE_MAX_GRID_X or gt gy XE_MAX_GRID_YZ gt gz XE_MAX_GRID_YZ
+    ret false
+  end
+  if or eq lx 0 or eq ly 0 eq lz 0
+    ret false
+  end
+  tot64 = mul mul ulong lx ulong ly ulong lz
+  if gt tot64 ulong XE_MAX_TG_THREADS
+    ret false
+  end
+  tot = uint tot64
+  simd = xe_walker_simd cw
+  if eq xe_simd_to_code simd 0
+    ret false
+  end
+  nt = xe_threads_per_group tot simd
+  if eq nt 0
+    ret false
+  end
+  lpack = or or and sub lx 1 0x3ff shl and sub ly 1 0x3ff 10 shl and sub lz 1 0x3ff 20
+  put cw 6 lpack
+  put cw 10 gx
+  put cw 11 gy
+  put cw 12 gz
+  put cw 16 or uint 7 shl tot 16
+  d5 = get cw add XE_CW_IDD_DW 5
+  d5 = or and d5 0xfffffc00 and nt 0x3ff
+  put cw add XE_CW_IDD_DW 5 d5
+  ret true
+end
+
+fn xe_walker_set_kernel cw edit uint * kernel_va ulong to bool
+  if or eq kernel_va 0 or ge kernel_va XE_VA_BITS_LIMIT ne and kernel_va 63 0
+    ret false
+  end
+  put cw XE_CW_IDD_DW uint and kernel_va 0xffffffff
+  put cw add XE_CW_IDD_DW 1 uint shr kernel_va 32
+  ret true
+end
+
+fn xe_walker_set_slm cw edit uint * slm_bytes uint to bool
+  code = xe_slm_encode slm_bytes
+  if eq code XE_SLM_CODE_BAD
+    ret false
+  end
+  d5 = get cw add XE_CW_IDD_DW 5
+  d5 = and d5 0xffc0ffff
+  d5 = or d5 shl code 16
+  if gt slm_bytes 0
+    d5 = or d5 shl uint 1 21
+  else
+    d5 = and d5 not shl uint 1 21
+  end
+  put cw add XE_CW_IDD_DW 5 d5
+  put cw add XE_CW_IDD_DW 6 slm_bytes
+  ret true
+end
+
+fn xe_walker_validate cw view uint * to bool
+  hdr = get cw 0
+  if or ne shr hdr 16 XE_CW_OPCODE ne and hdr 0xff XE_CW_LEN_FIELD
+    ret false
+  end
+  c1 = and shr get cw 1 30 3
+  c15_m = and get cw 15 3
+  c15_s = and shr get cw 15 2 3
+  if or ne c1 c15_m ne c1 c15_s
+    ret false
+  end
+  simd = xe_code_to_simd c1
+  if eq simd 0
+    ret false
+  end
+  gx = get cw 10
+  gy = get cw 11
+  gz = get cw 12
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  if or gt gx XE_MAX_GRID_X or gt gy XE_MAX_GRID_YZ gt gz XE_MAX_GRID_YZ
+    ret false
+  end
+  d6 = get cw 6
+  lx = add and d6 0x3ff 1
+  ly = add and shr d6 10 0x3ff 1
+  lz = add and shr d6 20 0x3ff 1
+  tot64 = mul mul ulong lx ulong ly ulong lz
+  if or eq tot64 0 gt tot64 ulong XE_MAX_TG_THREADS
+    ret false
+  end
+  tot = uint tot64
+  if ne and shr get cw 16 16 0x7ff tot
+    ret false
+  end
+  if or ne get cw 17 0 or ne get cw 38 0 ne get cw 39 0
+    ret false
+  end
+  kva = xe_walker_kernel_va cw
+  if or eq kva 0 or ge kva XE_VA_BITS_LIMIT ne and kva 63 0
+    ret false
+  end
+  want_nt = xe_threads_per_group tot simd
+  d5 = get cw add XE_CW_IDD_DW 5
+  if or eq want_nt 0 ne and d5 0x3ff want_nt
+    ret false
+  end
+  slm_b = get cw add XE_CW_IDD_DW 6
+  want_slm = xe_slm_encode slm_b
+  if eq want_slm XE_SLM_CODE_BAD
+    ret false
+  end
+  if ne and shr d5 16 0x1f want_slm
+    ret false
+  end
+  if ne get cw add XE_CW_IDD_DW 7 0
+    ret false
+  end
+  ret true
+end
+
+note =========================================================================
+note Batchbuffer Termination Helpers (MI_BATCH_BUFFER_END = 0x05000000)
+note =========================================================================
+
+fn xe_mi_batch_buffer_end to uint
+  ret XE_MI_BATCH_BUFFER_END
+end
+
+fn xe_bb_emit_walker bb edit uint * cap ulong cur edit ulong * cw view uint * to bool
+  if not xe_walker_validate cw
+    ret false
+  end
+  pos = get cur 0
+  if gt add pos XE_CW_WORDS cap
+    ret false
+  end
+  for i ulong XE_CW_WORDS bound 40
+    put bb add pos i get cw i
+  end
+  put cur 0 add pos XE_CW_WORDS
+  ret true
+end
+
+fn xe_bb_emit_end bb edit uint * cap ulong cur edit ulong * to bool
+  pos = get cur 0
+  if ge pos cap
+    ret false
+  end
+  put bb pos XE_MI_BATCH_BUFFER_END
+  put cur 0 add pos 1
+  ret true
+end

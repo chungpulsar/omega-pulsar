@@ -1,0 +1,763 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Direct-to-Silicon Blackwell (sm_120) 128-bit SASS Instruction Encoder.
+note Modeled after src/gpu/sm89_enc.om with distinct bw_ prefixes so both encoders compose cleanly.
+note Covers the full SPIR-V compute compiler target ISA + 21-bit scheduling control-word packer.
+note Note: Live execution on sm_120 hardware is pending silicon verification (BLOCKED_HARDWARE);
+note opcodes and operand slots follow the SM70+ / sm89_enc.om clean-room contract and are provisional
+note for Blackwell-specific microarchitectural deltas until verified on RTX 50-series silicon.
+
+const BW_CODE_CAP ulong 131072
+const BW_MAX_INSNS ulong 8192
+
+const BW_REG_RZ uint 255
+const BW_PRED_PT uint 7
+const BW_BAR_NONE uint 7
+
+const BW_ERR_NONE       uint 0
+const BW_ERR_REG        uint 1
+const BW_ERR_PRED       uint 2
+const BW_ERR_CTRL       uint 3
+const BW_ERR_OPERAND    uint 4
+const BW_ERR_OVERFLOW   uint 5
+const BW_ERR_PAIR_ALIGN uint 6
+
+const BW_CTRL_INVALID uint 0xffffffff
+const BW_CTRL_MASK    uint 0x3ffffe00
+
+note 12-bit base opcodes (bits [11:0] of w0; bits [15:12] hold guard predicate 0..15)
+const BW_OP_EXIT      uint 0x94d
+const BW_OP_NOP       uint 0x918
+const BW_OP_S2R       uint 0x919
+const BW_OP_MOV       uint 0x202
+const BW_OP_MOV_IMM   uint 0x802
+const BW_OP_IMAD      uint 0x224
+const BW_OP_IMAD_IMM  uint 0x824
+const BW_OP_IMAD_W    uint 0x225
+const BW_OP_IMAD_WI   uint 0x825
+const BW_OP_IADD3     uint 0x210
+const BW_OP_IADD3_IMM uint 0x810
+const BW_OP_LEA       uint 0x211
+const BW_OP_LEA_IMM   uint 0x811
+const BW_OP_LOP3      uint 0x212
+const BW_OP_LOP3_IMM  uint 0x812
+const BW_OP_SHF       uint 0x219
+const BW_OP_SHF_IMM   uint 0x819
+const BW_OP_ISETP     uint 0x20c
+const BW_OP_SEL       uint 0x207
+const BW_OP_FADD      uint 0x221
+const BW_OP_FMUL      uint 0x220
+const BW_OP_FFMA      uint 0x223
+const BW_OP_FSETP     uint 0x20b
+const BW_OP_F2I       uint 0x305
+const BW_OP_I2F       uint 0x306
+const BW_OP_F2F       uint 0x304
+const BW_OP_MUFU      uint 0x308
+const BW_OP_HFMA2     uint 0x231
+const BW_OP_LDG       uint 0x381
+const BW_OP_STG       uint 0x386
+const BW_OP_LDS       uint 0x984
+const BW_OP_STS       uint 0x388
+const BW_OP_SHFL      uint 0x389
+const BW_OP_SHFL_IMM  uint 0xf89
+const BW_OP_BAR       uint 0xb1d
+const BW_OP_BRA       uint 0x947
+
+note Warp shuffle modes (w1[27:26])
+const BW_SHFL_IDX  uint 0
+const BW_SHFL_UP   uint 1
+const BW_SHFL_DOWN uint 2
+const BW_SHFL_BFLY uint 3
+
+note MUFU sub-operations (w2[13:10])
+const BW_MUFU_COS    uint 0
+const BW_MUFU_SIN    uint 1
+const BW_MUFU_EX2    uint 2
+const BW_MUFU_LG2    uint 3
+const BW_MUFU_RCP    uint 4
+const BW_MUFU_RSQ    uint 5
+const BW_MUFU_RCP64H uint 6
+const BW_MUFU_RSQ64H uint 7
+const BW_MUFU_SQRT   uint 8
+const BW_MUFU_TANH   uint 9
+
+global bwCode uchar 131072
+global bwIp ulong 1
+global bwErr uint 1
+global bwDefCtrl uint 1
+
+note =========================================================================
+note Control-Word Packer & Unpackers (w3[29:9] = instruction bits [125:105])
+note  stall     [12:9]  (4 bits, 0..15)
+note  yield     [13]    (1 bit,  0..1)
+note  wr_bar    [16:14] (3 bits, 0..7; 7 = none)
+note  rd_bar    [19:17] (3 bits, 0..7; 7 = none)
+note  wait_mask [25:20] (6 bits, 0..63)
+note  reuse     [29:26] (4 bits, 0..15; bit0=A, bit1=B, bit2=C, bit3=ext)
+note =========================================================================
+
+fn bw_ctrl_valid stall uint yld uint wr uint rd uint wt uint reuse uint to bool
+  if gt stall 15
+    ret false
+  end
+  if gt yld 1
+    ret false
+  end
+  if gt wr 7
+    ret false
+  end
+  if gt rd 7
+    ret false
+  end
+  if gt wt 63
+    ret false
+  end
+  if gt reuse 15
+    ret false
+  end
+  ret true
+end
+
+fn bw_ctrl stall uint yld uint wr uint rd uint wt uint reuse uint to uint
+  if not bw_ctrl_valid stall yld wr rd wt reuse
+    ret BW_CTRL_INVALID
+  end
+  a = or shl stall 9 shl yld 13
+  b = or shl wr 14 shl rd 17
+  c = or shl wt 20 shl reuse 26
+  ret or or a b c
+end
+
+fn bw_ctrl_pack fields view uint * dst edit uint * to bool
+  v = bw_ctrl get fields 0 get fields 1 get fields 2 get fields 3 get fields 4 get fields 5
+  if eq v BW_CTRL_INVALID
+    put bwErr 0 BW_ERR_CTRL
+    ret false
+  end
+  put dst 0 v
+  ret true
+end
+
+fn bw_ctrl_is_encoded ctrl uint to bool
+  if eq ctrl BW_CTRL_INVALID
+    ret false
+  end
+  ret eq and ctrl not BW_CTRL_MASK 0
+end
+
+fn bw_ctrl_stall ctrl uint to uint
+  ret and shr ctrl 9 15
+end
+
+fn bw_ctrl_yield ctrl uint to uint
+  ret and shr ctrl 13 1
+end
+
+fn bw_ctrl_wr ctrl uint to uint
+  ret and shr ctrl 14 7
+end
+
+fn bw_ctrl_rd ctrl uint to uint
+  ret and shr ctrl 17 7
+end
+
+fn bw_ctrl_wait ctrl uint to uint
+  ret and shr ctrl 20 63
+end
+
+fn bw_ctrl_reuse ctrl uint to uint
+  ret and shr ctrl 26 15
+end
+
+note =========================================================================
+note 128-bit Instruction Packing & Encoder State Management
+note =========================================================================
+
+fn bw_pack_lo64 w0 uint w1 uint to ulong
+  ret or ulong w0 shl ulong w1 32
+end
+
+fn bw_pack_hi64 w2 uint w3 uint to ulong
+  ret or ulong w2 shl ulong w3 32
+end
+
+fn bw_insn_put dst edit ulong * lo64 ulong hi64 ulong to void
+  put dst 0 lo64
+  put dst 1 hi64
+end
+
+fn bw_fail err uint to bool
+  if eq get bwErr 0 BW_ERR_NONE
+    put bwErr 0 err
+  end
+  ret false
+end
+
+fn bw_chk_reg r uint to bool
+  if gt r 255
+    ret bw_fail BW_ERR_REG
+  end
+  ret true
+end
+
+fn bw_chk_pair r uint to bool
+  if or gt r 254 ne and r 1 0
+    ret bw_fail BW_ERR_PAIR_ALIGN
+  end
+  ret true
+end
+
+fn bw_chk_pred p uint to bool
+  if gt p 7
+    ret bw_fail BW_ERR_PRED
+  end
+  ret true
+end
+
+fn bw_chk_guard p uint to bool
+  if gt p 15
+    ret bw_fail BW_ERR_PRED
+  end
+  ret true
+end
+
+fn bw_chk_ctrl ctrl uint to bool
+  if not bw_ctrl_is_encoded ctrl
+    ret bw_fail BW_ERR_CTRL
+  end
+  ret true
+end
+
+fn bw_reset to void
+  put bwIp 0 0
+  put bwErr 0 BW_ERR_NONE
+  put bwDefCtrl 0 bw_ctrl 1 0 BW_BAR_NONE BW_BAR_NONE 0 0
+end
+
+fn bw_get_ip to ulong
+  ret get bwIp 0
+end
+
+fn bw_get_err to uint
+  ret get bwErr 0
+end
+
+fn bw_clear_err to void
+  put bwErr 0 BW_ERR_NONE
+end
+
+fn bw_get_def_ctrl to uint
+  ret get bwDefCtrl 0
+end
+
+fn bw_set_ctrl stall uint yld uint wr uint rd uint wt uint reuse uint to bool
+  c = bw_ctrl stall yld wr rd wt reuse
+  if eq c BW_CTRL_INVALID
+    ret bw_fail BW_ERR_CTRL
+  end
+  put bwDefCtrl 0 c
+  ret true
+end
+
+fn bw_emit_raw w0 uint w1 uint w2 uint w3 uint to bool
+  ip = get bwIp 0
+  pos = mul ip 16
+  if gt add pos 16 BW_CODE_CAP
+    ret bw_fail BW_ERR_OVERFLOW
+  end
+  for i ulong 4
+    sh = mul i 8
+    put bwCode add pos i uchar and shr w0 sh 255
+    put bwCode add add pos 4 i uchar and shr w1 sh 255
+    put bwCode add add pos 8 i uchar and shr w2 sh 255
+    put bwCode add add pos 12 i uchar and shr w3 sh 255
+  end
+  put bwIp 0 add ip 1
+  ret true
+end
+
+fn bw_emit_128 lo64 ulong hi64 ulong to bool
+  w0 = uint and lo64 4294967295
+  w1 = uint shr lo64 32
+  w2 = uint and hi64 4294967295
+  w3 = uint shr hi64 32
+  ret bw_emit_raw w0 w1 w2 w3
+end
+
+fn bw_emit_ctrl w0 uint w1 uint w2 uint ctrl uint to bool
+  if not bw_chk_ctrl ctrl
+    ret false
+  end
+  ret bw_emit_raw w0 w1 w2 ctrl
+end
+
+fn bw_insn_word idx ulong word_idx ulong to uint
+  if or ge idx get bwIp 0 ge word_idx 4
+    ret 0
+  end
+  pos = add mul idx 16 mul word_idx 4
+  v = uint 0
+  for i ulong 4
+    v = or v shl uint get bwCode add pos i mul i 8
+  end
+  ret v
+end
+
+fn bw_insn_lo64 idx ulong to ulong
+  ret bw_pack_lo64 bw_insn_word idx 0 bw_insn_word idx 1
+end
+
+fn bw_insn_hi64 idx ulong to ulong
+  ret bw_pack_hi64 bw_insn_word idx 2 bw_insn_word idx 3
+end
+
+fn bw_patch_pred idx ulong pred uint to bool
+  if ge idx get bwIp 0
+    ret bw_fail BW_ERR_OPERAND
+  end
+  if not bw_chk_guard pred
+    ret false
+  end
+  w0 = bw_insn_word idx 0
+  w0 = or and w0 0xffff0fff shl pred 12
+  pos = mul idx 16
+  for i ulong 4
+    put bwCode add pos i uchar and shr w0 mul i 8 255
+  end
+  ret true
+end
+
+fn bw_copy_code dst edit uchar * cap ulong to ulong
+  if ne get bwErr 0 BW_ERR_NONE
+    ret 0
+  end
+  nbytes = mul get bwIp 0 16
+  if gt nbytes cap
+    ign = bw_fail BW_ERR_OVERFLOW
+    ret 0
+  end
+  for i ulong nbytes bound 131072
+    put dst i get bwCode i
+  end
+  ret nbytes
+end
+
+fn bw_w0_op pred uint op uint dst uint s0 uint to uint
+  a = or and op 0xfff shl and pred 15 12
+  b = or shl and dst 255 16 shl and s0 255 24
+  ret or a b
+end
+
+note =========================================================================
+note Core Compute ISA Encoders (128-bit Blackwell sm_120 target set)
+note =========================================================================
+
+fn bw_exit ctrl uint to bool
+  w0 = bw_w0_op BW_PRED_PT BW_OP_EXIT 0 0
+  ret bw_emit_ctrl w0 0 0x03800000 ctrl
+end
+
+fn bw_nop ctrl uint to bool
+  w0 = bw_w0_op BW_PRED_PT BW_OP_NOP 0 0
+  ret bw_emit_ctrl w0 0 0 ctrl
+end
+
+fn bw_s2r dst uint sr uint ctrl uint to bool
+  if or not bw_chk_reg dst gt sr 255
+    if le dst 255
+      ign = bw_fail BW_ERR_OPERAND
+    end
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_S2R dst 0
+  ret bw_emit_ctrl w0 0 shl sr 8 ctrl
+end
+
+fn bw_mov dst uint src uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg src
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_MOV dst 0
+  ret bw_emit_ctrl w0 src 0x00000f00 ctrl
+end
+
+fn bw_mov_imm dst uint imm uint ctrl uint to bool
+  if not bw_chk_reg dst
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_MOV_IMM dst 0
+  ret bw_emit_ctrl w0 imm 0x00000f00 ctrl
+end
+
+fn bw_imad dst uint s0 uint s1 uint s2 uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 or not bw_chk_reg s1 not bw_chk_reg s2
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_IMAD dst s0
+  w2 = or s2 shl uint 7 17
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_imad_imm dst uint s0 uint imm uint s2 uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 not bw_chk_reg s2
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_IMAD_IMM dst s0
+  w2 = or s2 shl uint 7 17
+  ret bw_emit_ctrl w0 imm w2 ctrl
+end
+
+fn bw_imad_wide dst uint s0 uint s1 uint s2 uint ctrl uint to bool
+  if or or not bw_chk_pair dst not bw_chk_reg s0 or not bw_chk_reg s1 not bw_chk_pair s2
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_IMAD_W dst s0
+  w2 = or s2 shl uint 7 17
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_imad_wide_imm dst uint s0 uint imm uint s2 uint ctrl uint to bool
+  if or or not bw_chk_pair dst not bw_chk_reg s0 not bw_chk_pair s2
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_IMAD_WI dst s0
+  w2 = or s2 shl uint 7 17
+  ret bw_emit_ctrl w0 imm w2 ctrl
+end
+
+fn bw_iadd3 dst uint s0 uint s1 uint s2 uint n1 uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 or not bw_chk_reg s1 not bw_chk_reg s2
+    ret false
+  end
+  if gt n1 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_IADD3 dst s0
+  w1 = or s1 shl n1 31
+  w2 = or 0x07ffe000 s2
+  ret bw_emit_ctrl w0 w1 w2 ctrl
+end
+
+fn bw_iadd3_imm dst uint s0 uint imm uint s2 uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 not bw_chk_reg s2
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_IADD3_IMM dst s0
+  w2 = or 0x07ffe000 s2
+  ret bw_emit_ctrl w0 imm w2 ctrl
+end
+
+fn bw_lea dst uint s0 uint s1 uint sh uint hi uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 not bw_chk_reg s1
+    ret false
+  end
+  if or gt sh 31 gt hi 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_LEA dst s0
+  w2 = or or 0x000000ff shl sh 8 shl hi 13
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_lea_imm dst uint s0 uint imm uint sh uint hi uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg s0
+    ret false
+  end
+  if or gt sh 31 gt hi 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_LEA_IMM dst s0
+  w2 = or or 0x000000ff shl sh 8 shl hi 13
+  ret bw_emit_ctrl w0 imm w2 ctrl
+end
+
+fn bw_lop3 dst uint s0 uint s1 uint s2 uint lut uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 or not bw_chk_reg s1 not bw_chk_reg s2
+    ret false
+  end
+  if gt lut 255
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_LOP3 dst s0
+  w2 = or or 0x078e0000 s2 shl lut 8
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_lop3_imm dst uint s0 uint imm uint lut uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg s0
+    ret false
+  end
+  if gt lut 255
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_LOP3_IMM dst s0
+  w2 = or 0x078e00ff shl lut 8
+  ret bw_emit_ctrl w0 imm w2 ctrl
+end
+
+fn bw_shf_l dst uint s0 uint sh uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 not bw_chk_reg sh
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_SHF dst s0
+  ret bw_emit_ctrl w0 sh 0x000006ff ctrl
+end
+
+fn bw_shf_l_imm dst uint s0 uint imm uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg s0
+    ret false
+  end
+  if gt imm 31
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_SHF_IMM dst s0
+  ret bw_emit_ctrl w0 imm 0x000006ff ctrl
+end
+
+fn bw_shf_r dst uint s0 uint sh uint is_signed uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 not bw_chk_reg sh
+    ret false
+  end
+  if gt is_signed 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  dt = uint 3
+  if ne is_signed 0
+    dt = uint 2
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_SHF dst BW_REG_RZ
+  w2 = or or or s0 shl dt 9 shl uint 1 12 shl uint 1 16
+  ret bw_emit_ctrl w0 sh w2 ctrl
+end
+
+fn bw_shf_r_imm dst uint s0 uint imm uint is_signed uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg s0
+    ret false
+  end
+  if or gt imm 31 gt is_signed 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  dt = uint 3
+  if ne is_signed 0
+    dt = uint 2
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_SHF_IMM dst BW_REG_RZ
+  w2 = or or or s0 shl dt 9 shl uint 1 12 shl uint 1 16
+  ret bw_emit_ctrl w0 imm w2 ctrl
+end
+
+fn bw_isetp pdst uint s0 uint s1 uint cmp_op uint is_signed uint ctrl uint to bool
+  if or or not bw_chk_pred pdst not bw_chk_reg s0 not bw_chk_reg s1
+    ret false
+  end
+  if or gt cmp_op 7 gt is_signed 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_ISETP 0 s0
+  w2 = or or or 0x03f000f0 shl is_signed 9 shl cmp_op 12 shl pdst 17
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_sel dst uint s0 uint s1 uint pred uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 or not bw_chk_reg s1 not bw_chk_guard pred
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_SEL dst s0
+  w2 = shl pred 23
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_fadd dst uint s0 uint s1 uint n1 uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 not bw_chk_reg s1
+    ret false
+  end
+  if gt n1 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_FADD dst s0
+  w1 = or s1 shl n1 31
+  ret bw_emit_ctrl w0 w1 0 ctrl
+end
+
+fn bw_fmul dst uint s0 uint s1 uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 not bw_chk_reg s1
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_FMUL dst s0
+  ret bw_emit_ctrl w0 s1 0x004000ff ctrl
+end
+
+fn bw_ffma dst uint s0 uint s1 uint s2 uint n0 uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 or not bw_chk_reg s1 not bw_chk_reg s2
+    ret false
+  end
+  if gt n0 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_FFMA dst s0
+  w2 = or s2 shl n0 8
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_fsetp pdst uint s0 uint s1 uint cmp_op uint ctrl uint to bool
+  if or or not bw_chk_pred pdst not bw_chk_reg s0 not bw_chk_reg s1
+    ret false
+  end
+  if gt cmp_op 15
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_FSETP 0 s0
+  w2 = or or 0x03f000f0 shl cmp_op 12 shl pdst 17
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_f2i dst uint s1 uint is_signed uint rnd uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg s1
+    ret false
+  end
+  if or gt is_signed 1 gt rnd 3
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_F2I dst 0
+  w2 = or or 0x00201000 shl is_signed 10 shl rnd 14
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_i2f dst uint s1 uint is_signed uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg s1
+    ret false
+  end
+  if gt is_signed 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_I2F dst 0
+  w2 = or 0x00201000 shl is_signed 10
+  ret bw_emit_ctrl w0 s1 w2 ctrl
+end
+
+fn bw_f2f dst uint s1 uint fmt_sel uint hi uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg s1
+    ret false
+  end
+  if or gt fmt_sel 3 gt hi 1
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_F2F dst 0
+  w1 = or s1 shl hi 28
+  w2 = or 0x00001000 shl fmt_sel 20
+  ret bw_emit_ctrl w0 w1 w2 ctrl
+end
+
+fn bw_mufu dst uint s1 uint subop uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg s1
+    ret false
+  end
+  if gt subop 15
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_MUFU dst 0
+  ret bw_emit_ctrl w0 s1 shl subop 10 ctrl
+end
+
+fn bw_hfma2 dst uint s0 uint s1 uint s2 uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg s0 or not bw_chk_reg s1 not bw_chk_reg s2
+    ret false
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_HFMA2 dst s0
+  ret bw_emit_ctrl w0 s1 s2 ctrl
+end
+
+fn bw_ldg dst uint addr uint off uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_pair addr
+    ret false
+  end
+  if gt off 0xffffff
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_LDG dst addr
+  ret bw_emit_ctrl w0 shl off 8 0x001e0900 ctrl
+end
+
+fn bw_stg addr uint data uint off uint ctrl uint to bool
+  if or not bw_chk_pair addr not bw_chk_reg data
+    ret false
+  end
+  if gt off 0xffffff
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_STG 0 addr
+  w1 = or data shl off 8
+  ret bw_emit_ctrl w0 w1 0x00100900 ctrl
+end
+
+fn bw_lds dst uint addr uint off uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg addr
+    ret false
+  end
+  if gt off 0xffffff
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_LDS dst addr
+  ret bw_emit_ctrl w0 shl off 8 0x00000800 ctrl
+end
+
+fn bw_sts addr uint data uint off uint ctrl uint to bool
+  if or not bw_chk_reg addr not bw_chk_reg data
+    ret false
+  end
+  if gt off 0xffffff
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_STS 0 addr
+  w1 = or data shl off 8
+  ret bw_emit_ctrl w0 w1 0x00000800 ctrl
+end
+
+fn bw_shfl_imm dst uint src uint mode uint b_imm uint c_imm uint ctrl uint to bool
+  if or not bw_chk_reg dst not bw_chk_reg src
+    ret false
+  end
+  if or gt mode 3 or gt b_imm 31 gt c_imm 8191
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_SHFL_IMM dst src
+  w1 = or or shl c_imm 8 shl b_imm 21 shl mode 26
+  ret bw_emit_ctrl w0 w1 0x000e0000 ctrl
+end
+
+fn bw_shfl_reg dst uint src uint mode uint r_b uint r_c uint ctrl uint to bool
+  if or or not bw_chk_reg dst not bw_chk_reg src or not bw_chk_reg r_b not bw_chk_reg r_c
+    ret false
+  end
+  if gt mode 3
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_SHFL dst src
+  w1 = or r_b shl mode 26
+  w2 = or 0x000e0000 r_c
+  ret bw_emit_ctrl w0 w1 w2 ctrl
+end
+
+fn bw_bar bar_id uint count uint mode uint ctrl uint to bool
+  if or gt bar_id 15 or gt count 1024 gt mode 3
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op BW_PRED_PT BW_OP_BAR 0 0
+  w1 = or bar_id shl count 8
+  ret bw_emit_ctrl w0 w1 mode ctrl
+end
+
+fn bw_bra pred uint rel_bytes int ctrl uint to bool
+  if not bw_chk_guard pred
+    ret false
+  end
+  l_rel = long rel_bytes
+  if lt l_rel 0
+    l_rel = add l_rel 4294967296
+  end
+  u_rel = uint l_rel
+  if ne and u_rel 15 0
+    ret bw_fail BW_ERR_OPERAND
+  end
+  w0 = bw_w0_op pred BW_OP_BRA 0 0
+  ret bw_emit_ctrl w0 u_rel 0x03800000 ctrl
+end

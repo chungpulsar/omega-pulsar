@@ -1,0 +1,423 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Ampere (sm_86) Architecture Table & QMD v3.00 Compatibility Module.
+note Covers GA102 (RTX 3080/3080 Ti/3090/3090 Ti), GA103 (mobile), GA104 (RTX 3060 Ti/3070/3070 Ti),
+note GA106 (RTX 3060), and GA107 (RTX 3050).
+note Shares QMD v3.00 (256B) and core SM8x SASS encoding with Ada Lovelace (sm_89);
+note primary differences are compute class (0xc7c0 vs 0xc9c0) and Ada-only extensions (FP8).
+note Uses SM86_ / amp_ prefixes for zero collision with sm89_enc.om, bw_arch.om, sm120_enc.om, qmd_v5.om.
+note Live Ampere sm_86 silicon execution is pending hardware verification (BLOCKED_HARDWARE).
+
+const SM86_ARCH_AMPERE ulong 0x170
+const SM86_ARCH_ADA    ulong 0x190
+
+note NVRM Engine Class IDs:
+note   AMPERE_COMPUTE_B        = 0xc7c0 (51136)
+note   ADA_COMPUTE_A           = 0xc9c0 (51648)
+note   AMPERE_DMA_COPY_B       = 0xc7b5 (51125)
+note   AMPERE_CHANNEL_GPFIFO_A = 0xc56f (50543)
+const SM86_COMPUTE_B_CLS   uint 0xc7c0
+const SM86_ADA_COMPUTE_CLS uint 0xc9c0
+const SM86_DMA_COPY_B_CLS  uint 0xc7b5
+const SM86_GPFIFO_A_CLS    uint 0xc56f
+
+const SM86_CHIP_COUNT ulong 5
+
+const SM86_QMD_V3_WORDS ulong 64
+const SM86_QMD_V3_BYTES ulong 256
+const SM86_QMD_V3_TYPE  uint 0x3f
+
+const SM86_MAX_GRID_X      uint 2147483647
+const SM86_MAX_GRID_YZ     uint 65535
+const SM86_MAX_CTA_THREADS uint 1024
+const SM86_MAX_CTA_Z       uint 64
+const SM86_MAX_SMEM_BYTES  uint 102400
+const SM86_MAX_REGS        uint 255
+const SM86_VA_BITS_LIMIT   ulong 562949953421312
+
+note SASS compatibility feature flags (sm_86 supports bits [4:0]; FP8 requires sm_89+)
+const SM86_FEAT_CORE_SASS  uint 0x01
+const SM86_FEAT_HMMA_16816 uint 0x02
+const SM86_FEAT_TF32       uint 0x04
+const SM86_FEAT_INT8_MMA   uint 0x08
+const SM86_FEAT_ASYNC_COPY uint 0x10
+const SM86_FEAT_FP8        uint 0x20
+const SM86_FEAT_DPX        uint 0x40
+const SM86_COMPAT_MASK     uint 0x1f
+const SM86_ADA_COMPAT_MASK uint 0x3f
+
+note Shared-memory carveout config codes (aligned with qmd_v3.om for 32/64/100 KiB tiers)
+const SM86_SMEM_CFG_0K   uint 1
+const SM86_SMEM_CFG_8K   uint 3
+const SM86_SMEM_CFG_16K  uint 5
+const SM86_SMEM_CFG_32K  uint 9
+const SM86_SMEM_CFG_64K  uint 17
+const SM86_SMEM_CFG_100K uint 26
+
+note Ampere GA10x chip table (idx 0..4): GA102(0x02), GA103(0x03), GA104(0x04), GA106(0x06), GA107(0x07)
+global ampChipImpl   ulong 5
+global ampChipSm     ulong 5
+global ampChipVramGb ulong 5
+global ampChipMaxSms ulong 5
+global ampTableReady ulong 1
+
+fn amp_init_table to void
+  if ne get ampTableReady 0 0
+    ret
+  end
+  put ampChipImpl   0 0x02
+  put ampChipSm     0 86
+  put ampChipVramGb 0 24
+  put ampChipMaxSms 0 84
+
+  put ampChipImpl   1 0x03
+  put ampChipSm     1 86
+  put ampChipVramGb 1 16
+  put ampChipMaxSms 1 60
+
+  put ampChipImpl   2 0x04
+  put ampChipSm     2 86
+  put ampChipVramGb 2 8
+  put ampChipMaxSms 2 48
+
+  put ampChipImpl   3 0x06
+  put ampChipSm     3 86
+  put ampChipVramGb 3 12
+  put ampChipMaxSms 3 30
+
+  put ampChipImpl   4 0x07
+  put ampChipSm     4 86
+  put ampChipVramGb 4 8
+  put ampChipMaxSms 4 20
+
+  put ampTableReady 0 1
+end
+
+fn amp_is_ampere arch ulong to bool
+  ret eq arch SM86_ARCH_AMPERE
+end
+
+fn amp_is_sm8x arch ulong to bool
+  ret or eq arch SM86_ARCH_AMPERE eq arch SM86_ARCH_ADA
+end
+
+fn amp_lookup_chip_idx arch ulong impl ulong to long
+  if ne arch SM86_ARCH_AMPERE
+    ret -1
+  end
+  amp_init_table
+  for i ulong SM86_CHIP_COUNT bound 8
+    if eq get ampChipImpl i impl
+      ret long i
+    end
+  end
+  ret -1
+end
+
+fn amp_chip_sm arch ulong impl ulong to ulong
+  idx = amp_lookup_chip_idx arch impl
+  if lt idx 0
+    ret 0
+  end
+  ret get ampChipSm ulong idx
+end
+
+fn amp_chip_ref_vram_gb arch ulong impl ulong to ulong
+  idx = amp_lookup_chip_idx arch impl
+  if lt idx 0
+    ret 0
+  end
+  ret get ampChipVramGb ulong idx
+end
+
+fn amp_chip_max_sms arch ulong impl ulong to ulong
+  idx = amp_lookup_chip_idx arch impl
+  if lt idx 0
+    ret 0
+  end
+  ret get ampChipMaxSms ulong idx
+end
+
+note =========================================================================
+note Class & Compatibility Selectors (sm_86 vs sm_89)
+note =========================================================================
+
+fn amp_compute_cls arch ulong to uint
+  if eq arch SM86_ARCH_AMPERE
+    ret SM86_COMPUTE_B_CLS
+  end
+  if eq arch SM86_ARCH_ADA
+    ret SM86_ADA_COMPUTE_CLS
+  end
+  ret 0
+end
+
+fn amp_dma_cls arch ulong to uint
+  if amp_is_sm8x arch
+    ret SM86_DMA_COPY_B_CLS
+  end
+  ret 0
+end
+
+fn amp_gpfifo_cls arch ulong to uint
+  if amp_is_sm8x arch
+    ret SM86_GPFIFO_A_CLS
+  end
+  ret 0
+end
+
+fn amp_sm_version arch ulong to uint
+  if eq arch SM86_ARCH_AMPERE
+    ret 86
+  end
+  if eq arch SM86_ARCH_ADA
+    ret 89
+  end
+  ret 0
+end
+
+fn amp_sass_flags_ok arch ulong feat_mask uint to bool
+  if eq arch SM86_ARCH_AMPERE
+    ret eq and feat_mask not SM86_COMPAT_MASK 0
+  end
+  if eq arch SM86_ARCH_ADA
+    ret eq and feat_mask not SM86_ADA_COMPAT_MASK 0
+  end
+  ret false
+end
+
+note =========================================================================
+note Shared-Memory Carveout Selector (Ampere sm_86 max 100 KiB = 102400 bytes)
+note Returns 0 on >100 KiB (fail closed).
+note =========================================================================
+
+fn amp_smem_cfg smem_bytes uint to uint
+  if gt smem_bytes SM86_MAX_SMEM_BYTES
+    ret 0
+  end
+  if eq smem_bytes 0
+    ret SM86_SMEM_CFG_0K
+  end
+  if le smem_bytes 8192
+    ret SM86_SMEM_CFG_8K
+  end
+  if le smem_bytes 16384
+    ret SM86_SMEM_CFG_16K
+  end
+  if le smem_bytes 32768
+    ret SM86_SMEM_CFG_32K
+  end
+  if le smem_bytes 65536
+    ret SM86_SMEM_CFG_64K
+  end
+  ret SM86_SMEM_CFG_100K
+end
+
+fn amp_smem_cfg_bytes cfg uint to uint
+  if eq cfg SM86_SMEM_CFG_0K
+    ret 0
+  end
+  if eq cfg SM86_SMEM_CFG_8K
+    ret 8192
+  end
+  if eq cfg SM86_SMEM_CFG_16K
+    ret 16384
+  end
+  if eq cfg SM86_SMEM_CFG_32K
+    ret 32768
+  end
+  if eq cfg SM86_SMEM_CFG_64K
+    ret 65536
+  end
+  if eq cfg SM86_SMEM_CFG_100K
+    ret SM86_MAX_SMEM_BYTES
+  end
+  ret 0
+end
+
+note Note: Hardware reserves 1 KiB system SMEM per SM for 32/64/100 KiB carveouts on sm_86/sm_89.
+fn amp_smem_usable_bytes cfg uint to uint
+  cap = amp_smem_cfg_bytes cfg
+  if ge cap 32768
+    ret sub cap 1024
+  end
+  ret cap
+end
+
+note =========================================================================
+note QMD v3.00 (256-byte, 64 x uint) Compatibility Builder & Validator
+note Bit positions match src/gpu/qmd_v3.om / src/gpu/sm89_enc.om ada_qmd_set.
+note =========================================================================
+
+fn amp_qmd_set qmd edit uint * hi ulong lo ulong v ulong to void
+  wi = div lo 32
+  bi = rem lo 32
+  w = add sub hi lo 1
+  mask = sub shl ulong 1 w 1
+  if eq w 32
+    mask = ulong 4294967295
+  end
+  cur = ulong get qmd wi
+  cur = and cur not shl mask bi
+  cur = or cur shl and v mask bi
+  put qmd wi uint cur
+end
+
+fn amp_qmd_get qmd view uint * hi ulong lo ulong to ulong
+  wi = div lo 32
+  bi = rem lo 32
+  w = add sub hi lo 1
+  mask = sub shl ulong 1 w 1
+  if eq w 32
+    mask = ulong 4294967295
+  end
+  cur = ulong get qmd wi
+  ret and shr cur bi mask
+end
+
+fn amp_qmd_v3_init qmd edit uint * arch ulong to bool
+  if not amp_is_sm8x arch
+    ret false
+  end
+  for i ulong SM86_QMD_V3_WORDS bound 64
+    put qmd i 0
+  end
+  amp_qmd_set qmd 133 128 ulong SM86_QMD_V3_TYPE
+  amp_qmd_set qmd 134 134 1
+  amp_qmd_set qmd 191 191 1
+  amp_qmd_set qmd 378 378 1
+  amp_qmd_set qmd 382 382 1
+  amp_qmd_set qmd 640 640 1
+  amp_qmd_set qmd 767 763 1
+  tag = ulong 0x86
+  if eq arch SM86_ARCH_ADA
+    tag = ulong 0x89
+  end
+  amp_qmd_set qmd 1663 1656 tag
+  ret true
+end
+
+fn amp_qmd_v3_set_grid qmd edit uint * gx uint gy uint gz uint to bool
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  if or gt gx SM86_MAX_GRID_X or gt gy SM86_MAX_GRID_YZ gt gz SM86_MAX_GRID_YZ
+    ret false
+  end
+  amp_qmd_set qmd 415 384 ulong gx
+  amp_qmd_set qmd 431 416 ulong gy
+  amp_qmd_set qmd 463 448 ulong gz
+  ret true
+end
+
+fn amp_qmd_v3_set_cta qmd edit uint * lx uint ly uint lz uint regs uint smem_bytes uint to bool
+  if or eq lx 0 or eq ly 0 eq lz 0
+    ret false
+  end
+  if or gt lx SM86_MAX_CTA_THREADS or gt ly SM86_MAX_CTA_THREADS gt lz SM86_MAX_CTA_Z
+    ret false
+  end
+  nthr = mul mul ulong lx ulong ly ulong lz
+  if gt nthr ulong SM86_MAX_CTA_THREADS
+    ret false
+  end
+  if or eq regs 0 gt regs SM86_MAX_REGS
+    ret false
+  end
+  cfg = amp_smem_cfg smem_bytes
+  if eq cfg 0
+    ret false
+  end
+  amp_qmd_set qmd 561 544 ulong smem_bytes
+  amp_qmd_set qmd 567 562 ulong cfg
+  amp_qmd_set qmd 607 592 ulong lx
+  amp_qmd_set qmd 623 608 ulong ly
+  amp_qmd_set qmd 639 624 ulong lz
+  amp_qmd_set qmd 656 648 ulong regs
+  amp_qmd_set qmd 662 657 ulong cfg
+  ret true
+end
+
+fn amp_qmd_v3_set_code qmd edit uint * code_va ulong to bool
+  if or eq code_va 0 or ge code_va SM86_VA_BITS_LIMIT ne and code_va 255 0
+    ret false
+  end
+  lo = and code_va 4294967295
+  hi = shr code_va 32
+  sh_va = shr code_va 8
+  amp_qmd_set qmd 1567 1536 lo
+  amp_qmd_set qmd 1584 1568 hi
+  amp_qmd_set qmd 287 256 and sh_va 4294967295
+  amp_qmd_set qmd 1640 1632 shr sh_va 32
+  ret true
+end
+
+fn amp_qmd_v3_code_va qmd view uint * to ulong
+  lo = amp_qmd_get qmd 1567 1536
+  hi = amp_qmd_get qmd 1584 1568
+  ret or lo shl hi 32
+end
+
+fn amp_qmd_v3_validate qmd view uint * arch ulong feat_mask uint to bool
+  if not amp_is_sm8x arch
+    ret false
+  end
+  if not amp_sass_flags_ok arch feat_mask
+    ret false
+  end
+  qtype = amp_qmd_get qmd 133 128
+  if ne qtype ulong SM86_QMD_V3_TYPE
+    ret false
+  end
+  gx = amp_qmd_get qmd 415 384
+  gy = amp_qmd_get qmd 431 416
+  gz = amp_qmd_get qmd 463 448
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  if or gt gx ulong SM86_MAX_GRID_X or gt gy ulong SM86_MAX_GRID_YZ gt gz ulong SM86_MAX_GRID_YZ
+    ret false
+  end
+  lx = amp_qmd_get qmd 607 592
+  ly = amp_qmd_get qmd 623 608
+  lz = amp_qmd_get qmd 639 624
+  if or eq lx 0 or eq ly 0 eq lz 0
+    ret false
+  end
+  if or gt lx ulong SM86_MAX_CTA_THREADS or gt ly ulong SM86_MAX_CTA_THREADS gt lz ulong SM86_MAX_CTA_Z
+    ret false
+  end
+  nthr = mul mul lx ly lz
+  if gt nthr ulong SM86_MAX_CTA_THREADS
+    ret false
+  end
+  regs = amp_qmd_get qmd 656 648
+  if or eq regs 0 gt regs ulong SM86_MAX_REGS
+    ret false
+  end
+  smem_b = amp_qmd_get qmd 561 544
+  if gt smem_b ulong SM86_MAX_SMEM_BYTES
+    ret false
+  end
+  want_cfg = ulong amp_smem_cfg uint smem_b
+  if eq want_cfg 0
+    ret false
+  end
+  if or ne amp_qmd_get qmd 567 562 want_cfg ne amp_qmd_get qmd 662 657 want_cfg
+    ret false
+  end
+  cva = amp_qmd_v3_code_va qmd
+  if or eq cva 0 or ge cva SM86_VA_BITS_LIMIT ne and cva 255 0
+    ret false
+  end
+  tag = amp_qmd_get qmd 1663 1656
+  if eq arch SM86_ARCH_AMPERE
+    if ne tag 0x86
+      ret false
+    end
+  else
+    if and ne tag 0x86 ne tag 0x89
+      ret false
+    end
+  end
+  ret true
+end

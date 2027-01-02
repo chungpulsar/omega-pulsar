@@ -1,0 +1,614 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/rdna3_arch.om (AMD GFX11/GFX12 chip table, /dev/kfd ioctl, 64B HSA AQL packet)
+note   src/gpu/rdna3_enc.om  (RDNA 3 GFX11 32-bit/64-bit public ISA instruction encoder)
+note Live AMD RDNA 3/4 silicon execution is BLOCKED_HARDWARE on non-AMD hosts.
+
+text t_r3_pass "RDNA3_TEST PASS\n"
+text t_r3_fail "RDNA3_TEST FAIL step="
+
+fn r3t_mod10 v ulong to uchar
+  q = div v 10
+  d = sub v mul q 10
+  ret uchar add 48 d
+end
+
+fn r3t_fail step ulong to int
+  ign = write 2 t_r3_fail 0 len t_r3_fail
+  b = new uchar 8 0
+  put b 0 r3t_mod10 div step 100
+  put b 1 r3t_mod10 div step 10
+  put b 2 r3t_mod10 step
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn r3t_test_arch to int
+  note Positive checks: Navi 31/32/33 (GFX11) and Navi 48/44 (GFX12)
+  if or not amd_is_gfx11 RDNA3_GFX_NAVI31 not amd_is_supported RDNA3_GFX_NAVI31
+    ret r3t_fail 1
+  end
+  if or not amd_is_gfx11 RDNA3_GFX_NAVI32 not amd_is_gfx11 RDNA3_GFX_NAVI33
+    ret r3t_fail 2
+  end
+  if or not amd_is_gfx12 RDNA3_GFX_NAVI48 not amd_is_gfx12 RDNA3_GFX_NAVI44
+    ret r3t_fail 3
+  end
+  if or amd_is_gfx12 RDNA3_GFX_NAVI31 amd_is_gfx11 RDNA3_GFX_NAVI48
+    ret r3t_fail 4
+  end
+  if or ne amd_chip_gen 0x1100 11 ne amd_chip_max_cus 0x1100 96
+    ret r3t_fail 5
+  end
+  if or ne amd_chip_min_cus 0x1100 84 ne amd_chip_max_vram_gb 0x1100 24
+    ret r3t_fail 6
+  end
+  if or ne amd_chip_min_vram_gb 0x1100 20 ne amd_chip_lds_bytes 0x1100 65536
+    ret r3t_fail 7
+  end
+  if or ne amd_chip_max_cus 0x1101 60 ne amd_chip_min_cus 0x1101 54
+    ret r3t_fail 8
+  end
+  if or ne amd_chip_max_vram_gb 0x1101 16 ne amd_chip_min_vram_gb 0x1101 12
+    ret r3t_fail 9
+  end
+  if or ne amd_chip_max_cus 0x1102 32 ne amd_chip_max_vram_gb 0x1102 8
+    ret r3t_fail 10
+  end
+  if or ne amd_chip_gen 0x1201 12 ne amd_chip_max_cus 0x1201 64
+    ret r3t_fail 11
+  end
+  if or ne amd_chip_min_cus 0x1201 56 ne amd_chip_max_vram_gb 0x1201 16
+    ret r3t_fail 12
+  end
+  if or ne amd_chip_gen 0x1200 12 ne amd_chip_max_cus 0x1200 32
+    ret r3t_fail 13
+  end
+  if or ne amd_chip_min_vram_gb 0x1200 8 ne amd_chip_max_vram_gb 0x1200 16
+    ret r3t_fail 14
+  end
+  if ne amd_chip_wave_size 0x1100 32
+    ret r3t_fail 15
+  end
+  if not amd_chip_sku_ok 0x1100 96 24
+    ret r3t_fail 16
+  end
+  if not amd_chip_sku_ok 0x1100 84 20
+    ret r3t_fail 17
+  end
+  if not amd_chip_sku_ok 0x1101 60 16
+    ret r3t_fail 18
+  end
+  if not amd_chip_sku_ok 0x1101 54 12
+    ret r3t_fail 19
+  end
+  if not amd_chip_sku_ok 0x1102 32 8
+    ret r3t_fail 20
+  end
+  if not amd_chip_sku_ok 0x1201 64 16
+    ret r3t_fail 21
+  end
+  if not amd_chip_sku_ok 0x1201 56 16
+    ret r3t_fail 22
+  end
+  if not amd_chip_sku_ok 0x1200 32 8
+    ret r3t_fail 23
+  end
+  if not amd_chip_sku_ok 0x1200 32 16
+    ret r3t_fail 24
+  end
+
+  note Positive checks: Linux /dev/kfd ioctl numbers & queue type
+  if ne RDNA3_KFD_QUEUE_TYPE_COMPUTE_AQL 2
+    ret r3t_fail 25
+  end
+  if ne RDNA3_KFD_IOC_GET_VERSION amd_kfd_ioc RDNA3_KFD_IOC_READ 0x01 8
+    ret r3t_fail 26
+  end
+  if ne RDNA3_KFD_IOC_CREATE_QUEUE amd_kfd_ioc RDNA3_KFD_IOC_RW 0x02 96
+    ret r3t_fail 27
+  end
+  if ne RDNA3_KFD_IOC_DESTROY_QUEUE amd_kfd_ioc RDNA3_KFD_IOC_RW 0x03 8
+    ret r3t_fail 28
+  end
+  if ne RDNA3_KFD_IOC_ACQUIRE_VM amd_kfd_ioc RDNA3_KFD_IOC_WRITE 0x15 8
+    ret r3t_fail 29
+  end
+  if ne RDNA3_KFD_IOC_ALLOC_MEMORY_OF_GPU amd_kfd_ioc RDNA3_KFD_IOC_RW 0x16 40
+    ret r3t_fail 30
+  end
+  if ne RDNA3_KFD_IOC_FREE_MEMORY_OF_GPU amd_kfd_ioc RDNA3_KFD_IOC_WRITE 0x17 8
+    ret r3t_fail 31
+  end
+  if ne RDNA3_KFD_IOC_MAP_MEMORY_TO_GPU amd_kfd_ioc RDNA3_KFD_IOC_RW 0x18 24
+    ret r3t_fail 32
+  end
+  if ne RDNA3_KFD_IOC_UNMAP_MEMORY_FROM_GPU amd_kfd_ioc RDNA3_KFD_IOC_RW 0x19 24
+    ret r3t_fail 33
+  end
+
+  note Positive check: 64-byte HSA AQL Kernel Dispatch Packet round-trip
+  pkt = new uint 16 0
+  if not amd_aql_init pkt 2 1 RDNA3_HSA_FENCE_SCOPE_AGENT RDNA3_HSA_FENCE_SCOPE_SYSTEM
+    ret r3t_fail 40
+  end
+  if not amd_aql_set_dims pkt 16 16 1 1024 512 1
+    ret r3t_fail 41
+  end
+  if not amd_aql_set_mem pkt 0 65536
+    ret r3t_fail 42
+  end
+  if not amd_aql_set_kernel pkt 0x0000100000200040 0x0000100000300008
+    ret r3t_fail 43
+  end
+  if not amd_aql_set_signal pkt 0x0000100000400000
+    ret r3t_fail 44
+  end
+  if not amd_aql_validate pkt
+    ret r3t_fail 45
+  end
+  if ne amd_aql_get_type pkt 2
+    ret r3t_fail 46
+  end
+  if ne amd_aql_get_dims pkt 2
+    ret r3t_fail 47
+  end
+  if ne get pkt 0 0x00021302
+    ret r3t_fail 48
+  end
+  if ne get pkt 1 0x00100010
+    ret r3t_fail 49
+  end
+  if ne get pkt 2 0x00000001
+    ret r3t_fail 50
+  end
+  if ne amd_aql_get_wg_threads pkt 256
+    ret r3t_fail 51
+  end
+  if ne amd_aql_get_group_bytes pkt 65536
+    ret r3t_fail 52
+  end
+  if ne amd_aql_get_kernel_obj pkt 0x0000100000200040
+    ret r3t_fail 53
+  end
+  if ne amd_aql_get_kernarg_addr pkt 0x0000100000300008
+    ret r3t_fail 54
+  end
+  if ne amd_aql_get_signal pkt 0x0000100000400000
+    ret r3t_fail 55
+  end
+  if or ne get pkt 12 0 ne get pkt 13 0
+    ret r3t_fail 56
+  end
+  ret 0
+end
+
+fn r3t_test_enc to int
+  r3_reset
+  note SOPP encodings
+  if not r3_s_nop 3
+    ret r3t_fail 60
+  end
+  if ne r3_get_word 0 0xbf800003
+    ret r3t_fail 61
+  end
+  if not r3_s_waitcnt 5 2 3
+    ret r3t_fail 62
+  end
+  if ne r3_get_word 1 0xbf891432
+    ret r3t_fail 63
+  end
+  if not r3_s_barrier
+    ret r3t_fail 64
+  end
+  if ne r3_get_word 2 0xbfbd0000
+    ret r3t_fail 65
+  end
+  if not r3_s_branch 4
+    ret r3t_fail 66
+  end
+  if ne r3_get_word 3 0xbfa00004
+    ret r3t_fail 67
+  end
+  if not r3_s_cbranch_scc0 -2
+    ret r3t_fail 68
+  end
+  if ne r3_get_word 4 0xbfa1fffe
+    ret r3t_fail 69
+  end
+  if not r3_s_cbranch_scc1 7
+    ret r3t_fail 70
+  end
+  if ne r3_get_word 5 0xbfa20007
+    ret r3t_fail 71
+  end
+  if not r3_s_endpgm
+    ret r3t_fail 72
+  end
+  if ne r3_get_word 6 0xbfb00000
+    ret r3t_fail 73
+  end
+
+  note SOP1 & SOP2 encodings
+  if not r3_s_mov_b32 4 1
+    ret r3t_fail 74
+  end
+  if ne r3_get_word 7 0xbe840001
+    ret r3t_fail 75
+  end
+  if not r3_s_mov_b32_imm 5 0xdeadbeef
+    ret r3t_fail 76
+  end
+  if or ne r3_get_word 8 0xbe8500ff ne r3_get_word 9 0xdeadbeef
+    ret r3t_fail 77
+  end
+  if not r3_s_add_u32 6 2 3
+    ret r3t_fail 78
+  end
+  if ne r3_get_word 10 0x80060302
+    ret r3t_fail 79
+  end
+  if not r3_s_lshl_b32 7 2 r3_inline_u 4
+    ret r3t_fail 80
+  end
+  if ne r3_get_word 11 0x84078402
+    ret r3t_fail 81
+  end
+  if not r3_s_and_b32 8 2 3
+    ret r3t_fail 82
+  end
+  if ne r3_get_word 12 0x8b080302
+    ret r3t_fail 83
+  end
+  if not r3_s_mul_i32 9 2 3
+    ret r3t_fail 84
+  end
+  if ne r3_get_word 13 0x96090302
+    ret r3t_fail 85
+  end
+
+  note VOP1 encodings
+  if not r3_v_mov_b32 1 r3_vreg 0
+    ret r3t_fail 86
+  end
+  if ne r3_get_word 14 0x7e020300
+    ret r3t_fail 87
+  end
+  if not r3_v_exp_f32 2 r3_vreg 1
+    ret r3t_fail 88
+  end
+  if ne r3_get_word 15 0x7e044b01
+    ret r3t_fail 89
+  end
+  if not r3_v_rcp_f32 3 r3_vreg 2
+    ret r3t_fail 90
+  end
+  if ne r3_get_word 16 0x7e065502
+    ret r3t_fail 91
+  end
+  if not r3_v_rsq_f32 4 r3_vreg 3
+    ret r3t_fail 92
+  end
+  if ne r3_get_word 17 0x7e085d03
+    ret r3t_fail 93
+  end
+
+  note VOP2 encodings
+  if not r3_v_add_f32 5 r3_vreg 1 2
+    ret r3t_fail 94
+  end
+  if ne r3_get_word 18 0x060a0501
+    ret r3t_fail 95
+  end
+  if not r3_v_mul_f32 6 r3_vreg 1 2
+    ret r3t_fail 96
+  end
+  if ne r3_get_word 19 0x100c0501
+    ret r3t_fail 97
+  end
+  if not r3_v_add_nc_u32 7 r3_vreg 1 2
+    ret r3t_fail 98
+  end
+  if ne r3_get_word 20 0x4a0e0501
+    ret r3t_fail 99
+  end
+
+  note VOP3 encodings (64-bit)
+  if not r3_v_fma_f32 8 r3_vreg 1 r3_vreg 2 r3_vreg 3
+    ret r3t_fail 100
+  end
+  if or ne r3_get_word 21 0xd6130008 ne r3_get_word 22 0x040e0501
+    ret r3t_fail 101
+  end
+  if not r3_v_mad_u32_u24 9 r3_vreg 1 r3_vreg 2 r3_vreg 3
+    ret r3t_fail 102
+  end
+  if or ne r3_get_word 23 0xd60b0009 ne r3_get_word 24 0x040e0501
+    ret r3t_fail 103
+  end
+  if not r3_v_mul_lo_u32 10 r3_vreg 0 r3_inline_u 4
+    ret r3t_fail 104
+  end
+  if or ne r3_get_word 25 0xd72c000a ne r3_get_word 26 0x00010900
+    ret r3t_fail 105
+  end
+
+  note SMEM encodings (64-bit)
+  if not r3_s_load_b32 4 0 R3_SSRC_NULL 16
+    ret r3t_fail 106
+  end
+  if or ne r3_get_word 27 0xf4000100 ne r3_get_word 28 0xf8000010
+    ret r3t_fail 107
+  end
+  if not r3_s_load_b64 2 0 R3_SSRC_NULL 8
+    ret r3t_fail 108
+  end
+  if or ne r3_get_word 29 0xf4040080 ne r3_get_word 30 0xf8000008
+    ret r3t_fail 109
+  end
+
+  note FLAT/GLOBAL encodings (64-bit)
+  if not r3_global_load_b32 2 1 2 4
+    ret r3t_fail 110
+  end
+  if or ne r3_get_word 31 0xdc508004 ne r3_get_word 32 0x02020001
+    ret r3t_fail 111
+  end
+  if not r3_global_store_b32 1 4 6 0
+    ret r3t_fail 112
+  end
+  if or ne r3_get_word 33 0xdc688000 ne r3_get_word 34 0x00060401
+    ret r3t_fail 113
+  end
+
+  note DS encodings (64-bit)
+  if not r3_ds_load_b32 5 1 64
+    ret r3t_fail 114
+  end
+  if or ne r3_get_word 35 0xd8d80040 ne r3_get_word 36 0x05000001
+    ret r3t_fail 115
+  end
+  if not r3_ds_store_b32 1 5 64
+    ret r3t_fail 116
+  end
+  if or ne r3_get_word 37 0xd8340040 ne r3_get_word 38 0x00000501
+    ret r3t_fail 117
+  end
+  if or ne r3_get_words 39 ne r3_get_err R3_ERR_NONE
+    ret r3t_fail 118
+  end
+  ret 0
+end
+
+fn r3t_test_vecadd to int
+  note Complete GFX11 vector-add kernel: c[i] = a[i] + b[i], ending in s_endpgm
+  r3_reset
+  if not r3_s_load_b64 2 0 R3_SSRC_NULL 0
+    ret r3t_fail 120
+  end
+  if not r3_s_load_b64 4 0 R3_SSRC_NULL 8
+    ret r3t_fail 121
+  end
+  if not r3_s_load_b64 6 0 R3_SSRC_NULL 16
+    ret r3t_fail 122
+  end
+  if not r3_s_waitcnt 63 7 0
+    ret r3t_fail 123
+  end
+  if not r3_v_mul_lo_u32 1 r3_vreg 0 r3_inline_u 4
+    ret r3t_fail 124
+  end
+  if not r3_global_load_b32 2 1 2 0
+    ret r3t_fail 125
+  end
+  if not r3_global_load_b32 3 1 4 0
+    ret r3t_fail 126
+  end
+  if not r3_s_waitcnt 0 7 63
+    ret r3t_fail 127
+  end
+  if not r3_v_add_f32 4 r3_vreg 2 3
+    ret r3t_fail 128
+  end
+  if not r3_global_store_b32 1 4 6 0
+    ret r3t_fail 129
+  end
+  if not r3_s_endpgm
+    ret r3t_fail 130
+  end
+  note 3*2 + 1 + 2 + 2*2 + 1 + 1 + 2 + 1 = 18 words (72 bytes)
+  if ne r3_get_words 18
+    ret r3t_fail 131
+  end
+  if ne r3_get_word 17 0xbfb00000
+    ret r3t_fail 132
+  end
+  dst = new uint 32 0
+  copied = r3_copy_code dst 32
+  if or ne copied 18 ne get dst 17 0xbfb00000
+    ret r3t_fail 133
+  end
+  note Negative-control mutant: undersized copy buffer must fail closed
+  short_dst = new uint 8 0
+  if ne r3_copy_code short_dst 8 0
+    ret r3t_fail 134
+  end
+  if ne r3_get_err R3_ERR_OVERFLOW
+    ret r3t_fail 135
+  end
+  r3_clear_err
+  ret 0
+end
+
+fn r3t_test_mutants to int
+  note Mutant 1: unsupported GFX IDs (RDNA2 0x1030, CDNA 0x090a, unknown 0x1300)
+  if or amd_is_supported 0x1030 amd_is_supported 0x090a
+    ret r3t_fail 140
+  end
+  if or amd_is_supported 0x1300 amd_chip_sku_ok 0x1100 96 12
+    ret r3t_fail 141
+  end
+  if or ne amd_chip_gen 0x1030 0 ne amd_chip_max_cus 0x1300 0
+    ret r3t_fail 142
+  end
+
+  note Mutant 2: AQL workgroup_size > 1024 (32*32*2 = 2048)
+  pkt = new uint 16 0
+  ign_i = amd_aql_init pkt 3 0 0 0
+  if amd_aql_set_dims pkt 32 32 2 64 32 2
+    ret r3t_fail 143
+  end
+  ign_d = amd_aql_set_dims pkt 16 16 1 64 64 1
+  ign_m = amd_aql_set_mem pkt 0 4096
+  ign_k = amd_aql_set_kernel pkt 0x0000100000200040 0x0000100000300000
+  if not amd_aql_validate pkt
+    ret r3t_fail 144
+  end
+  put pkt 1 0x00200020
+  put pkt 2 2
+  if amd_aql_validate pkt
+    ret r3t_fail 145
+  end
+
+  note Mutant 3: AQL misaligned kernel_object (not 64B-aligned) and misaligned kernarg_address
+  ign_d3 = amd_aql_set_dims pkt 16 16 1 64 64 1
+  if amd_aql_set_kernel pkt 0x0000100000200020 0x0000100000300000
+    ret r3t_fail 146
+  end
+  if amd_aql_set_kernel pkt 0 0x0000100000300000
+    ret r3t_fail 147
+  end
+  if amd_aql_set_kernel pkt 0x0000100000200040 0x0000100000300004
+    ret r3t_fail 148
+  end
+  amd_aql_put_u64 pkt 8 0x0000100000200020
+  if amd_aql_validate pkt
+    ret r3t_fail 149
+  end
+
+  note Mutant 4: AQL LDS > 65536 (65537 bytes)
+  ign_k4 = amd_aql_set_kernel pkt 0x0000100000200040 0x0000100000300000
+  if amd_aql_set_mem pkt 0 65537
+    ret r3t_fail 150
+  end
+  put pkt 7 65537
+  if amd_aql_validate pkt
+    ret r3t_fail 151
+  end
+
+  note Mutant 5: AQL bad packet type and bad dimensions
+  ign_m5 = amd_aql_set_mem pkt 0 65536
+  put pkt 0 0x00020001
+  if amd_aql_validate pkt
+    ret r3t_fail 152
+  end
+  if amd_aql_init pkt 4 0 0 0
+    ret r3t_fail 153
+  end
+
+  note Mutant 6: out-of-range VGPR 256
+  r3_reset
+  if r3_v_mov_b32 256 r3_vreg 0
+    ret r3t_fail 160
+  end
+  if ne r3_get_err R3_ERR_VGPR
+    ret r3t_fail 161
+  end
+  r3_clear_err
+  if r3_v_add_f32 0 r3_vreg 0 256
+    ret r3t_fail 162
+  end
+  r3_clear_err
+  if r3_global_load_b32 256 1 2 0
+    ret r3t_fail 163
+  end
+  r3_clear_err
+  if r3_ds_store_b32 1 256 0
+    ret r3t_fail 164
+  end
+
+  note Mutant 7: out-of-range SGPR 106 and odd SGPR pair alignment
+  r3_reset
+  if r3_s_mov_b32 106 0
+    ret r3t_fail 165
+  end
+  if ne r3_get_err R3_ERR_SGPR
+    ret r3t_fail 166
+  end
+  r3_clear_err
+  if r3_s_add_u32 106 0 1
+    ret r3t_fail 167
+  end
+  r3_clear_err
+  if r3_s_load_b64 3 0 R3_SSRC_NULL 0
+    ret r3t_fail 168
+  end
+  if ne r3_get_err R3_ERR_ALIGN
+    ret r3t_fail 169
+  end
+  r3_clear_err
+  if r3_global_load_b32 2 1 3 0
+    ret r3t_fail 170
+  end
+
+  note Mutant 8: out-of-range waitcnt fields
+  r3_reset
+  if r3_s_waitcnt 64 0 0
+    ret r3t_fail 171
+  end
+  if ne r3_get_err R3_ERR_WAITCNT
+    ret r3t_fail 172
+  end
+  r3_clear_err
+  if r3_s_waitcnt 0 8 0
+    ret r3t_fail 173
+  end
+  r3_clear_err
+  if r3_s_waitcnt 0 0 64
+    ret r3t_fail 174
+  end
+
+  note Mutant 9: out-of-range branch and global memory offsets
+  r3_reset
+  if r3_s_branch 32768
+    ret r3t_fail 175
+  end
+  if ne r3_get_err R3_ERR_IMM
+    ret r3t_fail 176
+  end
+  r3_clear_err
+  if r3_s_cbranch_scc0 -32769
+    ret r3t_fail 177
+  end
+  r3_clear_err
+  if r3_global_load_b32 2 1 2 2048
+    ret r3t_fail 178
+  end
+  r3_clear_err
+  if r3_ds_load_b32 2 1 65536
+    ret r3t_fail 179
+  end
+  ret 0
+end
+
+fn main to int
+  rc = r3t_test_arch
+  if ne rc 0
+    ret rc
+  end
+  rc = r3t_test_enc
+  if ne rc 0
+    ret rc
+  end
+  rc = r3t_test_vecadd
+  if ne rc 0
+    ret rc
+  end
+  rc = r3t_test_mutants
+  if ne rc 0
+    ret rc
+  end
+  ign = write 1 t_r3_pass 0 len t_r3_pass
+  ret 0
+end

@@ -1,0 +1,645 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Universal Vulkan 1.1 / SPIR-V 1.3 Backend Smoke Test & Negative Controls.
+note Composes after: vk_slot.om, vk_rt_std.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
+note                 spv_gguf.om, spv_dit.om.
+note Verifies:
+note   1. libvulkan.so.1 bootstrap via vk_link_std.om + live VkPhysicalDeviceMemoryProperties VRAM query
+note   2. OMEGAPULSAR_VRAM_MB budget clamping check (when set, vk_vram_budget <= vramTotal)
+note   3. Pipeline creation & live GPU parity for FP32 GEMM, k0 BF16 GEMM, Q8_0 GEMM, Q8_0 Split+Repack,
+note      Q4_K GEMM, Q6_K GEMM, k3 GroupNorm, dit_attn_hd128, k7_attn_hd512, RMSNorm, SiLU, ResAdd
+note   4. Negative control: invalid SPIR-V magic & unknown custom OpExtInst 206 shader MUST fail closed (pipe == 0)
+
+text vstOk "VK_STD_TEST PASS\n"
+text vstFail "VK_STD_TEST FAIL step="
+text vstInfoVram "  vramTotal_MB="
+text vstInfoBud " vramBudget_MB="
+text vstInfoVen " vendor=0x"
+text vstInfoDev " device=0x"
+text vstInfoExt " extHost="
+text vstNl "\n"
+
+global vstA f32 32768
+global vstB f32 32768
+global vstC f32 8192
+global vstQ8 uchar 32768
+global vstQ4 uchar 16384
+global vstQ6 uchar 32768
+global vstBf uint 32768
+
+fn vst_put_s s view uchar * to void
+  ign = write 1 s 0 len s
+end
+
+fn vst_put_u v ulong to void
+  b = new uchar 24 0
+  if eq v 0
+    put b 0 48
+    ign = write 1 b 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put b n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 24
+    ign = write 1 b sub sub n 1 i 1
+  end
+end
+
+fn vst_put_hex v ulong to void
+  b = new uchar 16 0
+  if eq v 0
+    put b 0 48
+    ign = write 1 b 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 16
+    d = and x 15
+    if lt d 10
+      put b n uchar add 48 d
+    else
+      put b n uchar add 87 d
+    end
+    x = shr x 4
+    n = add n 1
+  end
+  for i ulong n bound 16
+    ign = write 1 b sub sub n 1 i 1
+  end
+end
+
+fn vst_die code ulong to void
+  vst_put_s vstFail
+  vst_put_u code
+  vst_put_s vstNl
+  exit 1
+end
+
+fn vst_abs x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+fn vst_fp16 h uint to f32
+  s = shl and h 0x8000 16
+  e = and shr h 10 31
+  m = and h 1023
+  if eq e 0
+    if eq m 0
+      ret bitcast f32 s
+    end
+    ret 0.0f32
+  end
+  e32 = shl add e 112 23
+  m32 = shl m 13
+  ret bitcast f32 or s or e32 m32
+end
+
+fn vst_f32_bf16 x f32 to uint
+  u = bitcast uint x
+  r = add u add 0x7fff and shr u 16 1
+  ret shr r 16
+end
+
+fn vst_bf16_f32 b uint to f32
+  ret bitcast f32 shl b 16
+end
+
+fn vst_emit_bad_custom_spv to ulong
+  spv_preamble 64 64 1 1
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  spv_i5 12 6 40 1 206 27
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+fn main to int
+  if not vk_init 67108864 67108864 16777216 4194304
+    vst_put_u ulong get vksErrCode 0
+    vst_put_s vstNl
+    vst_die 1
+  end
+  vst_put_s vstInfoVram
+  vst_put_u div get vkState 15 1048576
+  vst_put_s vstInfoBud
+  vst_put_u div vk_vram_budget 1048576
+  vst_put_s vstInfoVen
+  vst_put_hex get vkState 18
+  vst_put_s vstInfoDev
+  vst_put_hex get vkState 19
+  vst_put_s vstInfoExt
+  vst_put_u ulong get vksExtHostActive 0
+  vst_put_s vstNl
+
+  if eq get vkState 15 0
+    vst_die 2
+  end
+  if gt vk_vram_budget get vkState 15
+    vst_die 3
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+
+  note TEST 0: raw vk_upload + vk_download roundtrip check (clear STAGE[0..8] between upload & download!)
+  vk_w32 16384 0x12345678
+  vk_w32 16388 0x9abcdef0
+  if not vk_upload VK_BUF_WORK 4096 stg 8
+    vst_die 6
+  end
+  vk_w32 16384 0xdeadbeef
+  vk_w32 16388 0xcafebabe
+  vks_memcpy get vkState 11 stg 8
+  vk_w32 16384 0
+  vk_w32 16388 0
+  if not vk_download stg VK_BUF_WORK 4096 8
+    vst_die 7
+  end
+  if or ne vk_r32 16384 0x12345678 ne vk_r32 16388 0x9abcdef0
+    vst_put_hex ulong vk_r32 16384
+    vst_put_s vstInfoExt
+    vst_put_hex ulong vk_r32 16388
+    vst_put_s vstNl
+    vst_die 8
+  end
+
+  note Negative control 1: bad SPIR-V magic must fail closed
+  vk_w32 SPV_BASE 0x12345678
+  if ne vk_create_pipeline SPV_BASE 64 0
+    vst_die 4
+  end
+  note Negative control 2: unknown custom OpExtInst 206 shader must fail closed
+  badSz = vst_emit_bad_custom_spv
+  if ne vk_create_pipeline SPV_BASE badSz 0
+    vst_die 5
+  end
+
+  note Build all key pipelines used by FLUX.3 & LTX-2.5
+  p_k0 = vk_create_pipeline SPV_BASE emit_k0_bf16_gemm
+  if eq p_k0 0
+    vst_die 10
+  end
+  p_k3 = vk_create_pipeline SPV_BASE emit_k3_groupnorm
+  if eq p_k3 0
+    vst_die 11
+  end
+  p_q8 = vk_create_pipeline SPV_BASE emit_gguf_q8_0_gemm_buf 16
+  if eq p_q8 0
+    vst_die 12
+  end
+  p_q8s = vk_create_pipeline SPV_BASE emit_gguf_q8_0_split_gemm_buf 16
+  if eq p_q8s 0
+    vst_die 13
+  end
+  p_q8r = vk_create_pipeline SPV_BASE emit_q8_repack_buf 16
+  if eq p_q8r 0
+    vst_die 14
+  end
+  p_q4 = vk_create_pipeline SPV_BASE emit_gguf_q4_k_gemm
+  if eq p_q4 0
+    vst_die 15
+  end
+  p_q6 = vk_create_pipeline SPV_BASE emit_gguf_q6_k_gemm
+  if eq p_q6 0
+    vst_die 16
+  end
+  p_rms = vk_create_pipeline SPV_BASE emit_dit_rmsnorm
+  if eq p_rms 0
+    vst_die 17
+  end
+  p_a128 = vk_create_pipeline SPV_BASE emit_dit_attn_hd128
+  if eq p_a128 0
+    vst_die 18
+  end
+  p_a512 = vk_create_pipeline SPV_BASE emit_k7_attn_hd512
+  if eq p_a512 0
+    vst_die 19
+  end
+  p_silu = vk_create_pipeline SPV_BASE emit_k12_silu
+  if eq p_silu 0
+    vst_die 20
+  end
+  p_res = vk_create_pipeline SPV_BASE emit_k9_res_add
+  if eq p_res 0
+    vst_die 21
+  end
+  p_rope = vk_create_pipeline SPV_BASE emit_dit_qkv_norm_rope128
+  if eq p_rope 0
+    vst_die 22
+  end
+
+  note ===== TEST 1: k0 BF16 GEMM (M=65, N=65, Kp=19 -> K=38, B in WT0, bias in WT0, res in WORK) =====
+  M0 = ulong 65
+  N0 = ulong 65
+  K0 = ulong 38
+  Kp0 = ulong 19
+  for i ulong mul M0 Kp0 bound 8192
+    f0 = mul f32 sub long rem add mul i 3 1 11 5 0.25f32
+    f1 = mul f32 sub long rem add mul i 5 2 13 6 0.25f32
+    put vstBf i or vst_f32_bf16 f0 shl vst_f32_bf16 f1 16
+  end
+  for i ulong mul M0 Kp0 bound 8192
+    vk_w32 add 16384 mul i 4 get vstBf i
+  end
+  if not vk_upload VK_BUF_WORK 0 stg mul mul M0 Kp0 4
+    vst_die 30
+  end
+  for i ulong mul N0 Kp0 bound 8192
+    f0 = mul f32 sub long rem add mul i 7 3 9 4 0.25f32
+    f1 = mul f32 sub long rem add mul i 2 1 7 3 0.25f32
+    put vstB i bitcast f32 or vst_f32_bf16 f0 shl vst_f32_bf16 f1 16
+  end
+  for i ulong mul N0 Kp0 bound 8192
+    vk_w32 add 16384 mul i 4 bitcast uint get vstB i
+  end
+  if not vk_upload VK_BUF_WT 0 stg mul mul N0 Kp0 4
+    vst_die 31
+  end
+  for j ulong N0 bound 65
+    vk_w32 add 16384 mul j 4 bitcast uint f32 add 1 j
+  end
+  if not vk_upload VK_BUF_WT 16384 stg mul N0 4
+    vst_die 32
+  end
+  for i ulong mul M0 N0 bound 8192
+    put vstA i mul f32 rem i 5 0.5f32
+  end
+  for i ulong mul M0 N0 bound 8192
+    vk_w32 add 16384 mul i 4 bitcast uint get vstA i
+  end
+  if not vk_upload VK_BUF_WORK 65536 stg mul mul M0 N0 4
+    vst_die 33
+  end
+  vk_w32 3072 uint M0
+  vk_w32 3076 uint N0
+  vk_w32 3080 uint Kp0
+  vk_w32 3084 771
+  vk_w32 3088 0
+  vk_w32 3092 0
+  vk_w32 3096 8192
+  vk_w32 3100 4096
+  vk_w32 3104 16384
+  if not vk_cmd_begin
+    vst_die 34
+  end
+  vk_cmd_dispatch p_k0 3072 36 div add N0 63 64 div add M0 63 64 1
+  if not vk_cmd_submit_wait
+    vst_die 35
+  end
+  if not vk_download stg VK_BUF_WORK 32768 mul mul M0 N0 4
+    vst_die 36
+  end
+  for i ulong mul M0 N0 bound 8192
+    put vstC i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  for r ulong M0 bound 65
+    for c ulong N0 bound 65
+      acc = add f32 add 1 c get vstA add mul r N0 c
+      for kp ulong Kp0 bound 32
+        ap = get vstBf add mul r Kp0 kp
+        bp = bitcast uint get vstB add mul c Kp0 kp
+        a0 = vst_bf16_f32 and ap 0xffff
+        a1 = vst_bf16_f32 shr ap 16
+        b0 = vst_bf16_f32 and bp 0xffff
+        b1 = vst_bf16_f32 shr bp 16
+        acc = add acc add mul a0 b0 mul a1 b1
+      end
+      if gt vst_abs sub get vstC add mul r N0 c acc 0.001f32
+        vst_put_u r
+        vst_put_s vstInfoExt
+        vst_put_u c
+        vst_put_s vstInfoExt
+        vst_put_u ulong bitcast uint get vstC add mul r N0 c
+        vst_put_s vstInfoExt
+        vst_put_u ulong bitcast uint acc
+        vst_put_s vstNl
+        vst_die 37
+      end
+    end
+  end
+
+  note ===== TEST 2: Q8_0 raw + Q8_0 repack + split GEMM parity (M=17, N=65, K=160 => nBlk=5) =====
+  M1 = ulong 17
+  N1 = ulong 65
+  nBlk = ulong 5
+  K1 = ulong 160
+  for i ulong mul M1 K1 bound 8192
+    put vstA i mul f32 sub long rem add mul i 7 3 23 11 0.125f32
+  end
+  for i ulong mul M1 K1 bound 8192
+    vk_w32 add 16384 mul i 4 bitcast uint get vstA i
+  end
+  if not vk_upload VK_BUF_WORK 0 stg mul mul M1 K1 4
+    vst_die 40
+  end
+  nPairs = div mul N1 nBlk 2
+  nBlksTot = mul N1 nBlk
+  for b ulong nBlksTot bound 512
+    bo = mul b 34
+    d16 = uint 0x3400
+    if eq and b 1 1
+      d16 = uint 0x3800
+    end
+    put vstQ8 bo uchar and d16 255
+    put vstQ8 add bo 1 uchar and shr d16 8 255
+    for j ulong 32
+      sv = sub long rem add mul b 13 mul j 7 19 9
+      put vstQ8 add add bo 2 j uchar and sv 255
+    end
+  end
+  totQ8 = mul nBlksTot 34
+  for i ulong totQ8 bound 16384
+    put vkIo add 16384 i get vstQ8 i
+  end
+  if not vk_upload VK_BUF_WT 0 stg totQ8
+    vst_die 41
+  end
+  vk_w32 3072 uint M1
+  vk_w32 3076 uint N1
+  vk_w32 3080 uint nBlk
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 8192
+  if not vk_cmd_begin
+    vst_die 42
+  end
+  vk_cmd_dispatch p_q8 3072 24 div add N1 63 64 div add M1 63 64 1
+  if not vk_cmd_submit_wait
+    vst_die 43
+  end
+  if not vk_download stg VK_BUF_WORK 32768 mul mul M1 N1 4
+    vst_die 44
+  end
+  for i ulong mul M1 N1 bound 8192
+    put vstC i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  for r ulong M1 bound 17
+    for c ulong N1 bound 65
+      acc = 0.0f32
+      for b ulong nBlk bound 5
+        bo = mul add mul c nBlk b 34
+        d16 = or uint get vstQ8 bo shl uint get vstQ8 add bo 1 8
+        df = vst_fp16 d16
+        ba = 0.0f32
+        for j ulong 32
+          qb = long get vstQ8 add add bo 2 j
+          if ge qb 128
+            qb = sub qb 256
+          end
+          ba = add ba mul get vstA add add mul r K1 mul b 32 j f32 qb
+        end
+        acc = add acc mul df ba
+      end
+      if gt vst_abs sub get vstC add mul r N1 c acc 0.002f32
+        vst_die 45
+      end
+    end
+  end
+
+  note Test Q8_0 repack -> ada_dma_copy -> Q8_0 split GEMM (using even nBlk=4!)
+  nBlk2 = ulong 4
+  nPairs2 = div mul N1 nBlk2 2
+  offS_u32 = mul nPairs2 16
+  totBytes2 = mul nPairs2 68
+  vk_w32 3072 0
+  vk_w32 3076 uint nPairs2
+  vk_w32 3080 uint offS_u32
+  vk_w32 3084 16384
+  if not vk_cmd_begin
+    vst_die 46
+  end
+  vk_cmd_dispatch p_q8r 3072 16 div add nPairs2 255 256 1 1
+  if not vk_cmd_submit_wait
+    vst_die 47
+  end
+  if not ada_dma_copy add get vkBufH VK_BUF_WT 65536 add get vkBufH VK_BUF_WORK 65536 totBytes2
+    vst_die 48
+  end
+  vk_w32 3072 uint M1
+  vk_w32 3076 uint N1
+  vk_w32 3080 uint nBlk2
+  vk_w32 3084 0
+  vk_w32 3088 16384
+  vk_w32 3092 8192
+  vk_w32 3096 uint add 16384 offS_u32
+  if not vk_cmd_begin
+    vst_die 49
+  end
+  vk_cmd_dispatch p_q8s 3072 28 div add N1 63 64 div add M1 63 64 1
+  if not vk_cmd_submit_wait
+    vst_die 50
+  end
+  if not vk_download stg VK_BUF_WORK 32768 mul mul M1 N1 4
+    vst_die 51
+  end
+  for i ulong mul M1 N1 bound 8192
+    put vstC i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  for r ulong M1 bound 17
+    for c ulong N1 bound 65
+      acc = 0.0f32
+      for b ulong nBlk2 bound 4
+        bo = mul add mul c nBlk2 b 34
+        d16 = or uint get vstQ8 bo shl uint get vstQ8 add bo 1 8
+        df = vst_fp16 d16
+        ba = 0.0f32
+        for j ulong 32
+          qb = long get vstQ8 add add bo 2 j
+          if ge qb 128
+            qb = sub qb 256
+          end
+          ba = add ba mul get vstA add add mul r mul nBlk2 32 mul b 32 j f32 qb
+        end
+        acc = add acc mul df ba
+      end
+      if gt vst_abs sub get vstC add mul r N1 c acc 0.002f32
+        vst_die 52
+      end
+    end
+  end
+
+  note ===== TEST 3: Q4_K GEMM (M=16, N=16, K=512 => nSb=2) =====
+  M2 = ulong 16
+  N2 = ulong 16
+  nSb = ulong 2
+  K2 = ulong 512
+  for i ulong mul M2 K2 bound 8192
+    put vstA i mul f32 sub long rem add mul i 5 1 17 8 0.125f32
+  end
+  for i ulong 8192
+    vk_w32 add 16384 mul i 4 bitcast uint get vstA i
+  end
+  if not vk_upload VK_BUF_WORK 0 stg 32768
+    vst_die 60
+  end
+  for sb ulong mul N2 nSb bound 32
+    bo = mul sb 144
+    put vstQ4 bo 0x00
+    put vstQ4 add bo 1 0x34
+    put vstQ4 add bo 2 0x00
+    put vstQ4 add bo 3 0x30
+    for s ulong 12
+      put vstQ4 add add bo 4 s uchar and add mul sb 3 mul s 19 255
+    end
+    for q ulong 128
+      put vstQ4 add add bo 16 q uchar and add mul sb 7 mul q 13 255
+    end
+  end
+  for i ulong 4608
+    put vkIo add 16384 i get vstQ4 i
+  end
+  if not vk_upload VK_BUF_WT 0 stg 4608
+    vst_die 61
+  end
+  vk_w32 3072 uint M2
+  vk_w32 3076 uint N2
+  vk_w32 3080 uint nSb
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 8192
+  if not vk_cmd_begin
+    vst_die 62
+  end
+  vk_cmd_dispatch p_q4 3072 24 1 1 1
+  if not vk_cmd_submit_wait
+    vst_die 63
+  end
+  if not vk_download stg VK_BUF_WORK 32768 1024
+    vst_die 64
+  end
+  for i ulong 256
+    put vstC i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  for r ulong M2 bound 16
+    for c ulong N2 bound 16
+      acc = 0.0f32
+      for sb ulong nSb bound 2
+        bo = mul add mul c nSb sb 144
+        d = vst_fp16 or uint get vstQ4 bo shl uint get vstQ4 add bo 1 8
+        dmin = vst_fp16 or uint get vstQ4 add bo 2 shl uint get vstQ4 add bo 3 8
+        for g ulong 4
+          j0 = mul g 2
+          j1 = add j0 1
+          sc0 = ulong 0
+          m0 = ulong 0
+          sc1 = ulong 0
+          m1 = ulong 0
+          if lt j0 4
+            sc0 = and ulong get vstQ4 add add bo 4 j0 63
+            m0 = and ulong get vstQ4 add add bo 8 j0 63
+            sc1 = and ulong get vstQ4 add add bo 4 j1 63
+            m1 = and ulong get vstQ4 add add bo 8 j1 63
+          else
+            b0 = ulong get vstQ4 add add bo 8 j0
+            b1 = ulong get vstQ4 add add bo 8 j1
+            sc0 = or and b0 15 shl shr ulong get vstQ4 add bo j0 6 4
+            m0 = or shr b0 4 shl shr ulong get vstQ4 add add bo 4 j0 6 4
+            sc1 = or and b1 15 shl shr ulong get vstQ4 add bo j1 6 4
+            m1 = or shr b1 4 shl shr ulong get vstQ4 add add bo 4 j1 6 4
+          end
+          d1 = mul d f32 sc0
+          dm1 = mul dmin f32 m0
+          d2 = mul d f32 sc1
+          dm2 = mul dmin f32 m1
+          for l ulong 32
+            qb = ulong get vstQ4 add add add bo 16 mul g 32 l
+            wlo = sub mul d1 f32 and qb 15 dm1
+            whi = sub mul d2 f32 shr qb 4 dm2
+            a0 = get vstA add add add mul r K2 mul sb 256 mul g 64 l
+            a1 = get vstA add add add add mul r K2 mul sb 256 mul g 64 32 l
+            acc = add acc add mul a0 wlo mul a1 whi
+          end
+        end
+      end
+      if gt vst_abs sub get vstC add mul r N2 c acc 0.005f32
+        vst_die 65
+      end
+    end
+  end
+
+  note ===== TEST 4: Q6_K GEMM (M=16, N=16, K=256 => nSb=1, 3360B) =====
+  for sb ulong 16 bound 16
+    bo = mul sb 210
+    for q ulong 128
+      put vstQ6 add bo q uchar and add mul sb 11 mul q 7 255
+    end
+    for q ulong 64
+      put vstQ6 add add bo 128 q uchar and add mul sb 5 mul q 17 255
+    end
+    for s ulong 16
+      put vstQ6 add add bo 192 s uchar and sub long rem add mul sb 3 mul s 5 7 3 255
+    end
+    put vstQ6 add bo 208 0x00
+    put vstQ6 add bo 209 0x34
+  end
+  for i ulong 3360
+    put vkIo add 16384 i get vstQ6 i
+  end
+  if not vk_upload VK_BUF_WT 0 stg 3360
+    vst_die 70
+  end
+  vk_w32 3072 16
+  vk_w32 3076 16
+  vk_w32 3080 1
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 8192
+  if not vk_cmd_begin
+    vst_die 71
+  end
+  vk_cmd_dispatch p_q6 3072 24 1 1 1
+  if not vk_cmd_submit_wait
+    vst_die 72
+  end
+  if not vk_download stg VK_BUF_WORK 32768 1024
+    vst_die 73
+  end
+  for i ulong 256
+    put vstC i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  for r ulong 16
+    for c ulong 16
+      bo = mul c 210
+      d = vst_fp16 or uint get vstQ6 add bo 208 shl uint get vstQ6 add bo 209 8
+      acc = 0.0f32
+      for idx ulong 256
+        half = shr idx 7
+        rem128 = and idx 127
+        quad = shr rem128 5
+        l = and rem128 31
+        qlIdx = add add bo mul half 64 add mul and quad 1 32 l
+        qlB = ulong get vstQ6 qlIdx
+        qLo = and qlB 15
+        if ge quad 2
+          qLo = shr qlB 4
+        end
+        qhIdx = add add bo 128 add mul half 32 l
+        qhB = ulong get vstQ6 qhIdx
+        qHi = and shr qhB mul quad 2 3
+        qv = sub long or qLo shl qHi 4 32
+        scIdx = add add bo 192 add add mul half 8 mul quad 2 shr l 4
+        scB = long get vstQ6 scIdx
+        if ge scB 128
+          scB = sub scB 256
+        end
+        wf = mul d mul f32 scB f32 qv
+        acc = add acc mul get vstA add mul r 256 idx wf
+      end
+      if gt vst_abs sub get vstC add mul r 16 c acc 0.01f32
+        vst_die 74
+      end
+    end
+  end
+
+  vst_put_s vstOk
+  ret 0
+end

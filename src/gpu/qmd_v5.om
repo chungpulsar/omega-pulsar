@@ -1,0 +1,510 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Direct-to-Silicon Blackwell (sm_120) QMD v5.00 256-byte Descriptor Builder
+note & Pushbuffer Command Helpers for:
+note   BLACKWELL_CHANNEL_GPFIFO_A (0xc96f)
+note   BLACKWELL_COMPUTE_A        (0xcdc0)
+note   BLACKWELL_DMA_COPY_A       (0xc9b5)
+note Reuses constants from src/gpu/bw_arch.om with distinct qmd5_ / bw_pb_ prefixes.
+note Note: src/gpu/bw_arch.om reserves BW_QMD_V5_WORDS=128 (512 bytes) for the full future
+note QMD v5.00 layout; this compact descriptor uses 64 x u32 (256 bytes) matching words
+note 0, 12..14, 18..21, and 32..36 of bw_arch.om so a populated descriptor fits both contracts.
+note Live Blackwell silicon submission is pending hardware verification (BLOCKED_HARDWARE).
+
+const QMD5_WORDS ulong 64
+const QMD5_BYTES ulong 256
+const QMD5_TYPE  uint 0x3f
+
+const QMD5_MAX_GRID_X uint 2147483647
+const QMD5_MAX_GRID_YZ uint 65535
+const QMD5_MAX_CTA_THREADS uint 1024
+const QMD5_MAX_CTA_Z uint 64
+const QMD5_MAX_REGS uint 255
+const QMD5_MAX_SMEM_BYTES uint 233472
+const QMD5_MAX_CB_SLOTS ulong 8
+const QMD5_MAX_CB_BYTES uint 65536
+const QMD5_MAX_DMA_BYTES ulong 1073741824
+
+const BW_SUBC_GPFIFO  uint 0
+const BW_SUBC_COMPUTE uint 1
+const BW_SUBC_COPY    uint 4
+
+note Cache invalidate / membar flags packed into QMD word 0 bits [22:16]
+const QMD5_INVAL_TEX_HDR  uint 0x01
+const QMD5_INVAL_TEX_SAMP uint 0x02
+const QMD5_INVAL_TEX_DATA uint 0x04
+const QMD5_INVAL_SH_DATA  uint 0x08
+const QMD5_INVAL_ICACHE   uint 0x10
+const QMD5_INVAL_SH_CONST uint 0x20
+const QMD5_MEMBAR_SYS     uint 0x40
+const QMD5_INVAL_ALL      uint 0x7f
+
+note Release0 control flags (word 8)
+const QMD5_REL_SYSMEMBAR uint 0x00080000
+const QMD5_REL_WORD32    uint 0x00800000
+const QMD5_REL_ENABLE    uint 0x40000000
+
+note PFIFO method header opcodes (Type 0 increasing, Type 3 non-inc, Type 4 inline)
+const BW_PB_INC    uint 0x20000000
+const BW_PB_NONINC uint 0x60000000
+const BW_PB_INLINE uint 0x80000000
+const BW_PB_MAX_CNT uint 8191
+
+note =========================================================================
+note QMD v5.00 Compact 256-byte (64 x uint) Descriptor Layout
+note  Word  0: [3:0] ver (=5), [7:4] major (=0), [13:8] type (=0x3f), [22:16] cache flags
+note  Word  1: [7:0] smem_cfg, [15:8] sm_arch (=120), [24:16] prefetch_256b_units
+note  Word  2..3: dependent_qmd0_va (lo, hi; 256B aligned when enabled)
+note  Word  4: dependent_qmd0_ctrl (0x13 when chained)
+note  Word  6..7: release0_va (lo, hi; 4B aligned when enabled)
+note  Word  8: release0_ctrl
+note  Word  9: release0_payload
+note  Word 10: shared_mem_bytes (0..233472)
+note  Word 11: [4:0] barrier_count (0..16), [15:8] ctas_per_sm_hint
+note  Word 12..14: cta_raster_width / height / depth (gx, gy, gz)
+note  Word 15: [7:0] cb_valid_mask (bits 0..7 for cb0..cb7)
+note  Word 18..20: cta_thread_dimension0 / 1 / 2 (lx, ly, lz)
+note  Word 21: [15:0] register_count_v (1..255), [31:16] shared_mem_units (128B units)
+note  Word 32..33: program_address_lower / upper (256B-aligned shader PC VA)
+note  Word 34 + slot*3 (+0,+1,+2): cb[slot] addr_lo, addr_hi, size_shifted4 (slot 0..7)
+note  Word 58..63: reserved (must be 0)
+note =========================================================================
+
+fn qmd5_lo32 v ulong to uint
+  ret uint and v 4294967295
+end
+
+fn qmd5_hi32 v ulong to uint
+  ret uint shr v 32
+end
+
+fn qmd5_u64 qmd view uint * wi ulong to ulong
+  lo = ulong get qmd wi
+  hi = ulong get qmd add wi 1
+  ret or lo shl hi 32
+end
+
+fn qmd5_init qmd edit uint * to void
+  for i ulong QMD5_WORDS bound 64
+    put qmd i 0
+  end
+  put qmd 0 or and BW_QMD_V5_VER 15 shl QMD5_TYPE 8
+  put qmd 1 shl uint 120 8
+end
+
+fn qmd5_set_cache_flags qmd edit uint * flags uint to bool
+  if gt flags QMD5_INVAL_ALL
+    ret false
+  end
+  w0 = and get qmd 0 0xff80ffff
+  put qmd 0 or w0 shl flags 16
+  ret true
+end
+
+fn qmd5_set_sm_config qmd edit uint * smem_cfg uint prefetch_units uint barriers uint to bool
+  if or gt smem_cfg 255 or gt prefetch_units 511 gt barriers 16
+    ret false
+  end
+  put qmd 1 or or smem_cfg shl uint 120 8 shl prefetch_units 16
+  w11 = and get qmd 11 0xffffffe0
+  put qmd 11 or w11 barriers
+  ret true
+end
+
+fn qmd5_set_code qmd edit uint * code_va ulong to bool
+  if or eq code_va 0 ne and code_va 255 0
+    ret false
+  end
+  put qmd 32 qmd5_lo32 code_va
+  put qmd 33 qmd5_hi32 code_va
+  ret true
+end
+
+fn qmd5_code_va qmd view uint * to ulong
+  ret qmd5_u64 qmd 32
+end
+
+fn qmd5_set_grid qmd edit uint * gx uint gy uint gz uint to bool
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  if or gt gx QMD5_MAX_GRID_X or gt gy QMD5_MAX_GRID_YZ gt gz QMD5_MAX_GRID_YZ
+    ret false
+  end
+  put qmd 12 gx
+  put qmd 13 gy
+  put qmd 14 gz
+  ret true
+end
+
+fn qmd5_set_cta qmd edit uint * lx uint ly uint lz uint regs uint smem_bytes uint to bool
+  if or eq lx 0 or eq ly 0 eq lz 0
+    ret false
+  end
+  if or gt lx QMD5_MAX_CTA_THREADS or gt ly QMD5_MAX_CTA_THREADS gt lz QMD5_MAX_CTA_Z
+    ret false
+  end
+  nthr = mul mul ulong lx ulong ly ulong lz
+  if gt nthr ulong QMD5_MAX_CTA_THREADS
+    ret false
+  end
+  if or eq regs 0 gt regs QMD5_MAX_REGS
+    ret false
+  end
+  if gt smem_bytes QMD5_MAX_SMEM_BYTES
+    ret false
+  end
+  put qmd 18 lx
+  put qmd 19 ly
+  put qmd 20 lz
+  sm_u = div add smem_bytes 127 128
+  put qmd 21 or and regs 65535 shl and sm_u 65535 16
+  put qmd 10 smem_bytes
+  ret true
+end
+
+fn qmd5_set_cb qmd edit uint * slot ulong cb_va ulong cb_bytes uint to bool
+  if ge slot QMD5_MAX_CB_SLOTS
+    ret false
+  end
+  if or eq cb_va 0 ne and cb_va 255 0
+    ret false
+  end
+  if or eq cb_bytes 0 gt cb_bytes QMD5_MAX_CB_BYTES
+    ret false
+  end
+  base = add 34 mul slot 3
+  put qmd base qmd5_lo32 cb_va
+  put qmd add base 1 qmd5_hi32 cb_va
+  put qmd add base 2 div add cb_bytes 15 16
+  put qmd 15 or get qmd 15 shl uint 1 uint slot
+  ret true
+end
+
+fn qmd5_clear_cb qmd edit uint * slot ulong to bool
+  if ge slot QMD5_MAX_CB_SLOTS
+    ret false
+  end
+  base = add 34 mul slot 3
+  put qmd base 0
+  put qmd add base 1 0
+  put qmd add base 2 0
+  put qmd 15 and get qmd 15 not shl uint 1 uint slot
+  ret true
+end
+
+fn qmd5_cb_va qmd view uint * slot ulong to ulong
+  if ge slot QMD5_MAX_CB_SLOTS
+    ret 0
+  end
+  ret qmd5_u64 qmd add 34 mul slot 3
+end
+
+fn qmd5_cb_size qmd view uint * slot ulong to uint
+  if ge slot QMD5_MAX_CB_SLOTS
+    ret 0
+  end
+  ret mul get qmd add 36 mul slot 3 16
+end
+
+fn qmd5_set_dependent qmd edit uint * next_qmd_va ulong ctrl uint to bool
+  if or eq next_qmd_va 0 ne and next_qmd_va 255 0
+    ret false
+  end
+  if eq ctrl 0
+    ret false
+  end
+  put qmd 2 qmd5_lo32 next_qmd_va
+  put qmd 3 qmd5_hi32 next_qmd_va
+  put qmd 4 ctrl
+  ret true
+end
+
+fn qmd5_set_release0 qmd edit uint * sem_va ulong seq uint flags uint to bool
+  if or eq sem_va 0 ne and sem_va 3 0
+    ret false
+  end
+  put qmd 6 qmd5_lo32 sem_va
+  put qmd 7 qmd5_hi32 sem_va
+  put qmd 8 or or flags QMD5_REL_WORD32 QMD5_REL_ENABLE
+  put qmd 9 seq
+  ret true
+end
+
+fn qmd5_validate qmd view uint * to bool
+  w0 = get qmd 0
+  ver = and w0 15
+  maj = and shr w0 4 15
+  qtype = and shr w0 8 63
+  if or ne ver BW_QMD_V5_VER or ne maj 0 ne qtype QMD5_TYPE
+    ret false
+  end
+  gx = get qmd 12
+  gy = get qmd 13
+  gz = get qmd 14
+  if or eq gx 0 or eq gy 0 eq gz 0
+    ret false
+  end
+  if or gt gx QMD5_MAX_GRID_X or gt gy QMD5_MAX_GRID_YZ gt gz QMD5_MAX_GRID_YZ
+    ret false
+  end
+  lx = get qmd 18
+  ly = get qmd 19
+  lz = get qmd 20
+  if or eq lx 0 or eq ly 0 eq lz 0
+    ret false
+  end
+  if or gt lx QMD5_MAX_CTA_THREADS or gt ly QMD5_MAX_CTA_THREADS gt lz QMD5_MAX_CTA_Z
+    ret false
+  end
+  nthr = mul mul ulong lx ulong ly ulong lz
+  if gt nthr ulong QMD5_MAX_CTA_THREADS
+    ret false
+  end
+  w21 = get qmd 21
+  regs = and w21 65535
+  if or eq regs 0 gt regs QMD5_MAX_REGS
+    ret false
+  end
+  smem_b = get qmd 10
+  if gt smem_b QMD5_MAX_SMEM_BYTES
+    ret false
+  end
+  if gt smem_b 0
+    want_u = div add smem_b 127 128
+    if ne shr w21 16 want_u
+      ret false
+    end
+  end
+  cva = qmd5_code_va qmd
+  if or eq cva 0 ne and cva 255 0
+    ret false
+  end
+  cb_mask = get qmd 15
+  if gt cb_mask 255
+    ret false
+  end
+  for s ulong QMD5_MAX_CB_SLOTS bound 8
+    if ne and cb_mask shl uint 1 uint s 0
+      cva_s = qmd5_cb_va qmd s
+      csz_s = get qmd add 36 mul s 3
+      if or eq cva_s 0 ne and cva_s 255 0
+        ret false
+      end
+      if or eq csz_s 0 gt csz_s 4096
+        ret false
+      end
+    end
+  end
+  if ne get qmd 4 0
+    dva = qmd5_u64 qmd 2
+    if or eq dva 0 ne and dva 255 0
+      ret false
+    end
+  end
+  if ne get qmd 8 0
+    rva = qmd5_u64 qmd 6
+    if or eq rva 0 ne and rva 3 0
+      ret false
+    end
+  end
+  for t ulong 6 bound 6
+    if ne get qmd add 58 t 0
+      ret false
+    end
+  end
+  ret true
+end
+
+fn qmd5_pack_bytes qmd view uint * dst edit uchar * dst_cap ulong to bool
+  if lt dst_cap QMD5_BYTES
+    ret false
+  end
+  if not qmd5_validate qmd
+    ret false
+  end
+  for i ulong QMD5_WORDS bound 64
+    v = get qmd i
+    bo = mul i 4
+    put dst bo uchar and v 255
+    put dst add bo 1 uchar and shr v 8 255
+    put dst add bo 2 uchar and shr v 16 255
+    put dst add bo 3 uchar and shr v 24 255
+  end
+  ret true
+end
+
+note =========================================================================
+note Pushbuffer Method Header & Command Emitters
+note (BLACKWELL_CHANNEL_GPFIFO_A / BLACKWELL_COMPUTE_A / BLACKWELL_DMA_COPY_A)
+note =========================================================================
+
+fn bw_pb_hdr_inc subc uint mth uint cnt uint to uint
+  if or gt subc 7 or eq cnt 0 or gt cnt BW_PB_MAX_CNT or gt mth 0x7fff ne and mth 3 0
+    ret 0
+  end
+  ret or or or BW_PB_INC shl cnt 16 shl subc 13 shr mth 2
+end
+
+fn bw_pb_hdr_noninc subc uint mth uint cnt uint to uint
+  if or gt subc 7 or eq cnt 0 or gt cnt BW_PB_MAX_CNT or gt mth 0x7fff ne and mth 3 0
+    ret 0
+  end
+  ret or or or BW_PB_NONINC shl cnt 16 shl subc 13 shr mth 2
+end
+
+fn bw_pb_hdr_inline subc uint mth uint val13 uint to uint
+  if or gt subc 7 or gt val13 BW_PB_MAX_CNT or gt mth 0x7fff ne and mth 3 0
+    ret 0
+  end
+  ret or or or BW_PB_INLINE shl val13 16 shl subc 13 shr mth 2
+end
+
+fn bw_gpfifo_entry pb_va ulong words uint to ulong
+  if or eq pb_va 0 ne and pb_va 3 0
+    ret 0
+  end
+  if ge pb_va shl ulong 1 40
+    ret 0
+  end
+  if or eq words 0 gt words 0x1fffff
+    ret 0
+  end
+  ret or or pb_va shl ulong words 42 shl ulong 1 41
+end
+
+fn bw_pb_reserve cap ulong cur edit ulong * need ulong to bool
+  p = get cur 0
+  if or gt p cap gt need sub cap p
+    ret false
+  end
+  ret true
+end
+
+fn bw_pb_set_object pb edit uint * cap ulong cur edit ulong * subc uint cls uint to bool
+  hdr = bw_pb_hdr_inc subc 0x000 1
+  if eq hdr 0
+    ret false
+  end
+  if not bw_pb_reserve cap cur 2
+    ret false
+  end
+  p = get cur 0
+  put pb p hdr
+  put pb add p 1 cls
+  put cur 0 add p 2
+  ret true
+end
+
+fn bw_pb_init_compute pb edit uint * cap ulong cur edit ulong * lmem_va ulong shmem_va ulong to bool
+  if or eq lmem_va 0 eq shmem_va 0
+    ret false
+  end
+  if not bw_pb_reserve cap cur 10
+    ret false
+  end
+  p = get cur 0
+  put pb p bw_pb_hdr_inc BW_SUBC_COMPUTE 0x000 1
+  put pb add p 1 BLACKWELL_COMPUTE_A_CLS
+  put pb add p 2 bw_pb_hdr_inc BW_SUBC_COMPUTE 0x7b0 2
+  put pb add p 3 qmd5_hi32 lmem_va
+  put pb add p 4 qmd5_lo32 lmem_va
+  put pb add p 5 bw_pb_hdr_inc BW_SUBC_COMPUTE 0x2a0 2
+  put pb add p 6 qmd5_hi32 shmem_va
+  put pb add p 7 qmd5_lo32 shmem_va
+  put pb add p 8 bw_pb_hdr_inc BW_SUBC_COMPUTE 0x1698 1
+  put pb add p 9 4113
+  put cur 0 add p 10
+  ret true
+end
+
+fn bw_pb_inval_cache pb edit uint * cap ulong cur edit ulong * flags uint to bool
+  if not bw_pb_reserve cap cur 2
+    ret false
+  end
+  p = get cur 0
+  put pb p bw_pb_hdr_inc BW_SUBC_COMPUTE 0x021c 1
+  put pb add p 1 flags
+  put cur 0 add p 2
+  ret true
+end
+
+fn bw_pb_launch_qmd pb edit uint * cap ulong cur edit ulong * qmd_va ulong flags uint to bool
+  if or eq qmd_va 0 ne and qmd_va 255 0
+    ret false
+  end
+  lf = flags
+  if eq lf 0
+    lf = uint 9
+  end
+  if not bw_pb_reserve cap cur 4
+    ret false
+  end
+  p = get cur 0
+  put pb p bw_pb_hdr_inc BW_SUBC_COMPUTE 0x02b4 1
+  put pb add p 1 qmd5_lo32 shr qmd_va 8
+  put pb add p 2 bw_pb_hdr_inc BW_SUBC_COMPUTE 0x02c0 1
+  put pb add p 3 lf
+  put cur 0 add p 4
+  ret true
+end
+
+fn bw_pb_host_semaphore pb edit uint * cap ulong cur edit ulong * sem_va ulong seq uint flags uint to bool
+  if or eq sem_va 0 ne and sem_va 3 0
+    ret false
+  end
+  if not bw_pb_reserve cap cur 6
+    ret false
+  end
+  p = get cur 0
+  put pb p bw_pb_hdr_inc BW_SUBC_GPFIFO 0x005c 5
+  put pb add p 1 qmd5_lo32 sem_va
+  put pb add p 2 qmd5_hi32 sem_va
+  put pb add p 3 seq
+  put pb add p 4 0
+  put pb add p 5 flags
+  put cur 0 add p 6
+  ret true
+end
+
+fn bw_pb_init_copy pb edit uint * cap ulong cur edit ulong * to bool
+  ret bw_pb_set_object pb cap cur BW_SUBC_COPY BLACKWELL_DMA_COPY_A_CLS
+end
+
+fn bw_pb_dma_copy pb edit uint * cap ulong cur edit ulong * dst_va ulong src_va ulong nbytes ulong to bool
+  if or eq dst_va 0 or eq src_va 0 or eq nbytes 0 gt nbytes QMD5_MAX_DMA_BYTES
+    ret false
+  end
+  if not bw_pb_reserve cap cur 9
+    ret false
+  end
+  p = get cur 0
+  put pb p bw_pb_hdr_inc BW_SUBC_COPY 0x400 4
+  put pb add p 1 qmd5_hi32 src_va
+  put pb add p 2 qmd5_lo32 src_va
+  put pb add p 3 qmd5_hi32 dst_va
+  put pb add p 4 qmd5_lo32 dst_va
+  put pb add p 5 bw_pb_hdr_inc BW_SUBC_COPY 0x418 1
+  put pb add p 6 uint nbytes
+  put pb add p 7 bw_pb_hdr_inc BW_SUBC_COPY 0x300 1
+  put pb add p 8 386
+  put cur 0 add p 9
+  ret true
+end
+
+fn bw_pb_copy_semaphore pb edit uint * cap ulong cur edit ulong * sem_va ulong seq uint to bool
+  if or eq sem_va 0 ne and sem_va 3 0
+    ret false
+  end
+  if not bw_pb_reserve cap cur 6
+    ret false
+  end
+  p = get cur 0
+  put pb p bw_pb_hdr_inc BW_SUBC_COPY 0x240 3
+  put pb add p 1 qmd5_hi32 sem_va
+  put pb add p 2 qmd5_lo32 sem_va
+  put pb add p 3 seq
+  put pb add p 4 bw_pb_hdr_inc BW_SUBC_COPY 0x300 1
+  put pb add p 5 12
+  put cur 0 add p 6
+  ret true
+end

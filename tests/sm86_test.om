@@ -1,0 +1,276 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/sm86_arch.om (Ampere sm_86 architecture table & QMD v3.00 compatibility)
+note Live Ampere sm_86 silicon execution is BLOCKED_HARDWARE on non-Ampere hosts.
+
+text t_s86_pass "SM86_TEST PASS\n"
+text t_s86_fail "SM86_TEST FAIL step="
+
+fn s86_fail step ulong to int
+  ign = write 2 t_s86_fail 0 len t_s86_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn main to int
+  note Positive checks: GA102..GA107 chip table
+  if not amp_is_ampere SM86_ARCH_AMPERE
+    ret s86_fail 1
+  end
+  if amp_is_ampere SM86_ARCH_ADA
+    ret s86_fail 2
+  end
+  if not amp_is_sm8x SM86_ARCH_AMPERE
+    ret s86_fail 3
+  end
+  if not amp_is_sm8x SM86_ARCH_ADA
+    ret s86_fail 4
+  end
+  if ne amp_chip_sm SM86_ARCH_AMPERE 0x02 86
+    ret s86_fail 5
+  end
+  if ne amp_chip_sm SM86_ARCH_AMPERE 0x03 86
+    ret s86_fail 6
+  end
+  if ne amp_chip_sm SM86_ARCH_AMPERE 0x04 86
+    ret s86_fail 7
+  end
+  if ne amp_chip_sm SM86_ARCH_AMPERE 0x06 86
+    ret s86_fail 8
+  end
+  if ne amp_chip_sm SM86_ARCH_AMPERE 0x07 86
+    ret s86_fail 9
+  end
+  if ne amp_chip_ref_vram_gb SM86_ARCH_AMPERE 0x02 24
+    ret s86_fail 10
+  end
+  if ne amp_chip_ref_vram_gb SM86_ARCH_AMPERE 0x03 16
+    ret s86_fail 11
+  end
+  if ne amp_chip_ref_vram_gb SM86_ARCH_AMPERE 0x04 8
+    ret s86_fail 12
+  end
+  if ne amp_chip_ref_vram_gb SM86_ARCH_AMPERE 0x06 12
+    ret s86_fail 13
+  end
+  if ne amp_chip_ref_vram_gb SM86_ARCH_AMPERE 0x07 8
+    ret s86_fail 14
+  end
+  if ne amp_chip_max_sms SM86_ARCH_AMPERE 0x02 84
+    ret s86_fail 15
+  end
+  if ne amp_chip_max_sms SM86_ARCH_AMPERE 0x07 20
+    ret s86_fail 16
+  end
+
+  note Positive checks: NVRM class selectors & SM versions
+  if ne amp_compute_cls SM86_ARCH_AMPERE 0xc7c0
+    ret s86_fail 20
+  end
+  if ne amp_compute_cls SM86_ARCH_ADA 0xc9c0
+    ret s86_fail 21
+  end
+  if ne amp_dma_cls SM86_ARCH_AMPERE 0xc7b5
+    ret s86_fail 22
+  end
+  if ne amp_gpfifo_cls SM86_ARCH_AMPERE 0xc56f
+    ret s86_fail 23
+  end
+  if ne amp_sm_version SM86_ARCH_AMPERE 86
+    ret s86_fail 24
+  end
+  if ne amp_sm_version SM86_ARCH_ADA 89
+    ret s86_fail 25
+  end
+
+  note Positive checks: Shared-memory carveout selector (0..100 KiB)
+  if ne amp_smem_cfg 0 SM86_SMEM_CFG_0K
+    ret s86_fail 30
+  end
+  if ne amp_smem_cfg 4096 SM86_SMEM_CFG_8K
+    ret s86_fail 31
+  end
+  if ne amp_smem_cfg 16384 SM86_SMEM_CFG_16K
+    ret s86_fail 32
+  end
+  if ne amp_smem_cfg 32768 SM86_SMEM_CFG_32K
+    ret s86_fail 33
+  end
+  if ne amp_smem_cfg 65536 SM86_SMEM_CFG_64K
+    ret s86_fail 34
+  end
+  if ne amp_smem_cfg 102400 SM86_SMEM_CFG_100K
+    ret s86_fail 35
+  end
+  if ne amp_smem_cfg_bytes SM86_SMEM_CFG_100K 102400
+    ret s86_fail 36
+  end
+  if ne amp_smem_usable_bytes SM86_SMEM_CFG_32K 31744
+    ret s86_fail 37
+  end
+  if ne amp_smem_usable_bytes SM86_SMEM_CFG_64K 64512
+    ret s86_fail 38
+  end
+  if ne amp_smem_usable_bytes SM86_SMEM_CFG_100K 101376
+    ret s86_fail 39
+  end
+
+  note Positive checks: SASS feature compatibility flags
+  if not amp_sass_flags_ok SM86_ARCH_AMPERE SM86_COMPAT_MASK
+    ret s86_fail 40
+  end
+  if not amp_sass_flags_ok SM86_ARCH_ADA SM86_ADA_COMPAT_MASK
+    ret s86_fail 41
+  end
+  if amp_sass_flags_ok SM86_ARCH_AMPERE SM86_FEAT_FP8
+    ret s86_fail 42
+  end
+  if amp_sass_flags_ok SM86_ARCH_ADA SM86_FEAT_DPX
+    ret s86_fail 43
+  end
+
+  note Positive check: QMD v3.00 sm_86 descriptor + forward-compat on sm_89
+  qmd = new uint 64 0
+  if not amp_qmd_v3_init qmd SM86_ARCH_AMPERE
+    ret s86_fail 50
+  end
+  if not amp_qmd_v3_set_grid qmd 64 16 1
+    ret s86_fail 51
+  end
+  if not amp_qmd_v3_set_cta qmd 256 2 2 96 102400
+    ret s86_fail 52
+  end
+  if not amp_qmd_v3_set_code qmd 0x1000010000
+    ret s86_fail 53
+  end
+  if ne amp_qmd_v3_code_va qmd 0x1000010000
+    ret s86_fail 54
+  end
+  if not amp_qmd_v3_validate qmd SM86_ARCH_AMPERE SM86_COMPAT_MASK
+    ret s86_fail 55
+  end
+  if not amp_qmd_v3_validate qmd SM86_ARCH_ADA SM86_COMPAT_MASK
+    ret s86_fail 56
+  end
+
+  note Positive check: sm_89 QMD with FP8 passes on Ada (0x190)
+  if not amp_qmd_v3_init qmd SM86_ARCH_ADA
+    ret s86_fail 57
+  end
+  ign_g = amp_qmd_v3_set_grid qmd 16 16 1
+  ign_c = amp_qmd_v3_set_cta qmd 128 1 1 64 65536
+  ign_v = amp_qmd_v3_set_code qmd 0x1000020000
+  if not amp_qmd_v3_validate qmd SM86_ARCH_ADA SM86_ADA_COMPAT_MASK
+    ret s86_fail 58
+  end
+
+  note Negative-control mutant 1: unsupported arch 0x160 (Turing) must fail closed
+  if ne amp_compute_cls 0x160 0
+    ret s86_fail 70
+  end
+  if ne amp_dma_cls 0x160 0
+    ret s86_fail 71
+  end
+  if ne amp_chip_sm 0x160 0x02 0
+    ret s86_fail 72
+  end
+  if amp_qmd_v3_init qmd 0x160
+    ret s86_fail 73
+  end
+  if amp_qmd_v3_validate qmd 0x160 SM86_FEAT_CORE_SASS
+    ret s86_fail 74
+  end
+
+  note Negative-control mutant 2: >100 KiB SMEM (102401 bytes) must fail closed
+  if ne amp_smem_cfg 102401 0
+    ret s86_fail 75
+  end
+  ign_i = amp_qmd_v3_init qmd SM86_ARCH_AMPERE
+  ign_g2 = amp_qmd_v3_set_grid qmd 1 1 1
+  ign_v2 = amp_qmd_v3_set_code qmd 0x1000010000
+  if amp_qmd_v3_set_cta qmd 32 1 1 32 102401
+    ret s86_fail 76
+  end
+  ign_t = amp_qmd_v3_set_cta qmd 32 1 1 32 65536
+  amp_qmd_set qmd 561 544 102401
+  if amp_qmd_v3_validate qmd SM86_ARCH_AMPERE SM86_FEAT_CORE_SASS
+    ret s86_fail 77
+  end
+
+  note Negative-control mutant 3: >1024 CTA threads (32 * 32 * 2 = 2048) must fail closed
+  ign_i3 = amp_qmd_v3_init qmd SM86_ARCH_AMPERE
+  ign_g3 = amp_qmd_v3_set_grid qmd 1 1 1
+  ign_v3 = amp_qmd_v3_set_code qmd 0x1000010000
+  if amp_qmd_v3_set_cta qmd 32 32 2 32 0
+    ret s86_fail 78
+  end
+  ign_t3 = amp_qmd_v3_set_cta qmd 32 1 1 32 0
+  amp_qmd_set qmd 607 592 32
+  amp_qmd_set qmd 623 608 32
+  amp_qmd_set qmd 639 624 2
+  if amp_qmd_v3_validate qmd SM86_ARCH_AMPERE SM86_FEAT_CORE_SASS
+    ret s86_fail 79
+  end
+
+  note Negative-control mutant 4: misaligned shader VA (not 256B aligned) must fail closed
+  ign_i4 = amp_qmd_v3_init qmd SM86_ARCH_AMPERE
+  ign_g4 = amp_qmd_v3_set_grid qmd 1 1 1
+  ign_t4 = amp_qmd_v3_set_cta qmd 32 1 1 32 0
+  if amp_qmd_v3_set_code qmd 0x1000010080
+    ret s86_fail 80
+  end
+  amp_qmd_set qmd 1567 1536 0x10080
+  amp_qmd_set qmd 1584 1568 0x10
+  if amp_qmd_v3_validate qmd SM86_ARCH_AMPERE SM86_FEAT_CORE_SASS
+    ret s86_fail 81
+  end
+
+  note Negative-control mutant 5: >255 registers (256) must fail closed
+  ign_i5 = amp_qmd_v3_init qmd SM86_ARCH_AMPERE
+  ign_g5 = amp_qmd_v3_set_grid qmd 1 1 1
+  ign_v5 = amp_qmd_v3_set_code qmd 0x1000010000
+  if amp_qmd_v3_set_cta qmd 32 1 1 256 0
+    ret s86_fail 82
+  end
+  ign_t5 = amp_qmd_v3_set_cta qmd 32 1 1 32 0
+  amp_qmd_set qmd 656 648 256
+  if amp_qmd_v3_validate qmd SM86_ARCH_AMPERE SM86_FEAT_CORE_SASS
+    ret s86_fail 83
+  end
+
+  note Negative-control mutant 6: Ada-only tag (0x89) or FP8 flag must fail on sm_86
+  ign_i6 = amp_qmd_v3_init qmd SM86_ARCH_ADA
+  ign_g6 = amp_qmd_v3_set_grid qmd 1 1 1
+  ign_t6 = amp_qmd_v3_set_cta qmd 32 1 1 32 0
+  ign_v6 = amp_qmd_v3_set_code qmd 0x1000010000
+  if amp_qmd_v3_validate qmd SM86_ARCH_AMPERE SM86_FEAT_CORE_SASS
+    ret s86_fail 84
+  end
+  ign_i7 = amp_qmd_v3_init qmd SM86_ARCH_AMPERE
+  ign_g7 = amp_qmd_v3_set_grid qmd 1 1 1
+  ign_t7 = amp_qmd_v3_set_cta qmd 32 1 1 32 0
+  ign_v7 = amp_qmd_v3_set_code qmd 0x1000010000
+  if amp_qmd_v3_validate qmd SM86_ARCH_AMPERE SM86_FEAT_FP8
+    ret s86_fail 85
+  end
+
+  note Negative-control mutant 7: unknown GA10x impl & zero grid dim must fail closed
+  if ne amp_chip_sm SM86_ARCH_AMPERE 0x99 0
+    ret s86_fail 86
+  end
+  if amp_qmd_v3_set_grid qmd 0 1 1
+    ret s86_fail 87
+  end
+  amp_qmd_set qmd 415 384 0
+  if amp_qmd_v3_validate qmd SM86_ARCH_AMPERE SM86_FEAT_CORE_SASS
+    ret s86_fail 88
+  end
+
+  ign = write 1 t_s86_pass 0 len t_s86_pass
+  ret 0
+end

@@ -1,0 +1,746 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/sm120_enc.om (Blackwell sm_120 128-bit SASS encoder & control word)
+note   src/gpu/qmd_v5.om    (Blackwell QMD v5.00 256B descriptor & pushbuffer helpers)
+note Live Blackwell silicon execution is BLOCKED_HARDWARE on non-Blackwell hosts.
+
+text t_s120_pass "SM120_TEST PASS\n"
+text t_s120_fail "SM120_TEST FAIL step="
+
+fn s120_fail step ulong to int
+  ign = write 2 t_s120_fail 0 len t_s120_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn chk_insn idx ulong w0 uint w1 uint w2 uint w3 uint to bool
+  if ne bw_insn_word idx 0 w0
+    ret false
+  end
+  if ne bw_insn_word idx 1 w1
+    ret false
+  end
+  if ne bw_insn_word idx 2 w2
+    ret false
+  end
+  if ne bw_insn_word idx 3 w3
+    ret false
+  end
+  if ne bw_insn_lo64 idx bw_pack_lo64 w0 w1
+    ret false
+  end
+  if ne bw_insn_hi64 idx bw_pack_hi64 w2 w3
+    ret false
+  end
+  ret true
+end
+
+fn test_ctrl to int
+  note Control-word round-trip across stall, yield, wr, rd, wait_mask, reuse
+  c = bw_ctrl 11 1 3 5 0x2a 0x9
+  if eq c BW_CTRL_INVALID
+    ret s120_fail 1
+  end
+  if not bw_ctrl_is_encoded c
+    ret s120_fail 2
+  end
+  if ne bw_ctrl_stall c 11
+    ret s120_fail 3
+  end
+  if ne bw_ctrl_yield c 1
+    ret s120_fail 4
+  end
+  if ne bw_ctrl_wr c 3
+    ret s120_fail 5
+  end
+  if ne bw_ctrl_rd c 5
+    ret s120_fail 6
+  end
+  if ne bw_ctrl_wait c 0x2a
+    ret s120_fail 7
+  end
+  if ne bw_ctrl_reuse c 0x9
+    ret s120_fail 8
+  end
+  res = new uint 1 0
+  flds = new uint 6 0
+  put flds 0 15
+  put flds 1 1
+  put flds 2 7
+  put flds 3 7
+  put flds 4 63
+  put flds 5 15
+  if not bw_ctrl_pack flds res
+    ret s120_fail 9
+  end
+  if ne get res 0 0x3ffffe00
+    ret s120_fail 10
+  end
+  note Exact match with sm89_enc.om sc_sched 1 7 7 0
+  c_def = bw_ctrl 1 0 7 7 0 0
+  if ne c_def 0x000fc200
+    ret s120_fail 11
+  end
+  note Negative-control: out-of-range stall, yield, wr, rd, wait_mask, reuse
+  if ne bw_ctrl 16 0 7 7 0 0 BW_CTRL_INVALID
+    ret s120_fail 12
+  end
+  if ne bw_ctrl 0 2 7 7 0 0 BW_CTRL_INVALID
+    ret s120_fail 13
+  end
+  if ne bw_ctrl 0 0 8 7 0 0 BW_CTRL_INVALID
+    ret s120_fail 14
+  end
+  if ne bw_ctrl 0 0 7 8 0 0 BW_CTRL_INVALID
+    ret s120_fail 15
+  end
+  if ne bw_ctrl 0 0 7 7 64 0 BW_CTRL_INVALID
+    ret s120_fail 16
+  end
+  if ne bw_ctrl 0 0 7 7 0 16 BW_CTRL_INVALID
+    ret s120_fail 17
+  end
+  put flds 0 16
+  if bw_ctrl_pack flds res
+    ret s120_fail 18
+  end
+  if ne bw_get_err BW_ERR_CTRL
+    ret s120_fail 19
+  end
+  bw_clear_err
+  ret 0
+end
+
+fn test_isa_positive to int
+  bw_reset
+  c0 = bw_get_def_ctrl
+  cy = bw_ctrl 6 1 7 7 0 0
+  cm = bw_ctrl 1 0 2 5 0x0c 1
+
+  if not bw_nop c0
+    ret s120_fail 20
+  end
+  if not chk_insn 0 0x7918 0 0 c0
+    ret s120_fail 21
+  end
+
+  if not bw_exit cy
+    ret s120_fail 22
+  end
+  if not chk_insn 1 0x794d 0 0x03800000 cy
+    ret s120_fail 23
+  end
+
+  if not bw_s2r 4 33 c0
+    ret s120_fail 24
+  end
+  if not chk_insn 2 0x00047919 0 shl uint 33 8 c0
+    ret s120_fail 25
+  end
+
+  if not bw_mov 6 2 c0
+    ret s120_fail 26
+  end
+  if not chk_insn 3 0x00067202 2 0x00000f00 c0
+    ret s120_fail 27
+  end
+
+  if not bw_mov_imm 7 0x12345678 c0
+    ret s120_fail 28
+  end
+  if not chk_insn 4 0x00077802 0x12345678 0x00000f00 c0
+    ret s120_fail 29
+  end
+
+  if not bw_imad 8 2 3 4 c0
+    ret s120_fail 30
+  end
+  if not chk_insn 5 0x02087224 3 or 4 shl uint 7 17 c0
+    ret s120_fail 31
+  end
+
+  if not bw_imad_imm 9 2 16 255 c0
+    ret s120_fail 32
+  end
+  if not chk_insn 6 0x02097824 16 or 255 shl uint 7 17 c0
+    ret s120_fail 33
+  end
+
+  if not bw_imad_wide 10 2 3 12 c0
+    ret s120_fail 34
+  end
+  if not chk_insn 7 0x020a7225 3 or 12 shl uint 7 17 c0
+    ret s120_fail 35
+  end
+
+  if not bw_imad_wide_imm 10 2 64 12 c0
+    ret s120_fail 36
+  end
+  if not chk_insn 8 0x020a7825 64 or 12 shl uint 7 17 c0
+    ret s120_fail 37
+  end
+
+  if not bw_iadd3 11 2 3 255 1 c0
+    ret s120_fail 38
+  end
+  if not chk_insn 9 0x020b7210 0x80000003 0x07ffe0ff c0
+    ret s120_fail 39
+  end
+
+  if not bw_iadd3_imm 11 2 100 255 c0
+    ret s120_fail 40
+  end
+  if not chk_insn 10 0x020b7810 100 0x07ffe0ff c0
+    ret s120_fail 41
+  end
+
+  if not bw_lea 12 2 3 4 1 c0
+    ret s120_fail 42
+  end
+  if not chk_insn 11 0x020c7211 3 or or 0xff shl uint 4 8 shl uint 1 13 c0
+    ret s120_fail 43
+  end
+
+  if not bw_lea_imm 12 2 8 2 0 c0
+    ret s120_fail 44
+  end
+  if not chk_insn 12 0x020c7811 8 or 0xff shl uint 2 8 c0
+    ret s120_fail 45
+  end
+
+  if not bw_lop3 13 2 3 255 0xca c0
+    ret s120_fail 46
+  end
+  if not chk_insn 13 0x020d7212 3 or 0x078e00ff shl uint 0xca 8 c0
+    ret s120_fail 47
+  end
+
+  if not bw_lop3_imm 13 2 0x0f0f 0x80 c0
+    ret s120_fail 48
+  end
+  if not chk_insn 14 0x020d7812 0x0f0f or 0x078e00ff shl uint 0x80 8 c0
+    ret s120_fail 49
+  end
+
+  if not bw_shf_l 14 2 3 c0
+    ret s120_fail 50
+  end
+  if not chk_insn 15 0x020e7219 3 0x000006ff c0
+    ret s120_fail 51
+  end
+
+  if not bw_shf_l_imm 14 2 5 c0
+    ret s120_fail 52
+  end
+  if not chk_insn 16 0x020e7819 5 0x000006ff c0
+    ret s120_fail 53
+  end
+
+  if not bw_shf_r 15 2 3 1 c0
+    ret s120_fail 54
+  end
+  if not chk_insn 17 0xff0f7219 3 or or or 2 shl uint 2 9 shl uint 1 12 shl uint 1 16 c0
+    ret s120_fail 55
+  end
+
+  if not bw_shf_r_imm 15 2 4 0 c0
+    ret s120_fail 56
+  end
+  if not chk_insn 18 0xff0f7819 4 or or or 2 shl uint 3 9 shl uint 1 12 shl uint 1 16 c0
+    ret s120_fail 57
+  end
+
+  if not bw_isetp 2 3 4 5 1 c0
+    ret s120_fail 58
+  end
+  if not chk_insn 19 0x0300720c 4 or or or 0x03f000f0 shl uint 1 9 shl uint 5 12 shl uint 2 17 c0
+    ret s120_fail 59
+  end
+
+  if not bw_sel 16 3 4 2 c0
+    ret s120_fail 60
+  end
+  if not chk_insn 20 0x03107207 4 shl uint 2 23 c0
+    ret s120_fail 61
+  end
+
+  if not bw_fadd 17 3 4 1 c0
+    ret s120_fail 62
+  end
+  if not chk_insn 21 0x03117221 0x80000004 0 c0
+    ret s120_fail 63
+  end
+
+  if not bw_fmul 18 3 4 c0
+    ret s120_fail 64
+  end
+  if not chk_insn 22 0x03127220 4 0x004000ff c0
+    ret s120_fail 65
+  end
+
+  if not bw_ffma 19 3 4 5 1 cm
+    ret s120_fail 66
+  end
+  if not chk_insn 23 0x03137223 4 or 5 shl uint 1 8 cm
+    ret s120_fail 67
+  end
+
+  if not bw_fsetp 3 4 5 6 c0
+    ret s120_fail 68
+  end
+  if not chk_insn 24 0x0400720b 5 or or 0x03f000f0 shl uint 6 12 shl uint 3 17 c0
+    ret s120_fail 69
+  end
+
+  if not bw_f2i 20 5 0 3 c0
+    ret s120_fail 70
+  end
+  if not chk_insn 25 0x00147305 5 0x0020d000 c0
+    ret s120_fail 71
+  end
+
+  if not bw_i2f 21 5 1 c0
+    ret s120_fail 72
+  end
+  if not chk_insn 26 0x00157306 5 0x00201400 c0
+    ret s120_fail 73
+  end
+
+  if not bw_f2f 22 5 1 1 c0
+    ret s120_fail 74
+  end
+  if not chk_insn 27 0x00167304 or 5 shl uint 1 28 0x00101000 c0
+    ret s120_fail 75
+  end
+
+  if not bw_mufu 23 5 BW_MUFU_RSQ c0
+    ret s120_fail 76
+  end
+  if not chk_insn 28 0x00177308 5 shl BW_MUFU_RSQ 10 c0
+    ret s120_fail 77
+  end
+
+  if not bw_hfma2 24 3 4 5 cm
+    ret s120_fail 78
+  end
+  if not chk_insn 29 0x03187231 4 5 cm
+    ret s120_fail 79
+  end
+
+  if not bw_ldg 25 6 0x100 c0
+    ret s120_fail 80
+  end
+  if not chk_insn 30 0x06197381 shl uint 0x100 8 0x001e0900 c0
+    ret s120_fail 81
+  end
+
+  if not bw_stg 6 25 0x20 c0
+    ret s120_fail 82
+  end
+  if not chk_insn 31 0x06007386 or 25 shl uint 0x20 8 0x00100900 c0
+    ret s120_fail 83
+  end
+
+  if not bw_lds 26 7 0x40 c0
+    ret s120_fail 84
+  end
+  if not chk_insn 32 0x071a7984 shl uint 0x40 8 0x00000800 c0
+    ret s120_fail 85
+  end
+
+  if not bw_sts 7 26 0x40 c0
+    ret s120_fail 86
+  end
+  if not chk_insn 33 0x07007388 or 26 shl uint 0x40 8 0x00000800 c0
+    ret s120_fail 87
+  end
+
+  if not bw_shfl_imm 27 26 BW_SHFL_BFLY 16 31 c0
+    ret s120_fail 88
+  end
+  if not chk_insn 34 0x1a1b7f89 or or shl uint 31 8 shl uint 16 21 shl BW_SHFL_BFLY 26 0x000e0000 c0
+    ret s120_fail 89
+  end
+
+  if not bw_shfl_reg 27 26 BW_SHFL_DOWN 4 5 c0
+    ret s120_fail 90
+  end
+  if not chk_insn 35 0x1a1b7389 or uint 4 shl BW_SHFL_DOWN 26 or uint 0x000e0000 5 c0
+    ret s120_fail 91
+  end
+
+  if not bw_bar 0 0 0 cy
+    ret s120_fail 92
+  end
+  if not chk_insn 36 0x7b1d 0 0 cy
+    ret s120_fail 93
+  end
+
+  if not bw_bra 2 64 c0
+    ret s120_fail 94
+  end
+  if not chk_insn 37 0x2947 64 0x03800000 c0
+    ret s120_fail 95
+  end
+
+  if not bw_bra BW_PRED_PT -32 c0
+    ret s120_fail 96
+  end
+  if not chk_insn 38 0x7947 0xffffffe0 0x03800000 c0
+    ret s120_fail 97
+  end
+
+  if not bw_patch_pred 3 10
+    ret s120_fail 98
+  end
+  if ne and shr bw_insn_word 3 0 12 15 10
+    ret s120_fail 99
+  end
+
+  if ne bw_get_ip 39
+    ret s120_fail 100
+  end
+  if ne bw_get_err BW_ERR_NONE
+    ret s120_fail 101
+  end
+  code_out = new uchar 1024 0
+  copied = bw_copy_code code_out 1024
+  if ne copied 624
+    ret s120_fail 102
+  end
+  ret 0
+end
+
+fn test_isa_mutants to int
+  c0 = bw_ctrl 1 0 7 7 0 0
+
+  note Mutant 1: out-of-range stall control word must fail closed
+  bw_reset
+  bad_c = or c0 0xc0000000
+  if bw_nop bad_c
+    ret s120_fail 110
+  end
+  if ne bw_get_err BW_ERR_CTRL
+    ret s120_fail 111
+  end
+  if ne bw_get_ip 0
+    ret s120_fail 112
+  end
+
+  note Mutant 2: out-of-range register (>255) must fail closed
+  bw_reset
+  if bw_mov 256 1 c0
+    ret s120_fail 113
+  end
+  if ne bw_get_err BW_ERR_REG
+    ret s120_fail 114
+  end
+  if ne bw_get_ip 0
+    ret s120_fail 115
+  end
+
+  note Mutant 3: out-of-range predicate (>7 for ISETP, >15 for BRA) must fail closed
+  bw_reset
+  if bw_isetp 8 1 2 0 0 c0
+    ret s120_fail 116
+  end
+  if ne bw_get_err BW_ERR_PRED
+    ret s120_fail 117
+  end
+  bw_reset
+  if bw_bra 16 16 c0
+    ret s120_fail 118
+  end
+  if ne bw_get_err BW_ERR_PRED
+    ret s120_fail 119
+  end
+
+  note Mutant 4: misaligned 64-bit register pair for LDG & misaligned BRA offset
+  bw_reset
+  if bw_ldg 4 3 0 c0
+    ret s120_fail 120
+  end
+  if ne bw_get_err BW_ERR_PAIR_ALIGN
+    ret s120_fail 121
+  end
+  bw_reset
+  if bw_bra 7 8 c0
+    ret s120_fail 122
+  end
+  if ne bw_get_err BW_ERR_OPERAND
+    ret s120_fail 123
+  end
+
+  note Mutant 5: out-of-range shift immediate (>31) and BAR count (>1024)
+  bw_reset
+  if bw_shf_l_imm 2 1 32 c0
+    ret s120_fail 124
+  end
+  if ne bw_get_err BW_ERR_OPERAND
+    ret s120_fail 125
+  end
+  bw_reset
+  if bw_bar 0 1025 0 c0
+    ret s120_fail 126
+  end
+  if ne bw_get_err BW_ERR_OPERAND
+    ret s120_fail 127
+  end
+
+  note Mutant 6: set_ctrl with stall=16 must fail closed
+  bw_reset
+  if bw_set_ctrl 16 0 7 7 0 0
+    ret s120_fail 128
+  end
+  if ne bw_get_err BW_ERR_CTRL
+    ret s120_fail 129
+  end
+  ret 0
+end
+
+fn test_qmd5_and_pb to int
+  note Verify engine classes reused from bw_arch.om
+  if ne bw_compute_class GPU_ARCH_BLACKWELL 0xcdc0
+    ret s120_fail 140
+  end
+  if ne bw_dma_class GPU_ARCH_BLACKWELL 0xc9b5
+    ret s120_fail 141
+  end
+  if ne bw_gpfifo_class GPU_ARCH_BLACKWELL 0xc96f
+    ret s120_fail 142
+  end
+
+  note Positive QMD v5.00 256-byte descriptor with cb0..cb7
+  qmd = new uint 64 0
+  qmd5_init qmd
+  if not qmd5_set_cache_flags qmd QMD5_INVAL_ALL
+    ret s120_fail 143
+  end
+  if not qmd5_set_sm_config qmd 17 12 4
+    ret s120_fail 144
+  end
+  if not qmd5_set_grid qmd 128 64 2
+    ret s120_fail 145
+  end
+  if not qmd5_set_cta qmd 256 2 2 96 16384
+    ret s120_fail 146
+  end
+  if not qmd5_set_code qmd 0x1000040000
+    ret s120_fail 147
+  end
+  for s ulong 8 bound 8
+    cb_va = add 0x1000080000 mul s 0x1000
+    cb_sz = mul add uint s 1 512
+    if not qmd5_set_cb qmd s cb_va cb_sz
+      ret s120_fail 148
+    end
+  end
+  if not qmd5_set_dependent qmd 0x1000050000 0x13
+    ret s120_fail 149
+  end
+  if not qmd5_set_release0 qmd 0x1000060000 42 QMD5_REL_SYSMEMBAR
+    ret s120_fail 150
+  end
+  if not qmd5_validate qmd
+    ret s120_fail 151
+  end
+  note Verify cross-compatibility with bw_arch.om validator
+  if not bw_qmd_v5_validate qmd
+    ret s120_fail 152
+  end
+  for s ulong 8 bound 8
+    want_va = add 0x1000080000 mul s 0x1000
+    want_sz = mul add uint s 1 512
+    if ne qmd5_cb_va qmd s want_va
+      ret s120_fail 153
+    end
+    if ne qmd5_cb_size qmd s want_sz
+      ret s120_fail 154
+    end
+  end
+  qbytes = new uchar 256 0
+  if not qmd5_pack_bytes qmd qbytes QMD5_BYTES
+    ret s120_fail 155
+  end
+  if ne get qbytes 0 0x05
+    ret s120_fail 156
+  end
+  if ne get qbytes 1 0x3f
+    ret s120_fail 157
+  end
+
+  note Pushbuffer command helpers (GPFIFO 0xc96f / Compute 0xcdc0 / Copy 0xc9b5)
+  pb = new uint 64 0
+  cur = new ulong 1 0
+  if not bw_pb_init_compute pb 64 cur 0x729300000000 0x729400000000
+    ret s120_fail 158
+  end
+  if ne get pb 0 bw_pb_hdr_inc BW_SUBC_COMPUTE 0x000 1
+    ret s120_fail 159
+  end
+  if ne get pb 1 BLACKWELL_COMPUTE_A_CLS
+    ret s120_fail 160
+  end
+  if not bw_pb_inval_cache pb 64 cur 0x1015
+    ret s120_fail 161
+  end
+  if not bw_pb_launch_qmd pb 64 cur 0x1000040000 0
+    ret s120_fail 162
+  end
+  if not bw_pb_host_semaphore pb 64 cur 0x1000060000 7 0x100001
+    ret s120_fail 163
+  end
+  if not bw_pb_init_copy pb 64 cur
+    ret s120_fail 164
+  end
+  if not bw_pb_dma_copy pb 64 cur 0x2000000000 0x1000000000 4096
+    ret s120_fail 165
+  end
+  if not bw_pb_copy_semaphore pb 64 cur 0x1000060010 8
+    ret s120_fail 166
+  end
+  if ne get cur 0 39
+    ret s120_fail 167
+  end
+  gpe = bw_gpfifo_entry 0x1000070000 uint get cur 0
+  if eq gpe 0
+    ret s120_fail 168
+  end
+  if ne and shr gpe 42 0x1fffff 39
+    ret s120_fail 169
+  end
+  if ne bw_gpfifo_entry 0x1000070002 4 0
+    ret s120_fail 170
+  end
+
+  note QMD v5.00 negative-control mutants (5+ mandatory fail-closed invariants)
+  note Mutant A: corrupted QMD version (v4 instead of v5)
+  qmd5_init qmd
+  ign_g = qmd5_set_grid qmd 1 1 1
+  ign_t = qmd5_set_cta qmd 32 1 1 32 0
+  ign_c = qmd5_set_code qmd 0x1000040000
+  put qmd 0 or and get qmd 0 0xfffffff0 4
+  if qmd5_validate qmd
+    ret s120_fail 180
+  end
+
+  note Mutant B: non-zero major nibble in word 0[7:4]
+  qmd5_init qmd
+  ign_g = qmd5_set_grid qmd 1 1 1
+  ign_t = qmd5_set_cta qmd 32 1 1 32 0
+  ign_c = qmd5_set_code qmd 0x1000040000
+  put qmd 0 or get qmd 0 shl uint 1 4
+  if qmd5_validate qmd
+    ret s120_fail 181
+  end
+
+  note Mutant C: misaligned shader PC VA (not 256B aligned)
+  qmd5_init qmd
+  ign_g = qmd5_set_grid qmd 1 1 1
+  ign_t = qmd5_set_cta qmd 32 1 1 32 0
+  if qmd5_set_code qmd 0x1000040040
+    ret s120_fail 182
+  end
+  put qmd 32 0x40040
+  put qmd 33 0x10
+  if qmd5_validate qmd
+    ret s120_fail 183
+  end
+
+  note Mutant D: zero grid dimension
+  qmd5_init qmd
+  if qmd5_set_grid qmd 0 1 1
+    ret s120_fail 184
+  end
+  put qmd 12 0
+  put qmd 13 1
+  put qmd 14 1
+  ign_t = qmd5_set_cta qmd 32 1 1 32 0
+  ign_c = qmd5_set_code qmd 0x1000040000
+  if qmd5_validate qmd
+    ret s120_fail 185
+  end
+
+  note Mutant E: >1024 threads per CTA (32 * 32 * 2 = 2048)
+  qmd5_init qmd
+  ign_g = qmd5_set_grid qmd 1 1 1
+  if qmd5_set_cta qmd 32 32 2 32 0
+    ret s120_fail 186
+  end
+  put qmd 18 32
+  put qmd 19 32
+  put qmd 20 2
+  put qmd 21 32
+  ign_c = qmd5_set_code qmd 0x1000040000
+  if qmd5_validate qmd
+    ret s120_fail 187
+  end
+
+  note Mutant F: register count > 255
+  qmd5_init qmd
+  ign_g = qmd5_set_grid qmd 1 1 1
+  if qmd5_set_cta qmd 32 1 1 256 0
+    ret s120_fail 188
+  end
+  put qmd 18 32
+  put qmd 19 1
+  put qmd 20 1
+  put qmd 21 256
+  ign_c = qmd5_set_code qmd 0x1000040000
+  if qmd5_validate qmd
+    ret s120_fail 189
+  end
+
+  note Mutant G: misaligned QMD launch VA in pushbuffer must fail closed
+  if bw_pb_launch_qmd pb 64 cur 0x1000040080 0
+    ret s120_fail 190
+  end
+  note Mutant H: invalid CB slot (>=8) must fail closed
+  if qmd5_set_cb qmd 8 0x1000080000 256
+    ret s120_fail 191
+  end
+  note Mutant I: pushbuffer overflow must fail closed without advancing cursor
+  put cur 0 62
+  if bw_pb_launch_qmd pb 64 cur 0x1000040000 0
+    ret s120_fail 192
+  end
+  if ne get cur 0 62
+    ret s120_fail 193
+  end
+  note Mutant J: non-zero reserved tail word 63 must fail validation
+  qmd5_init qmd
+  ign_g = qmd5_set_grid qmd 1 1 1
+  ign_t = qmd5_set_cta qmd 32 1 1 32 0
+  ign_c = qmd5_set_code qmd 0x1000040000
+  put qmd 63 1
+  if qmd5_validate qmd
+    ret s120_fail 194
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_ctrl
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_isa_positive
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_isa_mutants
+  if ne r2 0
+    ret r2
+  end
+  r3 = test_qmd5_and_pb
+  if ne r3 0
+    ret r3
+  end
+  ign = write 1 t_s120_pass 0 len t_s120_pass
+  ret 0
+end

@@ -52,6 +52,8 @@ fn vk_call_rt slot ulong to ulong
   ret 0
 end
 
+text adaErrArch "ERR unsupported NVIDIA GPU architecture: direct backend supports Ampere (sm_86) and Ada (sm_89)\n"
+
 fn ada_read_vram_env to ulong
   c = envcnt
   kl = len adaEnvVram
@@ -180,11 +182,27 @@ fn vk_init_ctx to bool
     put vkState 18 ulong ada_pget 0
     put vkState 19 ulong ada_pget 4
   end
-  note Fail-closed cleanly on Blackwell (0x1b0) until sm_120 SASS backend is silicon-verified
-  if eq get vkState 18 0x1b0
-    ign_bw = write 2 adaErrBw 0 len adaErrBw
-    ret false
+  note Select compute engine class by live GPU architecture:
+  note   Ada Lovelace (0x190, sm_89): ADA_COMPUTE_A (0xc9c0 = 51648)
+  note   Ampere       (0x170, sm_86): AMPERE_COMPUTE_B (0xc7c0 = 51136)
+  note Fail closed cleanly on Blackwell (0x1b0) or any unsupported architecture (zero XID).
+  arch = get vkState 18
+  cls = uint 0
+  if eq arch 0x190
+    cls = uint 51648
+  else
+    if eq arch 0x170
+      cls = uint 51136
+    else
+      if eq arch 0x1b0
+        ign_bw = write 2 adaErrBw 0 len adaErrBw
+      else
+        ign_ua = write 2 adaErrArch 0 len adaErrArch
+      end
+      ret false
+    end
   end
+  put vkState 21 ulong cls
 
   note Query live GPU VRAM total & free (NV2080_CTRL_CMD_FB_GET_INFO_V2 = 0x20801303)
   note Indices: 7=RAM_SIZE (KiB), 9=HEAP_SIZE (KiB), 18=HEAP_FREE (KiB)
@@ -313,7 +331,7 @@ fn vk_init_ctx to bool
     ret false
   end
   put adaObj 7 cs
-  if not ada_setup_chan 0 51648
+  if not ada_setup_chan 0 uint get vkState 21
     ret false
   end
   if not ada_setup_chan 1 51125
@@ -367,10 +385,10 @@ fn vk_init_arenas work_sz ulong wt_sz ulong lora_sz ulong stage_sz ulong to bool
   put vkState 14 ADA_IO_TAG
   put vkState 16 add add work_sz wt_sz add lora_sz stage_sz
 
-  note Initialize Compute subchannel 1 (ADA_COMPUTE_A) & Copy subchannel 4 (AMPERE_DMA_COPY_B)
+  note Initialize Compute subchannel 1 (ADA_COMPUTE_A 0xc9c0 or AMPERE_COMPUTE_B 0xc7c0) & Copy subchannel 4 (AMPERE_DMA_COPY_B 0xc7b5)
   put adaCmdUsed 0 0
   ada_cmd_mth 1 0x000 1
-  ada_cmd_w 51648
+  ada_cmd_w uint get vkState 21
   ada_cmd_mth 1 0x7b0 2
   ada_cmd_w ada_hi32 ADA_LMEM_WIN
   ada_cmd_w ada_lo32 ADA_LMEM_WIN
@@ -625,7 +643,7 @@ fn vk_cmd_dispatch pipe ulong pc_off ulong pc_sz ulong gx ulong gy ulong gz ulon
     end
   end
   need_sm = mul sm ctas_t
-  note Ada SM_89 reserves 1 KiB system SMEM per SM (usable user SMEM: 31 KiB @ cfg=9, 63 KiB @ cfg=17, 99 KiB @ cfg=26)
+  note Ada SM_89 & Ampere SM_86 reserve 1 KiB system SMEM per SM (usable user SMEM: 31 KiB @ cfg=9, 63 KiB @ cfg=17, 99 KiB @ cfg=26)
   sm_cfg = ulong 9
   if gt need_sm 31744
     sm_cfg = ulong 17
@@ -661,7 +679,11 @@ fn vk_cmd_dispatch pipe ulong pc_off ulong pc_sz ulong gx ulong gy ulong gz ulon
     pf = ulong 1
   end
   ada_qmd_set 1649 1641 pf
-  ada_qmd_set 1663 1656 0x89
+  sass_ver = ulong 0x89
+  if eq get vkState 18 0x170
+    sass_ver = ulong 0x86
+  end
+  ada_qmd_set 1663 1656 sass_ver
   for z ulong 64 bound 64
     v = get adaQmd z
     bo = mul z 4

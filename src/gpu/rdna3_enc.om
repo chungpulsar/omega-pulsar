@@ -1,0 +1,575 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Clean-Room AMD RDNA 3 (GFX11) Public ISA Instruction Encoder.
+note Emits 32-bit and 64-bit instructions into an aligned uint32 code buffer.
+note Uses r3_ / R3_ prefixes for zero collision with NVIDIA/Vulkan src/gpu/*.om modules.
+note Live AMD RDNA 3 silicon execution is BLOCKED_HARDWARE on non-AMD hosts.
+
+const R3_CODE_CAP_WORDS ulong 32768
+
+const R3_ERR_NONE uint 0
+const R3_ERR_VGPR uint 1
+const R3_ERR_SGPR uint 2
+const R3_ERR_SSRC uint 3
+const R3_ERR_VSRC uint 4
+const R3_ERR_WAITCNT uint 5
+const R3_ERR_IMM uint 6
+const R3_ERR_OVERFLOW uint 7
+const R3_ERR_ALIGN uint 8
+
+note Register and inline operand encodings (GFX11 public ISA)
+const R3_MAX_VGPR uint 255
+const R3_MAX_SGPR uint 105
+const R3_SSRC_VCC_LO uint 106
+const R3_SSRC_VCC_HI uint 107
+const R3_SSRC_NULL uint 124
+const R3_SSRC_M0 uint 125
+const R3_SSRC_EXEC_LO uint 126
+const R3_SSRC_EXEC_HI uint 127
+const R3_SSRC_INLINE_0 uint 128
+const R3_SSRC_INLINE_MAX uint 208
+const R3_SSRC_LIT uint 255
+const R3_VSRC_VGPR_BASE uint 256
+const R3_VSRC_MAX uint 511
+
+note SOPP format: [31:23]=0x17f (0xbf800000), [22:16]=OP[6:0], [15:0]=SIMM16
+const R3_ENC_SOPP uint 0xbf800000
+const R3_SOPP_NOP uint 0x00
+const R3_SOPP_WAITCNT uint 0x09
+const R3_SOPP_BRANCH uint 0x20
+const R3_SOPP_CBRANCH_SCC0 uint 0x21
+const R3_SOPP_CBRANCH_SCC1 uint 0x22
+const R3_SOPP_ENDPGM uint 0x30
+const R3_SOPP_BARRIER uint 0x3d
+
+note SOP1 format: [31:23]=0x17d (0xbe800000), [22:16]=SDST[6:0], [15:8]=OP[7:0], [7:0]=SSRC0[7:0]
+const R3_ENC_SOP1 uint 0xbe800000
+const R3_SOP1_MOV_B32 uint 0x00
+
+note SOP2 format: [31:30]=0x2 (0x80000000), [29:23]=OP[6:0], [22:16]=SDST[6:0], [15:8]=SSRC1[7:0], [7:0]=SSRC0[7:0]
+const R3_ENC_SOP2 uint 0x80000000
+const R3_SOP2_ADD_U32 uint 0x00
+const R3_SOP2_LSHL_B32 uint 0x08
+const R3_SOP2_AND_B32 uint 0x16
+const R3_SOP2_MUL_I32 uint 0x2c
+
+note VOP1 format: [31:25]=0x3f (0x7e000000), [24:17]=VDST[7:0], [16:9]=OP[7:0], [8:0]=SRC0[8:0]
+const R3_ENC_VOP1 uint 0x7e000000
+const R3_VOP1_MOV_B32 uint 0x01
+const R3_VOP1_EXP_F32 uint 0x25
+const R3_VOP1_RCP_F32 uint 0x2a
+const R3_VOP1_RSQ_F32 uint 0x2e
+
+note VOP2 format: [31]=0, [30:25]=OP[5:0], [24:17]=VDST[7:0], [16:9]=VSRC1[7:0], [8:0]=SRC0[8:0]
+const R3_VOP2_ADD_F32 uint 0x03
+const R3_VOP2_MUL_F32 uint 0x08
+const R3_VOP2_ADD_NC_U32 uint 0x25
+
+note VOP3 format (64-bit):
+note   w0: [31:26]=0x35 (0xd4000000), [25:16]=OP[9:0], [15]=CLMP, [14:11]=OPSEL, [10:8]=ABS, [7:0]=VDST[7:0]
+note   w1: [31:29]=NEG, [28:27]=OMOD, [26:18]=SRC2[8:0], [17:9]=SRC1[8:0], [8:0]=SRC0[8:0]
+const R3_ENC_VOP3 uint 0xd4000000
+const R3_VOP3_MAD_U32_U24 uint 0x20b
+const R3_VOP3_FMA_F32 uint 0x213
+const R3_VOP3_MUL_LO_U32 uint 0x32c
+
+note SMEM format (64-bit):
+note   w0: [31:26]=0x3d (0xf4000000), [25:18]=OP[7:0], [16]=GLC, [14]=DLC, [12:6]=SDATA[6:0], [5:0]=SBASE[5:0] (sgpr>>1)
+note   w1: [31:25]=SOFFSET[6:0], [20:0]=OFFSET[20:0] (signed 21-bit)
+const R3_ENC_SMEM uint 0xf4000000
+const R3_SMEM_LOAD_B32 uint 0x00
+const R3_SMEM_LOAD_B64 uint 0x01
+
+note FLAT/GLOBAL format (64-bit):
+note   w0: [31:26]=0x37 (0xdc000000), [24:18]=OP[6:0], [17]=SLC, [16]=GLC, [15:14]=SEG[1:0], [13]=LDS, [12]=DLC, [11:0]=OFFSET[11:0]
+note   w1: [31:24]=VDST[7:0], [22:16]=SADDR[6:0], [15:8]=DATA[7:0], [7:0]=ADDR[7:0]
+const R3_ENC_FLAT uint 0xdc000000
+const R3_FLAT_SEG_GLOBAL uint 2
+const R3_GLOBAL_LOAD_B32 uint 0x14
+const R3_GLOBAL_STORE_B32 uint 0x1a
+
+note DS format (64-bit):
+note   w0: [31:26]=0x36 (0xd8000000), [25:18]=OP[7:0], [15:8]=OFFSET1[7:0], [7:0]=OFFSET0[7:0]
+note   w1: [31:24]=VDST[7:0], [23:16]=DATA1[7:0], [15:8]=DATA0[7:0], [7:0]=ADDR[7:0]
+const R3_ENC_DS uint 0xd8000000
+const R3_DS_STORE_B32 uint 0x0d
+const R3_DS_LOAD_B32 uint 0x36
+
+global r3Code uint 32768
+global r3Words ulong 1
+global r3Err uint 1
+
+fn r3_fail err uint to bool
+  if eq get r3Err 0 R3_ERR_NONE
+    put r3Err 0 err
+  end
+  ret false
+end
+
+fn r3_reset to void
+  put r3Words 0 0
+  put r3Err 0 R3_ERR_NONE
+end
+
+fn r3_get_words to ulong
+  ret get r3Words 0
+end
+
+fn r3_get_err to uint
+  ret get r3Err 0
+end
+
+fn r3_clear_err to void
+  put r3Err 0 R3_ERR_NONE
+end
+
+fn r3_get_word idx ulong to uint
+  if ge idx get r3Words 0
+    ret 0
+  end
+  ret get r3Code idx
+end
+
+fn r3_copy_code dst edit uint * cap ulong to ulong
+  if ne get r3Err 0 R3_ERR_NONE
+    ret 0
+  end
+  n = get r3Words 0
+  if gt n cap
+    ign = r3_fail R3_ERR_OVERFLOW
+    ret 0
+  end
+  for i ulong n bound 32768
+    put dst i get r3Code i
+  end
+  ret n
+end
+
+fn r3_emit1 w0 uint to bool
+  n = get r3Words 0
+  if ge n R3_CODE_CAP_WORDS
+    ret r3_fail R3_ERR_OVERFLOW
+  end
+  put r3Code n w0
+  put r3Words 0 add n 1
+  ret true
+end
+
+fn r3_emit2 w0 uint w1 uint to bool
+  n = get r3Words 0
+  if gt add n 2 R3_CODE_CAP_WORDS
+    ret r3_fail R3_ERR_OVERFLOW
+  end
+  put r3Code n w0
+  put r3Code add n 1 w1
+  put r3Words 0 add n 2
+  ret true
+end
+
+fn r3_chk_vgpr v uint to bool
+  if gt v R3_MAX_VGPR
+    ret r3_fail R3_ERR_VGPR
+  end
+  ret true
+end
+
+fn r3_chk_sgpr s uint to bool
+  if gt s R3_MAX_SGPR
+    ret r3_fail R3_ERR_SGPR
+  end
+  ret true
+end
+
+fn r3_chk_sgpr_even s uint to bool
+  if gt s R3_MAX_SGPR
+    ret r3_fail R3_ERR_SGPR
+  end
+  if or gt s 104 ne and s 1 0
+    ret r3_fail R3_ERR_ALIGN
+  end
+  ret true
+end
+
+fn r3_chk_saddr s uint to bool
+  if eq s R3_SSRC_NULL
+    ret true
+  end
+  ret r3_chk_sgpr_even s
+end
+
+fn r3_chk_ssrc s uint to bool
+  if le s R3_MAX_SGPR
+    ret true
+  end
+  if or eq s R3_SSRC_VCC_LO eq s R3_SSRC_VCC_HI
+    ret true
+  end
+  if and ge s R3_SSRC_NULL le s R3_SSRC_EXEC_HI
+    ret true
+  end
+  if and ge s R3_SSRC_INLINE_0 le s R3_SSRC_INLINE_MAX
+    ret true
+  end
+  if and ge s 240 le s 255
+    ret true
+  end
+  ret r3_fail R3_ERR_SSRC
+end
+
+fn r3_chk_vsrc s uint to bool
+  if gt s R3_VSRC_MAX
+    ret r3_fail R3_ERR_VSRC
+  end
+  if ge s R3_VSRC_VGPR_BASE
+    ret true
+  end
+  if r3_chk_ssrc s
+    ret true
+  end
+  ret false
+end
+
+fn r3_vreg v uint to uint
+  if gt v R3_MAX_VGPR
+    ret add R3_VSRC_MAX 1
+  end
+  ret add R3_VSRC_VGPR_BASE v
+end
+
+fn r3_inline_u u uint to uint
+  if gt u 64
+    ret R3_SSRC_LIT
+  end
+  ret add R3_SSRC_INLINE_0 u
+end
+
+fn r3_waitcnt_imm vmcnt uint expcnt uint lgkmcnt uint to uint
+  if or gt vmcnt 63 or gt expcnt 7 gt lgkmcnt 63
+    ret 0xffffffff
+  end
+  ret or or shl vmcnt 10 shl lgkmcnt 4 expcnt
+end
+
+note =========================================================================
+note SOPP (32-bit scalar program control)
+note =========================================================================
+
+fn r3_sopp op uint simm16 uint to bool
+  if gt simm16 0xffff
+    ret r3_fail R3_ERR_IMM
+  end
+  w0 = or or R3_ENC_SOPP shl and op 0x7f 16 simm16
+  ret r3_emit1 w0
+end
+
+fn r3_s_nop simm16 uint to bool
+  ret r3_sopp R3_SOPP_NOP simm16
+end
+
+fn r3_s_endpgm to bool
+  ret r3_sopp R3_SOPP_ENDPGM 0
+end
+
+fn r3_s_barrier to bool
+  ret r3_sopp R3_SOPP_BARRIER 0
+end
+
+fn r3_s_waitcnt vmcnt uint expcnt uint lgkmcnt uint to bool
+  imm = r3_waitcnt_imm vmcnt expcnt lgkmcnt
+  if eq imm 0xffffffff
+    ret r3_fail R3_ERR_WAITCNT
+  end
+  ret r3_sopp R3_SOPP_WAITCNT imm
+end
+
+fn r3_s_branch_op op uint rel_words int to bool
+  if or lt rel_words -32768 gt rel_words 32767
+    ret r3_fail R3_ERR_IMM
+  end
+  adj = rel_words
+  if lt adj 0
+    adj = add adj 65536
+  end
+  ret r3_sopp op uint adj
+end
+
+fn r3_s_branch rel_words int to bool
+  ret r3_s_branch_op R3_SOPP_BRANCH rel_words
+end
+
+fn r3_s_cbranch_scc0 rel_words int to bool
+  ret r3_s_branch_op R3_SOPP_CBRANCH_SCC0 rel_words
+end
+
+fn r3_s_cbranch_scc1 rel_words int to bool
+  ret r3_s_branch_op R3_SOPP_CBRANCH_SCC1 rel_words
+end
+
+note =========================================================================
+note SOP1 & SOP2 (32-bit scalar ALU)
+note =========================================================================
+
+fn r3_s_mov_b32 sdst uint ssrc0 uint to bool
+  if not r3_chk_sgpr sdst
+    ret false
+  end
+  if not r3_chk_ssrc ssrc0
+    ret false
+  end
+  w0 = or or or R3_ENC_SOP1 shl sdst 16 shl R3_SOP1_MOV_B32 8 ssrc0
+  ret r3_emit1 w0
+end
+
+fn r3_s_mov_b32_imm sdst uint imm uint to bool
+  if not r3_chk_sgpr sdst
+    ret false
+  end
+  w0 = or or or R3_ENC_SOP1 shl sdst 16 shl R3_SOP1_MOV_B32 8 R3_SSRC_LIT
+  ret r3_emit2 w0 imm
+end
+
+fn r3_sop2 op uint sdst uint ssrc0 uint ssrc1 uint to bool
+  if not r3_chk_sgpr sdst
+    ret false
+  end
+  if not r3_chk_ssrc ssrc0
+    ret false
+  end
+  if not r3_chk_ssrc ssrc1
+    ret false
+  end
+  a = or R3_ENC_SOP2 shl and op 0x7f 23
+  b = or shl sdst 16 or shl ssrc1 8 ssrc0
+  ret r3_emit1 or a b
+end
+
+fn r3_s_add_u32 sdst uint ssrc0 uint ssrc1 uint to bool
+  ret r3_sop2 R3_SOP2_ADD_U32 sdst ssrc0 ssrc1
+end
+
+fn r3_s_lshl_b32 sdst uint ssrc0 uint ssrc1 uint to bool
+  ret r3_sop2 R3_SOP2_LSHL_B32 sdst ssrc0 ssrc1
+end
+
+fn r3_s_and_b32 sdst uint ssrc0 uint ssrc1 uint to bool
+  ret r3_sop2 R3_SOP2_AND_B32 sdst ssrc0 ssrc1
+end
+
+fn r3_s_mul_i32 sdst uint ssrc0 uint ssrc1 uint to bool
+  ret r3_sop2 R3_SOP2_MUL_I32 sdst ssrc0 ssrc1
+end
+
+note =========================================================================
+note VOP1 (32-bit vector 1-source ALU)
+note =========================================================================
+
+fn r3_vop1 op uint vdst uint src0 uint to bool
+  if not r3_chk_vgpr vdst
+    ret false
+  end
+  if not r3_chk_vsrc src0
+    ret false
+  end
+  a = or R3_ENC_VOP1 shl vdst 17
+  b = or shl and op 0xff 9 and src0 0x1ff
+  ret r3_emit1 or a b
+end
+
+fn r3_v_mov_b32 vdst uint src0 uint to bool
+  ret r3_vop1 R3_VOP1_MOV_B32 vdst src0
+end
+
+fn r3_v_exp_f32 vdst uint src0 uint to bool
+  ret r3_vop1 R3_VOP1_EXP_F32 vdst src0
+end
+
+fn r3_v_rcp_f32 vdst uint src0 uint to bool
+  ret r3_vop1 R3_VOP1_RCP_F32 vdst src0
+end
+
+fn r3_v_rsq_f32 vdst uint src0 uint to bool
+  ret r3_vop1 R3_VOP1_RSQ_F32 vdst src0
+end
+
+note =========================================================================
+note VOP2 (32-bit vector 2-source ALU)
+note =========================================================================
+
+fn r3_vop2 op uint vdst uint src0 uint vsrc1 uint to bool
+  if not r3_chk_vgpr vdst
+    ret false
+  end
+  if not r3_chk_vsrc src0
+    ret false
+  end
+  if not r3_chk_vgpr vsrc1
+    ret false
+  end
+  a = or shl and op 0x3f 25 shl vdst 17
+  b = or shl vsrc1 9 and src0 0x1ff
+  ret r3_emit1 or a b
+end
+
+fn r3_v_add_f32 vdst uint src0 uint vsrc1 uint to bool
+  ret r3_vop2 R3_VOP2_ADD_F32 vdst src0 vsrc1
+end
+
+fn r3_v_mul_f32 vdst uint src0 uint vsrc1 uint to bool
+  ret r3_vop2 R3_VOP2_MUL_F32 vdst src0 vsrc1
+end
+
+fn r3_v_add_nc_u32 vdst uint src0 uint vsrc1 uint to bool
+  ret r3_vop2 R3_VOP2_ADD_NC_U32 vdst src0 vsrc1
+end
+
+note =========================================================================
+note VOP3 (64-bit vector 3-source / extended ALU)
+note =========================================================================
+
+fn r3_vop3 op uint vdst uint src0 uint src1 uint src2 uint to bool
+  if not r3_chk_vgpr vdst
+    ret false
+  end
+  if not r3_chk_vsrc src0
+    ret false
+  end
+  if not r3_chk_vsrc src1
+    ret false
+  end
+  if not r3_chk_vsrc src2
+    ret false
+  end
+  w0 = or or R3_ENC_VOP3 shl and op 0x3ff 16 vdst
+  w1 = or or and src0 0x1ff shl and src1 0x1ff 9 shl and src2 0x1ff 18
+  ret r3_emit2 w0 w1
+end
+
+fn r3_v_fma_f32 vdst uint src0 uint src1 uint src2 uint to bool
+  ret r3_vop3 R3_VOP3_FMA_F32 vdst src0 src1 src2
+end
+
+fn r3_v_mad_u32_u24 vdst uint src0 uint src1 uint src2 uint to bool
+  ret r3_vop3 R3_VOP3_MAD_U32_U24 vdst src0 src1 src2
+end
+
+fn r3_v_mul_lo_u32 vdst uint src0 uint src1 uint to bool
+  ret r3_vop3 R3_VOP3_MUL_LO_U32 vdst src0 src1 0
+end
+
+note =========================================================================
+note SMEM (64-bit scalar memory loads)
+note =========================================================================
+
+fn r3_smem op uint sdst uint sbase uint soffset uint offset int to bool
+  if not r3_chk_sgpr_even sbase
+    ret false
+  end
+  if not r3_chk_ssrc soffset
+    ret false
+  end
+  if or lt offset -1048576 gt offset 1048575
+    ret r3_fail R3_ERR_IMM
+  end
+  adj = offset
+  if lt adj 0
+    adj = add adj 2097152
+  end
+  w0 = or or R3_ENC_SMEM shl and op 0xff 18 or shl sdst 6 shr sbase 1
+  w1 = or shl soffset 25 uint adj
+  ret r3_emit2 w0 w1
+end
+
+fn r3_s_load_b32 sdst uint sbase uint soffset uint offset int to bool
+  if not r3_chk_sgpr sdst
+    ret false
+  end
+  ret r3_smem R3_SMEM_LOAD_B32 sdst sbase soffset offset
+end
+
+fn r3_s_load_b64 sdst uint sbase uint soffset uint offset int to bool
+  if not r3_chk_sgpr_even sdst
+    ret false
+  end
+  ret r3_smem R3_SMEM_LOAD_B64 sdst sbase soffset offset
+end
+
+note =========================================================================
+note FLAT/GLOBAL (64-bit global memory load/store, SEG = 2)
+note =========================================================================
+
+fn r3_global_load_b32 vdst uint vaddr uint saddr uint offset int to bool
+  if not r3_chk_vgpr vdst
+    ret false
+  end
+  if not r3_chk_vgpr vaddr
+    ret false
+  end
+  if not r3_chk_saddr saddr
+    ret false
+  end
+  if or lt offset -2048 gt offset 2047
+    ret r3_fail R3_ERR_IMM
+  end
+  adj = offset
+  if lt adj 0
+    adj = add adj 4096
+  end
+  w0 = or or or R3_ENC_FLAT shl R3_GLOBAL_LOAD_B32 18 shl R3_FLAT_SEG_GLOBAL 14 uint adj
+  w1 = or or shl vdst 24 shl saddr 16 vaddr
+  ret r3_emit2 w0 w1
+end
+
+fn r3_global_store_b32 vaddr uint vdata uint saddr uint offset int to bool
+  if not r3_chk_vgpr vaddr
+    ret false
+  end
+  if not r3_chk_vgpr vdata
+    ret false
+  end
+  if not r3_chk_saddr saddr
+    ret false
+  end
+  if or lt offset -2048 gt offset 2047
+    ret r3_fail R3_ERR_IMM
+  end
+  adj = offset
+  if lt adj 0
+    adj = add adj 4096
+  end
+  w0 = or or or R3_ENC_FLAT shl R3_GLOBAL_STORE_B32 18 shl R3_FLAT_SEG_GLOBAL 14 uint adj
+  w1 = or or shl saddr 16 shl vdata 8 vaddr
+  ret r3_emit2 w0 w1
+end
+
+note =========================================================================
+note DS (64-bit Local Data Share load/store)
+note =========================================================================
+
+fn r3_ds_load_b32 vdst uint vaddr uint offset uint to bool
+  if not r3_chk_vgpr vdst
+    ret false
+  end
+  if not r3_chk_vgpr vaddr
+    ret false
+  end
+  if gt offset 0xffff
+    ret r3_fail R3_ERR_IMM
+  end
+  w0 = or or R3_ENC_DS shl R3_DS_LOAD_B32 18 offset
+  w1 = or shl vdst 24 vaddr
+  ret r3_emit2 w0 w1
+end
+
+fn r3_ds_store_b32 vaddr uint vdata uint offset uint to bool
+  if not r3_chk_vgpr vaddr
+    ret false
+  end
+  if not r3_chk_vgpr vdata
+    ret false
+  end
+  if gt offset 0xffff
+    ret r3_fail R3_ERR_IMM
+  end
+  w0 = or or R3_ENC_DS shl R3_DS_STORE_B32 18 offset
+  w1 = or shl vdata 8 vaddr
+  ret r3_emit2 w0 w1
+end

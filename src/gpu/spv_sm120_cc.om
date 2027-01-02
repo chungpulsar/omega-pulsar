@@ -1,0 +1,1184 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SPIR-V 1.3 -> Blackwell (sm_120) 128-bit SASS Compiler.
+note Targets src/gpu/sm120_enc.om (bw_*) and populates QMD v5.00 via src/gpu/qmd_v5.om (qmd5_*).
+note Uses bwc_ / BWC_ prefixes for zero collision with spv_sm89_cc.om, sm89_enc.om, nvrm_ctx.om.
+note Fail-closed on corrupt magic, truncated/oversized binaries, unsupported opcodes, or overflow.
+note Live Blackwell sm_120 silicon execution is pending hardware verification (BLOCKED_HARDWARE).
+
+const BWC_SPV_MAGIC uint 0x07230203
+const BWC_MAX_WORDS ulong 16384
+const BWC_MAX_IDS ulong 2048
+const BWC_MAX_LABELS ulong 256
+const BWC_MAX_FIXUPS ulong 512
+const BWC_MAX_REGS uint 250
+const BWC_SHMEM_MAX uint 233472
+
+const BWC_ERR_NONE        uint 0
+const BWC_ERR_MAGIC       uint 1
+const BWC_ERR_SIZE        uint 2
+const BWC_ERR_TRUNC       uint 3
+const BWC_ERR_UNSUPPORTED uint 4
+const BWC_ERR_BOUND       uint 5
+const BWC_ERR_REG         uint 6
+const BWC_ERR_FIXUP       uint 7
+const BWC_ERR_ENC         uint 8
+const BWC_ERR_QMD         uint 9
+
+note Special register IDs (SM70+ lane/CTA indices)
+const BWC_SR_TID_X   uint 33
+const BWC_SR_CTAID_X uint 37
+
+note Variable classes (bwcVarCls)
+const BWC_VC_VAL      uchar 0
+const BWC_VC_BI_GID   uchar 1
+const BWC_VC_BI_LID   uchar 2
+const BWC_VC_BI_WGID  uchar 3
+const BWC_VC_SSBO     uchar 4
+const BWC_VC_PUSH     uchar 5
+const BWC_VC_WG       uchar 6
+const BWC_VC_FUNC     uchar 7
+const BWC_VC_AC_SSBO  uchar 8
+const BWC_VC_AC_PUSH  uchar 9
+const BWC_VC_AC_BI    uchar 10
+const BWC_VC_AC_WG    uchar 11
+
+note Reserved temp GPRs: r0..r1 = 64-bit address pair for LDG/STG; r2..r3 = operand scratch
+const BWC_REG_ADDR   uint 0
+const BWC_REG_TMP0   uint 2
+const BWC_REG_TMP1   uint 3
+const BWC_FIRST_REG  uint 4
+
+note Compiler state
+global bwcW          uint 16384
+global bwcNW         ulong 1
+global bwcErr        uint 1
+global bwcLx         uint 1
+global bwcLy         uint 1
+global bwcLz         uint 1
+global bwcSmemBytes  uint 1
+global bwcNextReg    uint 1
+global bwcMaxReg     uint 1
+global bwcHasExit    uchar 1
+global bwcDefCtrl    uint 1
+global bwcYldCtrl    uint 1
+
+global bwcTypeKind   uchar 2048
+global bwcTypeElem   uint 2048
+global bwcTypeStor   uint 2048
+global bwcTypeLen    uint 2048
+global bwcConstVal   uint 2048
+global bwcIsConst    uchar 2048
+global bwcVarCls     uchar 2048
+global bwcVarBind    uint 2048
+global bwcVarBi      uint 2048
+global bwcVarShOff   uint 2048
+global bwcVarReg     uint 2048
+global bwcAcBase     uint 2048
+global bwcAcIdx      uint 2048
+global bwcAcComp     uint 2048
+
+global bwcLblId      uint 256
+global bwcLblIp      ulong 256
+global bwcLblCnt     ulong 1
+global bwcFixIp      ulong 512
+global bwcFixLbl     uint 512
+global bwcFixCnt     ulong 1
+
+fn bwc_set_err code uint to bool
+  if eq get bwcErr 0 BWC_ERR_NONE
+    put bwcErr 0 code
+  end
+  ret false
+end
+
+fn bwc_get_err to uint
+  ret get bwcErr 0
+end
+
+fn bwc_get_lx to uint
+  ret get bwcLx 0
+end
+
+fn bwc_get_ly to uint
+  ret get bwcLy 0
+end
+
+fn bwc_get_lz to uint
+  ret get bwcLz 0
+end
+
+fn bwc_get_regs to uint
+  r = add get bwcMaxReg 0 3
+  if lt r 16
+    r = uint 16
+  end
+  r = mul div add r 7 8 8
+  if gt r 255
+    r = uint 255
+  end
+  ret r
+end
+
+fn bwc_get_smem_bytes to uint
+  ret get bwcSmemBytes 0
+end
+
+fn bwc_padded_code_bytes to ulong
+  raw = mul bw_get_ip 16
+  if eq raw 0
+    ret 0
+  end
+  ret mul div add raw 255 256 256
+end
+
+fn bwc_copy_padded_code dst edit uchar * cap ulong to ulong
+  if ne get bwcErr 0 BWC_ERR_NONE
+    ret 0
+  end
+  raw = mul bw_get_ip 16
+  pad = bwc_padded_code_bytes
+  if or eq raw 0 gt pad cap
+    ign = bwc_set_err BWC_ERR_SIZE
+    ret 0
+  end
+  got = bw_copy_code dst cap
+  if ne got raw
+    ign = bwc_set_err BWC_ERR_ENC
+    ret 0
+  end
+  i = raw
+  while lt i pad bound 131072
+    put dst i 0
+    i = add i 1
+  end
+  ret pad
+end
+
+fn bwc_reset to void
+  bw_reset
+  put bwcErr 0 BWC_ERR_NONE
+  put bwcNW 0 0
+  put bwcLx 0 1
+  put bwcLy 0 1
+  put bwcLz 0 1
+  put bwcSmemBytes 0 0
+  put bwcNextReg 0 BWC_FIRST_REG
+  put bwcMaxReg 0 BWC_FIRST_REG
+  put bwcHasExit 0 0
+  put bwcLblCnt 0 0
+  put bwcFixCnt 0 0
+  put bwcDefCtrl 0 bw_ctrl 1 0 BW_BAR_NONE BW_BAR_NONE 0 0
+  put bwcYldCtrl 0 bw_ctrl 6 1 BW_BAR_NONE BW_BAR_NONE 0 0
+  for i ulong BWC_MAX_IDS bound 2048
+    put bwcTypeKind i 0
+    put bwcTypeElem i 0
+    put bwcTypeStor i 0
+    put bwcTypeLen i 0
+    put bwcConstVal i 0
+    put bwcIsConst i 0
+    put bwcVarCls i 0
+    put bwcVarBind i 0
+    put bwcVarBi i 0
+    put bwcVarShOff i 0
+    put bwcVarReg i 0
+    put bwcAcBase i 0
+    put bwcAcIdx i 0
+    put bwcAcComp i 0
+  end
+end
+
+fn bwc_chk_id id uint to bool
+  if ge ulong id BWC_MAX_IDS
+    ret bwc_set_err BWC_ERR_BOUND
+  end
+  ret true
+end
+
+fn bwc_alloc_reg id uint to uint
+  r = get bwcNextReg 0
+  if ge r BWC_MAX_REGS
+    ign = bwc_set_err BWC_ERR_REG
+    ret 0
+  end
+  put bwcNextReg 0 add r 1
+  if gt r get bwcMaxReg 0
+    put bwcMaxReg 0 r
+  end
+  if lt ulong id BWC_MAX_IDS
+    put bwcVarReg ulong id r
+  end
+  ret r
+end
+
+fn bwc_mat_reg id uint scratch uint to uint
+  if ge ulong id BWC_MAX_IDS
+    ign = bwc_set_err BWC_ERR_BOUND
+    ret 0
+  end
+  if ne get bwcIsConst ulong id 0
+    if not bw_mov_imm scratch get bwcConstVal ulong id get bwcDefCtrl 0
+      ign = bwc_set_err BWC_ERR_ENC
+      ret 0
+    end
+    ret scratch
+  end
+  r = get bwcVarReg ulong id
+  if eq r 0
+    r = bwc_alloc_reg id
+  end
+  ret r
+end
+
+fn bwc_add_label lbl uint to bool
+  cnt = get bwcLblCnt 0
+  if ge cnt BWC_MAX_LABELS
+    ret bwc_set_err BWC_ERR_FIXUP
+  end
+  put bwcLblId cnt lbl
+  put bwcLblIp cnt bw_get_ip
+  put bwcLblCnt 0 add cnt 1
+  ret true
+end
+
+fn bwc_add_fixup ip ulong lbl uint to bool
+  cnt = get bwcFixCnt 0
+  if ge cnt BWC_MAX_FIXUPS
+    ret bwc_set_err BWC_ERR_FIXUP
+  end
+  put bwcFixIp cnt ip
+  put bwcFixLbl cnt lbl
+  put bwcFixCnt 0 add cnt 1
+  ret true
+end
+
+fn bwc_resolve_fixups to bool
+  fc = get bwcFixCnt 0
+  lc = get bwcLblCnt 0
+  for i ulong fc bound 512
+    fip = get bwcFixIp i
+    flbl = get bwcFixLbl i
+    found = false
+    tip = ulong 0
+    for j ulong lc bound 256
+      if eq get bwcLblId j flbl
+        tip = get bwcLblIp j
+        found = true
+        break
+      end
+    end
+    if not found
+      ret bwc_set_err BWC_ERR_FIXUP
+    end
+    diff = mul sub long tip long fip 16
+    if lt diff 0
+      diff = add diff 4294967296
+    end
+    udiff = uint diff
+    pos = add mul fip 16 4
+    for b ulong 4
+      put bwCode add pos b uchar and shr udiff mul b 8 255
+    end
+  end
+  ret true
+end
+
+fn bwc_emit_cmp_mat dst uint s0 uint s1 uint cmp_op uint is_s uint to bool
+  c0 = get bwcDefCtrl 0
+  if not bw_isetp 0 s0 s1 cmp_op is_s c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  if not bw_mov_imm BWC_REG_TMP0 1 c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  if not bw_sel dst BWC_REG_TMP0 BW_REG_RZ 0 c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  ret true
+end
+
+fn bwc_emit_fcmp_mat dst uint s0 uint s1 uint cmp_op uint to bool
+  c0 = get bwcDefCtrl 0
+  if not bw_fsetp 0 s0 s1 cmp_op c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  if not bw_mov_imm BWC_REG_TMP0 1 c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  if not bw_sel dst BWC_REG_TMP0 BW_REG_RZ 0 c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  ret true
+end
+
+fn bwc_emit_ssbo_addr bslot uint idx_id uint to bool
+  c0 = get bwcDefCtrl 0
+  ri = bwc_mat_reg idx_id BWC_REG_TMP0
+  if ne get bwcErr 0 BWC_ERR_NONE
+    ret false
+  end
+  if not bw_shf_l_imm BWC_REG_TMP1 ri 2 c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  if not bw_mov_imm BWC_REG_ADDR bslot c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  if not bw_mov_imm add BWC_REG_ADDR 1 0 c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  if not bw_iadd3 BWC_REG_ADDR BWC_REG_ADDR BWC_REG_TMP1 BW_REG_RZ 0 c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  ret true
+end
+
+fn bwc_emit_wg_off sh_base uint idx_id uint to bool
+  c0 = get bwcDefCtrl 0
+  ri = bwc_mat_reg idx_id BWC_REG_TMP0
+  if ne get bwcErr 0 BWC_ERR_NONE
+    ret false
+  end
+  if not bw_shf_l_imm BWC_REG_TMP1 ri 2 c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  if not bw_iadd3_imm BWC_REG_TMP1 BWC_REG_TMP1 sh_base BW_REG_RZ c0
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  ret true
+end
+
+fn bwc_exec_load pos ulong wc uint to bool
+  if lt wc 4
+    ret bwc_set_err BWC_ERR_TRUNC
+  end
+  rid = get bwcW add pos 2
+  pid = get bwcW add pos 3
+  if or not bwc_chk_id rid not bwc_chk_id pid
+    ret false
+  end
+  c0 = get bwcDefCtrl 0
+  dst = bwc_alloc_reg rid
+  if ne get bwcErr 0 BWC_ERR_NONE
+    ret false
+  end
+  cls = get bwcVarCls ulong pid
+  if eq cls BWC_VC_AC_BI
+    bi = get bwcAcBase ulong pid
+    comp = get bwcAcComp ulong pid
+    if gt comp 2
+      ret bwc_set_err BWC_ERR_UNSUPPORTED
+    end
+    if eq bi 28
+      ldim = get bwcLx 0
+      if eq comp 1
+        ldim = get bwcLy 0
+      end
+      if eq comp 2
+        ldim = get bwcLz 0
+      end
+      if not bw_s2r dst add BWC_SR_CTAID_X comp c0
+        ret bwc_set_err BWC_ERR_ENC
+      end
+      if not bw_imad_imm dst dst ldim BW_REG_RZ c0
+        ret bwc_set_err BWC_ERR_ENC
+      end
+      if not bw_s2r BWC_REG_TMP0 add BWC_SR_TID_X comp c0
+        ret bwc_set_err BWC_ERR_ENC
+      end
+      if not bw_iadd3 dst dst BWC_REG_TMP0 BW_REG_RZ 0 c0
+        ret bwc_set_err BWC_ERR_ENC
+      end
+      ret true
+    end
+    if eq bi 27
+      if not bw_s2r dst add BWC_SR_TID_X comp c0
+        ret bwc_set_err BWC_ERR_ENC
+      end
+      ret true
+    end
+    if eq bi 26
+      if not bw_s2r dst add BWC_SR_CTAID_X comp c0
+        ret bwc_set_err BWC_ERR_ENC
+      end
+      ret true
+    end
+    ret bwc_set_err BWC_ERR_UNSUPPORTED
+  end
+  if eq cls BWC_VC_AC_SSBO
+    bslot = get bwcAcBase ulong pid
+    idx_id = get bwcAcIdx ulong pid
+    if not bwc_emit_ssbo_addr bslot idx_id
+      ret false
+    end
+    if not bw_ldg dst BWC_REG_ADDR 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls BWC_VC_AC_PUSH
+    idx_id = get bwcAcIdx ulong pid
+    if not bwc_emit_ssbo_addr 255 idx_id
+      ret false
+    end
+    if not bw_ldg dst BWC_REG_ADDR 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls BWC_VC_AC_WG
+    sh_base = get bwcAcBase ulong pid
+    idx_id = get bwcAcIdx ulong pid
+    if not bwc_emit_wg_off sh_base idx_id
+      ret false
+    end
+    if not bw_lds dst BWC_REG_TMP1 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls BWC_VC_FUNC
+    vr = get bwcVarReg ulong pid
+    if eq vr 0
+      vr = bwc_alloc_reg pid
+      if ne get bwcErr 0 BWC_ERR_NONE
+        ret false
+      end
+    end
+    if not bw_mov dst vr c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  ret bwc_set_err BWC_ERR_UNSUPPORTED
+end
+
+fn bwc_exec_store pos ulong wc uint to bool
+  if lt wc 3
+    ret bwc_set_err BWC_ERR_TRUNC
+  end
+  pid = get bwcW add pos 1
+  vid = get bwcW add pos 2
+  if or not bwc_chk_id pid not bwc_chk_id vid
+    ret false
+  end
+  c0 = get bwcDefCtrl 0
+  rv = bwc_mat_reg vid BWC_REG_TMP0
+  if ne get bwcErr 0 BWC_ERR_NONE
+    ret false
+  end
+  cls = get bwcVarCls ulong pid
+  if eq cls BWC_VC_AC_SSBO
+    bslot = get bwcAcBase ulong pid
+    idx_id = get bwcAcIdx ulong pid
+    rv_safe = rv
+    if eq rv BWC_REG_TMP0
+      if not bw_mov BWC_REG_TMP1 rv c0
+        ret bwc_set_err BWC_ERR_ENC
+      end
+      rv_safe = BWC_REG_TMP1
+    end
+    if not bwc_emit_ssbo_addr bslot idx_id
+      ret false
+    end
+    if eq rv_safe BWC_REG_TMP1
+      rv_safe = bwc_mat_reg vid BWC_REG_TMP0
+    end
+    if not bw_stg BWC_REG_ADDR rv_safe 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls BWC_VC_AC_WG
+    sh_base = get bwcAcBase ulong pid
+    idx_id = get bwcAcIdx ulong pid
+    if not bwc_emit_wg_off sh_base idx_id
+      ret false
+    end
+    if ne get bwcIsConst ulong vid 0
+      rv = bwc_mat_reg vid BWC_REG_TMP0
+    end
+    if not bw_sts BWC_REG_TMP1 rv 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls BWC_VC_FUNC
+    vr = get bwcVarReg ulong pid
+    if eq vr 0
+      vr = bwc_alloc_reg pid
+      if ne get bwcErr 0 BWC_ERR_NONE
+        ret false
+      end
+    end
+    if not bw_mov vr rv c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  ret bwc_set_err BWC_ERR_UNSUPPORTED
+end
+
+fn bwc_exec_ext pos ulong wc uint to bool
+  if lt wc 6
+    ret bwc_set_err BWC_ERR_TRUNC
+  end
+  rid = get bwcW add pos 2
+  ext_op = get bwcW add pos 4
+  if not bwc_chk_id rid
+    ret false
+  end
+  c0 = get bwcDefCtrl 0
+  dst = bwc_alloc_reg rid
+  if ne get bwcErr 0 BWC_ERR_NONE
+    ret false
+  end
+  if eq ext_op 29
+    x = bwc_mat_reg get bwcW add pos 5 BWC_REG_TMP0
+    if not bw_mufu dst x BW_MUFU_EX2 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 31
+    x = bwc_mat_reg get bwcW add pos 5 BWC_REG_TMP0
+    if not bw_mufu dst x BW_MUFU_SQRT c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 21
+    x = bwc_mat_reg get bwcW add pos 5 BWC_REG_TMP0
+    if not bw_mufu dst x BW_MUFU_TANH c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 27
+    x = bwc_mat_reg get bwcW add pos 5 BWC_REG_TMP0
+    if not bw_mov_imm BWC_REG_TMP1 0x3fb8aa3b c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    if not bw_fmul dst x BWC_REG_TMP1 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    if not bw_mufu dst dst BW_MUFU_EX2 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 40
+    if lt wc 7
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    ra = bwc_mat_reg get bwcW add pos 5 BWC_REG_TMP0
+    rb = bwc_mat_reg get bwcW add pos 6 BWC_REG_TMP1
+    if not bw_fsetp 0 ra rb 4 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    if not bw_sel dst ra rb 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 50
+    if lt wc 8
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    ra = bwc_mat_reg get bwcW add pos 5 BWC_REG_TMP0
+    rb = bwc_mat_reg get bwcW add pos 6 BWC_REG_TMP1
+    rc = bwc_mat_reg get bwcW add pos 7 BWC_REG_TMP1
+    if not bw_ffma dst ra rb rc 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  ret bwc_set_err BWC_ERR_UNSUPPORTED
+end
+
+fn bwc_exec_alu op uint pos ulong wc uint to bool
+  is_u = false
+  if or eq op 124 or eq op 111 or eq op 110 or eq op 112 or eq op 113 eq op 168
+    is_u = true
+  end
+  is_b = false
+  if or eq op 128 or eq op 130 or eq op 132 or eq op 129 or eq op 131 eq op 133
+    is_b = true
+  end
+  if or eq op 194 or eq op 195 or eq op 196 or eq op 197 or eq op 198 eq op 199
+    is_b = true
+  end
+  if or eq op 166 or eq op 167 eq op 169
+    is_b = true
+  end
+  if and ge op 170 le op 179
+    is_b = true
+  end
+  if or eq op 180 or eq op 182 or eq op 184 or eq op 186 or eq op 188 eq op 190
+    is_b = true
+  end
+  if and not is_u not is_b
+    ret bwc_set_err BWC_ERR_UNSUPPORTED
+  end
+  if lt wc 4
+    ret bwc_set_err BWC_ERR_TRUNC
+  end
+  rid = get bwcW add pos 2
+  if not bwc_chk_id rid
+    ret false
+  end
+  c0 = get bwcDefCtrl 0
+  dst = bwc_alloc_reg rid
+  if ne get bwcErr 0 BWC_ERR_NONE
+    ret false
+  end
+  if eq op 124
+    rs = bwc_mat_reg get bwcW add pos 3 BWC_REG_TMP0
+    if not bw_mov dst rs c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 111
+    rs = bwc_mat_reg get bwcW add pos 3 BWC_REG_TMP0
+    if not bw_f2i dst rs 0 3 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 110
+    rs = bwc_mat_reg get bwcW add pos 3 BWC_REG_TMP0
+    if not bw_f2i dst rs 1 3 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 112
+    rs = bwc_mat_reg get bwcW add pos 3 BWC_REG_TMP0
+    if not bw_i2f dst rs 1 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 113
+    rs = bwc_mat_reg get bwcW add pos 3 BWC_REG_TMP0
+    if not bw_i2f dst rs 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 168
+    rs = bwc_mat_reg get bwcW add pos 3 BWC_REG_TMP0
+    if not bw_lop3_imm dst rs 1 0x3c c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if lt wc 5
+    ret bwc_set_err BWC_ERR_TRUNC
+  end
+  ra = bwc_mat_reg get bwcW add pos 3 BWC_REG_TMP0
+  rb = bwc_mat_reg get bwcW add pos 4 BWC_REG_TMP1
+  if ne get bwcErr 0 BWC_ERR_NONE
+    ret false
+  end
+  if eq op 128
+    if not bw_iadd3 dst ra rb BW_REG_RZ 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 130
+    if not bw_iadd3 dst ra rb BW_REG_RZ 1 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 132
+    if not bw_imad dst ra rb BW_REG_RZ c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 129
+    if not bw_fadd dst ra rb 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 131
+    if not bw_fadd dst ra rb 1 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 133
+    if not bw_fmul dst ra rb c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 196
+    if not bw_shf_l dst ra rb c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 194
+    if not bw_shf_r dst ra rb 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 195
+    if not bw_shf_r dst ra rb 1 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if or eq op 197 eq op 166
+    if not bw_lop3 dst ra rb BW_REG_RZ 0xfc c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 198
+    if not bw_lop3 dst ra rb BW_REG_RZ 0x3c c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if or eq op 199 eq op 167
+    if not bw_lop3 dst ra rb BW_REG_RZ 0xc0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 170
+    ret bwc_emit_cmp_mat dst ra rb 2 0
+  end
+  if eq op 171
+    ret bwc_emit_cmp_mat dst ra rb 5 0
+  end
+  if eq op 172
+    ret bwc_emit_cmp_mat dst ra rb 4 0
+  end
+  if eq op 173
+    ret bwc_emit_cmp_mat dst ra rb 4 1
+  end
+  if eq op 174
+    ret bwc_emit_cmp_mat dst ra rb 6 0
+  end
+  if eq op 175
+    ret bwc_emit_cmp_mat dst ra rb 6 1
+  end
+  if eq op 176
+    ret bwc_emit_cmp_mat dst ra rb 1 0
+  end
+  if eq op 177
+    ret bwc_emit_cmp_mat dst ra rb 1 1
+  end
+  if eq op 178
+    ret bwc_emit_cmp_mat dst ra rb 3 0
+  end
+  if eq op 179
+    ret bwc_emit_cmp_mat dst ra rb 3 1
+  end
+  if eq op 180
+    ret bwc_emit_fcmp_mat dst ra rb 2
+  end
+  if eq op 182
+    ret bwc_emit_fcmp_mat dst ra rb 5
+  end
+  if eq op 184
+    ret bwc_emit_fcmp_mat dst ra rb 1
+  end
+  if eq op 186
+    ret bwc_emit_fcmp_mat dst ra rb 4
+  end
+  if eq op 188
+    ret bwc_emit_fcmp_mat dst ra rb 3
+  end
+  if eq op 190
+    ret bwc_emit_fcmp_mat dst ra rb 6
+  end
+  if eq op 169
+    if lt wc 6
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    r_f = bwc_mat_reg get bwcW add pos 5 BWC_REG_TMP1
+    if not bw_isetp 0 ra BW_REG_RZ 5 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    if not bw_sel dst rb r_f 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  ret bwc_set_err BWC_ERR_UNSUPPORTED
+end
+
+fn bwc_exec_inst pos ulong wc uint op uint to bool
+  if or eq op 0 or eq op 5 or eq op 6 or eq op 11 or eq op 14 eq op 15
+    ret true
+  end
+  if or eq op 17 or eq op 54 or eq op 56 or eq op 72 or eq op 246 eq op 247
+    ret true
+  end
+  if eq op 16
+    if ge wc 6
+      if eq get bwcW add pos 2 17
+        lx = get bwcW add pos 3
+        ly = get bwcW add pos 4
+        lz = get bwcW add pos 5
+        if or eq lx 0 or eq ly 0 eq lz 0
+          ret bwc_set_err BWC_ERR_UNSUPPORTED
+        end
+        if gt mul mul ulong lx ulong ly ulong lz 1024
+          ret bwc_set_err BWC_ERR_UNSUPPORTED
+        end
+        put bwcLx 0 lx
+        put bwcLy 0 ly
+        put bwcLz 0 lz
+      end
+    end
+    ret true
+  end
+  if eq op 71
+    if lt wc 3
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    tid = get bwcW add pos 1
+    dec = get bwcW add pos 2
+    if not bwc_chk_id tid
+      ret false
+    end
+    if and eq dec 11 ge wc 4
+      put bwcVarBi ulong tid get bwcW add pos 3
+    end
+    if and eq dec 33 ge wc 4
+      put bwcVarBind ulong tid get bwcW add pos 3
+    end
+    ret true
+  end
+  is_ty = false
+  if or eq op 19 or eq op 20 or eq op 21 eq op 22
+    is_ty = true
+  end
+  if or eq op 23 or eq op 29 or eq op 30 eq op 33
+    is_ty = true
+  end
+  if is_ty
+    if lt wc 2
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    tid = get bwcW add pos 1
+    if not bwc_chk_id tid
+      ret false
+    end
+    put bwcTypeKind ulong tid uchar op
+    ret true
+  end
+  if eq op 28
+    if lt wc 4
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    tid = get bwcW add pos 1
+    cid = get bwcW add pos 3
+    if or not bwc_chk_id tid not bwc_chk_id cid
+      ret false
+    end
+    put bwcTypeKind ulong tid 28
+    put bwcTypeLen ulong tid get bwcConstVal ulong cid
+    ret true
+  end
+  if eq op 32
+    if lt wc 4
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    tid = get bwcW add pos 1
+    stor = get bwcW add pos 2
+    elem = get bwcW add pos 3
+    if not bwc_chk_id tid
+      ret false
+    end
+    put bwcTypeKind ulong tid 32
+    put bwcTypeStor ulong tid stor
+    put bwcTypeElem ulong tid elem
+    ret true
+  end
+  if eq op 43
+    if lt wc 4
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    cid = get bwcW add pos 2
+    if not bwc_chk_id cid
+      ret false
+    end
+    put bwcConstVal ulong cid get bwcW add pos 3
+    put bwcIsConst ulong cid 1
+    ret true
+  end
+  if eq op 59
+    if lt wc 4
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    pty = get bwcW add pos 1
+    vid = get bwcW add pos 2
+    stor = get bwcW add pos 3
+    if or not bwc_chk_id pty not bwc_chk_id vid
+      ret false
+    end
+    if eq stor 1
+      bi = get bwcVarBi ulong vid
+      if eq bi 28
+        put bwcVarCls ulong vid BWC_VC_BI_GID
+      end
+      if eq bi 27
+        put bwcVarCls ulong vid BWC_VC_BI_LID
+      end
+      if eq bi 26
+        put bwcVarCls ulong vid BWC_VC_BI_WGID
+      end
+      ret true
+    end
+    if eq stor 12
+      put bwcVarCls ulong vid BWC_VC_SSBO
+      ret true
+    end
+    if eq stor 9
+      put bwcVarCls ulong vid BWC_VC_PUSH
+      ret true
+    end
+    if eq stor 4
+      put bwcVarCls ulong vid BWC_VC_WG
+      ety = get bwcTypeElem ulong pty
+      alen = uint 1
+      if and lt ulong ety BWC_MAX_IDS gt get bwcTypeLen ulong ety 0
+        alen = get bwcTypeLen ulong ety
+      end
+      off = mul div add get bwcSmemBytes 0 15 16 16
+      need = mul alen 4
+      if gt add off need BWC_SHMEM_MAX
+        ret bwc_set_err BWC_ERR_UNSUPPORTED
+      end
+      put bwcVarShOff ulong vid off
+      put bwcSmemBytes 0 add off need
+      ret true
+    end
+    if eq stor 7
+      put bwcVarCls ulong vid BWC_VC_FUNC
+      vr = bwc_alloc_reg vid
+      ret eq get bwcErr 0 BWC_ERR_NONE
+    end
+    ret bwc_set_err BWC_ERR_UNSUPPORTED
+  end
+  if eq op 65
+    if lt wc 5
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    rid = get bwcW add pos 2
+    base = get bwcW add pos 3
+    if or not bwc_chk_id rid not bwc_chk_id base
+      ret false
+    end
+    bcls = get bwcVarCls ulong base
+    if or eq bcls BWC_VC_BI_GID or eq bcls BWC_VC_BI_LID eq bcls BWC_VC_BI_WGID
+      cidx = get bwcW add pos 4
+      if not bwc_chk_id cidx
+        ret false
+      end
+      put bwcVarCls ulong rid BWC_VC_AC_BI
+      put bwcAcBase ulong rid get bwcVarBi ulong base
+      put bwcAcComp ulong rid get bwcConstVal ulong cidx
+      ret true
+    end
+    if eq bcls BWC_VC_SSBO
+      idx_pos = add pos 4
+      if ge wc 6
+        idx_pos = add pos 5
+      end
+      put bwcVarCls ulong rid BWC_VC_AC_SSBO
+      put bwcAcBase ulong rid get bwcVarBind ulong base
+      put bwcAcIdx ulong rid get bwcW idx_pos
+      ret true
+    end
+    if eq bcls BWC_VC_PUSH
+      idx_pos = add pos 4
+      if ge wc 6
+        idx_pos = add pos 5
+      end
+      put bwcVarCls ulong rid BWC_VC_AC_PUSH
+      put bwcAcIdx ulong rid get bwcW idx_pos
+      ret true
+    end
+    if eq bcls BWC_VC_WG
+      put bwcVarCls ulong rid BWC_VC_AC_WG
+      put bwcAcBase ulong rid get bwcVarShOff ulong base
+      put bwcAcIdx ulong rid get bwcW add pos 4
+      ret true
+    end
+    ret bwc_set_err BWC_ERR_UNSUPPORTED
+  end
+  if eq op 61
+    ret bwc_exec_load pos wc
+  end
+  if eq op 62
+    ret bwc_exec_store pos wc
+  end
+  if eq op 12
+    ret bwc_exec_ext pos wc
+  end
+  if eq op 224
+    if not bw_bar 0 0 0 get bwcYldCtrl 0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 248
+    if lt wc 2
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    ret bwc_add_label get bwcW add pos 1
+  end
+  if eq op 249
+    if lt wc 2
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    fip = bw_get_ip
+    if not bw_bra BW_PRED_PT 0 get bwcDefCtrl 0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret bwc_add_fixup fip get bwcW add pos 1
+  end
+  if eq op 250
+    if lt wc 4
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    rc = bwc_mat_reg get bwcW add pos 1 BWC_REG_TMP0
+    if ne get bwcErr 0 BWC_ERR_NONE
+      ret false
+    end
+    c0 = get bwcDefCtrl 0
+    if not bw_isetp 0 rc BW_REG_RZ 5 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    fip_t = bw_get_ip
+    if not bw_bra 0 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    if not bwc_add_fixup fip_t get bwcW add pos 2
+      ret false
+    end
+    fip_f = bw_get_ip
+    if not bw_bra BW_PRED_PT 0 c0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    ret bwc_add_fixup fip_f get bwcW add pos 3
+  end
+  if eq op 253
+    if not bw_exit get bwcYldCtrl 0
+      ret bwc_set_err BWC_ERR_ENC
+    end
+    put bwcHasExit 0 1
+    ret true
+  end
+  ret bwc_exec_alu op pos wc
+end
+
+fn bwc_compile_loaded nw ulong to bool
+  if lt nw 5
+    ret bwc_set_err BWC_ERR_SIZE
+  end
+  if ne get bwcW 0 BWC_SPV_MAGIC
+    ret bwc_set_err BWC_ERR_MAGIC
+  end
+  bnd = get bwcW 3
+  if gt ulong bnd BWC_MAX_IDS
+    ret bwc_set_err BWC_ERR_BOUND
+  end
+  put bwcNW 0 nw
+  pos = ulong 5
+  while lt pos nw bound 16384
+    hdr = get bwcW pos
+    wc = shr hdr 16
+    op = and hdr 65535
+    if or eq wc 0 gt add pos ulong wc nw
+      ret bwc_set_err BWC_ERR_TRUNC
+    end
+    if not bwc_exec_inst pos wc op
+      ret false
+    end
+    pos = add pos ulong wc
+  end
+  if not bwc_resolve_fixups
+    ret false
+  end
+  if or eq bw_get_ip 0 eq get bwcHasExit 0 0
+    ret bwc_set_err BWC_ERR_UNSUPPORTED
+  end
+  last_w0 = bw_insn_word sub bw_get_ip 1 0
+  if ne and last_w0 0xfff BW_OP_EXIT
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  if ne bw_get_err BW_ERR_NONE
+    ret bwc_set_err BWC_ERR_ENC
+  end
+  ret true
+end
+
+fn bwc_compile_bytes spv view uchar * nbytes ulong to bool
+  bwc_reset
+  if or eq nbytes 0 or lt nbytes 20 ne and nbytes 3 0
+    ret bwc_set_err BWC_ERR_SIZE
+  end
+  nw = div nbytes 4
+  if gt nw BWC_MAX_WORDS
+    ret bwc_set_err BWC_ERR_SIZE
+  end
+  for i ulong nw bound 16384
+    bo = mul i 4
+    w0 = uint get spv bo
+    w1 = shl uint get spv add bo 1 8
+    w2 = shl uint get spv add bo 2 16
+    w3 = shl uint get spv add bo 3 24
+    put bwcW i or or w0 w1 or w2 w3
+  end
+  ret bwc_compile_loaded nw
+end
+
+fn bwc_compile_u32 words view uint * nw ulong to bool
+  bwc_reset
+  if or lt nw 5 gt nw BWC_MAX_WORDS
+    ret bwc_set_err BWC_ERR_SIZE
+  end
+  for i ulong nw bound 16384
+    put bwcW i get words i
+  end
+  ret bwc_compile_loaded nw
+end
+
+fn bwc_fill_qmd qmd edit uint * code_va ulong gx uint gy uint gz uint to bool
+  if or ne get bwcErr 0 BWC_ERR_NONE eq bw_get_ip 0
+    ret bwc_set_err BWC_ERR_QMD
+  end
+  qmd5_init qmd
+  if not qmd5_set_cache_flags qmd QMD5_INVAL_ALL
+    ret bwc_set_err BWC_ERR_QMD
+  end
+  if not qmd5_set_code qmd code_va
+    ret bwc_set_err BWC_ERR_QMD
+  end
+  if not qmd5_set_grid qmd gx gy gz
+    ret bwc_set_err BWC_ERR_QMD
+  end
+  if not qmd5_set_cta qmd get bwcLx 0 get bwcLy 0 get bwcLz 0 bwc_get_regs get bwcSmemBytes 0
+    ret bwc_set_err BWC_ERR_QMD
+  end
+  pf = div add bwc_padded_code_bytes 255 256
+  if gt pf 511
+    pf = 511
+  end
+  if not qmd5_set_sm_config qmd 17 uint pf 0
+    ret bwc_set_err BWC_ERR_QMD
+  end
+  ret true
+end
