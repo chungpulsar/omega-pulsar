@@ -10,6 +10,7 @@ note   src/img/08_sha256.om.
 
 global dgHex1 uchar 64
 global dgHex2 uchar 64
+global dgHex3 uchar 64
 global dgDig1 uchar 32
 global dgDig2 uchar 32
 global dgNum  uchar 8
@@ -57,6 +58,64 @@ fn dg_save_pass2 to void
   for i ulong 64 bound 64
     put dgHex2 i get sh_hex i
   end
+end
+
+fn dg_save_hex3 to void
+  for i ulong 64 bound 64
+    put dgHex3 i get dgHex1 i
+  end
+end
+
+note Scan emitted 128-bit SM_89 SASS in scCode[0..sass_bytes) for FSETP (opcode 0x20b) with cmp_op
+fn dg_has_fsetp sass_bytes ulong want_cmp uint to bool
+  nins = div sass_bytes 16
+  for k ulong nins bound 4096
+    pos = mul k 16
+    w0 = uint 0
+    w2 = uint 0
+    for b ulong 4
+      w0 = or w0 shl uint get scCode add pos b mul b 8
+      w2 = or w2 shl uint get scCode add add pos 8 b mul b 8
+    end
+    if and eq and w0 0xfff 0x20b eq and shr w2 12 15 want_cmp
+      ret true
+    end
+  end
+  ret false
+end
+
+note Compile SPIR-V twice, check non-empty 2-pass determinism + required FSETP cmp_op
+fn dg_verify_fcmp spv_sz ulong want_cmp uint step_base ulong to int
+  if not ada_compile_spv SPV_BASE spv_sz
+    ret dg_die step_base
+  end
+  b1 = mul get scIp 0 16
+  if eq b1 0
+    ret dg_die add step_base 1
+  end
+  if not dg_has_fsetp b1 want_cmp
+    ret dg_die add step_base 2
+  end
+  dg_hash_sass b1
+  dg_save_pass1
+
+  if not ada_compile_spv SPV_BASE spv_sz
+    ret dg_die add step_base 3
+  end
+  b2 = mul get scIp 0 16
+  if ne b1 b2
+    ret dg_die add step_base 4
+  end
+  dg_hash_sass b2
+  dg_save_pass2
+
+  if not dg_dig_eq dgDig1 dgDig2
+    ret dg_die add step_base 5
+  end
+  if not dg_hex_eq dgHex1 dgHex2
+    ret dg_die add step_base 6
+  end
+  ret 0
 end
 
 fn dg_hex_eq a view uchar * b view uchar * to bool
@@ -221,6 +280,46 @@ fn emit_int_barrier_spv to ulong
   ret spv_bytes
 end
 
+note Kernel 4: Float compare + OpSelect: C[gid.x] = (A[gid.x] <fcmp_op> B[gid.x]) ? A[gid.x] : B[gid.x]
+note fcmp_op=184 (OpFOrdLessThan -> FSETP.LT cmp=1) vs fcmp_op=186 (OpFOrdGreaterThan -> FSETP.GT cmp=4)
+fn emit_fcmp_select_spv fcmp_op uint to ulong
+  spv_preamble 64 64 1 1
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  spv_i4 65 24 40 25 27
+  spv_i3 61 6 41 40
+  spv_load_f32 15 42 43 44 41
+  spv_load_f32 16 45 46 47 41
+  spv_i4 fcmp_op 9 48 44 47
+  spv_i5 169 8 49 48 44 47
+  spv_store_f32 17 50 51 41 49
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+note Kernel 5: Fused float compare + OpSelectionMerge + OpBranchConditional
+note if (A[gid.x] <fcmp_op> B[gid.x]) C[gid.x] = A[gid.x]
+fn emit_fcmp_branch_spv fcmp_op uint to ulong
+  spv_preamble 64 64 1 1
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  spv_i4 65 24 40 25 27
+  spv_i3 61 6 41 40
+  spv_load_f32 15 42 43 44 41
+  spv_load_f32 16 45 46 47 41
+  spv_i4 fcmp_op 9 48 44 47
+  spv_i2 247 53 0
+  spv_i3 250 48 52 53
+  spv_i1 248 52
+  spv_store_f32 17 50 51 41 44
+  spv_i1 249 53
+  spv_i1 248 53
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
 fn main to int
   note ---- Positive checks: 2-pass determinism + pinned golden SHA-256 digests ----
   sz1 = emit_vecop_spv 129
@@ -286,6 +385,48 @@ fn main to int
   vk_w32 add SPV_BASE 20 0xffff0011
   if ada_compile_spv SPV_BASE sz_m5
     ret dg_die 80
+  end
+
+  note ---- Positive checks: OpFOrdLessThan (184) & OpFOrdGreaterThan (186) + OpSelect ----
+  sz4_lt = emit_fcmp_select_spv 184
+  r4_lt = dg_verify_fcmp sz4_lt 1 90
+  if ne r4_lt 0
+    ret r4_lt
+  end
+  b4_lt = mul get scIp 0 16
+  dg_save_hex3
+
+  note Negative-Control Mutant 6: 1-byte mutation in emitted 184 SASS fails digest check
+  put scCode 0 xor get scCode 0 1
+  dg_hash_sass b4_lt
+  if dg_hex_eq sh_hex dgHex3
+    ret dg_die 98
+  end
+
+  sz4_gt = emit_fcmp_select_spv 186
+  r4_gt = dg_verify_fcmp sz4_gt 4 100
+  if ne r4_gt 0
+    ret r4_gt
+  end
+  if dg_hex_eq dgHex1 dgHex3
+    ret dg_die 108
+  end
+
+  note ---- Positive checks: Fused OpFOrdLessThan (184) & OpFOrdGreaterThan (186) + OpBranchConditional ----
+  sz5_lt = emit_fcmp_branch_spv 184
+  r5_lt = dg_verify_fcmp sz5_lt 1 110
+  if ne r5_lt 0
+    ret r5_lt
+  end
+  dg_save_hex3
+
+  sz5_gt = emit_fcmp_branch_spv 186
+  r5_gt = dg_verify_fcmp sz5_gt 4 120
+  if ne r5_gt 0
+    ret r5_gt
+  end
+  if dg_hex_eq dgHex1 dgHex3
+    ret dg_die 128
   end
 
   ign_ok = write 1 dgPass 0 len dgPass

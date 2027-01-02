@@ -1,3 +1,15 @@
+note Emit Ada SM_89 FSETP.cmp.AND P0, PT, s0, s1, PT (opcode 0x20b; cmp_op: 1=LT, 4=GT)
+fn sc_fsetp s0 uint s1 uint cmp_op uint to void
+  sc_wait_dep s0 s1 255 255 0
+  wt = sc_need_wt s0 s1 255 255
+  w2 = or 0x03f000f0 shl cmp_op 12
+  sc_emit or 0x720b shl s0 24 s1 w2 sc_sched 1 7 7 wt
+  cyc = get scCyc 0
+  put scPredRdy 0 add cyc 13
+  put scCyc 0 add cyc 1
+  put scHasPrev 0 1
+end
+
 note Compile SPIR-V 1.3 binary in vkIo[spv_off..spv_off+spv_sz] to SM_89 SASS in scCode[0..scIp*16]
 fn ada_compile_spv spv_off ulong spv_sz ulong to bool
   nw = div spv_sz 4
@@ -449,7 +461,7 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
           put scTmpUsed ulong u0 1
         end
       end
-      if or and gt op 128 le op 137 or eq op 167 or eq op 170 or eq op 171 or eq op 174 or eq op 176 and ge op 194 le op 199
+      if or and gt op 128 le op 137 or eq op 167 or eq op 170 or eq op 171 or eq op 174 or eq op 176 or eq op 184 or eq op 186 and ge op 194 le op 199
         u0 = get scW add p 3
         u1 = get scW add p 4
         if lt u0 2048
@@ -586,7 +598,7 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         end
         sc_stat_use get scW add p 3 idx
       end
-      if or and ge op 128 le op 137 or eq op 167 or eq op 170 or eq op 171 or eq op 174 or eq op 176 and ge op 194 le op 199
+      if or and ge op 128 le op 137 or eq op 167 or eq op 170 or eq op 171 or eq op 174 or eq op 176 or eq op 184 or eq op 186 and ge op 194 le op 199
         rid = ulong get scW add p 2
         if lt rid 2048
           put scDefIdx rid uint idx
@@ -778,7 +790,7 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         end
         sc_use_id get scW add p 3 idx
       end
-      if or and ge op 128 le op 137 or eq op 167 or eq op 170 or eq op 171 or eq op 174 or eq op 176 and ge op 194 le op 199
+      if or and ge op 128 le op 137 or eq op 167 or eq op 170 or eq op 171 or eq op 174 or eq op 176 or eq op 184 or eq op 186 and ge op 194 le op 199
         rid = ulong get scW add p 2
         if lt rid 2048
           put scDefIdx rid uint idx
@@ -1929,6 +1941,96 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         sc_kill_op cb idx
         rd = sc_alloc_reg rid
         sc_isetp ra rb cmp 0
+        sc_mov_imm 4 1
+        sc_sel rd 4 255
+      end
+    end
+
+    if or eq op 184 eq op 186
+      rid = get scW add p 2
+      ca = get scW add p 3
+      cb = get scW add p 4
+      cmp = uint 1
+      if eq op 186
+        cmp = uint 4
+      end
+      fused_br = false
+      if and lt add idx 1 icnt and eq get scSkipIdx add idx 1 0 eq get scLastUse ulong rid uint add idx 1
+        np = get scInstOff add idx 1
+        if and eq and get scW np 65535 250 eq get scW add np 1 rid
+          put scSkipIdx add idx 1 1
+          ra = sc_get_reg ca 2
+          rb = sc_get_reg cb 3
+          sc_fsetp ra rb cmp
+          tl = get scW add np 2
+          fl = get scW add np 3
+          next_lbl = uint 0
+          if lt add idx 2 icnt
+            np2 = get scInstOff add idx 2
+            if eq and get scW np2 65535 248
+              next_lbl = get scW add np2 1
+            end
+          end
+          if eq next_lbl tl
+            sc_bra fl 8
+          else
+            if eq next_lbl fl
+              sc_bra tl 0
+            else
+              sc_bra tl 0
+              sc_bra fl 7
+            end
+          end
+          fused_br = true
+        end
+      end
+      if and not fused_br and lt add idx 2 icnt eq get scLastUse ulong rid uint add idx 2
+        np = get scInstOff add idx 1
+        np2 = get scInstOff add idx 2
+        if and eq and get scW np 65535 247 and eq and get scW np2 65535 250 eq get scW add np2 1 rid
+          put scSkipIdx add idx 1 1
+          put scSkipIdx add idx 2 1
+          ml = ulong get scW add np 1
+          if and lt ml 2048 eq get scSelBar ml 0
+            bd = get scBarDepth 0
+            if lt bd 16
+              put scSelBar ml uchar add bd 1
+              put scBarDepth 0 add bd 1
+              sc_bssy bd uint ml
+            end
+          end
+          ra = sc_get_reg ca 2
+          rb = sc_get_reg cb 3
+          sc_fsetp ra rb cmp
+          tl = get scW add np2 2
+          fl = get scW add np2 3
+          next_lbl = uint 0
+          if lt add idx 3 icnt
+            np3 = get scInstOff add idx 3
+            if eq and get scW np3 65535 248
+              next_lbl = get scW add np3 1
+            end
+          end
+          if eq next_lbl tl
+            sc_bra fl 8
+          else
+            if eq next_lbl fl
+              sc_bra tl 0
+            else
+              sc_bra tl 0
+              sc_bra fl 7
+            end
+          end
+          fused_br = true
+        end
+      end
+      if not fused_br
+        ra = sc_get_reg ca 2
+        rb = sc_get_reg cb 3
+        sc_kill_op ca idx
+        sc_kill_op cb idx
+        rd = sc_alloc_reg rid
+        sc_fsetp ra rb cmp
         sc_mov_imm 4 1
         sc_sel rd 4 255
       end

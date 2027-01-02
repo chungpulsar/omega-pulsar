@@ -1,5 +1,17 @@
 global g_hb_sdx_x uint 1
 global g_hb_sdx_y uint 1
+global g_hb_at_x uint 1
+global g_hb_at_y uint 1
+global g_hb_at_w uint 1
+global g_hb_at_h uint 1
+
+text t_in_sh0 "Phone"
+text t_in_sh1 "Tall"
+text t_in_sh2 "Square"
+text t_in_sh3 "Photo"
+text t_in_sh4 "Wide"
+text t_in_at_btn "Auto-Tune"
+text t_in_at_run "Tuning..."
 
 global g_sp_scrub_foc uint 1
 global g_sp_scrub_x0 int 1
@@ -743,6 +755,7 @@ fn sp_emit_inspector lw uint lh uint to void
 iw = sp_insp_w lw
 if eq iw 0
 put g_hb_vram_w 0 0
+put g_hb_at_w 0 0
 sd_stop_gpu_mon
 ret
 end
@@ -844,19 +857,19 @@ s_fl = or act shl rhv 1
 s_xy = or ulong rx shl ulong y 32
 s_wh = or ulong rbw shl ulong 26 32
 if eq k 0
-sp_emit_insp_seg s_xy s_wh s_fl t_in_r0 0 len t_in_r0
+sp_emit_insp_seg s_xy s_wh s_fl t_in_sh0 0 len t_in_sh0
 end
 if eq k 1
-sp_emit_insp_seg s_xy s_wh s_fl t_in_r1 0 len t_in_r1
+sp_emit_insp_seg s_xy s_wh s_fl t_in_sh1 0 len t_in_sh1
 end
 if eq k 2
-sp_emit_insp_seg s_xy s_wh s_fl t_in_r2 0 len t_in_r2
+sp_emit_insp_seg s_xy s_wh s_fl t_in_sh2 0 len t_in_sh2
 end
 if eq k 3
-sp_emit_insp_seg s_xy s_wh s_fl t_in_r3 0 len t_in_r3
+sp_emit_insp_seg s_xy s_wh s_fl t_in_sh3 0 len t_in_sh3
 end
 if eq k 4
-sp_emit_insp_seg s_xy s_wh s_fl t_in_r4 0 len t_in_r4
+sp_emit_insp_seg s_xy s_wh s_fl t_in_sh4 0 len t_in_sh4
 end
 k = add k 1
 end
@@ -1233,6 +1246,7 @@ note Docked Option-A Recessed Hardware Telemetry Card (VRAM Cap + Resident/Strea
 sd_poll_mem
 ign_at = sd_poll_autotune
 put g_hb_vram_w 0 0
+put g_hb_at_w 0 0
 if gt lh 144
 cy_t = sub lh 128
 ch_t = uint 116
@@ -1314,17 +1328,25 @@ dl_text_s rs_tx add vp_y 5 11 rs_fg t_in_strm
 else
 dl_text_s rs_tx add vp_y 5 11 rs_fg t_in_res
 end
-if ne get g_at_has 0 0
-at_bn = get g_at_badge_n 0
-if gt at_bn 0
-at_tw = fb_measure_utf8 g_at_badge 0 at_bn 11
-at_bw = add at_tw 14
-at_bx = add add px_t vp_w 8
-if and gt rs_tx 18 le add at_bx at_bw sub rs_tx 18
-at_st = get g_at_status 0
+at_bx = add add px_t vp_w 6
+at_by = add vp_y 2
+at_bh = uint 18
 at_bg = th_col TH_CHIP
 at_bdr = th_col TH_BORDER
 at_fg = th_col TH_SUBTEXT
+at_mode = uint 0
+at_tw = fb_measure_s t_in_at_btn 11
+if ne get g_at_running 0 0
+at_mode = uint 1
+at_tw = fb_measure_s t_in_at_run 11
+at_bg = th_col TH_THUMB
+at_bdr = th_col TH_ACCENT_A
+at_fg = th_col TH_WHITEHI
+else
+if and ne get g_at_has 0 0 gt get g_at_badge_n 0 0
+at_mode = uint 2
+at_tw = fb_measure_utf8 g_at_badge 0 get g_at_badge_n 0 11
+at_st = get g_at_status 0
 if eq at_st AT_ST_PASS
 at_bdr = th_col TH_ACCENT_B
 at_fg = th_col TH_WHITEHI
@@ -1338,11 +1360,32 @@ at_bg = th_col TH_CANCEL
 at_bdr = th_col TH_BORDER_RED
 at_fg = th_col TH_RED
 end
-dl_rrect at_bx add vp_y 2 at_bw 18 9 at_bg
-dl_rstr at_bx add vp_y 2 at_bw 18 9 1 at_bdr
-dl_text add at_bx 7 add vp_y 5 11 at_fg g_at_badge 0 at_bn
 end
 end
+at_bw = add at_tw 14
+if and gt rs_tx 16 le add at_bx at_bw sub rs_tx 16
+if ne ui_inrc mx my at_bx at_by at_bw at_bh 0
+if ne at_mode 1
+at_bg = th_col TH_CHIPHI
+at_bdr = th_col TH_BORDER_HI
+at_fg = th_col TH_WHITEHI
+end
+end
+dl_rrect at_bx at_by at_bw at_bh 9 at_bg
+dl_rstr at_bx at_by at_bw at_bh 9 1 at_bdr
+if eq at_mode 1
+dl_text_s add at_bx 7 add vp_y 5 11 at_fg t_in_at_run
+else
+if eq at_mode 2
+dl_text add at_bx 7 add vp_y 5 11 at_fg g_at_badge 0 get g_at_badge_n 0
+else
+dl_text_s add at_bx 7 add vp_y 5 11 at_fg t_in_at_btn
+end
+end
+put g_hb_at_x 0 at_bx
+put g_hb_at_y 0 at_by
+put g_hb_at_w 0 at_bw
+put g_hb_at_h 0 at_bh
 end
 dl_line px_t add cy_t 34 add px_t pw_t add cy_t 34 th_col TH_DIV
 

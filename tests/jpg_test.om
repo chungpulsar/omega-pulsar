@@ -1,0 +1,319 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Baseline JFIF JPEG Encoder & Decoder Test Suite + Negative-Control Mutants.
+note Composes with: hdr om2 + src/img/04b_jpg.om + tests/jpg_test.om.
+
+global jt_rgb_in uchar 16384
+global jt_dig uchar 32
+
+text jt_out_path "/tmp/jpg_test_out.jpg"
+text jt_s_grad "JPG_GRAD bytes="
+text jt_s_chk  "JPG_CHECK bytes="
+text jt_s_raw  " raw=12288 max_err="
+text jt_s_mse  " mse_x100="
+text jt_s_nl   "\n"
+text jt_s_pass "JPG_TEST PASS checks=10\n"
+
+fn jt_put_t t view uchar * to void
+ign = write 1 t 0 len t
+end
+
+fn jt_put_u64 v ulong to void
+if eq v 0
+put jt_dig 0 48
+ign = write 1 jt_dig 0 1
+ret
+end
+k = ulong 0
+n = v
+while gt n 0 bound 32
+put jt_dig k uchar add 48 rem n 10
+n = div n 10
+k = add k 1
+end
+i = ulong 0
+while lt i div k 2 bound 16
+j = sub sub k 1 i
+tmp = get jt_dig i
+put jt_dig i get jt_dig j
+put jt_dig j tmp
+i = add i 1
+end
+ign = write 1 jt_dig 0 k
+end
+
+fn jt_write_file path view uchar * buf view uchar * n ulong to int
+fdl = fopen path 0 len path 577 420
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+p = ulong 0
+while lt p n bound 10000
+w = write fd buf p sub n p
+if le w 0
+ign0 = fclose fd
+ret -1
+end
+p = add p ulong w
+end
+ign1 = fclose fd
+ret 0
+end
+
+fn jt_fill_gradient w ulong h ulong to void
+y = ulong 0
+while lt y h bound 64
+x = ulong 0
+while lt x w bound 64
+off = mul add mul y w x 3
+r = div mul x 255 sub w 1
+g = div mul y 255 sub h 1
+b = div mul add x y 127 sub add w h 2
+put jt_rgb_in off uchar r
+put jt_rgb_in add off 1 uchar g
+put jt_rgb_in add off 2 uchar b
+x = add x 1
+end
+y = add y 1
+end
+end
+
+fn jt_fill_checker w ulong h ulong to void
+y = ulong 0
+while lt y h bound 64
+x = ulong 0
+while lt x w bound 64
+off = mul add mul y w x 3
+cx = and shr x 3 1
+cy = and shr y 3 1
+if eq xor cx cy 0
+put jt_rgb_in off 235
+put jt_rgb_in add off 1 235
+put jt_rgb_in add off 2 235
+else
+put jt_rgb_in off 20
+put jt_rgb_in add off 1 20
+put jt_rgb_in add off 2 20
+end
+x = add x 1
+end
+y = add y 1
+end
+end
+
+fn jt_abs_diff a uchar b uchar to ulong
+if ge a b
+ret ulong sub a b
+end
+ret ulong sub b a
+end
+
+fn main to int
+raw64 = ulong 12288
+jpg_buf = new uchar 32768 0
+mut_buf = new uchar 32768 0
+tiny_buf = new uchar 128 0
+rgb_dec = new uchar 16384 0
+
+note Test 1 (Positive): 64x64 smooth RGB gradient round-trip at quality 92
+jt_fill_gradient 64 64
+n_grad = jpg_encode_rgb jt_rgb_in 64 64 92 jpg_buf
+if le n_grad 0
+ret 1
+end
+ng = ulong n_grad
+if ne get jpg_buf 0 255
+ret 2
+end
+if ne get jpg_buf 1 216
+ret 2
+end
+if ne get jpg_buf sub ng 2 255
+ret 3
+end
+if ne get jpg_buf sub ng 1 217
+ret 3
+end
+note Verify strong compression (< 50% of 12288 = 6144 bytes)
+if ge ng 6144
+ret 4
+end
+
+note Write /tmp/jpg_test_out.jpg for host interop check
+if ne jt_write_file jt_out_path jpg_buf ng 0
+ret 5
+end
+
+note Decode back and verify dimensions + accuracy
+rc = jpg_decode_rgb jpg_buf ng rgb_dec 16384
+if ne rc 0
+ret 6
+end
+if ne jpg_get_w 64
+ret 7
+end
+if ne jpg_get_h 64
+ret 7
+end
+
+max_err = ulong 0
+sum_sq = ulong 0
+i = ulong 0
+while lt i raw64 bound 16384
+d = jt_abs_diff get jt_rgb_in i get rgb_dec i
+if gt d max_err
+max_err = d
+end
+sum_sq = add sum_sq mul d d
+i = add i 1
+end
+mse_x100 = div mul sum_sq 100 raw64
+jt_put_t jt_s_grad
+jt_put_u64 ng
+jt_put_t jt_s_raw
+jt_put_u64 max_err
+jt_put_t jt_s_mse
+jt_put_u64 mse_x100
+jt_put_t jt_s_nl
+
+if gt max_err 12
+ret 8
+end
+if gt mse_x100 600
+ret 9
+end
+
+note Test 2 (Positive): 64x64 8x8-aligned checkerboard round-trip at quality 92
+jt_fill_checker 64 64
+n_chk = jpg_encode_rgb jt_rgb_in 64 64 92 mut_buf
+if le n_chk 0
+ret 10
+end
+nc = ulong n_chk
+if ge nc 6144
+ret 11
+end
+if ne jpg_decode_rgb mut_buf nc rgb_dec 16384 0
+ret 12
+end
+if ne jpg_get_w 64
+ret 13
+end
+if ne jpg_get_h 64
+ret 13
+end
+max_chk = ulong 0
+sum_chk = ulong 0
+i = ulong 0
+while lt i raw64 bound 16384
+d = jt_abs_diff get jt_rgb_in i get rgb_dec i
+if gt d max_chk
+max_chk = d
+end
+sum_chk = add sum_chk mul d d
+i = add i 1
+end
+mse_chk = div mul sum_chk 100 raw64
+jt_put_t jt_s_chk
+jt_put_u64 nc
+jt_put_t jt_s_raw
+jt_put_u64 max_chk
+jt_put_t jt_s_mse
+jt_put_u64 mse_chk
+jt_put_t jt_s_nl
+if gt max_chk 16
+ret 14
+end
+
+note Test 3 (Positive): Non-multiple-of-8 dimensions (17x13) round-trip
+jt_fill_gradient 17 13
+n_odd = jpg_encode_rgb jt_rgb_in 17 13 92 mut_buf
+if le n_odd 0
+ret 15
+end
+if ne jpg_decode_rgb mut_buf ulong n_odd rgb_dec 16384 0
+ret 16
+end
+if ne jpg_get_w 17
+ret 17
+end
+if ne jpg_get_h 13
+ret 17
+end
+
+note ======================== 7 NEGATIVE-CONTROL MUTANTS ========================
+
+note Mutant 1: Corrupt magic (non-FFD8) MUST fail closed
+i = ulong 0
+while lt i ng bound 32768
+put mut_buf i get jpg_buf i
+i = add i 1
+end
+put mut_buf 0 0
+if eq jpg_decode_rgb mut_buf ng rgb_dec 16384 0
+ret 21
+end
+
+note Mutant 2: Truncated JPEG (missing EOI and truncated mid-scan) MUST fail closed
+if eq jpg_decode_rgb jpg_buf sub ng 2 rgb_dec 16384 0
+ret 22
+end
+if eq jpg_decode_rgb jpg_buf div ng 2 rgb_dec 16384 0
+ret 23
+end
+
+note Mutant 3: Invalid dimensions (0x64, 4097x64) MUST fail closed
+if ge jpg_encode_rgb jt_rgb_in 0 64 92 mut_buf 0
+ret 24
+end
+if ge jpg_encode_rgb jt_rgb_in 4097 64 92 mut_buf 0
+ret 25
+end
+
+note Mutant 4: Invalid quality (0, 101) MUST fail closed
+if ge jpg_encode_rgb jt_rgb_in 64 64 0 mut_buf 0
+ret 26
+end
+if ge jpg_encode_rgb jt_rgb_in 64 64 101 mut_buf 0
+ret 27
+end
+
+note Mutant 5: Truncated output buffer on encode MUST fail closed
+if ge jpg_encode_rgb jt_rgb_in 64 64 92 tiny_buf 0
+ret 28
+end
+
+note Mutant 6: Unsupported progressive SOF2 (FFC2) marker MUST fail closed
+i = ulong 0
+while lt i ng bound 32768
+put mut_buf i get jpg_buf i
+i = add i 1
+end
+note Locate SOF0 (FF C0) in header and mutate C0 -> C2 (SOF2)
+patched = ulong 0
+i = ulong 2
+while lt add i 1 ng bound 4096
+if eq get mut_buf i 255
+if eq get mut_buf add i 1 192
+put mut_buf add i 1 194
+patched = 1
+break
+end
+end
+i = add i 1
+end
+if eq patched 0
+ret 29
+end
+if eq jpg_decode_rgb mut_buf ng rgb_dec 16384 0
+ret 30
+end
+
+note Mutant 7: Truncated RGB output buffer on decode MUST fail closed
+if eq jpg_decode_rgb jpg_buf ng rgb_dec 100 0
+ret 31
+end
+
+jt_put_t jt_s_pass
+ret 0
+end

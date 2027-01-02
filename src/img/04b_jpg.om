@@ -1,0 +1,1482 @@
+note SPDX-License-Identifier: MIT
+note Clean-room Pure-Omega ITU-T T.81 / JFIF 1.01 Baseline JPEG Encoder & Decoder.
+note Standalone or composes cleanly after src/img/01_io.om (JPG_/jpg_ prefixes, zero collisions).
+
+const JPG_MAX_DIM ulong 4096
+const JPG_DEF_QUALITY ulong 92
+const JPG_DCT_SHIFT ulong 28
+const JPG_DCT_HALF long 134217728
+const JPG_DCT_DIV long 268435456
+
+global jpg_init_done uint 1
+
+note Zigzag order (zz[k] = row*8 + col) and 8x8 orthonormal DCT matrix scaled by 16384
+global jpg_zz uchar 64
+global jpg_dct_m long 64
+
+note Base Annex K.1 quant tables (natural order) and active encoder quant tables (zigzag order)
+global jpg_base_ql uchar 64
+global jpg_base_qc uchar 64
+global jpg_enc_ql uchar 64
+global jpg_enc_qc uchar 64
+
+note Annex K.3 standard Huffman tables for encoder (4 tables: 0=DC_L, 1=DC_C, 2=AC_L, 3=AC_C)
+global jpg_std_bits uchar 64
+global jpg_std_vals uchar 648
+global jpg_enc_code uint 1024
+global jpg_enc_len uchar 1024
+
+note Encoder output & bit-writer state
+global jpg_ew_pos ulong 1
+global jpg_ew_cap ulong 1
+global jpg_ew_err int 1
+global jpg_ew_acc ulong 1
+global jpg_ew_nb ulong 1
+
+note Shared 8x8 block scratch buffers
+global jpg_blk_in long 64
+global jpg_blk_tmp long 64
+global jpg_blk_out long 64
+global jpg_blk_q long 64
+global jpg_enc_prev_dc long 3
+
+note Decoder state & output metadata
+global jpg_dec_w ulong 1
+global jpg_dec_h ulong 1
+global jpg_dec_nf ulong 1
+global jpg_dec_max_h ulong 1
+global jpg_dec_max_v ulong 1
+global jpg_dec_ri ulong 1
+
+note Per-component SOF0/SOS metadata (up to 4 components)
+global jpg_dec_cid uchar 4
+global jpg_dec_hsamp uchar 4
+global jpg_dec_vsamp uchar 4
+global jpg_dec_tq uchar 4
+global jpg_dec_td uchar 4
+global jpg_dec_ta uchar 4
+global jpg_dec_prev_dc long 4
+
+note Decoder quant tables (4 x 64, zigzag order)
+global jpg_dec_qt int 256
+global jpg_dec_qt_ok uchar 4
+
+note Decoder canonical Huffman tables (8 tables: 0..3 DC, 4..7 AC)
+note Each table has 17 slots (1..16) for mincode/maxcode/valptr and 256 symbol values
+global jpg_dh_min long 136
+global jpg_dh_max long 136
+global jpg_dh_ptr ulong 136
+global jpg_dh_val uchar 2048
+global jpg_dh_ok uchar 8
+
+note Decoder bit-reader state
+global jpg_dr_pos ulong 1
+global jpg_dr_len ulong 1
+global jpg_dr_cur ulong 1
+global jpg_dr_nb ulong 1
+global jpg_dr_err int 1
+
+note Decoder MCU pixel planes (up to 16x16 per component for 4:2:0 / 4:4:4)
+global jpg_mcu_y uchar 256
+global jpg_mcu_cb uchar 256
+global jpg_mcu_cr uchar 256
+
+note Hex-packed standard tables
+text jpg_t_zz "000108100902030A11182019120B04050C131A21283029221B140D06070E151C232A313839322B241D160F171E252C333A3B342D261F272E353C3D362F373E3F"
+text jpg_t_ql "100B0A101828333D0C0C0E131A3A3C370E0D1018283945380E11161D3357503E12162538446D674D182337405168715C31404E5767797865485C5F6270646763"
+text jpg_t_qc "1112182F6363636312151A4263636363181A3863636363632F426363636363636363636363636363636363636363636363636363636363636363636363636363"
+
+text jpg_t_dcl_b "00010501010101010100000000000000"
+text jpg_t_dcl_v "000102030405060708090A0B"
+text jpg_t_dcc_b "00030101010101010101010000000000"
+text jpg_t_dcc_v "000102030405060708090A0B"
+
+text jpg_t_acl_b "0002010303020403050504040000017D"
+text jpg_t_acl_v1 "01020300041105122131410613516107227114328191A1082342B1C11552D1F02433627282090A161718191A25262728292A3435363738393A434445464748494A535455565758595A636465666768696A"
+text jpg_t_acl_v2 "737475767778797A838485868788898A92939495969798999AA2A3A4A5A6A7A8A9AAB2B3B4B5B6B7B8B9BAC2C3C4C5C6C7C8C9CAD2D3D4D5D6D7D8D9DAE1E2E3E4E5E6E7E8E9EAF1F2F3F4F5F6F7F8F9FA"
+
+text jpg_t_acc_b "00020102040403040705040400010277"
+text jpg_t_acc_v1 "000102031104052131061241510761711322328108144291A1B1C109233352F0156272D10A162434E125F11718191A262728292A35363738393A434445464748494A535455565758595A636465666768696A"
+text jpg_t_acc_v2 "737475767778797A82838485868788898A92939495969798999AA2A3A4A5A6A7A8A9AAB2B3B4B5B6B7B8B9BAC2C3C4C5C6C7C8C9CAD2D3D4D5D6D7D8D9DAE2E3E4E5E6E7E8E9EAF2F3F4F5F6F7F8F9FA"
+
+fn jpg_hex_nib c uchar to ulong
+if ge c 48
+if le c 57
+ret ulong sub c 48
+end
+end
+if ge c 65
+if le c 70
+ret ulong add sub c 65 10
+end
+end
+if ge c 97
+if le c 102
+ret ulong add sub c 97 10
+end
+end
+ret 0
+end
+
+fn jpg_unpack_hex which ulong dst_off ulong hex view uchar * nbytes ulong to void
+i = ulong 0
+while lt i nbytes bound 512
+hi = jpg_hex_nib get hex mul i 2
+lo = jpg_hex_nib get hex add mul i 2 1
+v = uchar or shl hi 4 lo
+idx = add dst_off i
+if eq which 0
+put jpg_zz idx v
+else
+if eq which 1
+put jpg_base_ql idx v
+else
+if eq which 2
+put jpg_base_qc idx v
+else
+if eq which 3
+put jpg_std_bits idx v
+else
+put jpg_std_vals idx v
+end
+end
+end
+end
+i = add i 1
+end
+end
+
+fn jpg_build_enc_huff tid ulong bits_off ulong vals_off ulong to void
+base = mul tid 256
+i = ulong 0
+while lt i 256 bound 256
+put jpg_enc_code add base i 0
+put jpg_enc_len add base i 0
+i = add i 1
+end
+code = ulong 0
+k = ulong 0
+nb = ulong 1
+while le nb 16 bound 16
+cnt = ulong get jpg_std_bits add bits_off sub nb 1
+j = ulong 0
+while lt j cnt bound 256
+sym = ulong get jpg_std_vals add vals_off k
+put jpg_enc_code add base sym uint code
+put jpg_enc_len add base sym uchar nb
+code = add code 1
+k = add k 1
+j = add j 1
+end
+code = shl code 1
+nb = add nb 1
+end
+end
+
+fn jpg_set_dct_row r ulong v0 long v1 long v2 long v3 long to void
+b = mul r 8
+put jpg_dct_m b v0
+put jpg_dct_m add b 1 v1
+put jpg_dct_m add b 2 v2
+put jpg_dct_m add b 3 v3
+end
+
+fn jpg_set_dct_row2 r ulong v4 long v5 long v6 long v7 long to void
+b = mul r 8
+put jpg_dct_m add b 4 v4
+put jpg_dct_m add b 5 v5
+put jpg_dct_m add b 6 v6
+put jpg_dct_m add b 7 v7
+end
+
+fn jpg_init_tables to void
+if ne get jpg_init_done 0 0
+ret
+end
+jpg_unpack_hex 0 0 jpg_t_zz 64
+jpg_unpack_hex 1 0 jpg_t_ql 64
+jpg_unpack_hex 2 0 jpg_t_qc 64
+
+jpg_unpack_hex 3 0 jpg_t_dcl_b 16
+jpg_unpack_hex 4 0 jpg_t_dcl_v 12
+
+jpg_unpack_hex 3 16 jpg_t_dcc_b 16
+jpg_unpack_hex 4 162 jpg_t_dcc_v 12
+
+jpg_unpack_hex 3 32 jpg_t_acl_b 16
+jpg_unpack_hex 4 324 jpg_t_acl_v1 81
+jpg_unpack_hex 4 405 jpg_t_acl_v2 81
+
+jpg_unpack_hex 3 48 jpg_t_acc_b 16
+jpg_unpack_hex 4 486 jpg_t_acc_v1 82
+jpg_unpack_hex 4 568 jpg_t_acc_v2 80
+
+jpg_build_enc_huff 0 0 0
+jpg_build_enc_huff 1 16 162
+jpg_build_enc_huff 2 32 324
+jpg_build_enc_huff 3 48 486
+
+note Orthonormal 8x8 DCT matrix M[u][x] = round((1/2)*alpha(u)*cos((2x+1)*u*pi/16)*16384)
+jpg_set_dct_row  0 5793  5793  5793  5793
+jpg_set_dct_row2 0 5793  5793  5793  5793
+jpg_set_dct_row  1 8035  6811  4551  1598
+jpg_set_dct_row2 1 -1598 -4551 -6811 -8035
+jpg_set_dct_row  2 7568  3135 -3135 -7568
+jpg_set_dct_row2 2 -7568 -3135  3135  7568
+jpg_set_dct_row  3 6811 -1598 -8035 -4551
+jpg_set_dct_row2 3 4551  8035  1598 -6811
+jpg_set_dct_row  4 5793 -5793 -5793  5793
+jpg_set_dct_row2 4 5793 -5793 -5793  5793
+jpg_set_dct_row  5 4551 -8035  1598  6811
+jpg_set_dct_row2 5 -6811 -1598  8035 -4551
+jpg_set_dct_row  6 3135 -7568  7568 -3135
+jpg_set_dct_row2 6 -3135  7568 -7568  3135
+jpg_set_dct_row  7 1598 -4551  6811 -8035
+jpg_set_dct_row2 7 8035 -6811  4551 -1598
+
+put jpg_init_done 0 1
+end
+
+fn jpg_div_round v long d long to long
+h = div d 2
+if ge v 0
+ret div add v h d
+end
+ret neg div add neg v h d
+end
+
+fn jpg_clamp_u8 v long to uchar
+if le v 0
+ret 0
+end
+if ge v 255
+ret 255
+end
+ret uchar v
+end
+
+fn jpg_fdct8x8 to void
+note Row pass: tmp[y*8 + u] = sum_x in[y*8 + x] * M[u*8 + x]
+y = ulong 0
+while lt y 8 bound 8
+yb = mul y 8
+u = ulong 0
+while lt u 8 bound 8
+ub = mul u 8
+s = long 0
+x = ulong 0
+while lt x 8 bound 8
+s = add s mul get jpg_blk_in add yb x get jpg_dct_m add ub x
+x = add x 1
+end
+put jpg_blk_tmp add yb u s
+u = add u 1
+end
+y = add y 1
+end
+note Col pass: out[v*8 + u] = round((sum_y tmp[y*8 + u] * M[v*8 + y]) / 2^28)
+v = ulong 0
+while lt v 8 bound 8
+vb = mul v 8
+u = ulong 0
+while lt u 8 bound 8
+s = long 0
+y = ulong 0
+while lt y 8 bound 8
+s = add s mul get jpg_blk_tmp add mul y 8 u get jpg_dct_m add vb y
+y = add y 1
+end
+put jpg_blk_out add vb u jpg_div_round s JPG_DCT_DIV
+u = add u 1
+end
+v = add v 1
+end
+end
+
+fn jpg_idct8x8 to void
+note Row pass: tmp[v*8 + x] = sum_u in[v*8 + u] * M[u*8 + x]
+v = ulong 0
+while lt v 8 bound 8
+vb = mul v 8
+x = ulong 0
+while lt x 8 bound 8
+s = long 0
+u = ulong 0
+while lt u 8 bound 8
+s = add s mul get jpg_blk_in add vb u get jpg_dct_m add mul u 8 x
+u = add u 1
+end
+put jpg_blk_tmp add vb x s
+x = add x 1
+end
+v = add v 1
+end
+note Col pass: out[y*8 + x] = round((sum_v tmp[v*8 + x] * M[v*8 + y]) / 2^28)
+y = ulong 0
+while lt y 8 bound 8
+yb = mul y 8
+x = ulong 0
+while lt x 8 bound 8
+s = long 0
+v = ulong 0
+while lt v 8 bound 8
+s = add s mul get jpg_blk_tmp add mul v 8 x get jpg_dct_m add mul v 8 y
+v = add v 1
+end
+put jpg_blk_out add yb x jpg_div_round s JPG_DCT_DIV
+x = add x 1
+end
+y = add y 1
+end
+end
+
+fn jpg_bit_size v long to ulong
+a = v
+if lt a 0
+a = neg a
+end
+n = ulong 0
+while gt a 0 bound 16
+a = div a 2
+n = add n 1
+end
+ret n
+end
+
+fn jpg_ew_put_u8 dst edit uchar * b ulong to void
+if ne get jpg_ew_err 0 0
+ret
+end
+p = get jpg_ew_pos 0
+if ge p get jpg_ew_cap 0
+put jpg_ew_err 0 -1
+ret
+end
+put dst p uchar and b 255
+put jpg_ew_pos 0 add p 1
+end
+
+fn jpg_ew_put_u16 dst edit uchar * v ulong to void
+jpg_ew_put_u8 dst and shr v 8 255
+jpg_ew_put_u8 dst and v 255
+end
+
+fn jpg_ew_put_bits dst edit uchar * bits ulong nbits ulong to void
+if eq nbits 0
+ret
+end
+mask = sub shl ulong 1 nbits 1
+acc = or shl get jpg_ew_acc 0 nbits and bits mask
+nb = add get jpg_ew_nb 0 nbits
+while ge nb 8 bound 8
+nb = sub nb 8
+by = and shr acc nb 255
+jpg_ew_put_u8 dst by
+if eq by 255
+jpg_ew_put_u8 dst 0
+end
+end
+put jpg_ew_acc 0 acc
+put jpg_ew_nb 0 nb
+end
+
+fn jpg_ew_flush dst edit uchar * to void
+nb = get jpg_ew_nb 0
+if gt nb 0
+pad = sub 8 nb
+ones = sub shl ulong 1 pad 1
+jpg_ew_put_bits dst ones pad
+end
+end
+
+fn jpg_ew_write_dht dst edit uchar * tc_th ulong bits_off ulong vals_off ulong nvals ulong to void
+jpg_ew_put_u8 dst 255
+jpg_ew_put_u8 dst 196
+jpg_ew_put_u16 dst add 19 nvals
+jpg_ew_put_u8 dst tc_th
+i = ulong 0
+while lt i 16 bound 16
+jpg_ew_put_u8 dst ulong get jpg_std_bits add bits_off i
+i = add i 1
+end
+i = ulong 0
+while lt i nvals bound 256
+jpg_ew_put_u8 dst ulong get jpg_std_vals add vals_off i
+i = add i 1
+end
+end
+
+fn jpg_ew_write_dqt dst edit uchar * tq ulong to void
+jpg_ew_put_u8 dst 255
+jpg_ew_put_u8 dst 219
+jpg_ew_put_u16 dst 67
+jpg_ew_put_u8 dst tq
+i = ulong 0
+while lt i 64 bound 64
+if eq tq 0
+jpg_ew_put_u8 dst ulong get jpg_enc_ql i
+else
+jpg_ew_put_u8 dst ulong get jpg_enc_qc i
+end
+i = add i 1
+end
+end
+
+fn jpg_enc_huff_sym dst edit uchar * tid ulong sym ulong to void
+idx = add mul tid 256 sym
+code = ulong get jpg_enc_code idx
+nb = ulong get jpg_enc_len idx
+jpg_ew_put_bits dst code nb
+end
+
+fn jpg_enc_val_bits dst edit uchar * v long nb ulong to void
+if eq nb 0
+ret
+end
+if gt v 0
+jpg_ew_put_bits dst ulong v nb
+else
+u = ulong add v sub long shl ulong 1 nb 1
+jpg_ew_put_bits dst u nb
+end
+end
+
+fn jpg_enc_block dst edit uchar * comp ulong is_chr ulong dc_tid ulong ac_tid ulong to void
+jpg_fdct8x8
+k = ulong 0
+while lt k 64 bound 64
+zi = ulong get jpg_zz k
+qv = long 1
+if eq is_chr 0
+qv = long get jpg_enc_ql k
+else
+qv = long get jpg_enc_qc k
+end
+put jpg_blk_q k jpg_div_round get jpg_blk_out zi qv
+k = add k 1
+end
+
+note Encode DC difference
+dc = get jpg_blk_q 0
+diff = sub dc get jpg_enc_prev_dc comp
+put jpg_enc_prev_dc comp dc
+s = jpg_bit_size diff
+jpg_enc_huff_sym dst dc_tid s
+jpg_enc_val_bits dst diff s
+
+note Find last non-zero AC coefficient
+eob = ulong 0
+k = ulong 1
+while lt k 64 bound 64
+if ne get jpg_blk_q k 0
+eob = k
+end
+k = add k 1
+end
+
+note Encode AC coefficients in zigzag order
+run = ulong 0
+k = ulong 1
+while le k eob bound 64
+val = get jpg_blk_q k
+if eq val 0
+run = add run 1
+else
+while ge run 16 bound 4
+jpg_enc_huff_sym dst ac_tid 240
+run = sub run 16
+end
+s = jpg_bit_size val
+jpg_enc_huff_sym dst ac_tid or shl run 4 s
+jpg_enc_val_bits dst val s
+run = 0
+end
+k = add k 1
+end
+if lt eob 63
+jpg_enc_huff_sym dst ac_tid 0
+end
+end
+
+fn jpg_scale_quant quality ulong to void
+sc = ulong 0
+if lt quality 50
+sc = div 5000 quality
+else
+sc = sub 200 mul quality 2
+end
+k = ulong 0
+while lt k 64 bound 64
+zi = ulong get jpg_zz k
+vl = div add mul ulong get jpg_base_ql zi sc 50 100
+if lt vl 1
+vl = 1
+end
+if gt vl 255
+vl = 255
+end
+put jpg_enc_ql k uchar vl
+vc = div add mul ulong get jpg_base_qc zi sc 50 100
+if lt vc 1
+vc = 1
+end
+if gt vc 255
+vc = 255
+end
+put jpg_enc_qc k uchar vc
+k = add k 1
+end
+end
+
+note Encode RGB24 buffer (w x h) to Baseline JFIF 1.01 JPEG (4:4:4).
+note Output capacity is len dst. Returns encoded byte length (>= 0) on success, < 0 on failure.
+fn jpg_encode_rgb rgb view uchar * w ulong h ulong quality ulong dst edit uchar * to long
+if eq w 0
+ret -1
+end
+if eq h 0
+ret -1
+end
+if gt w JPG_MAX_DIM
+ret -1
+end
+if gt h JPG_MAX_DIM
+ret -1
+end
+if eq quality 0
+ret -2
+end
+if gt quality 100
+ret -2
+end
+need_rgb = mul mul w h 3
+if lt len rgb need_rgb
+ret -3
+end
+out_cap = len dst
+if eq out_cap 0
+ret -4
+end
+
+jpg_init_tables
+jpg_scale_quant quality
+
+put jpg_ew_pos 0 0
+put jpg_ew_cap 0 out_cap
+put jpg_ew_err 0 0
+put jpg_ew_acc 0 0
+put jpg_ew_nb 0 0
+put jpg_enc_prev_dc 0 0
+put jpg_enc_prev_dc 1 0
+put jpg_enc_prev_dc 2 0
+
+note SOI
+jpg_ew_put_u8 dst 255
+jpg_ew_put_u8 dst 216
+
+note APP0 JFIF 1.01
+jpg_ew_put_u8 dst 255
+jpg_ew_put_u8 dst 224
+jpg_ew_put_u16 dst 16
+jpg_ew_put_u8 dst 74
+jpg_ew_put_u8 dst 70
+jpg_ew_put_u8 dst 73
+jpg_ew_put_u8 dst 70
+jpg_ew_put_u8 dst 0
+jpg_ew_put_u8 dst 1
+jpg_ew_put_u8 dst 1
+jpg_ew_put_u8 dst 0
+jpg_ew_put_u16 dst 1
+jpg_ew_put_u16 dst 1
+jpg_ew_put_u8 dst 0
+jpg_ew_put_u8 dst 0
+
+note DQT 0 (Lum) & DQT 1 (Chr)
+jpg_ew_write_dqt dst 0
+jpg_ew_write_dqt dst 1
+
+note SOF0 Baseline DCT 8-bit 3-component 4:4:4
+jpg_ew_put_u8 dst 255
+jpg_ew_put_u8 dst 192
+jpg_ew_put_u16 dst 17
+jpg_ew_put_u8 dst 8
+jpg_ew_put_u16 dst h
+jpg_ew_put_u16 dst w
+jpg_ew_put_u8 dst 3
+jpg_ew_put_u8 dst 1
+jpg_ew_put_u8 dst 17
+jpg_ew_put_u8 dst 0
+jpg_ew_put_u8 dst 2
+jpg_ew_put_u8 dst 17
+jpg_ew_put_u8 dst 1
+jpg_ew_put_u8 dst 3
+jpg_ew_put_u8 dst 17
+jpg_ew_put_u8 dst 1
+
+note DHT (DC Lum, AC Lum, DC Chr, AC Chr)
+jpg_ew_write_dht dst 0 0 0 12
+jpg_ew_write_dht dst 16 32 324 162
+jpg_ew_write_dht dst 1 16 162 12
+jpg_ew_write_dht dst 17 48 486 162
+
+note SOS
+jpg_ew_put_u8 dst 255
+jpg_ew_put_u8 dst 218
+jpg_ew_put_u16 dst 12
+jpg_ew_put_u8 dst 3
+jpg_ew_put_u8 dst 1
+jpg_ew_put_u8 dst 0
+jpg_ew_put_u8 dst 2
+jpg_ew_put_u8 dst 17
+jpg_ew_put_u8 dst 3
+jpg_ew_put_u8 dst 17
+jpg_ew_put_u8 dst 0
+jpg_ew_put_u8 dst 63
+jpg_ew_put_u8 dst 0
+
+if ne get jpg_ew_err 0 0
+ret -4
+end
+
+note Encode 8x8 MCUs (Y, Cb, Cr)
+by = ulong 0
+while lt by h bound 512
+bx = ulong 0
+while lt bx w bound 512
+note Y block
+dy = ulong 0
+while lt dy 8 bound 8
+py = add by dy
+if ge py h
+py = sub h 1
+end
+dx = ulong 0
+while lt dx 8 bound 8
+px = add bx dx
+if ge px w
+px = sub w 1
+end
+off = mul add mul py w px 3
+r = ulong get rgb off
+g = ulong get rgb add off 1
+b = ulong get rgb add off 2
+yv = shr add add mul 19595 r mul 38470 g add mul 7471 b 32768 16
+if gt yv 255
+yv = 255
+end
+put jpg_blk_in add mul dy 8 dx sub long yv 128
+dx = add dx 1
+end
+dy = add dy 1
+end
+jpg_enc_block dst 0 0 0 2
+
+note Cb block
+dy = ulong 0
+while lt dy 8 bound 8
+py = add by dy
+if ge py h
+py = sub h 1
+end
+dx = ulong 0
+while lt dx 8 bound 8
+px = add bx dx
+if ge px w
+px = sub w 1
+end
+off = mul add mul py w px 3
+r = ulong get rgb off
+g = ulong get rgb add off 1
+b = ulong get rgb add off 2
+cbv = shr sub add add 8388608 mul 32768 b 32768 add mul 11058 r mul 21710 g 16
+if gt cbv 255
+cbv = 255
+end
+put jpg_blk_in add mul dy 8 dx sub long cbv 128
+dx = add dx 1
+end
+dy = add dy 1
+end
+jpg_enc_block dst 1 1 1 3
+
+note Cr block
+dy = ulong 0
+while lt dy 8 bound 8
+py = add by dy
+if ge py h
+py = sub h 1
+end
+dx = ulong 0
+while lt dx 8 bound 8
+px = add bx dx
+if ge px w
+px = sub w 1
+end
+off = mul add mul py w px 3
+r = ulong get rgb off
+g = ulong get rgb add off 1
+b = ulong get rgb add off 2
+crv = shr sub add add 8388608 mul 32768 r 32768 add mul 27439 g mul 5329 b 16
+if gt crv 255
+crv = 255
+end
+put jpg_blk_in add mul dy 8 dx sub long crv 128
+dx = add dx 1
+end
+dy = add dy 1
+end
+jpg_enc_block dst 2 1 1 3
+
+if ne get jpg_ew_err 0 0
+ret -4
+end
+bx = add bx 8
+end
+by = add by 8
+end
+
+jpg_ew_flush dst
+
+note EOI
+jpg_ew_put_u8 dst 255
+jpg_ew_put_u8 dst 217
+
+if ne get jpg_ew_err 0 0
+ret -4
+end
+ret long get jpg_ew_pos 0
+end
+
+note ======================== BASELINE JPEG DECODER ========================
+
+fn jpg_get_w to ulong
+ret get jpg_dec_w 0
+end
+
+fn jpg_get_h to ulong
+ret get jpg_dec_h 0
+end
+
+fn jpg_rd_u16 src view uchar * off ulong to ulong
+b0 = ulong get src off
+b1 = ulong get src add off 1
+ret or shl b0 8 b1
+end
+
+fn jpg_dr_next_byte src view uchar * to ulong
+if ne get jpg_dr_err 0 0
+ret 0
+end
+p = get jpg_dr_pos 0
+n = get jpg_dr_len 0
+if ge p n
+put jpg_dr_err 0 -1
+ret 0
+end
+b = ulong get src p
+p = add p 1
+if eq b 255
+if ge p n
+put jpg_dr_err 0 -1
+ret 0
+end
+b2 = ulong get src p
+if ne b2 0
+note Unexpected marker inside entropy stream
+put jpg_dr_err 0 -2
+ret 0
+end
+p = add p 1
+end
+put jpg_dr_pos 0 p
+ret b
+end
+
+fn jpg_dr_get_bit src view uchar * to ulong
+nb = get jpg_dr_nb 0
+if eq nb 0
+by = jpg_dr_next_byte src
+if ne get jpg_dr_err 0 0
+ret 0
+end
+put jpg_dr_cur 0 by
+nb = 8
+end
+nb = sub nb 1
+put jpg_dr_nb 0 nb
+ret and shr get jpg_dr_cur 0 nb 1
+end
+
+fn jpg_dr_get_bits src view uchar * cnt ulong to ulong
+v = ulong 0
+i = ulong 0
+while lt i cnt bound 16
+b = jpg_dr_get_bit src
+if ne get jpg_dr_err 0 0
+ret 0
+end
+v = or shl v 1 b
+i = add i 1
+end
+ret v
+end
+
+fn jpg_dr_extend v ulong s ulong to long
+if eq s 0
+ret 0
+end
+vt = shl ulong 1 sub s 1
+if lt v vt
+ret sub long v sub long shl ulong 1 s 1
+end
+ret long v
+end
+
+fn jpg_dr_huff_decode src view uchar * tid ulong to ulong
+tbase = mul tid 17
+vbase = mul tid 256
+code = long 0
+nb = ulong 1
+while le nb 16 bound 16
+b = jpg_dr_get_bit src
+if ne get jpg_dr_err 0 0
+ret 0
+end
+code = or shl code 1 long b
+mx = get jpg_dh_max add tbase nb
+if le code mx
+mn = get jpg_dh_min add tbase nb
+ptr = get jpg_dh_ptr add tbase nb
+idx = add ptr ulong sub code mn
+if ge idx 256
+put jpg_dr_err 0 -3
+ret 0
+end
+ret ulong get jpg_dh_val add vbase idx
+end
+nb = add nb 1
+end
+put jpg_dr_err 0 -3
+ret 0
+end
+
+fn jpg_dec_block src view uchar * comp ulong tq ulong dc_tid ulong ac_tid ulong to int
+i = ulong 0
+while lt i 64 bound 64
+put jpg_blk_in i 0
+i = add i 1
+end
+
+note Decode DC
+s = jpg_dr_huff_decode src dc_tid
+if ne get jpg_dr_err 0 0
+ret -1
+end
+if gt s 11
+put jpg_dr_err 0 -4
+ret -1
+end
+bits = jpg_dr_get_bits src s
+if ne get jpg_dr_err 0 0
+ret -1
+end
+diff = jpg_dr_extend bits s
+dc = add get jpg_dec_prev_dc comp diff
+put jpg_dec_prev_dc comp dc
+qbase = mul tq 64
+put jpg_blk_in 0 mul dc long get jpg_dec_qt qbase
+
+note Decode AC
+k = ulong 1
+while lt k 64 bound 64
+rs = jpg_dr_huff_decode src ac_tid
+if ne get jpg_dr_err 0 0
+ret -1
+end
+if eq rs 0
+break
+end
+run = shr rs 4
+sz = and rs 15
+if eq sz 0
+if eq run 15
+k = add k 16
+else
+break
+end
+else
+if gt sz 10
+put jpg_dr_err 0 -4
+ret -1
+end
+k = add k run
+if ge k 64
+put jpg_dr_err 0 -5
+ret -1
+end
+abits = jpg_dr_get_bits src sz
+if ne get jpg_dr_err 0 0
+ret -1
+end
+ac = jpg_dr_extend abits sz
+zi = ulong get jpg_zz k
+put jpg_blk_in zi mul ac long get jpg_dec_qt add qbase k
+k = add k 1
+end
+end
+
+jpg_idct8x8
+ret 0
+end
+
+fn jpg_store_mcu_block comp ulong bx ulong by ulong stride ulong to void
+y = ulong 0
+while lt y 8 bound 8
+yb = mul y 8
+dy = add by y
+x = ulong 0
+while lt x 8 bound 8
+v = jpg_clamp_u8 add get jpg_blk_out add yb x 128
+idx = add mul dy stride add bx x
+if eq comp 0
+put jpg_mcu_y idx v
+else
+if eq comp 1
+put jpg_mcu_cb idx v
+else
+put jpg_mcu_cr idx v
+end
+end
+x = add x 1
+end
+y = add y 1
+end
+end
+
+fn jpg_ycbcr_to_rgb yv long cbv long crv long dst edit uchar * off ulong to void
+cb = sub cbv 128
+cr = sub crv 128
+rv = add yv jpg_div_round mul 91881 cr 65536
+gv = sub yv jpg_div_round add mul 22554 cb mul 46802 cr 65536
+bv = add yv jpg_div_round mul 116130 cb 65536
+put dst off jpg_clamp_u8 rv
+put dst add off 1 jpg_clamp_u8 gv
+put dst add off 2 jpg_clamp_u8 bv
+end
+
+fn jpg_parse_dht src view uchar * pos ulong end_pos ulong to int
+p = pos
+while lt p end_pos bound 16
+if gt add p 17 end_pos
+ret -1
+end
+tcth = ulong get src p
+p = add p 1
+tc = shr tcth 4
+th = and tcth 15
+if gt tc 1
+ret -1
+end
+if ge th 4
+ret -1
+end
+tid = add mul tc 4 th
+tbase = mul tid 17
+vbase = mul tid 256
+
+tot = ulong 0
+i = ulong 0
+while lt i 16 bound 16
+tot = add tot ulong get src add p i
+i = add i 1
+end
+if gt tot 256
+ret -1
+end
+if gt add add p 16 tot end_pos
+ret -1
+end
+
+code = long 0
+k = ulong 0
+nb = ulong 1
+while le nb 16 bound 16
+cnt = ulong get src add p sub nb 1
+if eq cnt 0
+put jpg_dh_min add tbase nb 0
+put jpg_dh_max add tbase nb -1
+put jpg_dh_ptr add tbase nb 0
+else
+put jpg_dh_min add tbase nb code
+put jpg_dh_ptr add tbase nb k
+code = add code long cnt
+put jpg_dh_max add tbase nb sub code 1
+k = add k cnt
+end
+code = shl code 1
+nb = add nb 1
+end
+
+vstart = add p 16
+i = ulong 0
+while lt i tot bound 256
+put jpg_dh_val add vbase i get src add vstart i
+i = add i 1
+end
+put jpg_dh_ok tid 1
+p = add vstart tot
+end
+ret 0
+end
+
+fn jpg_parse_dqt src view uchar * pos ulong end_pos ulong to int
+p = pos
+while lt p end_pos bound 8
+if gt add p 65 end_pos
+ret -1
+end
+pqtq = ulong get src p
+p = add p 1
+pq = shr pqtq 4
+tq = and pqtq 15
+if ne pq 0
+ret -1
+end
+if ge tq 4
+ret -1
+end
+qbase = mul tq 64
+i = ulong 0
+while lt i 64 bound 64
+qv = int get src add p i
+if eq qv 0
+ret -1
+end
+put jpg_dec_qt add qbase i qv
+i = add i 1
+end
+put jpg_dec_qt_ok tq 1
+p = add p 64
+end
+ret 0
+end
+
+note Decode Baseline JFIF/JPEG (4:4:4, 4:2:0, 4:2:2, or grayscale) to RGB24.
+note Sets jpg_dec_w and jpg_dec_h. Returns 0 on success, negative error code on failure.
+fn jpg_decode_rgb src view uchar * src_len ulong out_rgb edit uchar * out_cap ulong to int
+put jpg_dec_w 0 0
+put jpg_dec_h 0 0
+if lt src_len 4
+ret -1
+end
+if gt src_len len src
+ret -1
+end
+if ne get src 0 255
+ret -2
+end
+if ne get src 1 216
+ret -2
+end
+
+jpg_init_tables
+
+i = ulong 0
+while lt i 4 bound 4
+put jpg_dec_qt_ok i 0
+put jpg_dec_prev_dc i 0
+i = add i 1
+end
+i = ulong 0
+while lt i 8 bound 8
+put jpg_dh_ok i 0
+i = add i 1
+end
+put jpg_dec_ri 0 0
+
+have_sof0 = ulong 0
+have_sos = ulong 0
+pos = ulong 2
+
+while lt pos src_len bound 4096
+if ne get src pos 255
+ret -3
+end
+while lt pos src_len bound 64
+if ne get src pos 255
+break
+end
+pos = add pos 1
+end
+if ge pos src_len
+ret -3
+end
+marker = ulong get src pos
+pos = add pos 1
+
+if eq marker 217
+note EOI
+if eq have_sos 1
+ret 0
+end
+ret -4
+end
+
+if eq marker 1
+continue
+end
+if ge marker 208
+if le marker 215
+continue
+end
+end
+
+note Reject unsupported SOF markers (SOF1/SOF2 progressive/SOF3/etc.)
+if eq marker 194
+ret -5
+end
+if eq marker 193
+ret -5
+end
+if eq marker 195
+ret -5
+end
+if ge marker 197
+if le marker 207
+if ne marker 196
+if ne marker 200
+if ne marker 204
+ret -5
+end
+end
+end
+end
+end
+
+if gt add pos 2 src_len
+ret -6
+end
+seg_len = jpg_rd_u16 src pos
+if lt seg_len 2
+ret -6
+end
+seg_end = add pos seg_len
+if gt seg_end src_len
+ret -6
+end
+seg_data = add pos 2
+
+if eq marker 192
+note SOF0 Baseline DCT
+if lt seg_len 11
+ret -7
+end
+prec = ulong get src seg_data
+if ne prec 8
+ret -7
+end
+h = jpg_rd_u16 src add seg_data 1
+w = jpg_rd_u16 src add seg_data 3
+nf = ulong get src add seg_data 5
+if eq w 0
+ret -7
+end
+if eq h 0
+ret -7
+end
+if gt w JPG_MAX_DIM
+ret -7
+end
+if gt h JPG_MAX_DIM
+ret -7
+end
+if ne nf 3
+if ne nf 1
+ret -7
+end
+end
+if ne seg_len add 8 mul nf 3
+ret -7
+end
+max_h = ulong 1
+max_v = ulong 1
+ci = ulong 0
+while lt ci nf bound 4
+co = add add seg_data 6 mul ci 3
+cid = get src co
+hv = ulong get src add co 1
+tq = ulong get src add co 2
+hs = shr hv 4
+vs = and hv 15
+if eq hs 0
+ret -7
+end
+if eq vs 0
+ret -7
+end
+if gt hs 2
+ret -7
+end
+if gt vs 2
+ret -7
+end
+if ge tq 4
+ret -7
+end
+put jpg_dec_cid ci cid
+put jpg_dec_hsamp ci uchar hs
+put jpg_dec_vsamp ci uchar vs
+put jpg_dec_tq ci uchar tq
+if gt hs max_h
+max_h = hs
+end
+if gt vs max_v
+max_v = vs
+end
+ci = add ci 1
+end
+put jpg_dec_w 0 w
+put jpg_dec_h 0 h
+put jpg_dec_nf 0 nf
+put jpg_dec_max_h 0 max_h
+put jpg_dec_max_v 0 max_v
+have_sof0 = 1
+pos = seg_end
+continue
+end
+
+if eq marker 219
+note DQT
+if ne jpg_parse_dqt src seg_data seg_end 0
+ret -8
+end
+pos = seg_end
+continue
+end
+
+if eq marker 196
+note DHT
+if ne jpg_parse_dht src seg_data seg_end 0
+ret -9
+end
+pos = seg_end
+continue
+end
+
+if eq marker 221
+note DRI
+if ne seg_len 4
+ret -10
+end
+put jpg_dec_ri 0 jpg_rd_u16 src seg_data
+pos = seg_end
+continue
+end
+
+if eq marker 218
+note SOS
+if eq have_sof0 0
+ret -11
+end
+nf = get jpg_dec_nf 0
+if ne seg_len add 6 mul nf 2
+ret -11
+end
+ns = ulong get src seg_data
+if ne ns nf
+ret -11
+end
+ci = ulong 0
+while lt ci ns bound 4
+so = add add seg_data 1 mul ci 2
+cs = get src so
+tdta = ulong get src add so 1
+td = shr tdta 4
+ta = and tdta 15
+if ge td 4
+ret -11
+end
+if ge ta 4
+ret -11
+end
+if eq get jpg_dh_ok td 0
+ret -11
+end
+if eq get jpg_dh_ok add 4 ta 0
+ret -11
+end
+if ne cs get jpg_dec_cid ci
+ret -11
+end
+tq = ulong get jpg_dec_tq ci
+if eq get jpg_dec_qt_ok tq 0
+ret -11
+end
+put jpg_dec_td ci uchar td
+put jpg_dec_ta ci uchar ta
+ci = add ci 1
+end
+ss_pos = add add seg_data 1 mul ns 2
+if ne get src ss_pos 0
+ret -11
+end
+if ne get src add ss_pos 1 63
+ret -11
+end
+if ne get src add ss_pos 2 0
+ret -11
+end
+
+w = get jpg_dec_w 0
+h = get jpg_dec_h 0
+need_rgb = mul mul w h 3
+if lt out_cap need_rgb
+ret -12
+end
+if lt len out_rgb need_rgb
+ret -12
+end
+
+put jpg_dr_pos 0 seg_end
+put jpg_dr_len 0 src_len
+put jpg_dr_cur 0 0
+put jpg_dr_nb 0 0
+put jpg_dr_err 0 0
+put jpg_dec_prev_dc 0 0
+put jpg_dec_prev_dc 1 0
+put jpg_dec_prev_dc 2 0
+
+max_h = get jpg_dec_max_h 0
+max_v = get jpg_dec_max_v 0
+mcu_w = mul max_h 8
+mcu_h = mul max_v 8
+mcus_x = div sub add w mcu_w 1 mcu_w
+mcus_y = div sub add h mcu_h 1 mcu_h
+ri = get jpg_dec_ri 0
+mcu_cnt = ulong 0
+
+my = ulong 0
+while lt my mcus_y bound 512
+mx = ulong 0
+while lt mx mcus_x bound 512
+if gt ri 0
+if gt mcu_cnt 0
+if eq rem mcu_cnt ri 0
+note Consume RSTm marker
+rp = get jpg_dr_pos 0
+while lt rp src_len bound 16
+if ne get src rp 255
+break
+end
+rp = add rp 1
+end
+if ge rp src_len
+ret -13
+end
+rm = ulong get src rp
+if lt rm 208
+ret -13
+end
+if gt rm 215
+ret -13
+end
+put jpg_dr_pos 0 add rp 1
+put jpg_dr_nb 0 0
+put jpg_dec_prev_dc 0 0
+put jpg_dec_prev_dc 1 0
+put jpg_dec_prev_dc 2 0
+end
+end
+end
+
+note Decode component blocks for this MCU
+ci = ulong 0
+while lt ci nf bound 3
+hs = ulong get jpg_dec_hsamp ci
+vs = ulong get jpg_dec_vsamp ci
+tq = ulong get jpg_dec_tq ci
+td = ulong get jpg_dec_td ci
+ta = add 4 ulong get jpg_dec_ta ci
+stride = mul hs 8
+vy = ulong 0
+while lt vy vs bound 2
+vx = ulong 0
+while lt vx hs bound 2
+if ne jpg_dec_block src ci tq td ta 0
+ret -14
+end
+jpg_store_mcu_block ci mul vx 8 mul vy 8 stride
+vx = add vx 1
+end
+vy = add vy 1
+end
+ci = add ci 1
+end
+
+note Convert MCU to RGB24 in out_rgb
+y_hs = ulong get jpg_dec_hsamp 0
+y_vs = ulong get jpg_dec_vsamp 0
+y_stride = mul y_hs 8
+cb_hs = ulong 1
+cb_vs = ulong 1
+cr_hs = ulong 1
+cr_vs = ulong 1
+if eq nf 3
+cb_hs = ulong get jpg_dec_hsamp 1
+cb_vs = ulong get jpg_dec_vsamp 1
+cr_hs = ulong get jpg_dec_hsamp 2
+cr_vs = ulong get jpg_dec_vsamp 2
+end
+cb_stride = mul cb_hs 8
+cr_stride = mul cr_hs 8
+
+py0 = mul my mcu_h
+px0 = mul mx mcu_w
+dy = ulong 0
+while lt dy mcu_h bound 16
+py = add py0 dy
+if lt py h
+dx = ulong 0
+while lt dx mcu_w bound 16
+px = add px0 dx
+if lt px w
+yi = add mul div mul dy y_vs max_v y_stride div mul dx y_hs max_h
+yv = long get jpg_mcu_y yi
+off = mul add mul py w px 3
+if eq nf 1
+uv = jpg_clamp_u8 yv
+put out_rgb off uv
+put out_rgb add off 1 uv
+put out_rgb add off 2 uv
+else
+cbi = add mul div mul dy cb_vs max_v cb_stride div mul dx cb_hs max_h
+cri = add mul div mul dy cr_vs max_v cr_stride div mul dx cr_hs max_h
+cbv = long get jpg_mcu_cb cbi
+crv = long get jpg_mcu_cr cri
+jpg_ycbcr_to_rgb yv cbv crv out_rgb off
+end
+end
+dx = add dx 1
+end
+end
+dy = add dy 1
+end
+
+mcu_cnt = add mcu_cnt 1
+mx = add mx 1
+end
+my = add my 1
+end
+
+have_sos = 1
+pos = get jpg_dr_pos 0
+continue
+end
+
+note Skip APPn / COM / other segments
+pos = seg_end
+end
+
+note Reached EOF without EOI marker -> fail closed
+ret -15
+end

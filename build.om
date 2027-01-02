@@ -4,7 +4,7 @@ om2
 note omegapulsar/build.om: 100% Pure-Omega declarative build & test coordinator (Omega 2.1.7+).
 note Reads build_targets.tsv and build_tests.tsv.
 note Bootstrap once:  ./omc-x86_64 --target x86linux --out build < build.om
-note Usage:           ./build [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|flux3-worker|ltx25-worker|gpu-workers|vk-workers|omav-tool|tools|test|test-gpu|release-gate|report|release|clean]
+note Usage:           ./build [--target x86linux|a64linux|a64macos] [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|om-media|flux3-worker|ltx25-worker|gpu-workers|vk-workers|omav-tool|tools|test|test-gpu|release-gate|report|release|clean|help]
 
 const O_RDONLY int 0
 const O_WRONLY int 1
@@ -41,6 +41,8 @@ global g_tn_cnt ulong 1
 global g_targ_off ulong 8
 global g_targ_len ulong 8
 global g_targ_cnt ulong 1
+global g_target_id ulong 1
+global g_cmd_idx ulong 1
 
 text t_nl "\n"
 text t_sp " "
@@ -142,6 +144,11 @@ text t_f_out "--out"
 text t_f_bapp "--build-app"
 text t_f_tgt "--target"
 text t_t_x86 "x86linux"
+text t_t_a64l "a64linux"
+text t_t_a64m "a64macos"
+text t_hdr_x86 "target x86linux\n"
+text t_hdr_a64l "target a64linux\n"
+text t_hdr_a64m "target a64macos\n"
 text t_app_omav "omav-tool"
 text t_f_help "--help"
 text t_f_models "--models"
@@ -176,6 +183,7 @@ text t_cmd_rgate "release-gate"
 text t_cmd_rep "report"
 text t_cmd_rel "release"
 text t_cmd_clean "clean"
+text t_cmd_help "help"
 text t_tgt_media "om-media"
 text t_tgt_f3vk "flux3-vk-worker"
 text t_tgt_lxvk "ltx25-vk-worker"
@@ -196,7 +204,8 @@ text t_m_bld "BUILD "
 text t_m_ok "OK\n"
 text t_m_fail "FAIL\n"
 text t_m_noomc "build: cannot find omc (set OMC=/path/to/omc)\n"
-text t_m_usage "Usage: ./build [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|flux3-worker|ltx25-worker|gpu-workers|vk-workers|omav-tool|tools|test|test-gpu|release-gate|report|release|clean]\n"
+text t_m_badtgt "build: --target requires one of: x86linux, a64linux, a64macos\n"
+text t_m_usage "Usage: ./build [--target x86linux|a64linux|a64macos] [all|cli|ui|ui-drm|ui-rec|spv2mp4|media|om-media|flux3-worker|ltx25-worker|gpu-workers|vk-workers|omav-tool|tools|test|test-gpu|release-gate|report|release|clean|help]\n"
 text t_m_clean "CLEAN OK\n"
 text t_m_tpass "PURE_OMEGA_TEST PASS\n"
 text t_m_tgpuok "GPU_FEATURE_MATRIX_TEST PASS\n"
@@ -579,6 +588,69 @@ ign4 = write ofd lbuf 0 llen
 end
 z1 = fclose int ifd
 ret 0
+end
+
+fn av_push_sel_target to void
+tid = get g_target_id 0
+if eq tid 1
+av_push_t t_t_a64l
+ret
+end
+if eq tid 2
+av_push_t t_t_a64m
+ret
+end
+av_push_t t_t_x86
+end
+
+fn patch_tmp_src_target to int
+tid = get g_target_id 0
+if eq tid 0
+ret 0
+end
+fd = fopen t_tmp_src 0 len t_tmp_src 2 0
+if lt fd 0
+ret -1
+end
+r = read int fd g_io 0 16
+if eq r 16
+if eq slice_eq_text g_io 0 16 t_hdr_x86 1
+pw = long 0
+if eq tid 1
+pw = pwrite int fd t_hdr_a64l 0 16 0
+else
+pw = pwrite int fd t_hdr_a64m 0 16 0
+end
+if ne pw 16
+z0 = fclose int fd
+ret -1
+end
+end
+end
+z1 = fclose int fd
+ret 0
+end
+
+fn tmp_compile_target_at dst view uchar * off ulong dlen ulong to int
+z0 = fclose get g_tmp_fd 0
+if lt patch_tmp_src_target 0
+z_p = unlink t_tmp_src 0 len t_tmp_src
+ret -1
+end
+ifd = fopen t_tmp_src 0 len t_tmp_src O_RDONLY 0
+if lt ifd 0
+z1 = unlink t_tmp_src 0 len t_tmp_src
+ret -1
+end
+av_reset
+av_push g_omc get g_omc_n 0
+av_push_t t_f_tgt
+av_push_sel_target
+av_push_t t_f_out
+av_push_at dst off dlen
+rc = spawn_cmd int ifd -1
+z2 = unlink t_tmp_src 0 len t_tmp_src
+ret rc
 end
 
 fn tmp_compile_at dst view uchar * off ulong dlen ulong to int
@@ -1020,7 +1092,7 @@ end
 end
 end
 if eq get g_tgt_post 0 2
-if ne tmp_compile t_tmp_vkraw 0
+if ne tmp_compile_target_at t_tmp_vkraw 0 len t_tmp_vkraw 0
 put_s 2 t_m_fail
 ret -1
 end
@@ -1029,7 +1101,7 @@ put_s 2 t_m_fail
 ret -1
 end
 else
-if ne tmp_compile_at g_tgt_out 0 get g_tgt_out_n 0 0
+if ne tmp_compile_target_at g_tgt_out 0 get g_tgt_out_n 0 0
 put_s 2 t_m_fail
 ret -1
 end
@@ -1207,7 +1279,7 @@ av_push g_omc get g_omc_n 0
 av_push_t t_f_bapp
 av_push_t app
 av_push_t t_f_tgt
-av_push_t t_t_x86
+av_push_sel_target
 av_push_t t_f_out
 av_push_t dst
 if ne spawn_cmd -1 -1 0
@@ -1289,8 +1361,9 @@ ret -1
 end
 av_reset
 av_push_t t_tmp_tgpu
-if gt argcnt 2
-an2 = argread 2 g_arg 0 255
+next_arg = add get g_cmd_idx 0 1
+if gt argcnt long next_arg
+an2 = argread next_arg g_arg 0 255
 if gt an2 0
 av_push g_arg ulong an2
 end
@@ -1666,6 +1739,8 @@ put_s 2 t_m_noomc
 ret 1
 end
 
+put g_target_id 0 0
+put g_cmd_idx 0 1
 ac = argcnt
 if le ac 1
 if lt build_default 0
@@ -1681,6 +1756,50 @@ ret 2
 end
 put g_arg_n 0 ulong n
 
+if eq str_eq_arg t_f_tgt 1
+if le ac 2
+put_s 2 t_m_badtgt
+ret 2
+end
+tn = argread 2 g_arg 0 255
+if le tn 0
+put_s 2 t_m_badtgt
+ret 2
+end
+put g_arg_n 0 ulong tn
+if eq str_eq_arg t_t_x86 1
+put g_target_id 0 0
+else
+if eq str_eq_arg t_t_a64l 1
+put g_target_id 0 1
+else
+if eq str_eq_arg t_t_a64m 1
+put g_target_id 0 2
+else
+put_s 2 t_m_badtgt
+ret 2
+end
+end
+end
+if le ac 3
+if lt build_default 0
+ret 1
+end
+ret 0
+end
+put g_cmd_idx 0 3
+n3 = argread 3 g_arg 0 255
+if le n3 0
+put_s 2 t_m_usage
+ret 2
+end
+put g_arg_n 0 ulong n3
+end
+
+if or eq str_eq_arg t_cmd_help 1 eq str_eq_arg t_f_help 1
+put_s 1 t_m_usage
+ret 0
+end
 if eq str_eq_arg t_cmd_all 1
 if lt build_default 0
 ret 1
@@ -1693,7 +1812,7 @@ ret 1
 end
 ret 0
 end
-if eq str_eq_arg t_cmd_media 1
+if or eq str_eq_arg t_cmd_media 1 eq str_eq_arg t_tgt_media 1
 if lt build_target t_tgt_media 0
 ret 1
 end
