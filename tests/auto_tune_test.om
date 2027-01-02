@@ -4,10 +4,12 @@ om2
 note SPDX-License-Identifier: MIT
 note Pure-Omega integration & negative-control test for bin/auto-tune.
 
+const O_RDONLY int 0
 const O_WRONLY int 1
 const O_CREAT int 64
 const O_TRUNC int 512
 const MODE_0644 int 420
+const MODE_0755 int 493
 
 global g_pout uchar 8
 global g_av uchar 2048
@@ -22,18 +24,30 @@ global g_buf_n ulong 1
 global g_raw uchar 2048
 global g_crc_tab uint 256
 global g_crc_init ulong 1
+global g_self uchar 512
+global g_copy uchar 8192
+global g_mline uchar 1024
+global g_mb uchar 1
 
 text t_bin "./bin/auto-tune"
 text t_devnull "/dev/null"
+text t_self_exe "/proc/self/exe"
 text t_f_wav "--wav"
 text t_f_png "--png"
 text t_f_spv "--spv"
+text t_f_master "--master-if-needed"
+text t_f_out "--out"
+text t_f_media "--media"
+text t_f_pipe "--pipe-cmd"
+text t_f_prompt "--prompt"
 text t_f_ver "--version"
 text t_f_help "--help"
 text t_f_bogus "--bogus"
 
 text t_p_wav_ok "/tmp/at_test_ok.wav"
 text t_p_wav_tune "/tmp/at_test_tune.wav"
+text t_p_wav_quiet "/tmp/at_test_quiet.wav"
+text t_p_wav_master "/tmp/at_test_mastered.wav"
 text t_p_wav_zero "/tmp/at_test_zero.wav"
 text t_p_wav_trunc "/tmp/at_test_trunc.wav"
 text t_p_wav_miss "/tmp/at_test_nonexistent_99999.wav"
@@ -47,6 +61,16 @@ text t_p_spv_frozen "/tmp/at_test_frozen.spv"
 text t_p_spv_flicker "/tmp/at_test_flicker.spv"
 text t_p_spv_bad "/tmp/at_test_bad.spv"
 text t_p_spv_trunc "/tmp/at_test_trunc.spv"
+text t_p_mock_ok "/tmp/at_mock_pipe_worker"
+text t_p_mock_err "/tmp/at_mock_pipe_err"
+text t_p_bad_media "/nonexistent/om-media"
+text t_p_bad_worker "/nonexistent/worker"
+text t_sfx_mock_ok "at_mock_pipe_worker"
+text t_sfx_mock_err "at_mock_pipe_err"
+text t_prompt_val "sharp golden sunset"
+text t_m_ready "READY\n"
+text t_m_ok "PROG 1 2\nOK\t0001\t/tmp/at_pipe_refined.png\t12\t42\n"
+text t_m_err "ERR synthetic worker failure\n"
 
 text t_s_ver "omega-auto-tune"
 text t_s_hdr_wav "autotune wav\n"
@@ -64,6 +88,15 @@ text t_s_act_retry "action retry\n"
 text t_s_tcfg "tune_cfg "
 text t_s_tsteps "tune_steps "
 text t_s_err "error\nmessage "
+text t_s_mst1 "mastered 1\n"
+text t_s_mst0 "mastered 0\n"
+text t_s_mpath "master_path /tmp/at_test_mastered.wav\n"
+text t_s_mpath_k "master_path "
+text t_s_bscore "before_score "
+text t_s_pinv1 "pipe_invoked 1\n"
+text t_s_pinv0 "pipe_invoked 0\n"
+text t_s_ppath "pipe_path /tmp/at_pipe_refined.png\n"
+text t_s_ppath_k "pipe_path "
 
 text t_ok "AUTO_TUNE_TEST PASS\n"
 text t_f1 "AUTO_TUNE_TEST FAIL: valid WAV PASS\n"
@@ -83,7 +116,135 @@ text t_f14 "AUTO_TUNE_TEST FAIL: NC frozen SPV1 FAIL/retry\n"
 text t_f15 "AUTO_TUNE_TEST FAIL: NC severe flicker SPV1 FAIL/retry\n"
 text t_f16 "AUTO_TUNE_TEST FAIL: NC corrupt SPV1 magic\n"
 text t_f17 "AUTO_TUNE_TEST FAIL: NC truncated SPV1\n"
+text t_f18 "AUTO_TUNE_TEST FAIL: --master-if-needed upgrades quiet WAV to PASS\n"
+text t_f19 "AUTO_TUNE_TEST FAIL: --master-if-needed skips already-PASS WAV\n"
+text t_f20 "AUTO_TUNE_TEST FAIL: --pipe-cmd refines TUNE PNG\n"
+text t_f21 "AUTO_TUNE_TEST FAIL: --pipe-cmd skips already-PASS PNG\n"
+text t_f22 "AUTO_TUNE_TEST FAIL: NC silent WAV --master-if-needed fails closed\n"
+text t_f23 "AUTO_TUNE_TEST FAIL: NC nonexistent --media fails closed\n"
+text t_f24 "AUTO_TUNE_TEST FAIL: NC nonexistent --pipe-cmd fails closed\n"
+text t_f25 "AUTO_TUNE_TEST FAIL: NC failing pipe worker fails closed\n"
+text t_f26 "AUTO_TUNE_TEST FAIL: NC --master-if-needed on PNG fails closed\n"
 text t_fw "AUTO_TUNE_TEST FAIL: fixture write\n"
+
+fn ends_with buf view uchar * blen ulong sfx view uchar * to int
+sl = len sfx
+if lt blen sl
+ret 0
+end
+off = sub blen sl
+i = ulong 0
+while lt i sl bound 128
+if ne get buf add off i get sfx i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn copy_self_exe dst view uchar * to int
+fd_in = fopen t_self_exe 0 len t_self_exe O_RDONLY 0
+if lt fd_in 0
+ret -1
+end
+fl = or or O_WRONLY O_CREAT O_TRUNC
+fd_out = fopen dst 0 len dst fl MODE_0755
+if lt fd_out 0
+ign_ci = fclose int fd_in
+ret -1
+end
+while true bound 4096
+r = read int fd_in g_copy 0 8192
+if lt r 0
+if eq r -4
+continue
+end
+ign_c1 = fclose int fd_in
+ign_c2 = fclose int fd_out
+ret -1
+end
+if eq r 0
+break
+end
+p = ulong 0
+rn = ulong r
+while lt p rn bound 1024
+w = write int fd_out g_copy p sub rn p
+if le w 0
+if eq w -4
+continue
+end
+ign_c3 = fclose int fd_in
+ign_c4 = fclose int fd_out
+ret -1
+end
+p = add p ulong w
+end
+end
+ign_c5 = fclose int fd_in
+ign_c6 = fclose int fd_out
+ret 0
+end
+
+fn run_mock_worker fail_mode int to int
+put_s 1 t_m_ready
+while true bound 1024
+n = ulong 0
+eof = int 0
+while lt n 1020 bound 2048
+r = read 0 g_mb 0 1
+if lt r 0
+if eq r -4
+continue
+end
+eof = int 1
+break
+end
+if eq r 0
+eof = int 1
+break
+end
+c = get g_mb 0
+if eq c 10
+break
+end
+if ne c 13
+put g_mline n c
+n = add n 1
+end
+end
+if and eq eof 1 eq n 0
+break
+end
+if eq n 0
+continue
+end
+if eq get g_mline 0 58
+continue
+end
+if eq n 4
+if and eq get g_mline 0 113 and eq get g_mline 1 117 and eq get g_mline 2 105 eq get g_mline 3 116
+if ne fail_mode 0
+ret 1
+end
+ret 0
+end
+end
+if ne fail_mode 0
+put_s 1 t_m_err
+ret 1
+end
+put_s 1 t_m_ok
+if eq eof 1
+break
+end
+end
+if ne fail_mode 0
+ret 1
+end
+ret 0
+end
 
 fn put_s fd int s view uchar * to void
 ign = write fd s 0 len s
@@ -359,7 +520,16 @@ else
 s = long 1000
 end
 else
+if eq mode 4
+note Quiet balanced wave: +/-1200 (RMS=1200, peak=1200, dc=0 -> TUNE/master, masters cleanly to PASS)
+if eq and shr i 3 1 0
+s = long 1200
+else
+s = long -1200
+end
+else
 s = long 0
+end
 end
 end
 u = ulong 0
@@ -600,6 +770,16 @@ ret write_buf_file path
 end
 
 fn main to int
+sn0 = argread 0 g_self 0 510
+if gt sn0 0
+if eq ends_with g_self ulong sn0 t_sfx_mock_ok 1
+ret run_mock_worker 0
+end
+if eq ends_with g_self ulong sn0 t_sfx_mock_err 1
+ret run_mock_worker 1
+end
+end
+
 note Generate synthetic fixtures in /tmp
 if lt make_wav t_p_wav_ok 0 0
 put_s 2 t_fw
@@ -608,6 +788,18 @@ end
 if lt make_wav t_p_wav_tune 1 0
 put_s 2 t_fw
 ret 21
+end
+if lt make_wav t_p_wav_quiet 4 0
+put_s 2 t_fw
+ret 34
+end
+if lt copy_self_exe t_p_mock_ok 0
+put_s 2 t_fw
+ret 35
+end
+if lt copy_self_exe t_p_mock_err 0
+put_s 2 t_fw
+ret 36
 end
 if lt make_wav t_p_wav_zero 2 0
 put_s 2 t_fw
@@ -868,6 +1060,137 @@ if or eq rc17 0 eq contains_pat g_out n17 t_s_err 0
 put_s 2 t_f17
 ret 18
 end
+
+note Test 18: --master-if-needed invokes real ./bin/om-media master and upgrades quiet WAV to PASS
+av_reset
+av_push t_bin
+av_push t_f_wav
+av_push t_p_wav_quiet
+av_push t_f_master
+av_push t_f_out
+av_push t_p_wav_master
+rc18 = run_cmd 0
+n18 = get g_out_n 0
+if or ne rc18 0 or eq contains_pat g_out n18 t_s_hdr_wav 0 or eq contains_pat g_out n18 t_s_pass 0 or eq contains_pat g_out n18 t_s_act_none 0 or eq contains_pat g_out n18 t_s_mst1 0 or eq contains_pat g_out n18 t_s_mpath 0 eq contains_pat g_out n18 t_s_bscore 0
+put_s 2 t_f18
+ret 40
+end
+
+note Test 19: --master-if-needed on already-PASS WAV emits mastered 0 without running om-media
+av_reset
+av_push t_bin
+av_push t_f_wav
+av_push t_p_wav_ok
+av_push t_f_master
+rc19 = run_cmd 0
+n19 = get g_out_n 0
+if or ne rc19 0 or eq contains_pat g_out n19 t_s_pass 0 or eq contains_pat g_out n19 t_s_act_none 0 or eq contains_pat g_out n19 t_s_mst0 0 ne contains_pat g_out n19 t_s_mpath_k 0
+put_s 2 t_f19
+ret 41
+end
+
+note Test 20: --pipe-cmd invokes worker on TUNE PNG and reports pipe_invoked 1 + pipe_path
+av_reset
+av_push t_bin
+av_push t_f_png
+av_push t_p_png_tune
+av_push t_f_pipe
+av_push t_p_mock_ok
+av_push t_f_prompt
+av_push t_prompt_val
+rc20 = run_cmd 0
+n20 = get g_out_n 0
+if or ne rc20 0 or eq contains_pat g_out n20 t_s_hdr_png 0 or eq contains_pat g_out n20 t_s_pinv1 0 eq contains_pat g_out n20 t_s_ppath 0
+put_s 2 t_f20
+ret 42
+end
+
+note Test 21: --pipe-cmd on already-PASS PNG emits pipe_invoked 0 without spawning worker
+av_reset
+av_push t_bin
+av_push t_f_png
+av_push t_p_png_ok
+av_push t_f_pipe
+av_push t_p_mock_ok
+rc21 = run_cmd 0
+n21 = get g_out_n 0
+if or ne rc21 0 or eq contains_pat g_out n21 t_s_pass 0 or eq contains_pat g_out n21 t_s_pinv0 0 ne contains_pat g_out n21 t_s_ppath_k 0
+put_s 2 t_f21
+ret 43
+end
+
+note Negative-control 11: Silent WAV + --master-if-needed MUST fail closed (exit non-zero, FAIL, mastered 0)
+av_reset
+av_push t_bin
+av_push t_f_wav
+av_push t_p_wav_zero
+av_push t_f_master
+rc22 = run_cmd 0
+n22 = get g_out_n 0
+if or eq rc22 0 or eq contains_pat g_out n22 t_s_fail 0 or eq contains_pat g_out n22 t_s_act_retry 0 or eq contains_pat g_out n22 t_s_mst0 0 ne contains_pat g_out n22 t_s_pass 0
+put_s 2 t_f22
+ret 44
+end
+
+note Negative-control 12: Quiet WAV + --master-if-needed + nonexistent --media MUST fail closed
+av_reset
+av_push t_bin
+av_push t_f_wav
+av_push t_p_wav_quiet
+av_push t_f_master
+av_push t_f_media
+av_push t_p_bad_media
+rc23 = run_cmd 1
+n23 = get g_out_n 0
+if or eq rc23 0 eq contains_pat g_out n23 t_s_err 0
+put_s 2 t_f23
+ret 45
+end
+
+note Negative-control 13: Flat PNG + nonexistent --pipe-cmd MUST fail closed
+av_reset
+av_push t_bin
+av_push t_f_png
+av_push t_p_png_flat
+av_push t_f_pipe
+av_push t_p_bad_worker
+rc24 = run_cmd 1
+n24 = get g_out_n 0
+if or eq rc24 0 eq contains_pat g_out n24 t_s_err 0
+put_s 2 t_f24
+ret 46
+end
+
+note Negative-control 14: Failing pipe worker (ERR + exit 1) MUST fail closed
+av_reset
+av_push t_bin
+av_push t_f_png
+av_push t_p_png_tune
+av_push t_f_pipe
+av_push t_p_mock_err
+rc25 = run_cmd 1
+n25 = get g_out_n 0
+if or eq rc25 0 eq contains_pat g_out n25 t_s_err 0
+put_s 2 t_f25
+ret 47
+end
+
+note Negative-control 15: --master-if-needed on PNG MUST fail closed
+av_reset
+av_push t_bin
+av_push t_f_png
+av_push t_p_png_ok
+av_push t_f_master
+rc26 = run_cmd 1
+n26 = get g_out_n 0
+if or eq rc26 0 eq contains_pat g_out n26 t_s_err 0
+put_s 2 t_f26
+ret 48
+end
+
+z_u1 = unlink t_p_mock_ok 0 len t_p_mock_ok
+z_u2 = unlink t_p_mock_err 0 len t_p_mock_err
+z_u3 = unlink t_p_wav_master 0 len t_p_wav_master
 
 put_s 1 t_ok
 ret 0

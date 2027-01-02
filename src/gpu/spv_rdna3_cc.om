@@ -1,0 +1,1237 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SPIR-V 1.3 -> AMD RDNA 3 (GFX11) Compute Compiler.
+note Targets src/gpu/rdna3_enc.om (r3_*) and integrates with src/gpu/rdna3_arch.om (amd_aql_*).
+note Uses r3c_ / R3C_ prefixes for zero collision with other src/gpu/*.om modules.
+note Fail-closed on corrupt magic, bad version, truncated/oversized binaries, out-of-bounds SSA IDs,
+note unsupported opcodes, register overflow, or undersized output buffers.
+note Live AMD RDNA 3 silicon execution is pending hardware verification (BLOCKED_HARDWARE).
+
+const R3C_SPV_MAGIC uint 0x07230203
+const R3C_MAX_WORDS ulong 16384
+const R3C_MAX_IDS ulong 2048
+const R3C_MAX_LABELS ulong 256
+const R3C_MAX_FIXUPS ulong 512
+const R3C_MAX_VGPRS uint 255
+const R3C_MAX_SGPRS uint 105
+const R3C_LDS_MAX uint 65536
+
+const R3C_ERR_NONE        uint 0
+const R3C_ERR_MAGIC       uint 1
+const R3C_ERR_SIZE        uint 2
+const R3C_ERR_TRUNC       uint 3
+const R3C_ERR_UNSUPPORTED uint 4
+const R3C_ERR_BOUND       uint 5
+const R3C_ERR_REG         uint 6
+const R3C_ERR_FIXUP       uint 7
+const R3C_ERR_ENC         uint 8
+const R3C_ERR_VERSION     uint 9
+const R3C_ERR_AQL         uint 10
+
+note GFX11 additional VOP1 / VOP2 opcodes (encoded via rdna3_enc.om r3_vop1 / r3_vop2)
+const R3C_VOP1_CVT_F32_I32 uint 0x05
+const R3C_VOP1_CVT_F32_U32 uint 0x06
+const R3C_VOP1_CVT_U32_F32 uint 0x07
+const R3C_VOP1_CVT_I32_F32 uint 0x08
+const R3C_VOP1_SQRT_F32    uint 0x33
+
+const R3C_VOP2_SUB_F32     uint 0x04
+const R3C_VOP2_MAX_F32     uint 0x10
+const R3C_VOP2_LSHLREV_B32 uint 0x18
+const R3C_VOP2_LSHRREV_B32 uint 0x19
+const R3C_VOP2_ASHRREV_I32 uint 0x1a
+const R3C_VOP2_AND_B32     uint 0x1b
+const R3C_VOP2_OR_B32      uint 0x1c
+const R3C_VOP2_XOR_B32     uint 0x1d
+const R3C_VOP2_SUB_NC_U32  uint 0x26
+
+note GFX11 HSA Compute ABI register reservations:
+note   s[0:1] = kernarg_segment_ptr (64-bit)
+note   s2     = workgroup_id_x
+note   s3     = workgroup_id_y
+note   s4     = workgroup_id_z
+note   s[6:7] = SSBO 64-bit base address scratch pair
+note   s8     = scalar scratch
+const R3C_SGPR_KERNARG uint 0
+const R3C_SGPR_WGID_X  uint 2
+const R3C_SGPR_BASE    uint 6
+const R3C_SGPR_TMP     uint 8
+
+note   v0     = packed local_invocation_id (x[9:0], y[19:10], z[29:20])
+note   v1     = scratch temp 0
+note   v2     = scratch temp 1
+note   v3     = address / scratch temp 2
+note   v4..   = allocated SSA VGPRs
+const R3C_VREG_LID     uint 0
+const R3C_VREG_TMP0    uint 1
+const R3C_VREG_TMP1    uint 2
+const R3C_VREG_ADDR    uint 3
+const R3C_FIRST_VGPR   uint 4
+
+note Variable classes (r3cVarCls)
+const R3C_VC_VAL      uchar 0
+const R3C_VC_BI_GID   uchar 1
+const R3C_VC_BI_LID   uchar 2
+const R3C_VC_BI_WGID  uchar 3
+const R3C_VC_SSBO     uchar 4
+const R3C_VC_PUSH     uchar 5
+const R3C_VC_WG       uchar 6
+const R3C_VC_FUNC     uchar 7
+const R3C_VC_AC_SSBO  uchar 8
+const R3C_VC_AC_PUSH  uchar 9
+const R3C_VC_AC_BI    uchar 10
+const R3C_VC_AC_WG    uchar 11
+
+note Compiler state
+global r3cW            uint 16384
+global r3cNW           ulong 1
+global r3cBound        uint 1
+global r3cErr          uint 1
+global r3cLx           uint 1
+global r3cLy           uint 1
+global r3cLz           uint 1
+global r3cLdsBytes     uint 1
+global r3cBindCount    uint 1
+global r3cNextVgpr     uint 1
+global r3cMaxVgpr      uint 1
+global r3cMaxSgpr      uint 1
+global r3cHasExit      uchar 1
+
+global r3cTypeKind     uchar 2048
+global r3cTypeElem     uint 2048
+global r3cTypeStor     uint 2048
+global r3cTypeLen      uint 2048
+global r3cConstVal     uint 2048
+global r3cIsConst      uchar 2048
+global r3cVarCls       uchar 2048
+global r3cVarBind      uint 2048
+global r3cVarBi        uint 2048
+global r3cVarShOff     uint 2048
+global r3cVarReg       uint 2048
+global r3cAcBase       uint 2048
+global r3cAcIdx        uint 2048
+global r3cAcComp       uint 2048
+
+global r3cLblId        uint 256
+global r3cLblWord      ulong 256
+global r3cLblCnt       ulong 1
+global r3cFixWord      ulong 512
+global r3cFixLbl       uint 512
+global r3cFixCnt       ulong 1
+
+fn r3c_set_err code uint to bool
+  if eq get r3cErr 0 R3C_ERR_NONE
+    put r3cErr 0 code
+  end
+  ret false
+end
+
+fn r3c_get_err to uint
+  ret get r3cErr 0
+end
+
+fn r3c_get_lx to uint
+  ret get r3cLx 0
+end
+
+fn r3c_get_ly to uint
+  ret get r3cLy 0
+end
+
+fn r3c_get_lz to uint
+  ret get r3cLz 0
+end
+
+fn r3c_get_lds_bytes to uint
+  ret get r3cLdsBytes 0
+end
+
+fn r3c_get_binding_count to uint
+  ret get r3cBindCount 0
+end
+
+fn r3c_get_vgprs to uint
+  v = add get r3cMaxVgpr 0 1
+  if lt v 4
+    v = uint 4
+  end
+  v = mul div add v 3 4 4
+  if gt v 256
+    v = uint 256
+  end
+  ret v
+end
+
+fn r3c_get_sgprs to uint
+  s = add get r3cMaxSgpr 0 1
+  if lt s 8
+    s = uint 8
+  end
+  s = mul div add s 7 8 8
+  if gt s 106
+    s = uint 106
+  end
+  ret s
+end
+
+fn r3c_get_code_words to ulong
+  ret r3_get_words
+end
+
+fn r3c_get_code_bytes to ulong
+  ret mul r3_get_words 4
+end
+
+fn r3c_padded_code_bytes to ulong
+  raw = r3c_get_code_bytes
+  if eq raw 0
+    ret 0
+  end
+  ret mul div add raw 63 64 64
+end
+
+fn r3c_copy_code dst edit uint * cap ulong to ulong
+  if ne get r3cErr 0 R3C_ERR_NONE
+    ret 0
+  end
+  n = r3_get_words
+  if or eq n 0 gt n cap
+    ign = r3c_set_err R3C_ERR_SIZE
+    ret 0
+  end
+  got = r3_copy_code dst cap
+  if ne got n
+    ign = r3c_set_err R3C_ERR_ENC
+    ret 0
+  end
+  ret got
+end
+
+fn r3c_copy_padded_code dst edit uchar * cap ulong to ulong
+  if ne get r3cErr 0 R3C_ERR_NONE
+    ret 0
+  end
+  n = r3_get_words
+  raw = mul n 4
+  pad = r3c_padded_code_bytes
+  if or eq raw 0 gt pad cap
+    ign = r3c_set_err R3C_ERR_SIZE
+    ret 0
+  end
+  for i ulong n bound 32768
+    w = r3_get_word i
+    bo = mul i 4
+    put dst bo uchar and w 255
+    put dst add bo 1 uchar and shr w 8 255
+    put dst add bo 2 uchar and shr w 16 255
+    put dst add bo 3 uchar and shr w 24 255
+  end
+  i = raw
+  while lt i pad bound 131072
+    put dst i 0
+    i = add i 1
+  end
+  ret pad
+end
+
+fn r3c_reset to void
+  r3_reset
+  put r3cErr 0 R3C_ERR_NONE
+  put r3cNW 0 0
+  put r3cBound 0 0
+  put r3cLx 0 1
+  put r3cLy 0 1
+  put r3cLz 0 1
+  put r3cLdsBytes 0 0
+  put r3cBindCount 0 0
+  put r3cNextVgpr 0 R3C_FIRST_VGPR
+  put r3cMaxVgpr 0 R3C_VREG_ADDR
+  put r3cMaxSgpr 0 R3C_SGPR_TMP
+  put r3cHasExit 0 0
+  put r3cLblCnt 0 0
+  put r3cFixCnt 0 0
+  for i ulong R3C_MAX_IDS bound 2048
+    put r3cTypeKind i 0
+    put r3cTypeElem i 0
+    put r3cTypeStor i 0
+    put r3cTypeLen i 0
+    put r3cConstVal i 0
+    put r3cIsConst i 0
+    put r3cVarCls i 0
+    put r3cVarBind i 0
+    put r3cVarBi i 0
+    put r3cVarShOff i 0
+    put r3cVarReg i 0
+    put r3cAcBase i 0
+    put r3cAcIdx i 0
+    put r3cAcComp i 0
+  end
+end
+
+fn r3c_chk_id id uint to bool
+  if eq id 0
+    ret r3c_set_err R3C_ERR_BOUND
+  end
+  if or ge id get r3cBound 0 ge ulong id R3C_MAX_IDS
+    ret r3c_set_err R3C_ERR_BOUND
+  end
+  ret true
+end
+
+fn r3c_alloc_vgpr id uint to uint
+  v = get r3cNextVgpr 0
+  if gt v R3C_MAX_VGPRS
+    ign = r3c_set_err R3C_ERR_REG
+    ret 0
+  end
+  put r3cNextVgpr 0 add v 1
+  if gt v get r3cMaxVgpr 0
+    put r3cMaxVgpr 0 v
+  end
+  if lt ulong id R3C_MAX_IDS
+    put r3cVarReg ulong id v
+  end
+  ret v
+end
+
+fn r3c_emit_v_mov_imm vdst uint imm uint to bool
+  if le imm 64
+    if not r3_v_mov_b32 vdst r3_inline_u imm
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if not r3_v_mov_b32 vdst R3_SSRC_LIT
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  if not r3_emit1 imm
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  ret true
+end
+
+fn r3c_mat_vgpr id uint scratch uint to uint
+  if not r3c_chk_id id
+    ret 0
+  end
+  if ne get r3cIsConst ulong id 0
+    if not r3c_emit_v_mov_imm scratch get r3cConstVal ulong id
+      ret 0
+    end
+    ret scratch
+  end
+  v = get r3cVarReg ulong id
+  if eq v 0
+    v = r3c_alloc_vgpr id
+  end
+  ret v
+end
+
+fn r3c_add_label lbl uint to bool
+  cnt = get r3cLblCnt 0
+  if ge cnt R3C_MAX_LABELS
+    ret r3c_set_err R3C_ERR_FIXUP
+  end
+  put r3cLblId cnt lbl
+  put r3cLblWord cnt r3_get_words
+  put r3cLblCnt 0 add cnt 1
+  ret true
+end
+
+fn r3c_add_fixup widx ulong lbl uint to bool
+  cnt = get r3cFixCnt 0
+  if ge cnt R3C_MAX_FIXUPS
+    ret r3c_set_err R3C_ERR_FIXUP
+  end
+  put r3cFixWord cnt widx
+  put r3cFixLbl cnt lbl
+  put r3cFixCnt 0 add cnt 1
+  ret true
+end
+
+fn r3c_resolve_fixups to bool
+  fc = get r3cFixCnt 0
+  lc = get r3cLblCnt 0
+  for i ulong fc bound 512
+    fw = get r3cFixWord i
+    flbl = get r3cFixLbl i
+    found = false
+    tw = ulong 0
+    for j ulong lc bound 256
+      if eq get r3cLblId j flbl
+        tw = get r3cLblWord j
+        found = true
+        break
+      end
+    end
+    if not found
+      ret r3c_set_err R3C_ERR_FIXUP
+    end
+    rel = sub long tw add long fw 1
+    if or lt rel -32768 gt rel 32767
+      ret r3c_set_err R3C_ERR_FIXUP
+    end
+    if lt rel 0
+      rel = add rel 65536
+    end
+    old_w = get r3Code fw
+    put r3Code fw or and old_w 0xffff0000 and uint rel 0xffff
+  end
+  ret true
+end
+
+fn r3c_emit_lid dst uint comp uint to bool
+  if gt comp 2
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  if not r3c_emit_v_mov_imm R3C_VREG_TMP0 0x3ff
+    ret false
+  end
+  if eq comp 0
+    if not r3_vop2 R3C_VOP2_AND_B32 dst r3_vreg R3C_VREG_TMP0 R3C_VREG_LID
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  sh = uint 10
+  if eq comp 2
+    sh = uint 20
+  end
+  if not r3_vop2 R3C_VOP2_LSHRREV_B32 dst r3_inline_u sh R3C_VREG_LID
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  if not r3_vop2 R3C_VOP2_AND_B32 dst r3_vreg R3C_VREG_TMP0 dst
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  ret true
+end
+
+fn r3c_emit_ssbo_addr bslot uint idx_id uint to bool
+  if gt bslot 255
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  off = int mul bslot 8
+  if not r3_s_load_b64 R3C_SGPR_BASE R3C_SGPR_KERNARG R3_SSRC_NULL off
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  if not r3_s_waitcnt 63 7 0
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  ri = r3c_mat_vgpr idx_id R3C_VREG_TMP0
+  if ne get r3cErr 0 R3C_ERR_NONE
+    ret false
+  end
+  if not r3_vop2 R3C_VOP2_LSHLREV_B32 R3C_VREG_ADDR r3_inline_u 2 ri
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  ret true
+end
+
+fn r3c_emit_wg_off idx_id uint to bool
+  ri = r3c_mat_vgpr idx_id R3C_VREG_TMP0
+  if ne get r3cErr 0 R3C_ERR_NONE
+    ret false
+  end
+  if not r3_vop2 R3C_VOP2_LSHLREV_B32 R3C_VREG_ADDR r3_inline_u 2 ri
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  ret true
+end
+
+fn r3c_exec_load pos ulong wc uint to bool
+  if lt wc 4
+    ret r3c_set_err R3C_ERR_TRUNC
+  end
+  rid = get r3cW add pos 2
+  pid = get r3cW add pos 3
+  if or not r3c_chk_id rid not r3c_chk_id pid
+    ret false
+  end
+  dst = r3c_alloc_vgpr rid
+  if ne get r3cErr 0 R3C_ERR_NONE
+    ret false
+  end
+  cls = get r3cVarCls ulong pid
+  if eq cls R3C_VC_AC_BI
+    bi = get r3cAcBase ulong pid
+    comp = get r3cAcComp ulong pid
+    if gt comp 2
+      ret r3c_set_err R3C_ERR_UNSUPPORTED
+    end
+    if eq bi 27
+      ret r3c_emit_lid dst comp
+    end
+    if eq bi 26
+      if not r3_v_mov_b32 dst add R3C_SGPR_WGID_X comp
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      ret true
+    end
+    if eq bi 28
+      ldim = get r3cLx 0
+      if eq comp 1
+        ldim = get r3cLy 0
+      end
+      if eq comp 2
+        ldim = get r3cLz 0
+      end
+      if not r3c_emit_lid R3C_VREG_TMP1 comp
+        ret false
+      end
+      if not r3c_emit_v_mov_imm R3C_VREG_TMP0 ldim
+        ret false
+      end
+      if not r3_v_mad_u32_u24 dst add R3C_SGPR_WGID_X comp r3_vreg R3C_VREG_TMP0 r3_vreg R3C_VREG_TMP1
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      ret true
+    end
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  if eq cls R3C_VC_AC_SSBO
+    bslot = get r3cAcBase ulong pid
+    idx_id = get r3cAcIdx ulong pid
+    if not r3c_emit_ssbo_addr bslot idx_id
+      ret false
+    end
+    if not r3_global_load_b32 dst R3C_VREG_ADDR R3C_SGPR_BASE 0
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    if not r3_s_waitcnt 0 7 63
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls R3C_VC_AC_PUSH
+    idx_id = get r3cAcIdx ulong pid
+    if not r3c_chk_id idx_id
+      ret false
+    end
+    if ne get r3cIsConst ulong idx_id 0
+      p_off = int add 64 mul get r3cConstVal ulong idx_id 4
+      if not r3_s_load_b32 R3C_SGPR_TMP R3C_SGPR_KERNARG R3_SSRC_NULL p_off
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      if not r3_s_waitcnt 63 7 0
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      if not r3_v_mov_b32 dst R3C_SGPR_TMP
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      ret true
+    end
+    ri = r3c_mat_vgpr idx_id R3C_VREG_TMP0
+    if ne get r3cErr 0 R3C_ERR_NONE
+      ret false
+    end
+    if not r3_vop2 R3C_VOP2_LSHLREV_B32 R3C_VREG_ADDR r3_inline_u 2 ri
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    if not r3_global_load_b32 dst R3C_VREG_ADDR R3C_SGPR_KERNARG 64
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    if not r3_s_waitcnt 0 7 63
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls R3C_VC_AC_WG
+    sh_base = get r3cAcBase ulong pid
+    idx_id = get r3cAcIdx ulong pid
+    if not r3c_emit_wg_off idx_id
+      ret false
+    end
+    if not r3_ds_load_b32 dst R3C_VREG_ADDR sh_base
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    if not r3_s_waitcnt 63 7 0
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls R3C_VC_FUNC
+    vr = get r3cVarReg ulong pid
+    if eq vr 0
+      vr = r3c_alloc_vgpr pid
+      if ne get r3cErr 0 R3C_ERR_NONE
+        ret false
+      end
+    end
+    if not r3_v_mov_b32 dst r3_vreg vr
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  ret r3c_set_err R3C_ERR_UNSUPPORTED
+end
+
+fn r3c_exec_store pos ulong wc uint to bool
+  if lt wc 3
+    ret r3c_set_err R3C_ERR_TRUNC
+  end
+  pid = get r3cW add pos 1
+  vid = get r3cW add pos 2
+  if or not r3c_chk_id pid not r3c_chk_id vid
+    ret false
+  end
+  rv = r3c_mat_vgpr vid R3C_VREG_TMP1
+  if ne get r3cErr 0 R3C_ERR_NONE
+    ret false
+  end
+  cls = get r3cVarCls ulong pid
+  if eq cls R3C_VC_AC_SSBO
+    bslot = get r3cAcBase ulong pid
+    idx_id = get r3cAcIdx ulong pid
+    if not r3c_emit_ssbo_addr bslot idx_id
+      ret false
+    end
+    if not r3_global_store_b32 R3C_VREG_ADDR rv R3C_SGPR_BASE 0
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls R3C_VC_AC_WG
+    sh_base = get r3cAcBase ulong pid
+    idx_id = get r3cAcIdx ulong pid
+    if not r3c_emit_wg_off idx_id
+      ret false
+    end
+    if not r3_ds_store_b32 R3C_VREG_ADDR rv sh_base
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    if not r3_s_waitcnt 63 7 0
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls R3C_VC_FUNC
+    vr = get r3cVarReg ulong pid
+    if eq vr 0
+      vr = r3c_alloc_vgpr pid
+      if ne get r3cErr 0 R3C_ERR_NONE
+        ret false
+      end
+    end
+    if not r3_v_mov_b32 vr r3_vreg rv
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  ret r3c_set_err R3C_ERR_UNSUPPORTED
+end
+
+fn r3c_exec_ext pos ulong wc uint to bool
+  if lt wc 6
+    ret r3c_set_err R3C_ERR_TRUNC
+  end
+  rid = get r3cW add pos 2
+  ext_op = get r3cW add pos 4
+  if not r3c_chk_id rid
+    ret false
+  end
+  dst = r3c_alloc_vgpr rid
+  if ne get r3cErr 0 R3C_ERR_NONE
+    ret false
+  end
+  if eq ext_op 29
+    rx = r3c_mat_vgpr get r3cW add pos 5 R3C_VREG_TMP0
+    if ne get r3cErr 0 R3C_ERR_NONE
+      ret false
+    end
+    if not r3_v_exp_f32 dst r3_vreg rx
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 31
+    rx = r3c_mat_vgpr get r3cW add pos 5 R3C_VREG_TMP0
+    if ne get r3cErr 0 R3C_ERR_NONE
+      ret false
+    end
+    if not r3_vop1 R3C_VOP1_SQRT_F32 dst r3_vreg rx
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 32
+    rx = r3c_mat_vgpr get r3cW add pos 5 R3C_VREG_TMP0
+    if ne get r3cErr 0 R3C_ERR_NONE
+      ret false
+    end
+    if not r3_v_rsq_f32 dst r3_vreg rx
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 40
+    if lt wc 7
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    ra = r3c_mat_vgpr get r3cW add pos 5 R3C_VREG_TMP0
+    rb = r3c_mat_vgpr get r3cW add pos 6 R3C_VREG_TMP1
+    if ne get r3cErr 0 R3C_ERR_NONE
+      ret false
+    end
+    if not r3_vop2 R3C_VOP2_MAX_F32 dst r3_vreg ra rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 50
+    if lt wc 8
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    ra = r3c_mat_vgpr get r3cW add pos 5 R3C_VREG_TMP0
+    rb = r3c_mat_vgpr get r3cW add pos 6 R3C_VREG_TMP1
+    rc = r3c_mat_vgpr get r3cW add pos 7 R3C_VREG_ADDR
+    if ne get r3cErr 0 R3C_ERR_NONE
+      ret false
+    end
+    if not r3_v_fma_f32 dst r3_vreg ra r3_vreg rb r3_vreg rc
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  ret r3c_set_err R3C_ERR_UNSUPPORTED
+end
+
+fn r3c_exec_alu op uint pos ulong wc uint to bool
+  is_u = false
+  if or eq op 124 or eq op 109 or eq op 110 or eq op 111 eq op 112
+    is_u = true
+  end
+  is_b = false
+  if or eq op 128 or eq op 129 or eq op 130 or eq op 131 or eq op 132 eq op 133
+    is_b = true
+  end
+  if or eq op 194 or eq op 195 or eq op 196 or eq op 197 or eq op 198 eq op 199
+    is_b = true
+  end
+  if or eq op 166 eq op 167
+    is_b = true
+  end
+  if and not is_u not is_b
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  if lt wc 4
+    ret r3c_set_err R3C_ERR_TRUNC
+  end
+  rid = get r3cW add pos 2
+  if not r3c_chk_id rid
+    ret false
+  end
+  dst = r3c_alloc_vgpr rid
+  if ne get r3cErr 0 R3C_ERR_NONE
+    ret false
+  end
+  if is_u
+    rs = r3c_mat_vgpr get r3cW add pos 3 R3C_VREG_TMP0
+    if ne get r3cErr 0 R3C_ERR_NONE
+      ret false
+    end
+    if eq op 124
+      if not r3_v_mov_b32 dst r3_vreg rs
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      ret true
+    end
+    if eq op 109
+      if not r3_vop1 R3C_VOP1_CVT_U32_F32 dst r3_vreg rs
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      ret true
+    end
+    if eq op 110
+      if not r3_vop1 R3C_VOP1_CVT_I32_F32 dst r3_vreg rs
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      ret true
+    end
+    if eq op 111
+      if not r3_vop1 R3C_VOP1_CVT_F32_I32 dst r3_vreg rs
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      ret true
+    end
+    if eq op 112
+      if not r3_vop1 R3C_VOP1_CVT_F32_U32 dst r3_vreg rs
+        ret r3c_set_err R3C_ERR_ENC
+      end
+      ret true
+    end
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  if lt wc 5
+    ret r3c_set_err R3C_ERR_TRUNC
+  end
+  ra = r3c_mat_vgpr get r3cW add pos 3 R3C_VREG_TMP0
+  rb = r3c_mat_vgpr get r3cW add pos 4 R3C_VREG_TMP1
+  if ne get r3cErr 0 R3C_ERR_NONE
+    ret false
+  end
+  if eq op 128
+    if not r3_v_add_nc_u32 dst r3_vreg ra rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 129
+    if not r3_v_add_f32 dst r3_vreg ra rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 130
+    if not r3_vop2 R3C_VOP2_SUB_NC_U32 dst r3_vreg ra rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 131
+    if not r3_vop2 R3C_VOP2_SUB_F32 dst r3_vreg ra rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 132
+    if not r3_v_mul_lo_u32 dst r3_vreg ra r3_vreg rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 133
+    if not r3_v_mul_f32 dst r3_vreg ra rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 196
+    if not r3_vop2 R3C_VOP2_LSHLREV_B32 dst r3_vreg rb ra
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 194
+    if not r3_vop2 R3C_VOP2_LSHRREV_B32 dst r3_vreg rb ra
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 195
+    if not r3_vop2 R3C_VOP2_ASHRREV_I32 dst r3_vreg rb ra
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if or eq op 197 eq op 166
+    if not r3_vop2 R3C_VOP2_OR_B32 dst r3_vreg ra rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 198
+    if not r3_vop2 R3C_VOP2_XOR_B32 dst r3_vreg ra rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if or eq op 199 eq op 167
+    if not r3_vop2 R3C_VOP2_AND_B32 dst r3_vreg ra rb
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  ret r3c_set_err R3C_ERR_UNSUPPORTED
+end
+
+fn r3c_exec_inst pos ulong wc uint op uint to bool
+  if or eq op 0 or eq op 5 or eq op 6 or eq op 11 eq op 14
+    ret true
+  end
+  if or eq op 17 or eq op 54 or eq op 56 or eq op 72 or eq op 246 eq op 247
+    ret true
+  end
+  if eq op 15
+    if lt wc 4
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    if ne get r3cW add pos 1 5
+      ret r3c_set_err R3C_ERR_UNSUPPORTED
+    end
+    ret r3c_chk_id get r3cW add pos 2
+  end
+  if eq op 16
+    if lt wc 3
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    if not r3c_chk_id get r3cW add pos 1
+      ret false
+    end
+    if eq get r3cW add pos 2 17
+      if lt wc 6
+        ret r3c_set_err R3C_ERR_TRUNC
+      end
+      lx = get r3cW add pos 3
+      ly = get r3cW add pos 4
+      lz = get r3cW add pos 5
+      if or eq lx 0 or eq ly 0 eq lz 0
+        ret r3c_set_err R3C_ERR_UNSUPPORTED
+      end
+      if gt mul mul ulong lx ulong ly ulong lz ulong RDNA3_MAX_WORKGROUP_SIZE
+        ret r3c_set_err R3C_ERR_UNSUPPORTED
+      end
+      put r3cLx 0 lx
+      put r3cLy 0 ly
+      put r3cLz 0 lz
+    end
+    ret true
+  end
+  if eq op 71
+    if lt wc 3
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    tid = get r3cW add pos 1
+    dec = get r3cW add pos 2
+    if not r3c_chk_id tid
+      ret false
+    end
+    if and eq dec 11 ge wc 4
+      put r3cVarBi ulong tid get r3cW add pos 3
+    end
+    if and eq dec 33 ge wc 4
+      put r3cVarBind ulong tid get r3cW add pos 3
+    end
+    ret true
+  end
+  is_ty = false
+  if or eq op 19 or eq op 20 or eq op 21 eq op 22
+    is_ty = true
+  end
+  if or eq op 23 or eq op 29 or eq op 30 eq op 33
+    is_ty = true
+  end
+  if is_ty
+    if lt wc 2
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    tid = get r3cW add pos 1
+    if not r3c_chk_id tid
+      ret false
+    end
+    put r3cTypeKind ulong tid uchar op
+    ret true
+  end
+  if eq op 28
+    if lt wc 4
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    tid = get r3cW add pos 1
+    cid = get r3cW add pos 3
+    if or not r3c_chk_id tid not r3c_chk_id cid
+      ret false
+    end
+    put r3cTypeKind ulong tid 28
+    put r3cTypeLen ulong tid get r3cConstVal ulong cid
+    ret true
+  end
+  if eq op 32
+    if lt wc 4
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    tid = get r3cW add pos 1
+    stor = get r3cW add pos 2
+    elem = get r3cW add pos 3
+    if or not r3c_chk_id tid not r3c_chk_id elem
+      ret false
+    end
+    put r3cTypeKind ulong tid 32
+    put r3cTypeStor ulong tid stor
+    put r3cTypeElem ulong tid elem
+    ret true
+  end
+  if eq op 43
+    if lt wc 4
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    cid = get r3cW add pos 2
+    if not r3c_chk_id cid
+      ret false
+    end
+    put r3cConstVal ulong cid get r3cW add pos 3
+    put r3cIsConst ulong cid 1
+    ret true
+  end
+  if eq op 59
+    if lt wc 4
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    pty = get r3cW add pos 1
+    vid = get r3cW add pos 2
+    stor = get r3cW add pos 3
+    if or not r3c_chk_id pty not r3c_chk_id vid
+      ret false
+    end
+    if eq stor 1
+      bi = get r3cVarBi ulong vid
+      if eq bi 28
+        put r3cVarCls ulong vid R3C_VC_BI_GID
+      end
+      if eq bi 27
+        put r3cVarCls ulong vid R3C_VC_BI_LID
+      end
+      if eq bi 26
+        put r3cVarCls ulong vid R3C_VC_BI_WGID
+      end
+      ret true
+    end
+    if eq stor 12
+      put r3cVarCls ulong vid R3C_VC_SSBO
+      put r3cBindCount 0 add get r3cBindCount 0 1
+      ret true
+    end
+    if eq stor 9
+      put r3cVarCls ulong vid R3C_VC_PUSH
+      ret true
+    end
+    if eq stor 4
+      put r3cVarCls ulong vid R3C_VC_WG
+      ety = get r3cTypeElem ulong pty
+      alen = uint 1
+      if and lt ulong ety R3C_MAX_IDS gt get r3cTypeLen ulong ety 0
+        alen = get r3cTypeLen ulong ety
+      end
+      off = mul div add get r3cLdsBytes 0 15 16 16
+      need = mul alen 4
+      if gt add off need R3C_LDS_MAX
+        ret r3c_set_err R3C_ERR_UNSUPPORTED
+      end
+      put r3cVarShOff ulong vid off
+      put r3cLdsBytes 0 add off need
+      ret true
+    end
+    if eq stor 7
+      put r3cVarCls ulong vid R3C_VC_FUNC
+      vr = r3c_alloc_vgpr vid
+      ret eq get r3cErr 0 R3C_ERR_NONE
+    end
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  if eq op 65
+    if lt wc 5
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    rid = get r3cW add pos 2
+    base = get r3cW add pos 3
+    if or not r3c_chk_id rid not r3c_chk_id base
+      ret false
+    end
+    bcls = get r3cVarCls ulong base
+    if or eq bcls R3C_VC_BI_GID or eq bcls R3C_VC_BI_LID eq bcls R3C_VC_BI_WGID
+      cidx = get r3cW add pos 4
+      if not r3c_chk_id cidx
+        ret false
+      end
+      put r3cVarCls ulong rid R3C_VC_AC_BI
+      put r3cAcBase ulong rid get r3cVarBi ulong base
+      put r3cAcComp ulong rid get r3cConstVal ulong cidx
+      ret true
+    end
+    if eq bcls R3C_VC_SSBO
+      idx_pos = add pos 4
+      if ge wc 6
+        idx_pos = add pos 5
+      end
+      idx_id = get r3cW idx_pos
+      if not r3c_chk_id idx_id
+        ret false
+      end
+      put r3cVarCls ulong rid R3C_VC_AC_SSBO
+      put r3cAcBase ulong rid get r3cVarBind ulong base
+      put r3cAcIdx ulong rid idx_id
+      ret true
+    end
+    if eq bcls R3C_VC_PUSH
+      idx_pos = add pos 4
+      if ge wc 6
+        idx_pos = add pos 5
+      end
+      idx_id = get r3cW idx_pos
+      if not r3c_chk_id idx_id
+        ret false
+      end
+      put r3cVarCls ulong rid R3C_VC_AC_PUSH
+      put r3cAcIdx ulong rid idx_id
+      ret true
+    end
+    if eq bcls R3C_VC_WG
+      idx_id = get r3cW add pos 4
+      if not r3c_chk_id idx_id
+        ret false
+      end
+      put r3cVarCls ulong rid R3C_VC_AC_WG
+      put r3cAcBase ulong rid get r3cVarShOff ulong base
+      put r3cAcIdx ulong rid idx_id
+      ret true
+    end
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  if eq op 61
+    ret r3c_exec_load pos wc
+  end
+  if eq op 62
+    ret r3c_exec_store pos wc
+  end
+  if eq op 12
+    ret r3c_exec_ext pos wc
+  end
+  if eq op 224
+    if not r3_s_waitcnt 0 7 0
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    if not r3_s_barrier
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 248
+    if lt wc 2
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    lid = get r3cW add pos 1
+    if not r3c_chk_id lid
+      ret false
+    end
+    ret r3c_add_label lid
+  end
+  if eq op 249
+    if lt wc 2
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    lid = get r3cW add pos 1
+    if not r3c_chk_id lid
+      ret false
+    end
+    fw = r3_get_words
+    if not r3_s_branch 0
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    ret r3c_add_fixup fw lid
+  end
+  if eq op 253
+    if not r3_s_endpgm
+      ret r3c_set_err R3C_ERR_ENC
+    end
+    put r3cHasExit 0 1
+    ret true
+  end
+  ret r3c_exec_alu op pos wc
+end
+
+fn r3c_compile_loaded nw ulong to bool
+  if lt nw 5
+    ret r3c_set_err R3C_ERR_SIZE
+  end
+  if ne get r3cW 0 R3C_SPV_MAGIC
+    ret r3c_set_err R3C_ERR_MAGIC
+  end
+  ver = get r3cW 1
+  vmaj = and shr ver 16 0xff
+  vmin = and shr ver 8 0xff
+  if or ne and ver 0xff0000ff 0 or ne vmaj 1 gt vmin 6
+    ret r3c_set_err R3C_ERR_VERSION
+  end
+  bnd = get r3cW 3
+  if or eq bnd 0 gt ulong bnd R3C_MAX_IDS
+    ret r3c_set_err R3C_ERR_BOUND
+  end
+  put r3cBound 0 bnd
+  put r3cNW 0 nw
+  pos = ulong 5
+  while lt pos nw bound 16384
+    hdr = get r3cW pos
+    wc = shr hdr 16
+    op = and hdr 65535
+    if or eq wc 0 gt add pos ulong wc nw
+      ret r3c_set_err R3C_ERR_TRUNC
+    end
+    if not r3c_exec_inst pos wc op
+      ret false
+    end
+    pos = add pos ulong wc
+  end
+  if not r3c_resolve_fixups
+    ret false
+  end
+  if or eq r3_get_words 0 eq get r3cHasExit 0 0
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  last_w = r3_get_word sub r3_get_words 1
+  exp_endpgm = or R3_ENC_SOPP shl R3_SOPP_ENDPGM 16
+  if ne last_w exp_endpgm
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  if ne r3_get_err R3_ERR_NONE
+    ret r3c_set_err R3C_ERR_ENC
+  end
+  ret true
+end
+
+fn r3c_compile_bytes spv view uchar * nbytes ulong to bool
+  r3c_reset
+  if or eq nbytes 0 or lt nbytes 20 ne and nbytes 3 0
+    ret r3c_set_err R3C_ERR_SIZE
+  end
+  nw = div nbytes 4
+  if gt nw R3C_MAX_WORDS
+    ret r3c_set_err R3C_ERR_SIZE
+  end
+  for i ulong nw bound 16384
+    bo = mul i 4
+    w0 = uint get spv bo
+    w1 = shl uint get spv add bo 1 8
+    w2 = shl uint get spv add bo 2 16
+    w3 = shl uint get spv add bo 3 24
+    put r3cW i or or w0 w1 or w2 w3
+  end
+  ret r3c_compile_loaded nw
+end
+
+fn r3c_compile_u32 words view uint * nw ulong to bool
+  r3c_reset
+  if or lt nw 5 gt nw R3C_MAX_WORDS
+    ret r3c_set_err R3C_ERR_SIZE
+  end
+  for i ulong nw bound 16384
+    put r3cW i get words i
+  end
+  ret r3c_compile_loaded nw
+end
+
+fn r3c_fill_aql pkt edit uint * kernel_obj ulong kernarg_addr ulong gx uint gy uint gz uint to bool
+  if or ne get r3cErr 0 R3C_ERR_NONE eq r3_get_words 0
+    ret r3c_set_err R3C_ERR_AQL
+  end
+  dims = uint 1
+  if or gt get r3cLz 0 1 gt gz 1
+    dims = uint 3
+  else
+    if or gt get r3cLy 0 1 gt gy 1
+      dims = uint 2
+    end
+  end
+  if not amd_aql_init pkt dims 1 RDNA3_HSA_FENCE_SCOPE_AGENT RDNA3_HSA_FENCE_SCOPE_AGENT
+    ret r3c_set_err R3C_ERR_AQL
+  end
+  if not amd_aql_set_dims pkt get r3cLx 0 get r3cLy 0 get r3cLz 0 gx gy gz
+    ret r3c_set_err R3C_ERR_AQL
+  end
+  if not amd_aql_set_mem pkt 0 get r3cLdsBytes 0
+    ret r3c_set_err R3C_ERR_AQL
+  end
+  if not amd_aql_set_kernel pkt kernel_obj kernarg_addr
+    ret r3c_set_err R3C_ERR_AQL
+  end
+  if not amd_aql_validate pkt
+    ret r3c_set_err R3C_ERR_AQL
+  end
+  ret true
+end

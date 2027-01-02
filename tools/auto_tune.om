@@ -2,34 +2,92 @@ note SPDX-License-Identifier: MIT
 note OmegaPulsar Pure-Omega Closed-Loop Image, Audio & Video Quality Analyzer / Auto-Tuner (bin/auto-tune).
 note Composes after src/img/{01_io,02_deflate,03_png}.om.
 note Usage:
-note   auto-tune --wav <file.wav>
-note   auto-tune --png <file.png>
-note   auto-tune --spv <file.spv>
+note   auto-tune --wav <file.wav> [--master-if-needed] [--out <out.wav>] [--media <om-media>] [--pipe-cmd <worker>] [--prompt <text>]
+note   auto-tune --png <file.png> [--pipe-cmd <worker>] [--prompt <text>]
+note   auto-tune --spv <file.spv> [--pipe-cmd <worker>] [--prompt <text>]
 note   auto-tune --version | --help
 
-global at_arg uchar 512
+global at_arg uchar 1024
 global at_qoi_idx uchar 256
 global at_prev_y uchar *
 global at_spv_fluma ulong 1
 global at_spv_frng ulong 1
 global at_spv_fdiff ulong 1
 
-text at_t_ver "omega-auto-tune 1.0.0\n"
-text at_t_help "Usage: auto-tune [--wav <file.wav> | --png <file.png> | --spv <file.spv> | --version | --help]\nAnalyzes 16-bit PCM WAV, PNG, or SPV1 video quality and emits a plain-text autotune block.\n"
+global at_mode ulong 1
+global at_in_path uchar 512
+global at_in_len ulong 1
+global at_master_flag ulong 1
+global at_has_out ulong 1
+global at_out_path uchar 512
+global at_out_len ulong 1
+global at_has_media ulong 1
+global at_media_path uchar 512
+global at_media_len ulong 1
+global at_has_pipe ulong 1
+global at_pipe_cmd uchar 512
+global at_pipe_cmd_len ulong 1
+global at_has_prompt ulong 1
+global at_prompt uchar 1024
+global at_prompt_len ulong 1
+
+global at_pin uchar 8
+global at_pout uchar 8
+global at_st uchar 4
+global at_av uchar 2048
+global at_av_n ulong 1
+global at_av_c ulong 1
+global at_rbuf uchar 1
+global at_chk_b uchar 1
+global at_line uchar 2048
+global at_line_n ulong 1
+global at_res_path uchar 1024
+global at_res_path_n ulong 1
+global at_cmd_buf uchar 128
+
+global at_w_verdict ulong 1
+global at_w_score ulong 1
+global at_w_sr ulong 1
+global at_w_ch ulong 1
+global at_w_dur ulong 1
+global at_w_rms ulong 1
+global at_w_peak ulong 1
+global at_w_dc ulong 1
+global at_w_clip ulong 1
+
+text at_t_ver "omega-auto-tune 1.1.0\n"
+text at_t_help "Usage: auto-tune [--wav <file.wav> [--master-if-needed] [--out <out.wav>] [--media <bin>] | --png <file.png> | --spv <file.spv>] [--pipe-cmd <worker>] [--prompt <text>] | --version | --help\nAnalyzes 16-bit PCM WAV, PNG, or SPV1 video quality and emits a plain-text autotune block.\n"
 
 text at_f_wav "--wav"
 text at_f_png "--png"
 text at_f_spv "--spv"
+text at_f_master "--master-if-needed"
+text at_f_out "--out"
+text at_f_media "--media"
+text at_f_pipe "--pipe-cmd"
+text at_f_prompt "--prompt"
 text at_f_ver "--version"
 text at_f_v "-v"
 text at_f_help "--help"
 text at_f_h "-h"
 
+text at_def_media "./bin/om-media"
+text at_devnull "/dev/null"
+text at_s_master_cmd "master"
+text at_s_master_sfx "_master.wav"
+text at_s_ready "READY"
+text at_s_quit "quit\n"
+text at_s_pcfg ":cfg "
+text at_s_psteps ":steps "
+text at_s_def_png "high contrast sharp detailed composition"
+text at_s_def_spv "smooth coherent cinematic motion"
+text at_s_def_wav "balanced clean audio"
+
 text at_t_err_hdr "error\nmessage "
 text at_t_nl "\n"
 
 text at_e_usage "usage: expected --wav <file>, --png <file>, --spv <file>, --version, or --help"
-text at_e_flag "unknown argument"
+text at_e_flag "unknown or invalid argument"
 text at_e_open "failed to read input file"
 text at_e_wav_trunc "truncated or empty wav file"
 text at_e_wav_magic "invalid wav header (expected RIFF/WAVE)"
@@ -39,6 +97,10 @@ text at_e_png_dec "invalid or unsupported png file"
 text at_e_spv_hdr "invalid or truncated spv1 header"
 text at_e_spv_frame "corrupt or truncated spv1 frame payload"
 text at_e_spv_alloc "failed to allocate spv1 frame buffer"
+text at_e_media_exec "om-media binary not found or not executable"
+text at_e_master_fail "om-media mastering failed"
+text at_e_pipe_exec "pipe worker not found or not executable"
+text at_e_pipe_fail "pipe worker failed or returned invalid response"
 
 text at_k_hdr_wav "autotune wav\n"
 text at_k_hdr_png "autotune png\n"
@@ -70,6 +132,11 @@ text at_k_wpct "white_pct "
 text at_k_tcfg "tune_cfg "
 text at_k_tsteps "tune_steps "
 text at_k_act "action "
+text at_k_mastered "mastered "
+text at_k_mpath "master_path "
+text at_k_bscore "before_score "
+text at_k_pinv "pipe_invoked "
+text at_k_ppath "pipe_path "
 
 text at_v_pass "PASS\n"
 text at_v_tune "TUNE\n"
@@ -98,7 +165,7 @@ put_t 1 at_t_nl
 end
 
 fn at_arg_eq idx ulong s view uchar * to int
-n = argread idx at_arg 0 510
+n = argread idx at_arg 0 1020
 if ne n long len s
 ret 0
 end
@@ -113,19 +180,496 @@ end
 ret 1
 end
 
-fn at_load_file idx ulong to int
-n = argread idx at_arg 0 510
-if le n 0
+fn at_load_path buf view uchar * n ulong to int
+if or eq n 0 gt n 510
 ret -1
 end
-un = ulong n
 i = ulong 0
-while lt i un bound 512
-put g_path1 i get at_arg i
+while lt i n bound 512
+put g_path1 i get buf i
 i = add i 1
 end
-put g_path1_n 0 un
+put g_path1_n 0 n
 ret file_read_all 1
+end
+
+fn at_fd_le buf view uchar * off ulong to int
+b0 = uint get buf off
+b1 = uint get buf add off 1
+b2 = uint get buf add off 2
+b3 = uint get buf add off 3
+ret int or or or b0 shl b1 8 shl b2 16 shl b3 24
+end
+
+fn at_av_reset to void
+put at_av_n 0 2
+put at_av_c 0 0
+end
+
+fn at_av_push_text s view uchar * to void
+p = get at_av_n 0
+n = len s
+if gt add add p 2 n 2046
+ret
+end
+put at_av p uchar and n 255
+put at_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 512
+put at_av add add p 2 i get s i
+i = add i 1
+end
+put at_av_n 0 add add p 2 n
+c = add get at_av_c 0 1
+put at_av_c 0 c
+put at_av 0 uchar and c 255
+put at_av 1 uchar and shr c 8 255
+end
+
+fn at_av_push_buf buf view uchar * n ulong to void
+p = get at_av_n 0
+if gt add add p 2 n 2046
+ret
+end
+put at_av p uchar and n 255
+put at_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 512
+put at_av add add p 2 i get buf i
+i = add i 1
+end
+put at_av_n 0 add add p 2 n
+c = add get at_av_c 0 1
+put at_av_c 0 c
+put at_av 0 uchar and c 255
+put at_av 1 uchar and shr c 8 255
+end
+
+fn at_check_exec path view uchar * n ulong to int
+if or eq n 0 gt n 510
+ret 0
+end
+if ne faccess path 0 n 1 0
+ret 0
+end
+fdl = fopen path 0 n O_RDONLY 0
+if lt fdl 0
+ret 0
+end
+fd = int fdl
+r = read fd at_chk_b 0 1
+ign = fclose fd
+if le r 0
+ret 0
+end
+ret 1
+end
+
+fn at_write_all fd int buf view uchar * n ulong to int
+p = ulong 0
+while lt p n bound 4096
+w = write fd buf p sub n p
+if lt w 0
+if eq w -4
+continue
+end
+ret -1
+end
+if eq w 0
+ret -1
+end
+p = add p ulong w
+end
+ret 0
+end
+
+fn at_read_line fd int to long
+n = ulong 0
+eof = int 0
+while lt n 2040 bound 4096
+r = read fd at_rbuf 0 1
+if lt r 0
+if eq r -4
+continue
+end
+ret -1
+end
+if eq r 0
+eof = int 1
+break
+end
+c = get at_rbuf 0
+if eq c 10
+break
+end
+if ne c 13
+put at_line n c
+n = add n 1
+end
+end
+if and eq eof 1 eq n 0
+put at_line_n 0 0
+ret -1
+end
+put at_line_n 0 n
+ret long n
+end
+
+fn at_line_eq s view uchar * to int
+n = get at_line_n 0
+if ne n len s
+ret 0
+end
+i = ulong 0
+while lt i n bound 64
+if ne get at_line i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn at_line_is_err to int
+n = get at_line_n 0
+if lt n 3
+ret 0
+end
+if or ne get at_line 0 69 or ne get at_line 1 82 ne get at_line 2 82
+ret 0
+end
+if eq n 3
+ret 1
+end
+c3 = get at_line 3
+if or eq c3 32 eq c3 9
+ret 1
+end
+ret 0
+end
+
+fn at_derive_master_out to void
+if ne get at_has_out 0 0
+ret
+end
+in_n = get at_in_len 0
+stem = in_n
+if gt in_n 4
+c0 = get at_in_path sub in_n 4
+c1 = get at_in_path sub in_n 3
+c2 = get at_in_path sub in_n 2
+c3 = get at_in_path sub in_n 1
+if and eq c0 46 and or eq c1 119 eq c1 87 and or eq c2 97 eq c2 65 or eq c3 118 eq c3 86
+stem = sub in_n 4
+end
+end
+sn = len at_s_master_sfx
+if gt add stem sn 510
+stem = sub 510 sn
+end
+i = ulong 0
+while lt i stem bound 512
+put at_out_path i get at_in_path i
+i = add i 1
+end
+j = ulong 0
+while lt j sn bound 32
+put at_out_path add stem j get at_s_master_sfx j
+j = add j 1
+end
+put at_out_len 0 add stem sn
+end
+
+fn at_run_master to int
+mlen = get at_media_len 0
+if eq at_check_exec at_media_path mlen 0
+at_err at_e_media_exec
+ret -1
+end
+at_av_reset
+at_av_push_buf at_media_path mlen
+at_av_push_text at_s_master_cmd
+at_av_push_buf at_in_path get at_in_len 0
+at_av_push_text at_f_out
+at_av_push_buf at_out_path get at_out_len 0
+
+pid = fork
+if lt pid 0
+at_err at_e_master_fail
+ret -1
+end
+if eq pid 0
+dn_r = fopen at_devnull 0 len at_devnull O_RDONLY 0
+if ge dn_r 0
+ign0 = dupfd int dn_r 0 0
+ign1 = fclose int dn_r
+end
+dn_w = fopen at_devnull 0 len at_devnull O_WRONLY 0
+if ge dn_w 0
+ign2 = dupfd int dn_w 1 0
+ign3 = dupfd int dn_w 2 0
+ign4 = fclose int dn_w
+end
+ex0 = execprog at_av 0 get at_av_n 0
+exit 127
+end
+w = waitpid int pid at_st 0 4 0
+while eq w -4 bound 1000
+w = waitpid int pid at_st 0 4 0
+end
+if or ne w pid or ne get at_st 0 0 ne get at_st 1 0
+at_err at_e_master_fail
+ret -1
+end
+ret 0
+end
+
+fn at_send_steps fd int steps ulong to int
+p = ulong 0
+sn = len at_s_psteps
+i = ulong 0
+while lt i sn bound 32
+put at_cmd_buf p get at_s_psteps i
+p = add p 1
+i = add i 1
+end
+if eq steps 0
+put at_cmd_buf p 48
+p = add p 1
+else
+k = ulong 0
+v = steps
+while gt v 0 bound 32
+put g_dig k uchar add 48 rem v 10
+v = div v 10
+k = add k 1
+end
+while gt k 0 bound 32
+k = sub k 1
+put at_cmd_buf p get g_dig k
+p = add p 1
+end
+end
+put at_cmd_buf p 10
+p = add p 1
+ret at_write_all fd at_cmd_buf p
+end
+
+fn at_run_pipe mode ulong cfg_idx ulong tsteps ulong to int
+put at_res_path_n 0 0
+if lt pipefds at_pin 0 8 0 0
+at_err at_e_pipe_fail
+ret -1
+end
+if lt pipefds at_pout 0 8 0 0
+c0 = fclose at_fd_le at_pin 0
+c1 = fclose at_fd_le at_pin 4
+at_err at_e_pipe_fail
+ret -1
+end
+in_r = at_fd_le at_pin 0
+in_w = at_fd_le at_pin 4
+out_r = at_fd_le at_pout 0
+out_w = at_fd_le at_pout 4
+
+at_av_reset
+at_av_push_buf at_pipe_cmd get at_pipe_cmd_len 0
+
+pid = fork
+if lt pid 0
+f0 = fclose in_r
+f1 = fclose in_w
+f2 = fclose out_r
+f3 = fclose out_w
+at_err at_e_pipe_fail
+ret -1
+end
+if eq pid 0
+if ne in_r 0
+if lt dupfd in_r 0 0 0
+exit 127
+end
+ic0 = fclose in_r
+end
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+ic1 = fclose out_w
+end
+dn_e = fopen at_devnull 0 len at_devnull O_WRONLY 0
+if ge dn_e 0
+ic2 = dupfd int dn_e 2 0
+ic3 = fclose int dn_e
+end
+ic4 = fclose in_w
+ic5 = fclose out_r
+ex0 = execprog at_av 0 get at_av_n 0
+exit 127
+end
+
+p0 = fclose in_r
+p1 = fclose out_w
+
+note Wait for READY from worker
+got_ready = int 0
+ri = ulong 0
+while lt ri 256 bound 256
+rl = at_read_line out_r
+if lt rl 0
+break
+end
+if eq at_line_is_err 1
+break
+end
+if eq at_line_eq at_s_ready 1
+got_ready = int 1
+break
+end
+ri = add ri 1
+end
+
+if eq got_ready 0
+p2 = fclose in_w
+p3 = fclose out_r
+w0 = waitpid int pid at_st 0 4 0
+while eq w0 -4 bound 1000
+w0 = waitpid int pid at_st 0 4 0
+end
+at_err at_e_pipe_fail
+ret -1
+end
+
+note Send tuned parameters + prompt + quit
+send_ok = int 1
+if eq mode 2
+if lt at_write_all in_w at_s_pcfg len at_s_pcfg 0
+send_ok = int 0
+end
+if eq send_ok 1
+if eq cfg_idx 0
+if lt at_write_all in_w at_cfg_35 len at_cfg_35 0
+send_ok = int 0
+end
+else
+if eq cfg_idx 1
+if lt at_write_all in_w at_cfg_40 len at_cfg_40 0
+send_ok = int 0
+end
+else
+if eq cfg_idx 2
+if lt at_write_all in_w at_cfg_45 len at_cfg_45 0
+send_ok = int 0
+end
+else
+if eq cfg_idx 3
+if lt at_write_all in_w at_cfg_50 len at_cfg_50 0
+send_ok = int 0
+end
+else
+if lt at_write_all in_w at_cfg_55 len at_cfg_55 0
+send_ok = int 0
+end
+end
+end
+end
+end
+end
+if eq send_ok 1
+if lt at_send_steps in_w tsteps 0
+send_ok = int 0
+end
+end
+end
+
+if eq send_ok 1
+if ne get at_has_prompt 0 0
+if lt at_write_all in_w at_prompt get at_prompt_len 0 0
+send_ok = int 0
+end
+else
+if eq mode 2
+if lt at_write_all in_w at_s_def_png len at_s_def_png 0
+send_ok = int 0
+end
+else
+if eq mode 3
+if lt at_write_all in_w at_s_def_spv len at_s_def_spv 0
+send_ok = int 0
+end
+else
+if lt at_write_all in_w at_s_def_wav len at_s_def_wav 0
+send_ok = int 0
+end
+end
+end
+end
+if eq send_ok 1
+if lt at_write_all in_w at_t_nl 1 0
+send_ok = int 0
+end
+end
+end
+
+if eq send_ok 1
+if lt at_write_all in_w at_s_quit len at_s_quit 0
+send_ok = int 0
+end
+end
+p4 = fclose in_w
+
+saw_ok = int 0
+saw_err = int 0
+if eq send_ok 1
+oi = ulong 0
+while lt oi 4096 bound 4096
+rl = at_read_line out_r
+if lt rl 0
+break
+end
+ln = get at_line_n 0
+if eq at_line_is_err 1
+saw_err = int 1
+break
+end
+note Match OK\t<id>\t<path>[\t...]
+if and ge ln 5 and eq get at_line 0 79 and eq get at_line 1 75 eq get at_line 2 9
+t2 = ulong 3
+while and lt t2 ln ne get at_line t2 9 bound 2048
+t2 = add t2 1
+end
+if lt add t2 1 ln
+ps = add t2 1
+pe = ps
+while and lt pe ln ne get at_line pe 9 bound 2048
+pe = add pe 1
+end
+pl = sub pe ps
+if and gt pl 0 lt pl 1020
+k = ulong 0
+while lt k pl bound 1024
+put at_res_path k get at_line add ps k
+k = add k 1
+end
+put at_res_path_n 0 pl
+saw_ok = int 1
+end
+end
+end
+oi = add oi 1
+end
+end
+
+p5 = fclose out_r
+w = waitpid int pid at_st 0 4 0
+while eq w -4 bound 1000
+w = waitpid int pid at_st 0 4 0
+end
+if or eq send_ok 0 or ne w pid or ne get at_st 0 0 or ne get at_st 1 0 or ne saw_err 0 eq saw_ok 0
+at_err at_e_pipe_fail
+ret -1
+end
+ret 0
 end
 
 fn at_isqrt n ulong to ulong
@@ -150,7 +694,7 @@ end
 ret res
 end
 
-fn at_analyze_wav to int
+fn at_score_wav to int
 tot = get g_in_len 0
 if le tot 44
 at_err at_e_wav_trunc
@@ -357,6 +901,52 @@ end
 end
 end
 
+put at_w_verdict 0 verdict
+put at_w_score 0 score
+put at_w_sr 0 sr
+put at_w_ch 0 ch
+put at_w_dur 0 dur_ms
+put at_w_rms 0 rms
+put at_w_peak 0 peak
+put at_w_dc 0 dc
+put at_w_clip 0 clipped
+ret 0
+end
+
+fn at_analyze_wav to int
+if ne at_score_wav 0
+ret 1
+end
+verdict = get at_w_verdict 0
+before_score = get at_w_score 0
+did_master = ulong 0
+
+if ne get at_master_flag 0 0
+if eq verdict 1
+at_derive_master_out
+if lt at_run_master 0
+ret 1
+end
+if lt at_load_path at_out_path get at_out_len 0 0
+at_err at_e_master_fail
+ret 1
+end
+if ne at_score_wav 0
+ret 1
+end
+verdict = get at_w_verdict 0
+did_master = ulong 1
+end
+end
+
+did_pipe = ulong 0
+if and ne get at_has_pipe 0 0 ne verdict 0
+if lt at_run_pipe 1 0 0 0
+ret 1
+end
+did_pipe = ulong 1
+end
+
 put_t 1 at_k_hdr_wav
 put_t 1 at_k_status
 if eq verdict 0
@@ -368,24 +958,47 @@ else
 put_t 1 at_v_fail
 end
 end
-at_kv_u64 at_k_score score
-at_kv_u64 at_k_sr sr
-at_kv_u64 at_k_ch ch
-at_kv_u64 at_k_dur dur_ms
-at_kv_u64 at_k_rms rms
-at_kv_u64 at_k_peak peak
-at_kv_u64 at_k_dc dc
-at_kv_u64 at_k_clip clipped
+at_kv_u64 at_k_score get at_w_score 0
+at_kv_u64 at_k_sr get at_w_sr 0
+at_kv_u64 at_k_ch get at_w_ch 0
+at_kv_u64 at_k_dur get at_w_dur 0
+at_kv_u64 at_k_rms get at_w_rms 0
+at_kv_u64 at_k_peak get at_w_peak 0
+at_kv_u64 at_k_dc get at_w_dc 0
+at_kv_u64 at_k_clip get at_w_clip 0
 put_t 1 at_k_act
 if eq verdict 0
 put_t 1 at_v_none
-ret 0
-end
+else
 if eq verdict 1
 put_t 1 at_v_master
+else
+put_t 1 at_v_retry
+end
+end
+if ne get at_master_flag 0 0
+at_kv_u64 at_k_mastered did_master
+if ne did_master 0
+put_t 1 at_k_mpath
+ign_mp = write 1 at_out_path 0 get at_out_len 0
+put_t 1 at_t_nl
+at_kv_u64 at_k_bscore before_score
+end
+end
+if ne get at_has_pipe 0 0
+at_kv_u64 at_k_pinv did_pipe
+if ne did_pipe 0
+put_t 1 at_k_ppath
+ign_pp = write 1 at_res_path 0 get at_res_path_n 0
+put_t 1 at_t_nl
+end
+end
+if ne did_pipe 0
 ret 0
 end
-put_t 1 at_v_retry
+if le verdict 1
+ret 0
+end
 ret 1
 end
 
@@ -543,6 +1156,14 @@ end
 end
 end
 
+did_pipe = ulong 0
+if and ne get at_has_pipe 0 0 ne verdict 0
+if lt at_run_pipe 2 cfg_idx tsteps 0
+ret 1
+end
+did_pipe = ulong 1
+end
+
 put_t 1 at_k_hdr_png
 put_t 1 at_k_status
 if eq verdict 0
@@ -585,13 +1206,27 @@ at_kv_u64 at_k_tsteps tsteps
 put_t 1 at_k_act
 if eq verdict 0
 put_t 1 at_v_none
-ret 0
-end
+else
 if eq verdict 1
 put_t 1 at_v_refine
+else
+put_t 1 at_v_retry
+end
+end
+if ne get at_has_pipe 0 0
+at_kv_u64 at_k_pinv did_pipe
+if ne did_pipe 0
+put_t 1 at_k_ppath
+ign_pp = write 1 at_res_path 0 get at_res_path_n 0
+put_t 1 at_t_nl
+end
+end
+if ne did_pipe 0
 ret 0
 end
-put_t 1 at_v_retry
+if le verdict 1
+ret 0
+end
 ret 1
 end
 
@@ -934,6 +1569,14 @@ end
 end
 end
 
+did_pipe = ulong 0
+if and ne get at_has_pipe 0 0 ne verdict 0
+if lt at_run_pipe 3 0 0 0
+ret 1
+end
+did_pipe = ulong 1
+end
+
 put_t 1 at_k_hdr_spv
 put_t 1 at_k_status
 if eq verdict 0
@@ -959,18 +1602,32 @@ at_kv_u64 at_k_flicker flicker_cnt
 put_t 1 at_k_act
 if eq verdict 0
 put_t 1 at_v_none
-ret 0
-end
+else
 if eq verdict 1
 put_t 1 at_v_refine
+else
+put_t 1 at_v_retry
+end
+end
+if ne get at_has_pipe 0 0
+at_kv_u64 at_k_pinv did_pipe
+if ne did_pipe 0
+put_t 1 at_k_ppath
+ign_pp = write 1 at_res_path 0 get at_res_path_n 0
+put_t 1 at_t_nl
+end
+end
+if ne did_pipe 0
 ret 0
 end
-put_t 1 at_v_retry
+if le verdict 1
+ret 0
+end
 ret 1
 end
 
 fn main to int
-ac = argcnt
+ac = ulong argcnt
 if le ac 1
 at_err at_e_usage
 ret 2
@@ -987,31 +1644,189 @@ end
 at_err at_e_flag
 ret 2
 end
-if ne ac 3
+
+put at_mode 0 0
+put at_in_len 0 0
+put at_master_flag 0 0
+put at_has_out 0 0
+put at_out_len 0 0
+put at_has_media 0 0
+put at_media_len 0 0
+put at_has_pipe 0 0
+put at_pipe_cmd_len 0 0
+put at_has_prompt 0 0
+put at_prompt_len 0 0
+
+ai = ulong 1
+while lt ai ac bound 64
+if or eq at_arg_eq ai at_f_wav 1 or eq at_arg_eq ai at_f_png 1 eq at_arg_eq ai at_f_spv 1
+if or ne get at_mode 0 0 ge add ai 1 ac
 at_err at_e_flag
 ret 2
 end
-if eq at_arg_eq 1 at_f_wav 1
-if lt at_load_file 2 0
+m = ulong 1
+if eq at_arg_eq ai at_f_png 1
+m = ulong 2
+else
+if eq at_arg_eq ai at_f_spv 1
+m = ulong 3
+end
+end
+vn = argread add ai 1 at_arg 0 510
+if or le vn 0 gt vn 510
+at_err at_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put at_in_path k get at_arg k
+k = add k 1
+end
+put at_in_len 0 uvn
+put at_mode 0 m
+ai = add ai 2
+else
+if eq at_arg_eq ai at_f_master 1
+if ne get at_master_flag 0 0
+at_err at_e_flag
+ret 2
+end
+put at_master_flag 0 1
+ai = add ai 1
+else
+if eq at_arg_eq ai at_f_out 1
+if or ne get at_has_out 0 0 ge add ai 1 ac
+at_err at_e_flag
+ret 2
+end
+vn = argread add ai 1 at_arg 0 510
+if or le vn 0 gt vn 510
+at_err at_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put at_out_path k get at_arg k
+k = add k 1
+end
+put at_out_len 0 uvn
+put at_has_out 0 1
+ai = add ai 2
+else
+if eq at_arg_eq ai at_f_media 1
+if or ne get at_has_media 0 0 ge add ai 1 ac
+at_err at_e_flag
+ret 2
+end
+vn = argread add ai 1 at_arg 0 510
+if or le vn 0 gt vn 510
+at_err at_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put at_media_path k get at_arg k
+k = add k 1
+end
+put at_media_len 0 uvn
+put at_has_media 0 1
+ai = add ai 2
+else
+if eq at_arg_eq ai at_f_pipe 1
+if or ne get at_has_pipe 0 0 ge add ai 1 ac
+at_err at_e_flag
+ret 2
+end
+vn = argread add ai 1 at_arg 0 510
+if or le vn 0 gt vn 510
+at_err at_e_pipe_exec
+ret 1
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 512
+put at_pipe_cmd k get at_arg k
+k = add k 1
+end
+put at_pipe_cmd_len 0 uvn
+put at_has_pipe 0 1
+ai = add ai 2
+else
+if eq at_arg_eq ai at_f_prompt 1
+if or ne get at_has_prompt 0 0 ge add ai 1 ac
+at_err at_e_flag
+ret 2
+end
+vn = argread add ai 1 at_arg 0 1020
+if or le vn 0 gt vn 1020
+at_err at_e_flag
+ret 2
+end
+uvn = ulong vn
+k = ulong 0
+while lt k uvn bound 1024
+c = get at_arg k
+if or eq c 10 or eq c 13 eq c 9
+c = uchar 32
+end
+put at_prompt k c
+k = add k 1
+end
+put at_prompt_len 0 uvn
+put at_has_prompt 0 1
+ai = add ai 2
+else
+at_err at_e_flag
+ret 2
+end
+end
+end
+end
+end
+end
+end
+
+mode = get at_mode 0
+if eq mode 0
+at_err at_e_usage
+ret 2
+end
+if and ne get at_master_flag 0 0 ne mode 1
+at_err at_e_flag
+ret 2
+end
+if and ne get at_has_out 0 0 ne mode 1
+at_err at_e_flag
+ret 2
+end
+if eq get at_has_media 0 0
+dn = len at_def_media
+k = ulong 0
+while lt k dn bound 64
+put at_media_path k get at_def_media k
+k = add k 1
+end
+put at_media_len 0 dn
+end
+if ne get at_has_pipe 0 0
+if eq at_check_exec at_pipe_cmd get at_pipe_cmd_len 0 0
+at_err at_e_pipe_exec
+ret 1
+end
+end
+
+if lt at_load_path at_in_path get at_in_len 0 0
 at_err at_e_open
 ret 1
 end
+if eq mode 1
 ret at_analyze_wav
 end
-if eq at_arg_eq 1 at_f_png 1
-if lt at_load_file 2 0
-at_err at_e_open
-ret 1
-end
+if eq mode 2
 ret at_analyze_png
 end
-if eq at_arg_eq 1 at_f_spv 1
-if lt at_load_file 2 0
-at_err at_e_open
-ret 1
-end
 ret at_analyze_spv
-end
-at_err at_e_flag
-ret 2
 end

@@ -1,0 +1,1353 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega SPIR-V 1.3 -> Intel Arc Xe2 (Xe2-HPG / Xe2-LPG) 128-bit EU Compiler.
+note Targets src/gpu/xe2_enc.om (xei_*) and populates COMPUTE_WALKER via src/gpu/xe2_arch.om (xe_*).
+note Uses XEC_ / xec_ prefixes for zero collision with xe2_arch.om, xe2_enc.om, xe_ctx.om, spv_asm.om.
+note Fail-closed on corrupt magic, bad version, truncated/oversized binaries, out-of-bounds SSA IDs,
+note unsupported opcodes, missing EOT return, or buffer overflow.
+note Live Intel Arc Xe2 silicon execution is BLOCKED_HARDWARE on non-Arc hosts.
+
+const XEC_SPV_MAGIC  uint 0x07230203
+const XEC_MAX_WORDS  ulong 16384
+const XEC_MAX_IDS    ulong 2048
+const XEC_MAX_LABELS ulong 256
+const XEC_MAX_FIXUPS ulong 512
+const XEC_MAX_REGS   uint 256
+
+const XEC_ERR_NONE        uint 0
+const XEC_ERR_MAGIC       uint 1
+const XEC_ERR_VERSION     uint 2
+const XEC_ERR_SIZE        uint 3
+const XEC_ERR_TRUNC       uint 4
+const XEC_ERR_UNSUPPORTED uint 5
+const XEC_ERR_BOUND       uint 6
+const XEC_ERR_REG         uint 7
+const XEC_ERR_FIXUP       uint 8
+const XEC_ERR_ENC         uint 9
+const XEC_ERR_WALKER      uint 10
+
+note Variable classes (xecVarCls)
+const XEC_VC_VAL      uchar 0
+const XEC_VC_BI_GID   uchar 1
+const XEC_VC_BI_LID   uchar 2
+const XEC_VC_BI_WGID  uchar 3
+const XEC_VC_SSBO     uchar 4
+const XEC_VC_PUSH     uchar 5
+const XEC_VC_WG       uchar 6
+const XEC_VC_FUNC     uchar 7
+const XEC_VC_AC_SSBO  uchar 8
+const XEC_VC_AC_PUSH  uchar 9
+const XEC_VC_AC_BI    uchar 10
+const XEC_VC_AC_WG    uchar 11
+
+note Reserved GRFs:
+note   r0 = thread payload header (WorkgroupId / EOT message header)
+note   r1 = LocalInvocationId payload
+note   r2 = LSC address register
+note   r3 = scratch temp 0
+note   r4 = scratch temp 1
+note   r5 = scratch temp 2
+note   r6..r255 = allocatable SSA GRFs
+const XEC_REG_R0    uint 0
+const XEC_REG_R1    uint 1
+const XEC_REG_ADDR  uint 2
+const XEC_REG_TMP0  uint 3
+const XEC_REG_TMP1  uint 4
+const XEC_REG_TMP2  uint 5
+const XEC_FIRST_REG uint 6
+
+note Gateway barrier message descriptor (SFID_TS non-EOT barrier signal)
+const XEC_GW_BARRIER_DESC uint 0x02000004
+
+note Compiler state
+global xecW          uint 16384
+global xecNW         ulong 1
+global xecBound      uint 1
+global xecErr        uint 1
+global xecLx         uint 1
+global xecLy         uint 1
+global xecLz         uint 1
+global xecSimd       uint 1
+global xecExec       uint 1
+global xecSlmBytes   uint 1
+global xecBindings   uint 1
+global xecNextReg    uint 1
+global xecMaxReg     uint 1
+global xecHasEntry   uchar 1
+global xecHasExit    uchar 1
+global xecAluSwsb    uint 1
+global xecSendSwsb   uint 1
+
+global xecTypeKind   uchar 2048
+global xecTypeElem   uint 2048
+global xecTypeStor   uint 2048
+global xecTypeLen    uint 2048
+global xecConstVal   uint 2048
+global xecIsConst    uchar 2048
+global xecVarCls     uchar 2048
+global xecVarBind    uint 2048
+global xecVarBi      uint 2048
+global xecVarShOff   uint 2048
+global xecVarReg     uint 2048
+global xecAcBase     uint 2048
+global xecAcIdx      uint 2048
+global xecAcComp     uint 2048
+
+global xecLblId      uint 256
+global xecLblIp      ulong 256
+global xecLblCnt     ulong 1
+global xecFixIp      ulong 512
+global xecFixLbl     uint 512
+global xecFixCnt     ulong 1
+
+fn xec_set_err code uint to bool
+  if eq get xecErr 0 XEC_ERR_NONE
+    put xecErr 0 code
+  end
+  ret false
+end
+
+fn xec_get_err to uint
+  ret get xecErr 0
+end
+
+fn xec_get_lx to uint
+  ret get xecLx 0
+end
+
+fn xec_get_ly to uint
+  ret get xecLy 0
+end
+
+fn xec_get_lz to uint
+  ret get xecLz 0
+end
+
+fn xec_get_simd to uint
+  s = get xecSimd 0
+  if eq s 0
+    ret XE_SIMD_16
+  end
+  ret s
+end
+
+fn xec_set_simd simd uint to bool
+  if eq simd XE_SIMD_16
+    put xecSimd 0 XE_SIMD_16
+    put xecExec 0 XEI_EXEC_16
+    ret true
+  end
+  if eq simd XE_SIMD_32
+    put xecSimd 0 XE_SIMD_32
+    put xecExec 0 XEI_EXEC_32
+    ret true
+  end
+  ret false
+end
+
+fn xec_get_slm_bytes to uint
+  ret get xecSlmBytes 0
+end
+
+fn xec_get_bindings to uint
+  ret get xecBindings 0
+end
+
+fn xec_get_insns to ulong
+  ret xei_get_insns
+end
+
+fn xec_get_code_bytes to ulong
+  ret mul xei_get_insns 16
+end
+
+fn xec_get_grfs to uint
+  r = add get xecMaxReg 0 1
+  if lt r 16
+    r = uint 16
+  end
+  r = mul div add r 7 8 8
+  if gt r XEC_MAX_REGS
+    r = XEC_MAX_REGS
+  end
+  ret r
+end
+
+fn xec_padded_code_bytes to ulong
+  raw = mul xei_get_insns 16
+  if eq raw 0
+    ret 0
+  end
+  ret mul div add raw 63 64 64
+end
+
+fn xec_copy_padded_code dst edit uchar * cap ulong to ulong
+  if ne get xecErr 0 XEC_ERR_NONE
+    ret 0
+  end
+  raw = mul xei_get_insns 16
+  pad = xec_padded_code_bytes
+  if or eq raw 0 or eq cap 0 gt pad cap
+    ign = xec_set_err XEC_ERR_SIZE
+    ret 0
+  end
+  got = xei_copy_code dst cap
+  if ne got raw
+    ign = xec_set_err XEC_ERR_ENC
+    ret 0
+  end
+  i = raw
+  while lt i pad bound 131072
+    put dst i 0
+    i = add i 1
+  end
+  ret pad
+end
+
+fn xec_reset to void
+  xei_reset
+  put xecErr 0 XEC_ERR_NONE
+  put xecNW 0 0
+  put xecBound 0 0
+  put xecLx 0 1
+  put xecLy 0 1
+  put xecLz 0 1
+  if eq get xecSimd 0 0
+    put xecSimd 0 XE_SIMD_16
+    put xecExec 0 XEI_EXEC_16
+  end
+  put xecSlmBytes 0 0
+  put xecBindings 0 0
+  put xecNextReg 0 XEC_FIRST_REG
+  put xecMaxReg 0 XEC_FIRST_REG
+  put xecHasEntry 0 0
+  put xecHasExit 0 0
+  put xecLblCnt 0 0
+  put xecFixCnt 0 0
+  put xecAluSwsb 0 xei_swsb 1 0 XEI_SWSB_REGDIST
+  put xecSendSwsb 0 xei_swsb 0 0 XEI_SWSB_BOTH
+  for i ulong XEC_MAX_IDS bound 2048
+    put xecTypeKind i 0
+    put xecTypeElem i 0
+    put xecTypeStor i 0
+    put xecTypeLen i 0
+    put xecConstVal i 0
+    put xecIsConst i 0
+    put xecVarCls i 0
+    put xecVarBind i 0
+    put xecVarBi i 0
+    put xecVarShOff i 0
+    put xecVarReg i 0
+    put xecAcBase i 0
+    put xecAcIdx i 0
+    put xecAcComp i 0
+  end
+end
+
+fn xec_chk_id id uint to bool
+  bnd = get xecBound 0
+  if or eq id 0 or ge id bnd ge ulong id XEC_MAX_IDS
+    ret xec_set_err XEC_ERR_BOUND
+  end
+  ret true
+end
+
+fn xec_alloc_reg id uint to uint
+  r = get xecNextReg 0
+  if ge r XEC_MAX_REGS
+    ign = xec_set_err XEC_ERR_REG
+    ret 0
+  end
+  put xecNextReg 0 add r 1
+  if gt r get xecMaxReg 0
+    put xecMaxReg 0 r
+  end
+  if lt ulong id XEC_MAX_IDS
+    put xecVarReg ulong id r
+  end
+  ret r
+end
+
+fn xec_mat_reg id uint scratch uint to uint
+  if not xec_chk_id id
+    ret 0
+  end
+  ex = get xecExec 0
+  sw = get xecAluSwsb 0
+  if ne get xecIsConst ulong id 0
+    if not xei_mov_imm ex XEI_TYPE_UD scratch get xecConstVal ulong id sw
+      ign = xec_set_err XEC_ERR_ENC
+      ret 0
+    end
+    ret scratch
+  end
+  r = get xecVarReg ulong id
+  if eq r 0
+    r = xec_alloc_reg id
+  end
+  ret r
+end
+
+fn xec_add_label lbl uint to bool
+  if not xec_chk_id lbl
+    ret false
+  end
+  cnt = get xecLblCnt 0
+  if ge cnt XEC_MAX_LABELS
+    ret xec_set_err XEC_ERR_FIXUP
+  end
+  put xecLblId cnt lbl
+  put xecLblIp cnt xei_get_insns
+  put xecLblCnt 0 add cnt 1
+  ret true
+end
+
+fn xec_add_fixup ip ulong lbl uint to bool
+  if not xec_chk_id lbl
+    ret false
+  end
+  cnt = get xecFixCnt 0
+  if ge cnt XEC_MAX_FIXUPS
+    ret xec_set_err XEC_ERR_FIXUP
+  end
+  put xecFixIp cnt ip
+  put xecFixLbl cnt lbl
+  put xecFixCnt 0 add cnt 1
+  ret true
+end
+
+fn xec_resolve_fixups to bool
+  fc = get xecFixCnt 0
+  lc = get xecLblCnt 0
+  for i ulong fc bound 512
+    fip = get xecFixIp i
+    flbl = get xecFixLbl i
+    found = false
+    tip = ulong 0
+    for j ulong lc bound 256
+      if eq get xecLblId j flbl
+        tip = get xecLblIp j
+        found = true
+        break
+      end
+    end
+    if not found
+      ret xec_set_err XEC_ERR_FIXUP
+    end
+    diff = mul sub long tip long fip 16
+    if lt diff 0
+      diff = add diff 4294967296
+    end
+    udiff = uint diff
+    pos = add mul fip 16 8
+    for b ulong 4 bound 4
+      put xeiCode add pos b uchar and shr udiff mul b 8 255
+    end
+  end
+  ret true
+end
+
+fn xec_emit_cmp_mat dt uint dst uint s0 uint s1 uint cond uint to bool
+  ex = get xecExec 0
+  sw = get xecAluSwsb 0
+  if not xei_cmp ex dt cond 0 s0 s1 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP0 1 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP1 0 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  if not xei_sel ex XEI_TYPE_UD 0 dst XEC_REG_TMP0 XEC_REG_TMP1 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  ret true
+end
+
+fn xec_emit_ssbo_addr bslot uint idx_id uint to bool
+  ex = get xecExec 0
+  sw = get xecAluSwsb 0
+  ri = xec_mat_reg idx_id XEC_REG_TMP0
+  if ne get xecErr 0 XEC_ERR_NONE
+    ret false
+  end
+  if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP1 2 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  if not xei_shl ex XEI_TYPE_UD XEC_REG_TMP1 ri XEC_REG_TMP1 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_ADDR shl bslot 16 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  if not xei_add ex XEI_TYPE_UD XEC_REG_ADDR XEC_REG_ADDR XEC_REG_TMP1 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  ret true
+end
+
+fn xec_emit_wg_off sh_base uint idx_id uint to bool
+  ex = get xecExec 0
+  sw = get xecAluSwsb 0
+  ri = xec_mat_reg idx_id XEC_REG_TMP0
+  if ne get xecErr 0 XEC_ERR_NONE
+    ret false
+  end
+  if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP1 2 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  if not xei_shl ex XEI_TYPE_UD XEC_REG_ADDR ri XEC_REG_TMP1 sw
+    ret xec_set_err XEC_ERR_ENC
+  end
+  if ne sh_base 0
+    if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP1 sh_base sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_add ex XEI_TYPE_UD XEC_REG_ADDR XEC_REG_ADDR XEC_REG_TMP1 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+  end
+  ret true
+end
+
+fn xec_exec_load pos ulong wc uint to bool
+  if lt wc 4
+    ret xec_set_err XEC_ERR_TRUNC
+  end
+  rid = get xecW add pos 2
+  pid = get xecW add pos 3
+  if or not xec_chk_id rid not xec_chk_id pid
+    ret false
+  end
+  ex = get xecExec 0
+  sw = get xecAluSwsb 0
+  ssw = get xecSendSwsb 0
+  dst = xec_alloc_reg rid
+  if ne get xecErr 0 XEC_ERR_NONE
+    ret false
+  end
+  cls = get xecVarCls ulong pid
+  if eq cls XEC_VC_AC_BI
+    bi = get xecAcBase ulong pid
+    comp = get xecAcComp ulong pid
+    if gt comp 2
+      ret xec_set_err XEC_ERR_UNSUPPORTED
+    end
+    if eq bi 28
+      ldim = get xecLx 0
+      if eq comp 1
+        ldim = get xecLy 0
+      end
+      if eq comp 2
+        ldim = get xecLz 0
+      end
+      if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP0 ldim sw
+        ret xec_set_err XEC_ERR_ENC
+      end
+      if not xei_mul ex XEI_TYPE_UD dst XEC_REG_R0 XEC_REG_TMP0 sw
+        ret xec_set_err XEC_ERR_ENC
+      end
+      if not xei_add ex XEI_TYPE_UD dst dst XEC_REG_R1 sw
+        ret xec_set_err XEC_ERR_ENC
+      end
+      ret true
+    end
+    if eq bi 27
+      if not xei_mov ex XEI_TYPE_UD dst XEC_REG_R1 sw
+        ret xec_set_err XEC_ERR_ENC
+      end
+      ret true
+    end
+    if eq bi 26
+      if not xei_mov ex XEI_TYPE_UD dst XEC_REG_R0 sw
+        ret xec_set_err XEC_ERR_ENC
+      end
+      ret true
+    end
+    ret xec_set_err XEC_ERR_UNSUPPORTED
+  end
+  if eq cls XEC_VC_AC_SSBO
+    bslot = get xecAcBase ulong pid
+    idx_id = get xecAcIdx ulong pid
+    if not xec_emit_ssbo_addr bslot idx_id
+      ret false
+    end
+    if not xei_send_ugm_load ex dst XEC_REG_ADDR 1 ssw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls XEC_VC_AC_PUSH
+    idx_id = get xecAcIdx ulong pid
+    if not xec_emit_ssbo_addr 255 idx_id
+      ret false
+    end
+    if not xei_send_ugm_load ex dst XEC_REG_ADDR 1 ssw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls XEC_VC_AC_WG
+    sh_base = get xecAcBase ulong pid
+    idx_id = get xecAcIdx ulong pid
+    if not xec_emit_wg_off sh_base idx_id
+      ret false
+    end
+    if not xei_send_slm_load ex dst XEC_REG_ADDR 1 ssw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls XEC_VC_FUNC
+    vr = get xecVarReg ulong pid
+    if eq vr 0
+      vr = xec_alloc_reg pid
+      if ne get xecErr 0 XEC_ERR_NONE
+        ret false
+      end
+    end
+    if not xei_mov ex XEI_TYPE_UD dst vr sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  ret xec_set_err XEC_ERR_UNSUPPORTED
+end
+
+fn xec_exec_store pos ulong wc uint to bool
+  if lt wc 3
+    ret xec_set_err XEC_ERR_TRUNC
+  end
+  pid = get xecW add pos 1
+  vid = get xecW add pos 2
+  if or not xec_chk_id pid not xec_chk_id vid
+    ret false
+  end
+  ex = get xecExec 0
+  sw = get xecAluSwsb 0
+  ssw = get xecSendSwsb 0
+  cls = get xecVarCls ulong pid
+  if eq cls XEC_VC_AC_SSBO
+    bslot = get xecAcBase ulong pid
+    idx_id = get xecAcIdx ulong pid
+    if not xec_emit_ssbo_addr bslot idx_id
+      ret false
+    end
+    rv = xec_mat_reg vid XEC_REG_TMP2
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_send_ugm_store ex XEC_REG_ADDR rv 1 ssw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls XEC_VC_AC_WG
+    sh_base = get xecAcBase ulong pid
+    idx_id = get xecAcIdx ulong pid
+    if not xec_emit_wg_off sh_base idx_id
+      ret false
+    end
+    rv = xec_mat_reg vid XEC_REG_TMP2
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_send_slm_store ex XEC_REG_ADDR rv 1 ssw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq cls XEC_VC_FUNC
+    rv = xec_mat_reg vid XEC_REG_TMP0
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    vr = get xecVarReg ulong pid
+    if eq vr 0
+      vr = xec_alloc_reg pid
+      if ne get xecErr 0 XEC_ERR_NONE
+        ret false
+      end
+    end
+    if not xei_mov ex XEI_TYPE_UD vr rv sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  ret xec_set_err XEC_ERR_UNSUPPORTED
+end
+
+fn xec_exec_ext pos ulong wc uint to bool
+  if lt wc 6
+    ret xec_set_err XEC_ERR_TRUNC
+  end
+  rid = get xecW add pos 2
+  ext_op = get xecW add pos 4
+  if not xec_chk_id rid
+    ret false
+  end
+  ex = get xecExec 0
+  sw = get xecAluSwsb 0
+  dst = xec_alloc_reg rid
+  if ne get xecErr 0 XEC_ERR_NONE
+    ret false
+  end
+  if eq ext_op 29
+    x = xec_mat_reg get xecW add pos 5 XEC_REG_TMP0
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_math ex XEI_TYPE_F XEI_MATH_EXP dst x sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 30
+    x = xec_mat_reg get xecW add pos 5 XEC_REG_TMP0
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_math ex XEI_TYPE_F XEI_MATH_LOG dst x sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 31
+    x = xec_mat_reg get xecW add pos 5 XEC_REG_TMP0
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_math ex XEI_TYPE_F XEI_MATH_SQRT dst x sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 32
+    x = xec_mat_reg get xecW add pos 5 XEC_REG_TMP0
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_math ex XEI_TYPE_F XEI_MATH_RSQ dst x sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 27
+    x = xec_mat_reg get xecW add pos 5 XEC_REG_TMP0
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_mov_imm ex XEI_TYPE_F XEC_REG_TMP1 0x3fb8aa3b sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_mul ex XEI_TYPE_F dst x XEC_REG_TMP1 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_math ex XEI_TYPE_F XEI_MATH_EXP dst dst sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 37
+    if lt wc 7
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    ra = xec_mat_reg get xecW add pos 5 XEC_REG_TMP0
+    rb = xec_mat_reg get xecW add pos 6 XEC_REG_TMP1
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_cmp ex XEI_TYPE_F XEI_COND_L 0 ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_sel ex XEI_TYPE_F 0 dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 40
+    if lt wc 7
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    ra = xec_mat_reg get xecW add pos 5 XEC_REG_TMP0
+    rb = xec_mat_reg get xecW add pos 6 XEC_REG_TMP1
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_cmp ex XEI_TYPE_F XEI_COND_G 0 ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_sel ex XEI_TYPE_F 0 dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq ext_op 50
+    if lt wc 8
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    ra = xec_mat_reg get xecW add pos 5 XEC_REG_TMP0
+    rb = xec_mat_reg get xecW add pos 6 XEC_REG_TMP1
+    rc = xec_mat_reg get xecW add pos 7 XEC_REG_TMP2
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_mad ex XEI_TYPE_F dst ra rb rc sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  ret xec_set_err XEC_ERR_UNSUPPORTED
+end
+
+fn xec_exec_alu op uint pos ulong wc uint to bool
+  is_u = false
+  if or eq op 124 eq op 168
+    is_u = true
+  end
+  is_b = false
+  if or eq op 128 or eq op 130 or eq op 132 or eq op 129 or eq op 131 or eq op 133 eq op 136
+    is_b = true
+  end
+  if or eq op 194 or eq op 195 or eq op 196 or eq op 197 or eq op 198 eq op 199
+    is_b = true
+  end
+  if or eq op 166 or eq op 167 eq op 169
+    is_b = true
+  end
+  if and ge op 170 le op 179
+    is_b = true
+  end
+  if or eq op 180 or eq op 182 or eq op 184 or eq op 186 or eq op 188 eq op 190
+    is_b = true
+  end
+  if and not is_u not is_b
+    ret xec_set_err XEC_ERR_UNSUPPORTED
+  end
+  if lt wc 4
+    ret xec_set_err XEC_ERR_TRUNC
+  end
+  rid = get xecW add pos 2
+  if not xec_chk_id rid
+    ret false
+  end
+  ex = get xecExec 0
+  sw = get xecAluSwsb 0
+  dst = xec_alloc_reg rid
+  if ne get xecErr 0 XEC_ERR_NONE
+    ret false
+  end
+  if eq op 124
+    rs = xec_mat_reg get xecW add pos 3 XEC_REG_TMP0
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_mov ex XEI_TYPE_UD dst rs sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 168
+    rs = xec_mat_reg get xecW add pos 3 XEC_REG_TMP0
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP1 1 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_xor ex XEI_TYPE_UD dst rs XEC_REG_TMP1 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if lt wc 5
+    ret xec_set_err XEC_ERR_TRUNC
+  end
+  ra = xec_mat_reg get xecW add pos 3 XEC_REG_TMP0
+  rb = xec_mat_reg get xecW add pos 4 XEC_REG_TMP1
+  if ne get xecErr 0 XEC_ERR_NONE
+    ret false
+  end
+  if eq op 128
+    if not xei_add ex XEI_TYPE_UD dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 130
+    if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP2 0xffffffff sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_xor ex XEI_TYPE_UD XEC_REG_TMP2 rb XEC_REG_TMP2 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_add ex XEI_TYPE_UD dst ra XEC_REG_TMP2 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP2 1 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_add ex XEI_TYPE_UD dst dst XEC_REG_TMP2 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 132
+    if not xei_mul ex XEI_TYPE_UD dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 129
+    if not xei_add ex XEI_TYPE_F dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 131
+    if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP2 0x80000000 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_xor ex XEI_TYPE_UD XEC_REG_TMP2 rb XEC_REG_TMP2 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_add ex XEI_TYPE_F dst ra XEC_REG_TMP2 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 133
+    if not xei_mul ex XEI_TYPE_F dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 136
+    if not xei_math ex XEI_TYPE_F XEI_MATH_INV XEC_REG_TMP2 rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_mul ex XEI_TYPE_F dst ra XEC_REG_TMP2 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 194
+    if not xei_shr ex XEI_TYPE_UD dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 195
+    if not xei_shr ex XEI_TYPE_D dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 196
+    if not xei_shl ex XEI_TYPE_UD dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if or eq op 197 eq op 166
+    if not xei_or ex XEI_TYPE_UD dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 198
+    if not xei_xor ex XEI_TYPE_UD dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if or eq op 199 eq op 167
+    if not xei_and ex XEI_TYPE_UD dst ra rb sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 170
+    ret xec_emit_cmp_mat XEI_TYPE_UD dst ra rb XEI_COND_Z
+  end
+  if eq op 171
+    ret xec_emit_cmp_mat XEI_TYPE_UD dst ra rb XEI_COND_NZ
+  end
+  if eq op 172
+    ret xec_emit_cmp_mat XEI_TYPE_UD dst ra rb XEI_COND_G
+  end
+  if eq op 173
+    ret xec_emit_cmp_mat XEI_TYPE_D dst ra rb XEI_COND_G
+  end
+  if eq op 174
+    ret xec_emit_cmp_mat XEI_TYPE_UD dst ra rb XEI_COND_GE
+  end
+  if eq op 175
+    ret xec_emit_cmp_mat XEI_TYPE_D dst ra rb XEI_COND_GE
+  end
+  if eq op 176
+    ret xec_emit_cmp_mat XEI_TYPE_UD dst ra rb XEI_COND_L
+  end
+  if eq op 177
+    ret xec_emit_cmp_mat XEI_TYPE_D dst ra rb XEI_COND_L
+  end
+  if eq op 178
+    ret xec_emit_cmp_mat XEI_TYPE_UD dst ra rb XEI_COND_LE
+  end
+  if eq op 179
+    ret xec_emit_cmp_mat XEI_TYPE_D dst ra rb XEI_COND_LE
+  end
+  if eq op 180
+    ret xec_emit_cmp_mat XEI_TYPE_F dst ra rb XEI_COND_Z
+  end
+  if eq op 182
+    ret xec_emit_cmp_mat XEI_TYPE_F dst ra rb XEI_COND_NZ
+  end
+  if eq op 184
+    ret xec_emit_cmp_mat XEI_TYPE_F dst ra rb XEI_COND_L
+  end
+  if eq op 186
+    ret xec_emit_cmp_mat XEI_TYPE_F dst ra rb XEI_COND_G
+  end
+  if eq op 188
+    ret xec_emit_cmp_mat XEI_TYPE_F dst ra rb XEI_COND_LE
+  end
+  if eq op 190
+    ret xec_emit_cmp_mat XEI_TYPE_F dst ra rb XEI_COND_GE
+  end
+  if eq op 169
+    if lt wc 6
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    r_f = xec_mat_reg get xecW add pos 5 XEC_REG_TMP2
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP0 0 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_cmp ex XEI_TYPE_UD XEI_COND_NZ 0 ra XEC_REG_TMP0 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_sel ex XEI_TYPE_UD 0 dst rb r_f sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  ret xec_set_err XEC_ERR_UNSUPPORTED
+end
+
+fn xec_exec_inst pos ulong wc uint op uint to bool
+  if or eq op 0 or eq op 5 or eq op 6 or eq op 11 eq op 14
+    ret true
+  end
+  if or eq op 17 or eq op 54 or eq op 56 or eq op 72 or eq op 246 eq op 247
+    ret true
+  end
+  if eq op 15
+    if lt wc 4
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    emodel = get xecW add pos 1
+    if ne emodel 5
+      ret xec_set_err XEC_ERR_UNSUPPORTED
+    end
+    eid = get xecW add pos 2
+    if not xec_chk_id eid
+      ret false
+    end
+    put xecHasEntry 0 1
+    ret true
+  end
+  if eq op 16
+    if lt wc 3
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    if ge wc 6
+      if eq get xecW add pos 2 17
+        lx = get xecW add pos 3
+        ly = get xecW add pos 4
+        lz = get xecW add pos 5
+        if or eq lx 0 or eq ly 0 eq lz 0
+          ret xec_set_err XEC_ERR_UNSUPPORTED
+        end
+        if gt mul mul ulong lx ulong ly ulong lz ulong XE_MAX_TG_THREADS
+          ret xec_set_err XEC_ERR_UNSUPPORTED
+        end
+        put xecLx 0 lx
+        put xecLy 0 ly
+        put xecLz 0 lz
+      end
+    end
+    ret true
+  end
+  if eq op 71
+    if lt wc 3
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    tid = get xecW add pos 1
+    dec = get xecW add pos 2
+    if not xec_chk_id tid
+      ret false
+    end
+    if and eq dec 11 ge wc 4
+      put xecVarBi ulong tid get xecW add pos 3
+    end
+    if and eq dec 33 ge wc 4
+      put xecVarBind ulong tid get xecW add pos 3
+    end
+    ret true
+  end
+  is_ty = false
+  if or eq op 19 or eq op 20 or eq op 21 eq op 22
+    is_ty = true
+  end
+  if or eq op 23 or eq op 29 or eq op 30 eq op 33
+    is_ty = true
+  end
+  if is_ty
+    if lt wc 2
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    tid = get xecW add pos 1
+    if not xec_chk_id tid
+      ret false
+    end
+    put xecTypeKind ulong tid uchar op
+    ret true
+  end
+  if eq op 28
+    if lt wc 4
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    tid = get xecW add pos 1
+    cid = get xecW add pos 3
+    if or not xec_chk_id tid not xec_chk_id cid
+      ret false
+    end
+    put xecTypeKind ulong tid 28
+    put xecTypeLen ulong tid get xecConstVal ulong cid
+    ret true
+  end
+  if eq op 32
+    if lt wc 4
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    tid = get xecW add pos 1
+    stor = get xecW add pos 2
+    elem = get xecW add pos 3
+    if or not xec_chk_id tid not xec_chk_id elem
+      ret false
+    end
+    put xecTypeKind ulong tid 32
+    put xecTypeStor ulong tid stor
+    put xecTypeElem ulong tid elem
+    ret true
+  end
+  if eq op 43
+    if lt wc 4
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    cid = get xecW add pos 2
+    if not xec_chk_id cid
+      ret false
+    end
+    put xecConstVal ulong cid get xecW add pos 3
+    put xecIsConst ulong cid 1
+    ret true
+  end
+  if eq op 59
+    if lt wc 4
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    pty = get xecW add pos 1
+    vid = get xecW add pos 2
+    stor = get xecW add pos 3
+    if or not xec_chk_id pty not xec_chk_id vid
+      ret false
+    end
+    if eq stor 1
+      bi = get xecVarBi ulong vid
+      if eq bi 28
+        put xecVarCls ulong vid XEC_VC_BI_GID
+      end
+      if eq bi 27
+        put xecVarCls ulong vid XEC_VC_BI_LID
+      end
+      if eq bi 26
+        put xecVarCls ulong vid XEC_VC_BI_WGID
+      end
+      ret true
+    end
+    if eq stor 12
+      put xecVarCls ulong vid XEC_VC_SSBO
+      put xecBindings 0 add get xecBindings 0 1
+      ret true
+    end
+    if eq stor 9
+      put xecVarCls ulong vid XEC_VC_PUSH
+      ret true
+    end
+    if eq stor 4
+      put xecVarCls ulong vid XEC_VC_WG
+      ety = get xecTypeElem ulong pty
+      alen = uint 1
+      if and lt ulong ety XEC_MAX_IDS gt get xecTypeLen ulong ety 0
+        alen = get xecTypeLen ulong ety
+      end
+      off = mul div add get xecSlmBytes 0 15 16 16
+      need = mul alen 4
+      if gt add off need XE_MAX_SLM_BYTES
+        ret xec_set_err XEC_ERR_UNSUPPORTED
+      end
+      put xecVarShOff ulong vid off
+      put xecSlmBytes 0 add off need
+      ret true
+    end
+    if eq stor 7
+      put xecVarCls ulong vid XEC_VC_FUNC
+      vr = xec_alloc_reg vid
+      ret eq get xecErr 0 XEC_ERR_NONE
+    end
+    ret xec_set_err XEC_ERR_UNSUPPORTED
+  end
+  if eq op 65
+    if lt wc 5
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    rid = get xecW add pos 2
+    base = get xecW add pos 3
+    if or not xec_chk_id rid not xec_chk_id base
+      ret false
+    end
+    bcls = get xecVarCls ulong base
+    if or eq bcls XEC_VC_BI_GID or eq bcls XEC_VC_BI_LID eq bcls XEC_VC_BI_WGID
+      cidx = get xecW add pos 4
+      if not xec_chk_id cidx
+        ret false
+      end
+      put xecVarCls ulong rid XEC_VC_AC_BI
+      put xecAcBase ulong rid get xecVarBi ulong base
+      put xecAcComp ulong rid get xecConstVal ulong cidx
+      ret true
+    end
+    if eq bcls XEC_VC_SSBO
+      idx_pos = add pos 4
+      if ge wc 6
+        idx_pos = add pos 5
+      end
+      idx_id = get xecW idx_pos
+      if not xec_chk_id idx_id
+        ret false
+      end
+      put xecVarCls ulong rid XEC_VC_AC_SSBO
+      put xecAcBase ulong rid get xecVarBind ulong base
+      put xecAcIdx ulong rid idx_id
+      ret true
+    end
+    if eq bcls XEC_VC_PUSH
+      idx_pos = add pos 4
+      if ge wc 6
+        idx_pos = add pos 5
+      end
+      idx_id = get xecW idx_pos
+      if not xec_chk_id idx_id
+        ret false
+      end
+      put xecVarCls ulong rid XEC_VC_AC_PUSH
+      put xecAcIdx ulong rid idx_id
+      ret true
+    end
+    if eq bcls XEC_VC_WG
+      idx_id = get xecW add pos 4
+      if not xec_chk_id idx_id
+        ret false
+      end
+      put xecVarCls ulong rid XEC_VC_AC_WG
+      put xecAcBase ulong rid get xecVarShOff ulong base
+      put xecAcIdx ulong rid idx_id
+      ret true
+    end
+    ret xec_set_err XEC_ERR_UNSUPPORTED
+  end
+  if eq op 61
+    ret xec_exec_load pos wc
+  end
+  if eq op 62
+    ret xec_exec_store pos wc
+  end
+  if eq op 12
+    ret xec_exec_ext pos wc
+  end
+  if eq op 224
+    ex = get xecExec 0
+    ssw = get xecSendSwsb 0
+    sw = get xecAluSwsb 0
+    if not xei_send ex XEI_SFID_TS 0 XEC_REG_R0 0 XEC_GW_BARRIER_DESC ssw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_sync_bar ex 0 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret true
+  end
+  if eq op 248
+    if lt wc 2
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    ret xec_add_label get xecW add pos 1
+  end
+  if eq op 249
+    if lt wc 2
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    fip = xei_get_insns
+    if not xei_jmpi 0 get xecAluSwsb 0
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret xec_add_fixup fip get xecW add pos 1
+  end
+  if eq op 250
+    if lt wc 4
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    rc = xec_mat_reg get xecW add pos 1 XEC_REG_TMP0
+    if ne get xecErr 0 XEC_ERR_NONE
+      ret false
+    end
+    ex = get xecExec 0
+    sw = get xecAluSwsb 0
+    if not xei_mov_imm ex XEI_TYPE_UD XEC_REG_TMP1 0 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xei_cmp ex XEI_TYPE_UD XEI_COND_NZ 0 rc XEC_REG_TMP1 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    fip_t = xei_get_insns
+    if not xei_jmpi 0 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    if not xec_add_fixup fip_t get xecW add pos 2
+      ret false
+    end
+    fip_f = xei_get_insns
+    if not xei_jmpi 0 sw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    ret xec_add_fixup fip_f get xecW add pos 3
+  end
+  if eq op 253
+    ex = get xecExec 0
+    ssw = get xecSendSwsb 0
+    if not xei_send_eot ex XEC_REG_R0 ssw
+      ret xec_set_err XEC_ERR_ENC
+    end
+    put xecHasExit 0 1
+    ret true
+  end
+  ret xec_exec_alu op pos wc
+end
+
+fn xec_compile_loaded nw ulong to bool
+  if lt nw 5
+    ret xec_set_err XEC_ERR_SIZE
+  end
+  if ne get xecW 0 XEC_SPV_MAGIC
+    ret xec_set_err XEC_ERR_MAGIC
+  end
+  ver = get xecW 1
+  maj = and shr ver 16 255
+  if or eq ver 0 ne maj 1
+    ret xec_set_err XEC_ERR_VERSION
+  end
+  bnd = get xecW 3
+  if or eq bnd 0 gt ulong bnd XEC_MAX_IDS
+    ret xec_set_err XEC_ERR_BOUND
+  end
+  put xecBound 0 bnd
+  put xecNW 0 nw
+  pos = ulong 5
+  while lt pos nw bound 16384
+    hdr = get xecW pos
+    wc = shr hdr 16
+    op = and hdr 65535
+    if or eq wc 0 gt add pos ulong wc nw
+      ret xec_set_err XEC_ERR_TRUNC
+    end
+    if not xec_exec_inst pos wc op
+      ret false
+    end
+    pos = add pos ulong wc
+  end
+  if not xec_resolve_fixups
+    ret false
+  end
+  if or eq xei_get_insns 0 eq get xecHasExit 0 0
+    ret xec_set_err XEC_ERR_UNSUPPORTED
+  end
+  last_idx = sub xei_get_insns 1
+  last_w0 = xei_insn_word last_idx 0
+  last_w1 = xei_insn_word last_idx 1
+  last_w2 = xei_insn_word last_idx 2
+  if or ne and last_w0 0x7f XEI_OP_SEND or eq and last_w1 XEI_EOT_BIT 0 eq and last_w2 XEI_EOT_BIT 0
+    ret xec_set_err XEC_ERR_ENC
+  end
+  if ne xei_get_err XEI_ERR_NONE
+    ret xec_set_err XEC_ERR_ENC
+  end
+  ret true
+end
+
+fn xec_compile_bytes spv view uchar * nbytes ulong to bool
+  xec_reset
+  if or eq nbytes 0 or lt nbytes 20 ne and nbytes 3 0
+    ret xec_set_err XEC_ERR_SIZE
+  end
+  nw = div nbytes 4
+  if gt nw XEC_MAX_WORDS
+    ret xec_set_err XEC_ERR_SIZE
+  end
+  for i ulong nw bound 16384
+    bo = mul i 4
+    w0 = uint get spv bo
+    w1 = shl uint get spv add bo 1 8
+    w2 = shl uint get spv add bo 2 16
+    w3 = shl uint get spv add bo 3 24
+    put xecW i or or w0 w1 or w2 w3
+  end
+  ret xec_compile_loaded nw
+end
+
+fn xec_compile_u32 words view uint * nw ulong to bool
+  xec_reset
+  if or lt nw 5 gt nw XEC_MAX_WORDS
+    ret xec_set_err XEC_ERR_SIZE
+  end
+  for i ulong nw bound 16384
+    put xecW i get words i
+  end
+  ret xec_compile_loaded nw
+end
+
+fn xec_fill_walker cw edit uint * kernel_va ulong gx uint gy uint gz uint to bool
+  if or ne get xecErr 0 XEC_ERR_NONE eq xei_get_insns 0
+    ret xec_set_err XEC_ERR_WALKER
+  end
+  xe_walker_init cw
+  if not xe_walker_set_simd cw xec_get_simd
+    ret xec_set_err XEC_ERR_WALKER
+  end
+  if not xe_walker_set_grid cw gx gy gz get xecLx 0 get xecLy 0 get xecLz 0
+    ret xec_set_err XEC_ERR_WALKER
+  end
+  if not xe_walker_set_kernel cw kernel_va
+    ret xec_set_err XEC_ERR_WALKER
+  end
+  if not xe_walker_set_slm cw get xecSlmBytes 0
+    ret xec_set_err XEC_ERR_WALKER
+  end
+  if not xe_walker_validate cw
+    ret xec_set_err XEC_ERR_WALKER
+  end
+  ret true
+end
