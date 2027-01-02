@@ -1,6 +1,6 @@
 # Getting Started with OmegaPulsar (60-Second Setup)
 
-OmegaPulsar ships as a `~1.2 MB` bundle of **8 static Linux x86-64 binaries** (`0` Python, `0` CUDA, `0` Vulkan, `0` `libc`). Because OmegaPulsar is 100% air-gapped and never phones home, you place model weights locally under `models/`.
+OmegaPulsar ships as a `~1.8 MB` bundle of **8 static Linux x86-64 binaries** (`0` Python, `0` CUDA, `0` Vulkan, `0` `libc`). Because OmegaPulsar is 100% air-gapped and never phones home, you place model weights locally under `models/`. (Want to understand how the pieces fit together? See [ARCHITECTURE.md](ARCHITECTURE.md).)
 
 ---
 
@@ -48,25 +48,32 @@ OmegaPulsar reads preset files in `models/*.tsv`. Place weights at the exact pat
 ./omegapulsar --check
 ```
 
-This checks GPU device nodes (`/dev/nvidia0`, `/dev/nvidia-uvm`), compiled Pure-Omega binaries (`bin/*`), and every preset in `models/*.tsv` so you immediately know what is ready or missing.
+This offline preflight checks three things in one command:
+1. NVIDIA device nodes (`/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm`).
+2. Compiled Pure-Omega binaries (`bin/omega-flux3-worker`, `bin/omega-ltx25-worker`, `bin/om-media`).
+3. Every `models/*.tsv` preset — reporting `preset <name> ok` when all declared weights are readable, or `preset <name> missing <first_missing_path>` so you know the exact file to place.
 
 ---
 
-## 4. Supported GPUs & VRAM Tiers
+## 4. Supported GPUs, VRAM Tiers & Backends
 
-OmegaPulsar auto-detects your NVIDIA Ada Lovelace (`sm_89`) GPU's real VRAM via NVRM and automatically chooses the fastest execution tier:
+On NVIDIA Ada Lovelace (`sm_89`), OmegaPulsar reads your GPU's real VRAM directly from NVRM and automatically picks full-resident or streamed mode (verified across 8/12/16/24 GB tiers on a stock RTX 4090):
 
-| GPU Tier | Examples | `flux3-klein` Mode | `ltx25-22b` Mode |
+| GPU Tier | Examples | `flux3-klein` (Peak VRAM / Fidelity) | `ltx25-22b` (Peak VRAM / Mode) |
 | :--- | :--- | :--- | :--- |
-| **24 GB+** | RTX 4090 | Full-resident (`0.66 s` warm) | Full-resident (`2.21 s` warm) |
-| **16 GB** | RTX 4080 / 4070 Ti Super / 4060 Ti 16 GB | Full-resident | Partial resident + async block streaming |
-| **12 GB** | RTX 4070 / 4070 Super / 4070 Ti | Full-resident (`9.78 GiB`) | Partial resident + async block streaming |
-| **8 GB** | RTX 4060 / 4060 Ti 8 GB / Laptop 4070 | Streamed Qwen3 + DiT (`6.53 GiB`) | Streamed Gemma-4 + DiT (`5.6 GiB`) |
+| **24 GB+** | RTX 4090 | `11296 MiB` full-resident · bit-exact SHA-256 (`0.66 s` warm) | `20585 MiB` full-resident + stereo audio (`2.21 s` warm) |
+| **16 GB** | RTX 4080 / 4070 Ti Super / 4060 Ti 16 GB | `11296 MiB` full-resident · bit-exact SHA-256 | `13440 MiB` partial resident + rolling block streaming |
+| **12 GB** | RTX 4070 / 4070 Super / 4070 Ti | `10016 MiB` resident · bit-exact SHA-256 | `9344 MiB` partial resident + rolling block streaming |
+| **8 GB** | RTX 4060 / 4060 Ti 8 GB / Laptop 4070 | `6688 MiB` streamed · bit-exact SHA-256 (`1024²` & `--ref` OK) | `5760 MiB` streamed DiT + Gemma-4 + stereo audio & I2V |
 
-You can also cap VRAM manually (e.g., to share your GPU with other workloads):
+Two optional flags let you control memory and GPU backend explicitly:
+
+- **`--vram <MiB>` (`2048..131072`):** Caps the VRAM budget manually (for example, to leave headroom for a desktop or another job) and forwards `OMEGAPULSAR_VRAM_MB=<N>` directly to the worker. You can also set `OMEGAPULSAR_VRAM_MB=<N>` in your shell, or click `VRAM: Auto / 16 GB / 12 GB / 8 GB` in the Studio UI.
+- **`--backend <ada|vk>`:** Defaults to `ada` (direct zero-`.so` `sm_89` workers). Pass `--backend vk` (or set `OMEGAPULSAR_BACKEND=vk`) to opt into the Vulkan 1.1 bridge (`bin/omega-{flux3,ltx25}-vk-worker`) once built — fails closed if the Vulkan worker binary is missing.
 
 ```bash
-OMEGAPULSAR_VRAM_MB=8192 ./omegapulsar --agent --model flux3-klein "golden hour Kyoto garden"
+./omegapulsar --vram 8192 --agent --model flux3-klein "golden hour Kyoto garden"
+./omegapulsar --backend vk --model flux3-klein "golden hour Kyoto garden"   # opt-in Vulkan 1.1 (when built)
 ```
 
 ---
@@ -91,6 +98,8 @@ OMEGAPULSAR_VRAM_MB=8192 ./omegapulsar --agent --model flux3-klein "golden hour 
 ./omegapulsar --agent --model ltx25-22b --size 768x512 --frames 121 --fps 24 --steps 8 "cinematic gliding shot through Kyoto maple garden, gentle solo piano"
 ./bin/om-media encode out/0002.spv --out out/0002.mp4 --audio auto
 ```
+
+`bin/om-media encode` produces universal **CAVLC H.264 + AAC-LC** MP4 files that play cleanly in browsers, phones, Discord, and QuickTime — with zero FFmpeg. The Studio UI's **Export MP4** button runs the exact same encoder automatically.
 
 ---
 

@@ -4,6 +4,11 @@
 - **Authority:** Repo-docs-only governance (zero external skills). Authoritative sources are this plan, [ENGINEERING-HANDBOOK.md](ENGINEERING-HANDBOOK.md), [ROADMAP-1.0.md](ROADMAP-1.0.md), [DIRECT-KERNEL-IO.md](DIRECT-KERNEL-IO.md), [LAWS-STATUS.tsv](LAWS-STATUS.tsv), [release/CURRENT.tsv](../release/CURRENT.tsv), and [docs/adr/](adr/).
 - **Target Hardware Contract:** Single qualified target — Linux x86-64 on `NVIDIA GeForce RTX 4090` (`24564 MiB` VRAM, Ada Lovelace `sm_89` direct-to-silicon NVRM/UVM/QMDv3.00 + Pure-Omega SASS). All other GPUs/OSes are explicitly `NOT_RUN` until qualified by an immutable receipt.
 
+> **Executive Summary (At a Glance)**
+> - **What Works Today (`PASS` / `VISUALLY_VERIFIED`):** Pure-Omega static ELFs (`8/8`, `0` Python, `0` CUDA, `0` FFmpeg) running `flux3-klein` (`Q8_0` image, `--ref`, masked edits, `0.66 s` warm) and `ltx25-22b` (`Q6_K` video + stereo audio, I2V, seamless `>5 s`, `2.21 s` warm) across **8/12/16/24 GB VRAM tiers** on RTX 4090 (`sm_89`), plus CLI `--check` / `--vram` / `--backend`, Studio UI VRAM cap & universal `om-media encode` MP4 export.
+> - **What's Ready for Hardware Testing (`PASS` host / `BLOCKED_HARDWARE` silicon):** Direct zero-`.so` foundations for **Ampere `sm_86`** (RTX 3060–3090: `sm86_arch.om`, `SM86_TEST PASS`) and **Blackwell `sm_120`** (RTX 5070–5090: `bw_arch.om`, `sm120_enc.om`, `qmd_v5.om`, `spv_sm120_cc.om`), waiting for target silicon qualification (`./build test-gpu`).
+> - **What's Next (`OPEN`):** Land PR #3 (MiniMax H3, ANIMA, MOSS-Image, refiners after `uvmctl 34` fix & `0 Python` cleanup), finish AMD RDNA 3/4 (`/dev/kfd`), Intel Arc Xe2 (`DRM_IOCTL_XE_*`), and opt-in Vulkan 1.1 (`--backend vk`) backends, then extract standalone `omega-ui` with macOS/Windows adapters.
+
 ---
 
 ## 1. Drake's Six Pillars — Current Standing & `1.0.0` Exit Criteria

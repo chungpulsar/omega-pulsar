@@ -255,9 +255,16 @@ omega-pulsar/
 - **`1.1.0`** — Omega `2.1.7` toolchain upgrade, `flux3-klein` `0.66s` warm (`512²`) / `2.45s` (`1024²`) + persistent `--daemon` mode, `ltx25-22b` `2.21s` warm video / `4.57s` + BigVGAN stereo audio (including audio connector BF16 fix, >6 s scratch fix, and RFC 9639 24 kHz FLAC rate fix), `THEME_PULSAR` relativistic cosmic UI theme, V1b SVG brand kit (`docs/BRAND-AND-LOGO.md`), and Pure-Omega `bin/om-media` vector & video suite (`fit`, `overlay`, `svg2png`, `png2spv`, `spv-edit`, `encode`) + `omegapulsar-rec --spv`.
 - **`1.2.0 (In Progress)`** — 8–24 GB VRAM tiers (`flux3-klein` bit-exact SHA-256 & `ltx25-22b` + stereo audio on RTX 4090), `--vram <MiB>`, `--check` (devices + binaries + preset weights), `--backend <ada|vk>`, `worker=` custom preset plugins, Studio UI VRAM cap cycler + `Resident / Streamed` badge + universal `om-media` Export MP4, seamless `>5 s` video (MultiDiffusion & HD cross-fade), and direct-to-silicon Ampere (`sm_86`) / Blackwell (`sm_120`) foundations (host tests `PASS`; live silicon `BLOCKED_HARDWARE`).
 
+## Help Build & Test OmegaPulsar
+
+OmegaPulsar is **100% MIT open-source**, built in the open for developers, creators, and tinkerers who want fast, private local AI with zero bloat. Whether you want to try it out, report a bug, or add a favorite model, Issues and PRs are warmly welcome!
+
+We are actively porting and supporting the community across **NVIDIA RTX 3000 / 4000 / 5000 (8–24 GB)**, **AMD Radeon (RDNA 3/4)**, **Intel Arc (Xe/Xe2)**, and **cross-OS (macOS / Windows)**. If you own an **RTX 3060–3090 (`sm_86`)**, **RTX 5070–5090 (`sm_120`)**, **AMD RX 7000/9000**, or **Intel Arc** card and want to help verify real silicon — or plug in a new `worker=` model preset — we'd love to hear from you in Issues or PRs. Start with [ARCHITECTURE.md](docs/ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Guides & Contributing
 
-- [Getting Started (60-Second Setup)](docs/GETTING-STARTED.md) — exact local weight paths, `--check` preflight, 8–24 GB VRAM tiers, and `worker=` custom presets.
+- [Architecture & Contributor Map](docs/ARCHITECTURE.md) — plain-English 4-layer diagram (`CLI`, `Studio UI`, `om-media`, pluggable GPU backends) and "Where do I make my change?" table.
+- [Getting Started (60-Second Setup)](docs/GETTING-STARTED.md) — exact local weight paths, `--check` preflight, `--vram`, `--backend`, 8–24 GB VRAM tiers, and `worker=` custom presets.
 - [Agent-Native Media Studio](docs/AGENT-STUDIO.md) — `--daemon` (`0.66 s`), `--agent`, `--pipe`, masked edits, and `bin/om-media` recipes for coding agents.
 - [Contributing](CONTRIBUTING.md) — Pure-Omega `2.1.7` rules, `0 Python`, `src/UNITS.tsv`, and verification gates.
 
