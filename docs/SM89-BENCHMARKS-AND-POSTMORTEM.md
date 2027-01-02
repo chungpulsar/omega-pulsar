@@ -31,6 +31,22 @@ Starting from a clean two-model studio (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K
 | **Userspace `.so` / `ld-linux` / `.sh` / `make`** | Dynamic ICD + C/X11 | **0 `.so`** (`5/5` static) | **0 `.so`** (`5/5` static) | **0 `.so`** (`5/5` static) | **0 `.so`, 0 `make`, 0 `/bin/sh` (`6/6` static)** | **`14/14` static ELFs + `4/4` GPU workers** (`0` `.sh`/`Makefile`/Python) | **100% Pure Omega** |
 | **`1.7.0` (`b106719` / `8618f16`) Kernel & Qualification Summary** | — | — | — | — | — | **HMMA `O(N)` FA2 (`19.3×`, `75 µs`) · Live FP8/NVFP4 Safetensors (`52/54 µs`, `0/4e-6` err) · Dual-Engine Stream-DMA (`1.28×`, `0 ULP`) · `13/13` GPU suites + `FP8_LOADER_TEST` + `9/9` runnable `test-gpu` `PASS`** | **`38/38` REQS · `137/137` Units** |
 
+### Complete Release-by-Release RTX 4090 Progression (`0.8.0` → `1.7.0`, `bench/HISTORY.tsv` & `evidence/`)
+
+| Version | Clean Receipt Commit | `flux3-klein` `512²` (matrix) | `flux3-klein` `1024²` (matrix) | `ltx25-22b` `t2v` / `i2v` (matrix) | Live GPU Suites / REQS | Key Engineering Milestone |
+|---|---|---:|---:|---:|---|---|
+| **`0.8.0`** | `105686a` / `7174a55` | `27330 ms` *(cold)* | — | `172190 ms` *(i2v cold)* | `0` `.so` (`5/5` static) | First zero-userspace direct `/dev/nvidia*` `sm_89` ELF |
+| **`1.0.0`** | `2abfac6` (`v1.0.0`) | `2934 ms` | `4568 ms` | `13841 ms` / `15361 ms` | `9/9` matrix `PASS` | Step 8 double-buffered async `STAGE` DMA & full-VRAM residency |
+| **`1.1.0`** | `cb684fc` (`v1.1.0`) | `3063 ms` *(0.66s warm)* | `4581 ms` *(2.45s warm)* | `11208 ms` / `12365 ms` *(2.21s warm)* | `9/9` matrix `PASS` | Step 9–10 kernel fusions, Q1–Q9 fidelity audit, `143.24 TF` (`86.7%`) |
+| **`1.2.0`** | `63db666` (`v1.2.0`) | `3050 ms` | `4561 ms` | `19790 ms` / `21108 ms` | `9/9` matrix `PASS` | 8–24 GB VRAM tiers, universal Export MP4, `--backend vk`, multi-arch foundations |
+| **`1.3.0`** | `ec0189d` (`v1.3.0`) | `5051 ms` *(full cold)* | `6592 ms` | `21951 ms` / `23121 ms` | `6/6` Drake's Laws `PASS` | Clean-room `om-media`, Drake's 6 Laws, local vs CI gate chain |
+| **`1.4.0`** | `547857a` (`v1.4.0`) | `5054 ms` | `6590 ms` | `22058 ms` / `23225 ms` | `9/9` matrix `PASS` | Studio UI Accept/Reject proposals, GPU worker JPEG init decode |
+| **`1.5.0`** | `1e0b90f` (`v1.5.0`) | `5123 ms` | `6736 ms` | `22676 ms` / `23777 ms` | `6/6` live GPU suites | Live RTX 4090 FP8, NVFP4, FlashAttn-2, DiT Ops, FLUX.3 Prompt Cache, Kokoro-82M |
+| **`1.6.0`** | `dcd5fb1` / `f844a15` | *(host+kernel verified)* | *(host+kernel verified)* | *(host+kernel verified)* | `8/8` GPU suites · `29/29` REQS | Embedded 8.3 KB Bezier font, `omc 2.1.7` 0 unbounded `while`, 6 `omega-space` practices, zero-wake UI |
+| **`1.7.0`** | `b106719` (`f32a40b`) | `5138 ms` *(0.66s warm)* | `6842 ms` *(2.45s warm)* | `22889 ms` / `23927 ms` *(2.21s warm)* | **`13/13` GPU suites + `FP8_LOADER_TEST` · `38/38` REQS** | **HMMA `O(N)` FA2 (`19.3×`, `75 µs`), live E2E FP8/NVFP4 Safetensors (`52/54 µs`), Dual-Engine Stream-DMA (`1.28×`, `0 ULP`), `--auto-tune`, UI Proposal Queue + TTS/mux** |
+
+> *(Note on matrix timing methodology: `1.0.0–1.2.0` matrix rows measured warm/cached model load inside `gpu_receipt`; starting at `1.3.0` (`ec0189d`), `gpu_receipt` isolated every case in a fresh cold CLI invocation with full disk weight load + prompt encode, adding ~2s cold load to `flux3-klein` and ~9s to `ltx25-22b`. Warm `--daemon` inference remains `0.66s` for `flux3-klein 512²` and `2.21s` for `ltx25-22b`.)*
+
 > [!IMPORTANT]
 > **Fair Attribution & Precision Honesty:**
 > 1. **Stage 3 (`d1b7aaf`) vs NVIDIA ICD (`eafab26`):** The initial `1.70×` speedup (`18.43s → 10.86s`) combined our `SM_89` compiler optimizations with `+1` shared-memory stride padding. The 2×2 factorial ablation (**Section 7.1**) isolates pure compiler gain on identical padded shaders as **`2.06×` DiT step (`3.19s → 1.54s`)**, **`2.36×` `Q8_0`**, and **`2.82×` `AttnHd128`**.

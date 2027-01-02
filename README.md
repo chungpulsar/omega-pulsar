@@ -81,6 +81,20 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 | `ltx25-22b` | `09_ltx_t2v` | `22889 ms` | `PASS` |
 | `ltx25-22b` | `10_ltx_i2v` | `23927 ms` | `PASS` |
 
+- **Version-by-Version RTX 4090 Progression (`0.8.0` → `1.7.0`, backed by `bench/HISTORY.tsv` & `evidence/`):**
+
+| Version | Receipt Commit | `flux3-klein` `512²` | `flux3-klein` `1024²` | `ltx25-22b` `t2v` / `i2v` | Live GPU Suites / Highlights |
+|---|---|---:|---:|---:|---|
+| **`0.8.0`** | `105686a` | `27330 ms` *(cold)* | — | `172190 ms` *(i2v)* | First zero-`.so` direct `sm_89` ELF |
+| **`1.0.0`** | `2abfac6` | `2934 ms` | `4568 ms` | `13841 ms` / `15361 ms` | Double-buffered async DMA & full-VRAM residency |
+| **`1.1.0`** | `cb684fc` | `3063 ms` *(0.66s warm)* | `4581 ms` *(2.45s warm)* | `11208 ms` / `12365 ms` | Step 9–10 kernel fusions, `143.24 TF`, `908.5 GB/s` |
+| **`1.2.0`** | `63db666` | `3050 ms` | `4561 ms` | `19790 ms` / `21108 ms` | 8–24 GB VRAM tiers, `--backend vk`, Export MP4 |
+| **`1.3.0`** | `ec0189d` | `5051 ms` *(cold CLI)* | `6592 ms` | `21951 ms` / `23121 ms` | Clean-room `om-media`, Drake's 6 Laws |
+| **`1.4.0`** | `547857a` | `5054 ms` | `6590 ms` | `22058 ms` / `23225 ms` | Studio UI Accept/Reject proposals, JPEG init decode |
+| **`1.5.0`** | `1e0b90f` | `5123 ms` | `6736 ms` | `22676 ms` / `23777 ms` | `6/6` live GPU suites (FP8, NVFP4, FA2, DiT Ops), Prompt Cache, Kokoro-82M |
+| **`1.6.0`** | `dcd5fb1` | *(kernel verified)* | *(kernel verified)* | *(kernel verified)* | `8/8` GPU suites, embedded Bezier font, `omc 2.1.7`, 6 `omega-space` practices, zero-wake UI |
+| **`1.7.0`** | `b106719` | `5138 ms` *(0.66s warm)* | `6842 ms` *(2.45s warm)* | `22889 ms` / `23927 ms` | **`13/13` GPU suites + `FP8_LOADER_TEST`, `38/38` REQS, HMMA FA2 (`19.3×`), E2E FP8/NVFP4, Stream-DMA (`1.28×`, `0 ULP`), `--auto-tune`, UI TTS/mux** |
+
 - **Live RTX 4090 `./bin/gpu-bench` Microbenchmarks (`20` iters, `9/9` `PASS`) & Live Kernel Speedups:**
   - `fp8_gemm` (`64x64x128`): `86.17 us/iter` (`PASS`)
   - `nvfp4_gemm` (`64x64x128`): `94.29 us/iter` (`PASS`)
