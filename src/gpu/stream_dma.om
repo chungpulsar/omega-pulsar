@@ -1,0 +1,497 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Shared 8-24 GB VRAM Double-Buffered Async-DMA Layer Streamer.
+note Provides:
+note   1. Double-buffered ping-pong DMA ring (2 x 16 MiB default, configurable
+note      4..64 MiB per slot, 4 KiB aligned, fail-closed on 0 or overflow).
+note   2. 8/12/16/24 GB VRAM streaming budget planner with 512 MiB desktop
+note      safety margin, computing optimal resident vs streamed layers and
+note      exact peak VRAM MiB.
+note   3. Deterministic double-buffered prefetch/consume state machine with
+note      slot alternation (0, 1, 0, 1, ...), monotonic fence tokens, and
+note      zero-stall overlap hazard checks.
+note Standalone hdr om2 module. Uses SDMA_ / sdma_ prefixes for zero collision.
+
+note =========================================================================
+note Constants: Alignment, Ring Bounds, VRAM Safety Margin, Tiers & Modes
+note =========================================================================
+const SDMA_SLOTS              ulong 2
+const SDMA_ALIGN_BYTES        ulong 4096
+const SDMA_MIB_BYTES          ulong 1048576
+const SDMA_MIN_SLOT_BYTES     ulong 4194304
+const SDMA_DEFAULT_SLOT_BYTES ulong 16777216
+const SDMA_MAX_SLOT_BYTES     ulong 67108864
+const SDMA_DEFAULT_SLOT_MB    ulong 16
+const SDMA_SAFETY_MARGIN_MB   ulong 512
+const SDMA_U64_MAX            ulong 18446744073709551615
+
+note VRAM tier classifications
+const SDMA_TIER_UNSUPPORTED   uint 0
+const SDMA_TIER_8GB           uint 1
+const SDMA_TIER_12GB          uint 2
+const SDMA_TIER_16GB          uint 3
+const SDMA_TIER_24GB_PLUS     uint 4
+
+note Streaming execution modes
+const SDMA_MODE_NONE          uint 0
+const SDMA_MODE_STREAMING     uint 1
+const SDMA_MODE_RESIDENT      uint 2
+
+note Ping-pong slot states
+const SDMA_SLOT_FREE          uint 0
+const SDMA_SLOT_PREFETCHED    uint 1
+
+note Status codes (0 = OK, non-zero = fail-closed error)
+const SDMA_OK                 int 0
+const SDMA_ERR_UNINIT         int 1
+const SDMA_ERR_SLOT_SIZE      int 2
+const SDMA_ERR_SLOT_ALIGN     int 3
+const SDMA_ERR_LAYERS         int 4
+const SDMA_ERR_LAYER_BYTES    int 5
+const SDMA_ERR_OVERFLOW       int 6
+const SDMA_ERR_VRAM           int 7
+const SDMA_ERR_RANGE          int 8
+const SDMA_ERR_SLOT_BUSY      int 9
+const SDMA_ERR_NOT_PREFETCHED int 10
+const SDMA_ERR_DUP_LAYER      int 11
+
+note =========================================================================
+note Module State Globals
+note =========================================================================
+global sdmaInit               uint 1
+global sdmaLastErr            int 1
+
+note Ring geometry
+global sdmaSlotBytes          ulong 1
+global sdmaNumLayers          ulong 1
+global sdmaLayerBytes         ulong 1
+global sdmaChunksPerLayer     ulong 1
+global sdmaTotalBytes         ulong 1
+
+note Ping-pong slot state (indexed 0..1)
+global sdmaSlotState          uint 2
+global sdmaSlotLayer          ulong 2
+global sdmaSlotFence          ulong 2
+
+note State machine cursors & telemetry
+global sdmaNextPrefetchSlot   uint 1
+global sdmaNextConsumeSlot    uint 1
+global sdmaActiveSlot         uint 1
+global sdmaFenceCounter       ulong 1
+global sdmaLastConsumedFence  ulong 1
+global sdmaPrefetchCount      ulong 1
+global sdmaConsumeCount       ulong 1
+global sdmaOverlapCount       ulong 1
+
+note Last budget plan outputs
+global sdmaPlanTier           uint 1
+global sdmaPlanMode           uint 1
+global sdmaPlanResident       ulong 1
+global sdmaPlanStreamed       ulong 1
+global sdmaPlanPeakMb         ulong 1
+global sdmaPlanUsableMb       ulong 1
+global sdmaPlanRingMb         ulong 1
+
+note =========================================================================
+note 1. Double-Buffered Ping-Pong Ring Initialization
+note =========================================================================
+
+fn sdma_ring_reset to void
+  put sdmaInit 0 0
+  put sdmaLastErr 0 SDMA_OK
+  put sdmaSlotBytes 0 0
+  put sdmaNumLayers 0 0
+  put sdmaLayerBytes 0 0
+  put sdmaChunksPerLayer 0 0
+  put sdmaTotalBytes 0 0
+  put sdmaSlotState 0 SDMA_SLOT_FREE
+  put sdmaSlotState 1 SDMA_SLOT_FREE
+  put sdmaSlotLayer 0 0
+  put sdmaSlotLayer 1 0
+  put sdmaSlotFence 0 0
+  put sdmaSlotFence 1 0
+  put sdmaNextPrefetchSlot 0 0
+  put sdmaNextConsumeSlot 0 0
+  put sdmaActiveSlot 0 0
+  put sdmaFenceCounter 0 0
+  put sdmaLastConsumedFence 0 0
+  put sdmaPrefetchCount 0 0
+  put sdmaConsumeCount 0 0
+  put sdmaOverlapCount 0 0
+end
+
+fn sdma_ring_init slot_bytes ulong num_layers ulong layer_bytes ulong to int
+  sdma_ring_reset
+
+  if eq slot_bytes 0
+    put sdmaLastErr 0 SDMA_ERR_SLOT_SIZE
+    ret SDMA_ERR_SLOT_SIZE
+  end
+  if ne rem slot_bytes SDMA_ALIGN_BYTES 0
+    put sdmaLastErr 0 SDMA_ERR_SLOT_ALIGN
+    ret SDMA_ERR_SLOT_ALIGN
+  end
+  if lt slot_bytes SDMA_MIN_SLOT_BYTES
+    put sdmaLastErr 0 SDMA_ERR_SLOT_SIZE
+    ret SDMA_ERR_SLOT_SIZE
+  end
+  if gt slot_bytes SDMA_MAX_SLOT_BYTES
+    put sdmaLastErr 0 SDMA_ERR_SLOT_SIZE
+    ret SDMA_ERR_SLOT_SIZE
+  end
+  if eq num_layers 0
+    put sdmaLastErr 0 SDMA_ERR_LAYERS
+    ret SDMA_ERR_LAYERS
+  end
+  if eq layer_bytes 0
+    put sdmaLastErr 0 SDMA_ERR_LAYER_BYTES
+    ret SDMA_ERR_LAYER_BYTES
+  end
+
+  note Fail-closed overflow check on num_layers * layer_bytes
+  max_lb = div SDMA_U64_MAX num_layers
+  if gt layer_bytes max_lb
+    put sdmaLastErr 0 SDMA_ERR_OVERFLOW
+    ret SDMA_ERR_OVERFLOW
+  end
+
+  note Fail-closed overflow check on ceil(layer_bytes / slot_bytes)
+  if gt layer_bytes sub SDMA_U64_MAX slot_bytes
+    put sdmaLastErr 0 SDMA_ERR_OVERFLOW
+    ret SDMA_ERR_OVERFLOW
+  end
+
+  chunks = div add layer_bytes sub slot_bytes 1 slot_bytes
+  total_b = mul num_layers layer_bytes
+
+  put sdmaSlotBytes 0 slot_bytes
+  put sdmaNumLayers 0 num_layers
+  put sdmaLayerBytes 0 layer_bytes
+  put sdmaChunksPerLayer 0 chunks
+  put sdmaTotalBytes 0 total_b
+  put sdmaInit 0 1
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+note =========================================================================
+note 2. Shared 8-24 GB VRAM Streaming Budget Planner (512 MiB Safety Margin)
+note =========================================================================
+
+fn sdma_plan_reset to void
+  put sdmaPlanTier 0 SDMA_TIER_UNSUPPORTED
+  put sdmaPlanMode 0 SDMA_MODE_NONE
+  put sdmaPlanResident 0 0
+  put sdmaPlanStreamed 0 0
+  put sdmaPlanPeakMb 0 0
+  put sdmaPlanUsableMb 0 0
+  put sdmaPlanRingMb 0 0
+end
+
+fn sdma_vram_tier vram_mb ulong to uint
+  if lt vram_mb 8192
+    ret SDMA_TIER_UNSUPPORTED
+  end
+  if lt vram_mb 12288
+    ret SDMA_TIER_8GB
+  end
+  if lt vram_mb 16384
+    ret SDMA_TIER_12GB
+  end
+  if lt vram_mb 24576
+    ret SDMA_TIER_16GB
+  end
+  ret SDMA_TIER_24GB_PLUS
+end
+
+note Returns exact peak VRAM MiB on success, or 0 on fail-closed error.
+note Uses configured ring slot_bytes when initialized, or 16 MiB default slot.
+fn sdma_plan_budget vram_free_mb ulong fixed_overhead_mb ulong num_layers ulong layer_mb ulong to ulong
+  sdma_plan_reset
+
+  if eq num_layers 0
+    put sdmaLastErr 0 SDMA_ERR_LAYERS
+    ret 0
+  end
+  if eq layer_mb 0
+    put sdmaLastErr 0 SDMA_ERR_LAYER_BYTES
+    ret 0
+  end
+  if le vram_free_mb SDMA_SAFETY_MARGIN_MB
+    put sdmaLastErr 0 SDMA_ERR_VRAM
+    ret 0
+  end
+
+  note Compute 2-slot ping-pong ring footprint in MiB (ceil)
+  slot_mb = SDMA_DEFAULT_SLOT_MB
+  if ne get sdmaInit 0 0
+    sb = get sdmaSlotBytes 0
+    slot_mb = div add sb sub SDMA_MIB_BYTES 1 SDMA_MIB_BYTES
+  end
+  ring_mb = mul SDMA_SLOTS slot_mb
+
+  note Overflow check on fixed_overhead_mb + ring_mb
+  if gt fixed_overhead_mb sub SDMA_U64_MAX ring_mb
+    put sdmaLastErr 0 SDMA_ERR_OVERFLOW
+    ret 0
+  end
+  min_req_mb = add fixed_overhead_mb ring_mb
+
+  usable_mb = sub vram_free_mb SDMA_SAFETY_MARGIN_MB
+  if lt usable_mb min_req_mb
+    put sdmaLastErr 0 SDMA_ERR_VRAM
+    ret 0
+  end
+
+  note Overflow check on num_layers * layer_mb
+  if gt layer_mb div SDMA_U64_MAX num_layers
+    put sdmaLastErr 0 SDMA_ERR_OVERFLOW
+    ret 0
+  end
+  total_layers_mb = mul num_layers layer_mb
+
+  avail_mb = sub usable_mb fixed_overhead_mb
+  res_layers = ulong 0
+  strm_layers = ulong 0
+  peak_mb = ulong 0
+  mode = SDMA_MODE_STREAMING
+
+  if ge avail_mb total_layers_mb
+    res_layers = num_layers
+    strm_layers = ulong 0
+    peak_mb = add fixed_overhead_mb total_layers_mb
+    mode = SDMA_MODE_RESIDENT
+  else
+    rem_mb = sub avail_mb ring_mb
+    res_layers = div rem_mb layer_mb
+    if ge res_layers num_layers
+      res_layers = sub num_layers 1
+    end
+    strm_layers = sub num_layers res_layers
+    peak_mb = add add fixed_overhead_mb mul res_layers layer_mb ring_mb
+    mode = SDMA_MODE_STREAMING
+  end
+
+  put sdmaPlanTier 0 sdma_vram_tier vram_free_mb
+  put sdmaPlanMode 0 mode
+  put sdmaPlanResident 0 res_layers
+  put sdmaPlanStreamed 0 strm_layers
+  put sdmaPlanPeakMb 0 peak_mb
+  put sdmaPlanUsableMb 0 usable_mb
+  put sdmaPlanRingMb 0 ring_mb
+  put sdmaLastErr 0 SDMA_OK
+  ret peak_mb
+end
+
+note =========================================================================
+note 3. Deterministic Double-Buffered Prefetch / Consume State Machine
+note =========================================================================
+
+fn sdma_step_prefetch layer_idx ulong to int
+  if eq get sdmaInit 0 0
+    put sdmaLastErr 0 SDMA_ERR_UNINIT
+    ret SDMA_ERR_UNINIT
+  end
+  if ge layer_idx get sdmaNumLayers 0
+    put sdmaLastErr 0 SDMA_ERR_RANGE
+    ret SDMA_ERR_RANGE
+  end
+
+  note Reject duplicate in-flight prefetch for the same layer
+  if eq get sdmaSlotState 0 SDMA_SLOT_PREFETCHED
+    if eq get sdmaSlotLayer 0 layer_idx
+      put sdmaLastErr 0 SDMA_ERR_DUP_LAYER
+      ret SDMA_ERR_DUP_LAYER
+    end
+  end
+  if eq get sdmaSlotState 1 SDMA_SLOT_PREFETCHED
+    if eq get sdmaSlotLayer 1 layer_idx
+      put sdmaLastErr 0 SDMA_ERR_DUP_LAYER
+      ret SDMA_ERR_DUP_LAYER
+    end
+  end
+
+  slot = ulong get sdmaNextPrefetchSlot 0
+  if ne get sdmaSlotState slot SDMA_SLOT_FREE
+    put sdmaLastErr 0 SDMA_ERR_SLOT_BUSY
+    ret SDMA_ERR_SLOT_BUSY
+  end
+
+  fence = add get sdmaFenceCounter 0 1
+  put sdmaFenceCounter 0 fence
+  put sdmaSlotState slot SDMA_SLOT_PREFETCHED
+  put sdmaSlotLayer slot layer_idx
+  put sdmaSlotFence slot fence
+  put sdmaPrefetchCount 0 add get sdmaPrefetchCount 0 1
+
+  if eq slot 0
+    put sdmaNextPrefetchSlot 0 1
+  else
+    put sdmaNextPrefetchSlot 0 0
+  end
+
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+fn sdma_step_consume layer_idx ulong to int
+  if eq get sdmaInit 0 0
+    put sdmaLastErr 0 SDMA_ERR_UNINIT
+    ret SDMA_ERR_UNINIT
+  end
+  if ge layer_idx get sdmaNumLayers 0
+    put sdmaLastErr 0 SDMA_ERR_RANGE
+    ret SDMA_ERR_RANGE
+  end
+
+  slot = ulong get sdmaNextConsumeSlot 0
+  if ne get sdmaSlotState slot SDMA_SLOT_PREFETCHED
+    put sdmaLastErr 0 SDMA_ERR_NOT_PREFETCHED
+    ret SDMA_ERR_NOT_PREFETCHED
+  end
+  if ne get sdmaSlotLayer slot layer_idx
+    put sdmaLastErr 0 SDMA_ERR_NOT_PREFETCHED
+    ret SDMA_ERR_NOT_PREFETCHED
+  end
+
+  other = ulong 1
+  if eq slot 1
+    other = ulong 0
+  end
+  if eq get sdmaSlotState other SDMA_SLOT_PREFETCHED
+    put sdmaOverlapCount 0 add get sdmaOverlapCount 0 1
+  end
+
+  fence = get sdmaSlotFence slot
+  put sdmaActiveSlot 0 uint slot
+  put sdmaLastConsumedFence 0 fence
+  put sdmaSlotState slot SDMA_SLOT_FREE
+  put sdmaSlotLayer slot 0
+  put sdmaSlotFence slot 0
+  put sdmaConsumeCount 0 add get sdmaConsumeCount 0 1
+
+  if eq slot 0
+    put sdmaNextConsumeSlot 0 1
+  else
+    put sdmaNextConsumeSlot 0 0
+  end
+
+  put sdmaLastErr 0 SDMA_OK
+  ret SDMA_OK
+end
+
+note =========================================================================
+note 4. Telemetry & Inspection Accessors
+note =========================================================================
+
+fn sdma_last_err to int
+  ret get sdmaLastErr 0
+end
+
+fn sdma_is_init to uint
+  ret get sdmaInit 0
+end
+
+fn sdma_slot_bytes to ulong
+  ret get sdmaSlotBytes 0
+end
+
+fn sdma_ring_total_bytes to ulong
+  ret mul SDMA_SLOTS get sdmaSlotBytes 0
+end
+
+fn sdma_num_layers to ulong
+  ret get sdmaNumLayers 0
+end
+
+fn sdma_layer_bytes to ulong
+  ret get sdmaLayerBytes 0
+end
+
+fn sdma_chunks_per_layer to ulong
+  ret get sdmaChunksPerLayer 0
+end
+
+fn sdma_total_bytes to ulong
+  ret get sdmaTotalBytes 0
+end
+
+fn sdma_active_slot to uint
+  ret get sdmaActiveSlot 0
+end
+
+fn sdma_next_prefetch_slot to uint
+  ret get sdmaNextPrefetchSlot 0
+end
+
+fn sdma_next_consume_slot to uint
+  ret get sdmaNextConsumeSlot 0
+end
+
+fn sdma_slot_state slot ulong to uint
+  if ge slot SDMA_SLOTS
+    ret SDMA_SLOT_FREE
+  end
+  ret get sdmaSlotState slot
+end
+
+fn sdma_slot_layer slot ulong to ulong
+  if ge slot SDMA_SLOTS
+    ret 0
+  end
+  ret get sdmaSlotLayer slot
+end
+
+fn sdma_slot_fence slot ulong to ulong
+  if ge slot SDMA_SLOTS
+    ret 0
+  end
+  ret get sdmaSlotFence slot
+end
+
+fn sdma_fence_counter to ulong
+  ret get sdmaFenceCounter 0
+end
+
+fn sdma_last_consumed_fence to ulong
+  ret get sdmaLastConsumedFence 0
+end
+
+fn sdma_prefetch_count to ulong
+  ret get sdmaPrefetchCount 0
+end
+
+fn sdma_consume_count to ulong
+  ret get sdmaConsumeCount 0
+end
+
+fn sdma_overlap_count to ulong
+  ret get sdmaOverlapCount 0
+end
+
+fn sdma_plan_tier to uint
+  ret get sdmaPlanTier 0
+end
+
+fn sdma_plan_mode to uint
+  ret get sdmaPlanMode 0
+end
+
+fn sdma_plan_resident_layers to ulong
+  ret get sdmaPlanResident 0
+end
+
+fn sdma_plan_streamed_layers to ulong
+  ret get sdmaPlanStreamed 0
+end
+
+fn sdma_plan_peak_vram_mb to ulong
+  ret get sdmaPlanPeakMb 0
+end
+
+fn sdma_plan_usable_vram_mb to ulong
+  ret get sdmaPlanUsableMb 0
+end
+
+fn sdma_plan_ring_mb to ulong
+  ret get sdmaPlanRingMb 0
+end

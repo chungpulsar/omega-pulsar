@@ -1,0 +1,462 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + 8 negative-control mutants for:
+note   src/gpu/tts_kokoro.om (Kokoro-82M local 24 kHz TTS foundation: 4-voice
+note   registry, ASCII phoneme/grapheme tokenizer with speed 0.5..2.0 scaling,
+note   encoder/predictor/vocoder tensor manifest validator, 2/4/8 GB VRAM budget
+note   planner, and 24 kHz stereo formant/iSTFTNet host vocoder verified by
+note   music_verify_wav).
+
+text t_kok_pass   "TTS_KOKORO_TEST PASS\n"
+text t_kok_fail   "TTS_KOKORO_TEST FAIL step="
+text t_kok_v0     "af_heart"
+text t_kok_v1     "am_adam"
+text t_kok_v2     "bf_emma"
+text t_kok_v3     "bm_george"
+text t_kok_vbad   "zf_unknown"
+text t_kok_sample "Hello world!"
+text t_kok_spaces "    "
+
+fn kok_test_fail step ulong to int
+  ign = write 2 t_kok_fail 0 len t_kok_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn kok_test_populate_manifest dt uint skip_voc_post bool trunc_voc_post bool to int
+  kok_manifest_reset
+  eb = kok_dtype_bytes dt
+  if eq eb 0
+    ret KOK_ERR_TENSOR_SIZE
+  end
+
+  rc = kok_manifest_add kokT_bert_emb len kokT_bert_emb KOK_VOCAB_SIZE KOK_BERT_EMB_DIM 1 mul mul KOK_VOCAB_SIZE KOK_BERT_EMB_DIM eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_bert_map len kokT_bert_map KOK_BERT_HIDDEN KOK_BERT_EMB_DIM 1 mul mul KOK_BERT_HIDDEN KOK_BERT_EMB_DIM eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_bert_q len kokT_bert_q KOK_BERT_HIDDEN KOK_BERT_HIDDEN 1 mul mul KOK_BERT_HIDDEN KOK_BERT_HIDDEN eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_bert_ffn len kokT_bert_ffn KOK_BERT_FFN KOK_BERT_HIDDEN 1 mul mul KOK_BERT_FFN KOK_BERT_HIDDEN eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_bert_proj len kokT_bert_proj KOK_TEXT_ENC_DIM KOK_BERT_HIDDEN 1 mul mul KOK_TEXT_ENC_DIM KOK_BERT_HIDDEN eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_text_emb len kokT_text_emb KOK_VOCAB_SIZE KOK_TEXT_ENC_DIM 1 mul mul KOK_VOCAB_SIZE KOK_TEXT_ENC_DIM eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_pred_te_lstm len kokT_pred_te_lstm KOK_PRED_LSTM_IH KOK_BERT_HIDDEN 1 mul mul KOK_PRED_LSTM_IH KOK_BERT_HIDDEN eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_pred_lstm len kokT_pred_lstm KOK_PRED_LSTM_IH KOK_BERT_HIDDEN 1 mul mul KOK_PRED_LSTM_IH KOK_BERT_HIDDEN eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_pred_dur len kokT_pred_dur KOK_PRED_DUR_OUT KOK_PRED_HIDDEN 1 mul mul KOK_PRED_DUR_OUT KOK_PRED_HIDDEN eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_pred_f0 len kokT_pred_f0 1 KOK_PRED_HIDDEN 1 mul KOK_PRED_HIDDEN eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_pred_n len kokT_pred_n 1 KOK_PRED_HIDDEN 1 mul KOK_PRED_HIDDEN eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_dec_enc len kokT_dec_enc KOK_DEC_DIM KOK_DEC_IN_CH 3 mul mul mul KOK_DEC_DIM KOK_DEC_IN_CH 3 eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_voc_ups0 len kokT_voc_ups0 KOK_DEC_DIM KOK_VOC_UPS_CH 20 mul mul mul KOK_DEC_DIM KOK_VOC_UPS_CH 20 eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_manifest_add kokT_voc_res0 len kokT_voc_res0 KOK_VOC_UPS_CH KOK_VOC_UPS_CH 3 mul mul mul KOK_VOC_UPS_CH KOK_VOC_UPS_CH 3 eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  if not skip_voc_post
+    vp_bytes = mul mul mul KOK_VOC_ISTFT_BINS KOK_VOC_POST_CH 7 eb
+    if trunc_voc_post
+      vp_bytes = sub vp_bytes 16
+    end
+    rc = kok_manifest_add kokT_voc_post len kokT_voc_post KOK_VOC_ISTFT_BINS KOK_VOC_POST_CH 7 vp_bytes dt
+    if ne rc KOK_OK
+      ret rc
+    end
+  end
+  rc = kok_manifest_add kokT_style_pack len kokT_style_pack KOK_VOICE_COUNT KOK_STYLE_DIM 1 mul mul KOK_VOICE_COUNT KOK_STYLE_DIM eb dt
+  if ne rc KOK_OK
+    ret rc
+  end
+  ret KOK_OK
+end
+
+fn test_kokoro_voices_and_spec to int
+  if ne KOK_SAMPLE_RATE 24000
+    ret kok_test_fail 1
+  end
+  if ne KOK_HOP_SAMPLES 300
+    ret kok_test_fail 2
+  end
+  if ne div KOK_SAMPLE_RATE KOK_HOP_SAMPLES KOK_FRAME_HZ
+    ret kok_test_fail 3
+  end
+  if ne KOK_PARAMS_M 82
+    ret kok_test_fail 4
+  end
+  if ne KOK_STYLE_DIM 512
+    ret kok_test_fail 5
+  end
+
+  if ne kok_voice_id t_kok_v0 len t_kok_v0 int KOK_VOICE_AF_HEART
+    ret kok_test_fail 6
+  end
+  if ne kok_voice_id t_kok_v1 len t_kok_v1 int KOK_VOICE_AM_ADAM
+    ret kok_test_fail 7
+  end
+  if ne kok_voice_id t_kok_v2 len t_kok_v2 int KOK_VOICE_BF_EMMA
+    ret kok_test_fail 8
+  end
+  if ne kok_voice_id t_kok_v3 len t_kok_v3 int KOK_VOICE_BM_GEORGE
+    ret kok_test_fail 9
+  end
+
+  if ne kok_voice_pitch_hz KOK_VOICE_AF_HEART 210
+    ret kok_test_fail 10
+  end
+  if ne kok_voice_pitch_hz KOK_VOICE_AM_ADAM 115
+    ret kok_test_fail 11
+  end
+  if ne kok_voice_pitch_hz KOK_VOICE_BF_EMMA 225
+    ret kok_test_fail 12
+  end
+  if ne kok_voice_pitch_hz KOK_VOICE_BM_GEORGE 105
+    ret kok_test_fail 13
+  end
+  ret 0
+end
+
+fn test_kokoro_tokenizer_and_speed to int
+  ph0 = new uint 64 0
+  dur0 = new ulong 64 0
+  rc = kok_tokenize_text t_kok_sample len t_kok_sample f64 1.0 ph0 dur0
+  if ne rc KOK_OK
+    ret kok_test_fail 20
+  end
+  ntoks_10 = kok_tok_count
+  frames_10 = kok_tok_total_frames
+  if ne ntoks_10 12
+    ret kok_test_fail 21
+  end
+  if eq frames_10 0
+    ret kok_test_fail 22
+  end
+  if ne get ph0 0 KOK_PH_FRICATIVE
+    ret kok_test_fail 23
+  end
+  if ne get ph0 1 KOK_PH_VOWEL_E
+    ret kok_test_fail 24
+  end
+  if ne get ph0 11 KOK_PH_PAUSE
+    ret kok_test_fail 25
+  end
+
+  note Slower speed (0.75) yields more frames; faster speed (1.5) yields fewer frames
+  ph_slow = new uint 64 0
+  dur_slow = new ulong 64 0
+  rc = kok_tokenize_text t_kok_sample len t_kok_sample f64 0.75 ph_slow dur_slow
+  if ne rc KOK_OK
+    ret kok_test_fail 26
+  end
+  frames_075 = kok_tok_total_frames
+  if le frames_075 frames_10
+    ret kok_test_fail 27
+  end
+
+  ph_fast = new uint 64 0
+  dur_fast = new ulong 64 0
+  rc = kok_tokenize_text t_kok_sample len t_kok_sample f64 1.5 ph_fast dur_fast
+  if ne rc KOK_OK
+    ret kok_test_fail 28
+  end
+  frames_150 = kok_tok_total_frames
+  if ge frames_150 frames_10
+    ret kok_test_fail 29
+  end
+  ret 0
+end
+
+fn test_kokoro_manifest_and_vram to int
+  note BF16 full manifest
+  rc = kok_test_populate_manifest KOK_DT_BF16 false false
+  if ne rc KOK_OK
+    ret kok_test_fail 30
+  end
+  rc = kok_validate_tensors
+  if ne rc KOK_OK
+    ret kok_test_fail 31
+  end
+  if ne kok_val_checked_count 16
+    ret kok_test_fail 32
+  end
+
+  note Q8_0 full manifest
+  rc = kok_test_populate_manifest KOK_DT_Q8_0 false false
+  if ne rc KOK_OK
+    ret kok_test_fail 33
+  end
+  rc = kok_validate_tensors
+  if ne rc KOK_OK
+    ret kok_test_fail 34
+  end
+
+  note 2 / 4 / 8 GB VRAM budget checks
+  rc = kok_plan_vram 2048
+  if ne rc KOK_OK
+    ret kok_test_fail 35
+  end
+  if ne kok_plan_tier KOK_TIER_2GB
+    ret kok_test_fail 36
+  end
+  if ne kok_plan_mode KOK_MODE_RESIDENT_Q8
+    ret kok_test_fail 37
+  end
+  if gt kok_plan_peak_vram_bytes kok_plan_budget_bytes
+    ret kok_test_fail 38
+  end
+
+  rc = kok_plan_vram 4096
+  if ne rc KOK_OK
+    ret kok_test_fail 39
+  end
+  if ne kok_plan_tier KOK_TIER_4GB
+    ret kok_test_fail 40
+  end
+  if ne kok_plan_mode KOK_MODE_RESIDENT_BF16
+    ret kok_test_fail 41
+  end
+
+  rc = kok_plan_vram 8192
+  if ne rc KOK_OK
+    ret kok_test_fail 42
+  end
+  if ne kok_plan_tier KOK_TIER_8GB_PLUS
+    ret kok_test_fail 43
+  end
+  if ne kok_plan_mode KOK_MODE_RESIDENT_BF16
+    ret kok_test_fail 44
+  end
+  ret 0
+end
+
+fn test_kokoro_wav_synthesis to int
+  ph = new uint 64 0
+  dur = new ulong 64 0
+  rc = kok_tokenize_text t_kok_sample len t_kok_sample f64 1.0 ph dur
+  if ne rc KOK_OK
+    ret kok_test_fail 50
+  end
+  ntoks = kok_tok_count
+  tot_frames = kok_tok_total_frames
+  need_bytes = add 44 mul mul tot_frames KOK_HOP_SAMPLES 4
+
+  note Synthesize with female voice af_heart
+  wav = new uchar 131072 0
+  rc = kok_write_wav_24k KOK_VOICE_AF_HEART ph dur ntoks wav
+  if ne rc KOK_OK
+    ret kok_test_fail 51
+  end
+  if ne kok_last_wav_bytes need_bytes
+    ret kok_test_fail 52
+  end
+  vrc = music_verify_wav wav need_bytes
+  if ne vrc MUSIC_WAV_OK
+    ret kok_test_fail 53
+  end
+  if ne music_wav_last_sr 24000
+    ret kok_test_fail 54
+  end
+  if ne music_wav_last_ch 2
+    ret kok_test_fail 55
+  end
+  if ne music_wav_last_bps 16
+    ret kok_test_fail 56
+  end
+  if lt music_wav_last_mean_abs 500
+    ret kok_test_fail 57
+  end
+  if lt music_wav_last_span 4000
+    ret kok_test_fail 58
+  end
+  if ne music_wav_last_clip_pct 0
+    ret kok_test_fail 59
+  end
+
+  note Synthesize with male voice am_adam
+  rc = kok_write_wav_24k KOK_VOICE_AM_ADAM ph dur ntoks wav
+  if ne rc KOK_OK
+    ret kok_test_fail 60
+  end
+  vrc = music_verify_wav wav need_bytes
+  if ne vrc MUSIC_WAV_OK
+    ret kok_test_fail 61
+  end
+  ret 0
+end
+
+fn test_kokoro_negative_mutants to int
+  ph = new uint 64 0
+  dur = new ulong 64 0
+
+  note Mutant 1: Empty text (len 0 and whitespace-only)
+  rc = kok_tokenize_text t_kok_sample 0 f64 1.0 ph dur
+  if ne rc KOK_ERR_EMPTY_TEXT
+    ret kok_test_fail 70
+  end
+  rc = kok_tokenize_text t_kok_spaces len t_kok_spaces f64 1.0 ph dur
+  if ne rc KOK_ERR_EMPTY_TEXT
+    ret kok_test_fail 71
+  end
+
+  note Mutant 2: Oversized text (>1024 chars)
+  big_txt = new uchar 1025 97
+  big_ph = new uint 1025 0
+  big_dur = new ulong 1025 0
+  rc = kok_tokenize_text big_txt 1025 f64 1.0 big_ph big_dur
+  if ne rc KOK_ERR_TEXT_LEN
+    ret kok_test_fail 72
+  end
+
+  note Mutant 3: Invalid speed (0.1, 3.0, NaN)
+  rc = kok_tokenize_text t_kok_sample len t_kok_sample f64 0.1 ph dur
+  if ne rc KOK_ERR_SPEED
+    ret kok_test_fail 73
+  end
+  rc = kok_tokenize_text t_kok_sample len t_kok_sample f64 3.0 ph dur
+  if ne rc KOK_ERR_SPEED
+    ret kok_test_fail 74
+  end
+  z0 = f64 0.0
+  nan_spd = div z0 z0
+  rc = kok_tokenize_text t_kok_sample len t_kok_sample nan_spd ph dur
+  if ne rc KOK_ERR_SPEED
+    ret kok_test_fail 75
+  end
+
+  note Mutant 4: Unknown voice ID 99 & unknown voice name
+  if kok_voice_valid 99
+    ret kok_test_fail 76
+  end
+  if ne kok_voice_pitch_hz 99 0
+    ret kok_test_fail 77
+  end
+  if ne kok_voice_id t_kok_vbad len t_kok_vbad KOK_VOICE_UNKNOWN
+    ret kok_test_fail 78
+  end
+  put ph 0 KOK_PH_VOWEL_A
+  put dur 0 2
+  tmp_wav = new uchar 2500 0
+  rc = kok_synth_voice_pcm16 99 ph dur 1 tmp_wav
+  if ne rc KOK_ERR_VOICE
+    ret kok_test_fail 79
+  end
+  rc = kok_write_wav_24k 99 ph dur 1 tmp_wav
+  if ne rc KOK_ERR_VOICE
+    ret kok_test_fail 80
+  end
+
+  note Mutant 5: Missing and truncated vocoder tensor
+  rc = kok_test_populate_manifest KOK_DT_BF16 true false
+  if ne rc KOK_OK
+    ret kok_test_fail 81
+  end
+  rc = kok_validate_tensors
+  if ne rc KOK_ERR_TENSOR_MISSING
+    ret kok_test_fail 82
+  end
+  rc = kok_test_populate_manifest KOK_DT_BF16 false true
+  if ne rc KOK_OK
+    ret kok_test_fail 83
+  end
+  rc = kok_validate_tensors
+  if ne rc KOK_ERR_TENSOR_SIZE
+    ret kok_test_fail 84
+  end
+
+  note Mutant 6: Undersized VRAM (512 MiB)
+  rc = kok_plan_vram 512
+  if ne rc KOK_ERR_VRAM
+    ret kok_test_fail 85
+  end
+  if ne kok_plan_tier KOK_TIER_UNSUPPORTED
+    ret kok_test_fail 86
+  end
+
+  note Mutant 7: Truncated output buffer
+  short_buf = new uchar 128 0
+  rc = kok_write_wav_24k KOK_VOICE_AF_HEART ph dur 1 short_buf
+  if ne rc KOK_ERR_BUF
+    ret kok_test_fail 87
+  end
+  rc = kok_synth_voice_pcm16 KOK_VOICE_AF_HEART ph dur 1 short_buf
+  if ne rc KOK_ERR_BUF
+    ret kok_test_fail 88
+  end
+
+  note Mutant 8: Zero duration (ntoks == 0 and dur[0] == 0)
+  rc = kok_write_wav_24k KOK_VOICE_AF_HEART ph dur 0 tmp_wav
+  if ne rc KOK_ERR_DURATION
+    ret kok_test_fail 89
+  end
+  put dur 0 0
+  rc = kok_write_wav_24k KOK_VOICE_AF_HEART ph dur 1 tmp_wav
+  if ne rc KOK_ERR_DURATION
+    ret kok_test_fail 90
+  end
+  rc = kok_synth_voice_pcm16 KOK_VOICE_AF_HEART ph dur 1 tmp_wav
+  if ne rc KOK_ERR_DURATION
+    ret kok_test_fail 91
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_kokoro_voices_and_spec
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_kokoro_tokenizer_and_speed
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_kokoro_manifest_and_vram
+  if ne r2 0
+    ret r2
+  end
+  r3 = test_kokoro_wav_synthesis
+  if ne r3 0
+    ret r3
+  end
+  r4 = test_kokoro_negative_mutants
+  if ne r4 0
+    ret r4
+  end
+  ign = write 1 t_kok_pass 0 len t_kok_pass
+  ret 0
+end

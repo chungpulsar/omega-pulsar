@@ -1,0 +1,410 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + 8 negative-control mutants for:
+note   src/gpu/stream_dma.om (Shared 8-24 GB VRAM Double-Buffered Async-DMA Layer Streamer)
+note Composes after: hdr om2 + src/gpu/stream_dma.om
+
+text t_sdma_pass "STREAM_DMA_TEST PASS\n"
+text t_sdma_fail "STREAM_DMA_TEST FAIL step="
+
+fn sdmat_fail step ulong to int
+  ign = write 2 t_sdma_fail 0 len t_sdma_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+note =========================================================================
+note Positive Test 1: 8/12/16/24 GB VRAM Budget Planning (24-layer & 48-layer DiTs)
+note =========================================================================
+fn test_sdma_budget_planning to int
+  note Initialize default 2 x 16 MiB ring (32 MiB ring footprint)
+  rc = sdma_ring_init SDMA_DEFAULT_SLOT_BYTES 24 16777216
+  if ne rc SDMA_OK
+    ret sdmat_fail 1
+  end
+  if ne sdma_ring_total_bytes 33554432
+    ret sdmat_fail 2
+  end
+  if ne sdma_chunks_per_layer 1
+    ret sdmat_fail 3
+  end
+
+  note --- 24-layer DiT: fixed=1536 MiB, layer=320 MiB (total weights=7680 MiB) ---
+  note 8 GB (8192 MiB): usable=7680, avail=6144, rem=6112 -> res=19, strm=5, peak=7648
+  pk = sdma_plan_budget 8192 1536 24 320
+  if ne pk 7648
+    ret sdmat_fail 10
+  end
+  if ne sdma_plan_tier SDMA_TIER_8GB
+    ret sdmat_fail 11
+  end
+  if ne sdma_plan_mode SDMA_MODE_STREAMING
+    ret sdmat_fail 12
+  end
+  if ne sdma_plan_resident_layers 19
+    ret sdmat_fail 13
+  end
+  if ne sdma_plan_streamed_layers 5
+    ret sdmat_fail 14
+  end
+  if ne sdma_plan_ring_mb 32
+    ret sdmat_fail 15
+  end
+  if gt pk sdma_plan_usable_vram_mb
+    ret sdmat_fail 16
+  end
+
+  note 12 GB (12288 MiB): usable=11776, avail=10240 >= 7680 -> res=24, strm=0, peak=9216
+  pk = sdma_plan_budget 12288 1536 24 320
+  if ne pk 9216
+    ret sdmat_fail 17
+  end
+  if ne sdma_plan_tier SDMA_TIER_12GB
+    ret sdmat_fail 18
+  end
+  if ne sdma_plan_mode SDMA_MODE_RESIDENT
+    ret sdmat_fail 19
+  end
+  if ne sdma_plan_resident_layers 24
+    ret sdmat_fail 20
+  end
+  if ne sdma_plan_streamed_layers 0
+    ret sdmat_fail 21
+  end
+
+  note 16 GB (16384 MiB): fully resident, peak=9216
+  pk = sdma_plan_budget 16384 1536 24 320
+  if ne pk 9216
+    ret sdmat_fail 22
+  end
+  if ne sdma_plan_tier SDMA_TIER_16GB
+    ret sdmat_fail 23
+  end
+  if ne sdma_plan_mode SDMA_MODE_RESIDENT
+    ret sdmat_fail 24
+  end
+
+  note 24 GB (24576 MiB): fully resident, peak=9216
+  pk = sdma_plan_budget 24576 1536 24 320
+  if ne pk 9216
+    ret sdmat_fail 25
+  end
+  if ne sdma_plan_tier SDMA_TIER_24GB_PLUS
+    ret sdmat_fail 26
+  end
+  if ne sdma_plan_mode SDMA_MODE_RESIDENT
+    ret sdmat_fail 27
+  end
+
+  note --- 48-layer DiT: fixed=2048 MiB, layer=384 MiB (total weights=18432 MiB) ---
+  note 8 GB (8192 MiB): usable=7680, avail=5632, rem=5600 -> res=14, strm=34, peak=7456
+  pk = sdma_plan_budget 8192 2048 48 384
+  if ne pk 7456
+    ret sdmat_fail 30
+  end
+  if ne sdma_plan_mode SDMA_MODE_STREAMING
+    ret sdmat_fail 31
+  end
+  if ne sdma_plan_resident_layers 14
+    ret sdmat_fail 32
+  end
+  if ne sdma_plan_streamed_layers 34
+    ret sdmat_fail 33
+  end
+  if gt pk sdma_plan_usable_vram_mb
+    ret sdmat_fail 34
+  end
+
+  note 12 GB (12288 MiB): usable=11776, avail=9728, rem=9696 -> res=25, strm=23, peak=11680
+  pk = sdma_plan_budget 12288 2048 48 384
+  if ne pk 11680
+    ret sdmat_fail 35
+  end
+  if ne sdma_plan_mode SDMA_MODE_STREAMING
+    ret sdmat_fail 36
+  end
+  if ne sdma_plan_resident_layers 25
+    ret sdmat_fail 37
+  end
+  if ne sdma_plan_streamed_layers 23
+    ret sdmat_fail 38
+  end
+  if gt pk sdma_plan_usable_vram_mb
+    ret sdmat_fail 39
+  end
+
+  note 16 GB (16384 MiB): usable=15872, avail=13824, rem=13792 -> res=35, strm=13, peak=15520
+  pk = sdma_plan_budget 16384 2048 48 384
+  if ne pk 15520
+    ret sdmat_fail 40
+  end
+  if ne sdma_plan_mode SDMA_MODE_STREAMING
+    ret sdmat_fail 41
+  end
+  if ne sdma_plan_resident_layers 35
+    ret sdmat_fail 42
+  end
+  if ne sdma_plan_streamed_layers 13
+    ret sdmat_fail 43
+  end
+  if gt pk sdma_plan_usable_vram_mb
+    ret sdmat_fail 44
+  end
+
+  note 24 GB (24576 MiB): usable=24064, avail=22016 >= 18432 -> res=48, strm=0, peak=20480
+  pk = sdma_plan_budget 24576 2048 48 384
+  if ne pk 20480
+    ret sdmat_fail 45
+  end
+  if ne sdma_plan_mode SDMA_MODE_RESIDENT
+    ret sdmat_fail 46
+  end
+  if ne sdma_plan_resident_layers 48
+    ret sdmat_fail 47
+  end
+  if ne sdma_plan_streamed_layers 0
+    ret sdmat_fail 48
+  end
+  if gt pk sdma_plan_usable_vram_mb
+    ret sdmat_fail 49
+  end
+
+  note Configurable slot sizes: 4 MiB min and 64 MiB max
+  rc = sdma_ring_init SDMA_MIN_SLOT_BYTES 48 33554432
+  if ne rc SDMA_OK
+    ret sdmat_fail 50
+  end
+  if ne sdma_chunks_per_layer 8
+    ret sdmat_fail 51
+  end
+  rc = sdma_ring_init SDMA_MAX_SLOT_BYTES 48 67108864
+  if ne rc SDMA_OK
+    ret sdmat_fail 52
+  end
+  if ne sdma_ring_total_bytes 134217728
+    ret sdmat_fail 53
+  end
+  pk = sdma_plan_budget 8192 2048 48 384
+  if ne sdma_plan_ring_mb 128
+    ret sdmat_fail 54
+  end
+  if gt pk sdma_plan_usable_vram_mb
+    ret sdmat_fail 55
+  end
+  ret 0
+end
+
+note =========================================================================
+note Positive Test 2: Full 48-Layer Ping-Pong Prefetch/Consume Simulation
+note =========================================================================
+fn test_sdma_48layer_pingpong to int
+  rc = sdma_ring_init SDMA_DEFAULT_SLOT_BYTES 48 16777216
+  if ne rc SDMA_OK
+    ret sdmat_fail 60
+  end
+
+  note Prologue: prefetch layer 0 into slot 0
+  rc = sdma_step_prefetch 0
+  if ne rc SDMA_OK
+    ret sdmat_fail 61
+  end
+  if ne sdma_slot_state 0 SDMA_SLOT_PREFETCHED
+    ret sdmat_fail 62
+  end
+  if ne sdma_slot_layer 0 0
+    ret sdmat_fail 63
+  end
+  if ne sdma_slot_fence 0 1
+    ret sdmat_fail 64
+  end
+  if ne sdma_next_prefetch_slot 1
+    ret sdmat_fail 65
+  end
+
+  prev_fence = ulong 0
+  layer = ulong 0
+  while lt layer 48 bound 64
+    note Overlap: prefetch layer + 1 while layer is ready in the opposite slot
+    if lt add layer 1 48
+      rc = sdma_step_prefetch add layer 1
+      if ne rc SDMA_OK
+        ret sdmat_fail 66
+      end
+      exp_pslot = rem add layer 1 2
+      if ne sdma_slot_state exp_pslot SDMA_SLOT_PREFETCHED
+        ret sdmat_fail 67
+      end
+      if ne sdma_slot_layer exp_pslot add layer 1
+        ret sdmat_fail 68
+      end
+      if ne sdma_slot_fence exp_pslot add layer 2
+        ret sdmat_fail 69
+      end
+    end
+
+    note Consume current layer and verify exact 0,1,0,1,... alternation & monotonic fence
+    rc = sdma_step_consume layer
+    if ne rc SDMA_OK
+      ret sdmat_fail 70
+    end
+    exp_slot = uint rem layer 2
+    if ne sdma_active_slot exp_slot
+      ret sdmat_fail 71
+    end
+    cur_fence = sdma_last_consumed_fence
+    if le cur_fence prev_fence
+      ret sdmat_fail 72
+    end
+    if ne cur_fence add layer 1
+      ret sdmat_fail 73
+    end
+    prev_fence = cur_fence
+    layer = add layer 1
+  end
+
+  note Final invariants: 48 prefetches, 48 consumes, 47 overlaps, both slots FREE
+  if ne sdma_prefetch_count 48
+    ret sdmat_fail 74
+  end
+  if ne sdma_consume_count 48
+    ret sdmat_fail 75
+  end
+  if ne sdma_overlap_count 47
+    ret sdmat_fail 76
+  end
+  if ne sdma_fence_counter 48
+    ret sdmat_fail 77
+  end
+  if ne sdma_slot_state 0 SDMA_SLOT_FREE
+    ret sdmat_fail 78
+  end
+  if ne sdma_slot_state 1 SDMA_SLOT_FREE
+    ret sdmat_fail 79
+  end
+  ret 0
+end
+
+note =========================================================================
+note Negative-Control Mutants (8 required fail-closed checks + overflow/zero)
+note =========================================================================
+fn test_sdma_negative_mutants to int
+  note Mutant 1: 0 layers
+  if ne sdma_ring_init SDMA_DEFAULT_SLOT_BYTES 0 16777216 SDMA_ERR_LAYERS
+    ret sdmat_fail 80
+  end
+  if ne sdma_plan_budget 8192 1536 0 256 0
+    ret sdmat_fail 81
+  end
+  if ne sdma_last_err SDMA_ERR_LAYERS
+    ret sdmat_fail 82
+  end
+
+  note Mutant 2: 0 slot_bytes (and < 4 MiB slot_bytes, and 0 layer_bytes)
+  if ne sdma_ring_init 0 24 16777216 SDMA_ERR_SLOT_SIZE
+    ret sdmat_fail 83
+  end
+  if ne sdma_ring_init 2097152 24 16777216 SDMA_ERR_SLOT_SIZE
+    ret sdmat_fail 84
+  end
+  if ne sdma_ring_init SDMA_DEFAULT_SLOT_BYTES 24 0 SDMA_ERR_LAYER_BYTES
+    ret sdmat_fail 85
+  end
+
+  note Mutant 3: > 64 MiB slot_bytes
+  if ne sdma_ring_init add SDMA_MAX_SLOT_BYTES 4096 24 16777216 SDMA_ERR_SLOT_SIZE
+    ret sdmat_fail 86
+  end
+  if ne sdma_ring_init 134217728 24 16777216 SDMA_ERR_SLOT_SIZE
+    ret sdmat_fail 87
+  end
+
+  note Mutant 4: Unaligned slot_bytes (not a multiple of 4 KiB)
+  if ne sdma_ring_init add SDMA_DEFAULT_SLOT_BYTES 1 24 16777216 SDMA_ERR_SLOT_ALIGN
+    ret sdmat_fail 88
+  end
+  if ne sdma_ring_init add SDMA_DEFAULT_SLOT_BYTES 2048 24 16777216 SDMA_ERR_SLOT_ALIGN
+    ret sdmat_fail 89
+  end
+
+  note Overflow check: num_layers * layer_bytes overflows u64
+  if ne sdma_ring_init SDMA_DEFAULT_SLOT_BYTES 4294967296 4294967296 SDMA_ERR_OVERFLOW
+    ret sdmat_fail 90
+  end
+
+  note Mutant 5: VRAM too small for fixed overhead + 2 slots (+ 512 MiB safety)
+  rc = sdma_ring_init SDMA_DEFAULT_SLOT_BYTES 48 16777216
+  if ne rc SDMA_OK
+    ret sdmat_fail 91
+  end
+  note fixed=4096, 2*slot=32, safety=512 -> minimum free VRAM = 4640 MiB
+  if ne sdma_plan_budget 4639 4096 48 384 0
+    ret sdmat_fail 92
+  end
+  if ne sdma_last_err SDMA_ERR_VRAM
+    ret sdmat_fail 93
+  end
+  if ne sdma_plan_budget 512 256 48 384 0
+    ret sdmat_fail 94
+  end
+  if ne sdma_plan_budget 4096 4096 48 384 0
+    ret sdmat_fail 95
+  end
+
+  note Mutant 6: Consuming an unprefetched layer (empty ring & wrong layer)
+  if ne sdma_step_consume 0 SDMA_ERR_NOT_PREFETCHED
+    ret sdmat_fail 96
+  end
+  rc = sdma_step_prefetch 0
+  if ne rc SDMA_OK
+    ret sdmat_fail 97
+  end
+  if ne sdma_step_consume 1 SDMA_ERR_NOT_PREFETCHED
+    ret sdmat_fail 98
+  end
+
+  note Mutant 7: Double-prefetching without consuming (slot busy & duplicate layer)
+  if ne sdma_step_prefetch 0 SDMA_ERR_DUP_LAYER
+    ret sdmat_fail 99
+  end
+  rc = sdma_step_prefetch 1
+  if ne rc SDMA_OK
+    ret sdmat_fail 100
+  end
+  note Both ping-pong slots are now full; prefetching layer 2 must fail closed
+  if ne sdma_step_prefetch 2 SDMA_ERR_SLOT_BUSY
+    ret sdmat_fail 101
+  end
+
+  note Mutant 8: Out-of-range layer index (prefetch & consume >= num_layers)
+  if ne sdma_step_prefetch 48 SDMA_ERR_RANGE
+    ret sdmat_fail 102
+  end
+  if ne sdma_step_prefetch 999 SDMA_ERR_RANGE
+    ret sdmat_fail 103
+  end
+  if ne sdma_step_consume 48 SDMA_ERR_RANGE
+    ret sdmat_fail 104
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_sdma_budget_planning
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_sdma_48layer_pingpong
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_sdma_negative_mutants
+  if ne r2 0
+    ret r2
+  end
+  ign = write 1 t_sdma_pass 0 len t_sdma_pass
+  ret 0
+end

@@ -1,0 +1,1053 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Kokoro-82M Local Voice / Narration TTS Foundation.
+note 24 kHz mono/stereo voice synthesis, 82M params (~164 MiB BF16 / ~90 MiB Q8_0),
+note 512-dim style/voice embedding, ALBERT/BERT + BiLSTM duration predictor +
+note iSTFTNet vocoder (300-sample hop / 80 Hz frames), built-in 4-voice registry,
+note deterministic ASCII phoneme/grapheme tokenizer with speed scaling (0.5..2.0),
+note tensor manifest validator, 2/4/8 GB VRAM budget planner, and harmonic-source
+note formant/iSTFTNet host vocoder primitive producing 24 kHz 16-bit stereo WAV.
+note Composes after: src/gpu/music_arch.om
+note Uses KOK_ / kok_ / kok prefixes for zero symbol collision.
+
+note =========================================================================
+note Architecture & Validation Constants
+note =========================================================================
+const KOK_SAMPLE_RATE           ulong 24000
+const KOK_CHANNELS              ulong 2
+const KOK_HOP_SAMPLES           ulong 300
+const KOK_FRAME_HZ              ulong 80
+const KOK_PARAMS_M              ulong 82
+const KOK_WEIGHTS_BF16_MB       ulong 164
+const KOK_WEIGHTS_Q8_MB         ulong 90
+const KOK_STYLE_DIM             ulong 512
+const KOK_VOCAB_SIZE            ulong 178
+const KOK_BERT_EMB_DIM          ulong 128
+const KOK_BERT_HIDDEN           ulong 768
+const KOK_BERT_FFN              ulong 2048
+const KOK_BERT_LAYERS           ulong 12
+const KOK_BERT_HEADS            ulong 12
+const KOK_TEXT_ENC_DIM          ulong 512
+const KOK_PRED_HIDDEN           ulong 512
+const KOK_PRED_LSTM_IH          ulong 1024
+const KOK_PRED_DUR_OUT          ulong 50
+const KOK_DEC_IN_CH             ulong 514
+const KOK_DEC_DIM               ulong 512
+const KOK_VOC_UPS_CH            ulong 256
+const KOK_VOC_POST_CH           ulong 128
+const KOK_VOC_ISTFT_BINS        ulong 22
+const KOK_MAX_TEXT_BYTES        ulong 1024
+const KOK_MAX_FRAMES            ulong 24000
+
+note Built-in Voice IDs
+const KOK_VOICE_UNKNOWN         int -1
+const KOK_VOICE_AF_HEART        uint 0
+const KOK_VOICE_AM_ADAM         uint 1
+const KOK_VOICE_BF_EMMA         uint 2
+const KOK_VOICE_BM_GEORGE       uint 3
+const KOK_VOICE_COUNT           ulong 4
+
+note Phoneme-Class IDs
+const KOK_PH_SIL                uint 0
+const KOK_PH_VOWEL_A            uint 1
+const KOK_PH_VOWEL_E            uint 2
+const KOK_PH_VOWEL_I            uint 3
+const KOK_PH_VOWEL_O            uint 4
+const KOK_PH_VOWEL_U            uint 5
+const KOK_PH_NASAL              uint 6
+const KOK_PH_FRICATIVE          uint 7
+const KOK_PH_PLOSIVE            uint 8
+const KOK_PH_PAUSE              uint 9
+
+note Tensor Dtypes
+const KOK_DT_UNKNOWN            uint 0
+const KOK_DT_F32                uint 1
+const KOK_DT_F16                uint 2
+const KOK_DT_BF16               uint 3
+const KOK_DT_Q8_0               uint 4
+
+const KOK_MAX_MANIFEST_TENSORS  ulong 64
+const KOK_MANIFEST_NAMES_CAP    ulong 8192
+
+note VRAM Tiers & Modes (2/4/8 GB+ GPU VRAM + CPU fallback)
+const KOK_TIER_UNSUPPORTED      uint 0
+const KOK_TIER_2GB              uint 1
+const KOK_TIER_4GB              uint 2
+const KOK_TIER_8GB_PLUS         uint 3
+
+const KOK_MODE_NONE             uint 0
+const KOK_MODE_RESIDENT_Q8      uint 1
+const KOK_MODE_RESIDENT_BF16    uint 2
+
+const KOK_MIB_BYTES             ulong 1048576
+const KOK_MIN_VRAM_MB           ulong 2048
+const KOK_RUNTIME_SCRATCH_MB    ulong 384
+
+note Status Codes (0 = OK, non-zero = fail-closed error)
+const KOK_OK                    int 0
+const KOK_ERR_VOICE             int 1
+const KOK_ERR_EMPTY_TEXT        int 2
+const KOK_ERR_TEXT_LEN          int 3
+const KOK_ERR_SPEED             int 4
+const KOK_ERR_DURATION          int 5
+const KOK_ERR_VRAM              int 6
+const KOK_ERR_TENSOR_MISSING    int 7
+const KOK_ERR_TENSOR_SHAPE      int 8
+const KOK_ERR_TENSOR_SIZE       int 9
+const KOK_ERR_BUF               int 10
+const KOK_ERR_MANIFEST_FULL     int 11
+
+note =========================================================================
+note Module Globals (Tokenizer Telemetry, Manifest Table, VRAM Plan, WAV Size)
+note =========================================================================
+global kokTokCount      ulong 1
+global kokTokFrames     ulong 1
+
+global kokManCount      ulong 1
+global kokManNamesPos   ulong 1
+global kokManNames      uchar 8192
+global kokManNameOff    ulong 64
+global kokManNameLen    ulong 64
+global kokManD0         ulong 64
+global kokManD1         ulong 64
+global kokManD2         ulong 64
+global kokManNbytes     ulong 64
+global kokManDtype      uint 64
+global kokValChecked    ulong 1
+global kokValLastErr    int 1
+
+global kokPlanTier      uint 1
+global kokPlanMode      uint 1
+global kokPlanPeakB     ulong 1
+global kokPlanBudgetB   ulong 1
+
+global kokLastWavB      ulong 1
+global kokPcmOff        ulong 1
+
+note =========================================================================
+note Self-Contained Pure-Omega f64 Math Primitives (cos, sin, soft_clip)
+note =========================================================================
+
+fn kok_cos x f64 to f64
+  twopi = f64 6.283185307179586
+  pi = f64 3.141592653589793
+  k = long div x twopi
+  r = sub x mul f64 k twopi
+  if gt r pi
+    r = sub r twopi
+  end
+  if lt r neg pi
+    r = add r twopi
+  end
+  sign = f64 1.0
+  if gt r f64 1.5707963267948966
+    r = sub pi r
+    sign = f64 -1.0
+  end
+  if lt r f64 -1.5707963267948966
+    r = sub neg pi r
+    sign = f64 -1.0
+  end
+  r2 = mul r r
+  t = add f64 1.0 mul r2 add f64 -0.5 mul r2 add f64 0.041666666666666664 mul r2 add f64 -0.001388888888888889 mul r2 f64 0.0000248015873015873
+  ret mul sign t
+end
+
+fn kok_sin x f64 to f64
+  ret kok_cos sub x f64 1.5707963267948966
+end
+
+fn kok_soft_clip x f64 to f64
+  ax = x
+  if lt ax f64 0.0
+    ax = neg ax
+  end
+  ret div x add f64 1.0 ax
+end
+
+note =========================================================================
+note 1. Built-in Voice Registry (kok_voice_id, kok_voice_pitch_hz)
+note =========================================================================
+text kokV_af_heart  "af_heart"
+text kokV_am_adam   "am_adam"
+text kokV_bf_emma   "bf_emma"
+text kokV_bm_george "bm_george"
+
+fn kok_str_eq a view uchar * alen ulong b view uchar * blen ulong to bool
+  if ne alen blen
+    ret false
+  end
+  if gt alen len a
+    ret false
+  end
+  if gt blen len b
+    ret false
+  end
+  i = ulong 0
+  while lt i alen bound 128
+    if ne get a i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn kok_voice_id name view uchar * nlen ulong to int
+  if eq nlen 0
+    ret KOK_VOICE_UNKNOWN
+  end
+  if gt nlen len name
+    ret KOK_VOICE_UNKNOWN
+  end
+  if kok_str_eq name nlen kokV_af_heart len kokV_af_heart
+    ret int KOK_VOICE_AF_HEART
+  end
+  if kok_str_eq name nlen kokV_am_adam len kokV_am_adam
+    ret int KOK_VOICE_AM_ADAM
+  end
+  if kok_str_eq name nlen kokV_bf_emma len kokV_bf_emma
+    ret int KOK_VOICE_BF_EMMA
+  end
+  if kok_str_eq name nlen kokV_bm_george len kokV_bm_george
+    ret int KOK_VOICE_BM_GEORGE
+  end
+  ret KOK_VOICE_UNKNOWN
+end
+
+fn kok_voice_valid vid uint to bool
+  if lt ulong vid KOK_VOICE_COUNT
+    ret true
+  end
+  ret false
+end
+
+fn kok_voice_pitch_hz vid uint to uint
+  if eq vid KOK_VOICE_AF_HEART
+    ret 210
+  end
+  if eq vid KOK_VOICE_AM_ADAM
+    ret 115
+  end
+  if eq vid KOK_VOICE_BF_EMMA
+    ret 225
+  end
+  if eq vid KOK_VOICE_BM_GEORGE
+    ret 105
+  end
+  ret 0
+end
+
+fn kok_voice_formant_scale vid uint to f64
+  if eq vid KOK_VOICE_AF_HEART
+    ret f64 1.12
+  end
+  if eq vid KOK_VOICE_AM_ADAM
+    ret f64 0.94
+  end
+  if eq vid KOK_VOICE_BF_EMMA
+    ret f64 1.18
+  end
+  if eq vid KOK_VOICE_BM_GEORGE
+    ret f64 0.90
+  end
+  ret f64 0.0
+end
+
+note =========================================================================
+note 2. Phoneme / Grapheme Text Tokenizer (kok_tokenize_text)
+note =========================================================================
+
+fn kok_tolower c uchar to uchar
+  if ge c 65
+    if le c 90
+      ret uchar add ulong c 32
+    end
+  end
+  ret c
+end
+
+fn kok_char_to_phoneme c uchar to uint
+  lc = kok_tolower c
+  if eq lc 97
+    ret KOK_PH_VOWEL_A
+  end
+  if eq lc 101
+    ret KOK_PH_VOWEL_E
+  end
+  if eq lc 105
+    ret KOK_PH_VOWEL_I
+  end
+  if eq lc 121
+    ret KOK_PH_VOWEL_I
+  end
+  if eq lc 111
+    ret KOK_PH_VOWEL_O
+  end
+  if eq lc 117
+    ret KOK_PH_VOWEL_U
+  end
+  if eq lc 109
+    ret KOK_PH_NASAL
+  end
+  if eq lc 110
+    ret KOK_PH_NASAL
+  end
+  if eq lc 108
+    ret KOK_PH_NASAL
+  end
+  if eq lc 114
+    ret KOK_PH_NASAL
+  end
+  if eq lc 119
+    ret KOK_PH_NASAL
+  end
+  if eq lc 115
+    ret KOK_PH_FRICATIVE
+  end
+  if eq lc 122
+    ret KOK_PH_FRICATIVE
+  end
+  if eq lc 102
+    ret KOK_PH_FRICATIVE
+  end
+  if eq lc 118
+    ret KOK_PH_FRICATIVE
+  end
+  if eq lc 104
+    ret KOK_PH_FRICATIVE
+  end
+  if eq lc 120
+    ret KOK_PH_FRICATIVE
+  end
+  if ge lc 98
+    if le lc 122
+      ret KOK_PH_PLOSIVE
+    end
+  end
+  if eq lc 46
+    ret KOK_PH_PAUSE
+  end
+  if eq lc 44
+    ret KOK_PH_PAUSE
+  end
+  if eq lc 33
+    ret KOK_PH_PAUSE
+  end
+  if eq lc 63
+    ret KOK_PH_PAUSE
+  end
+  if eq lc 59
+    ret KOK_PH_PAUSE
+  end
+  if eq lc 58
+    ret KOK_PH_PAUSE
+  end
+  if ge lc 48
+    if le lc 57
+      ret KOK_PH_VOWEL_E
+    end
+  end
+  ret KOK_PH_SIL
+end
+
+fn kok_phoneme_base_frames ph uint to ulong
+  if eq ph KOK_PH_SIL
+    ret 3
+  end
+  if eq ph KOK_PH_PAUSE
+    ret 12
+  end
+  if eq ph KOK_PH_PLOSIVE
+    ret 4
+  end
+  if eq ph KOK_PH_FRICATIVE
+    ret 5
+  end
+  if eq ph KOK_PH_NASAL
+    ret 6
+  end
+  ret 8
+end
+
+fn kok_tok_count to ulong
+  ret get kokTokCount 0
+end
+
+fn kok_tok_total_frames to ulong
+  ret get kokTokFrames 0
+end
+
+fn kok_tokenize_text src view uchar * slen ulong speed f64 out_ph edit uint * out_dur edit ulong * to int
+  put kokTokCount 0 0
+  put kokTokFrames 0 0
+
+  if eq slen 0
+    ret KOK_ERR_EMPTY_TEXT
+  end
+  if gt slen KOK_MAX_TEXT_BYTES
+    ret KOK_ERR_TEXT_LEN
+  end
+  if gt slen len src
+    ret KOK_ERR_TEXT_LEN
+  end
+  if ne speed speed
+    ret KOK_ERR_SPEED
+  end
+  if lt speed f64 0.5
+    ret KOK_ERR_SPEED
+  end
+  if gt speed f64 2.0
+    ret KOK_ERR_SPEED
+  end
+  max_toks = len out_ph
+  if lt len out_dur max_toks
+    max_toks = len out_dur
+  end
+  if eq max_toks 0
+    ret KOK_ERR_BUF
+  end
+
+  ntoks = ulong 0
+  tot_frames = ulong 0
+  prev_sil = true
+
+  i = ulong 0
+  while lt i slen bound 1024
+    c = get src i
+    ph = kok_char_to_phoneme c
+    skip = false
+    if eq ph KOK_PH_SIL
+      if prev_sil
+        skip = true
+      end
+    end
+    if not skip
+      if ge ntoks max_toks
+        ret KOK_ERR_BUF
+      end
+      base_f = kok_phoneme_base_frames ph
+      scaled_f64 = add div f64 base_f speed f64 0.5
+      dur_f = ulong long scaled_f64
+      if eq dur_f 0
+        dur_f = ulong 1
+      end
+      put out_ph ntoks ph
+      put out_dur ntoks dur_f
+      ntoks = add ntoks 1
+      tot_frames = add tot_frames dur_f
+      if eq ph KOK_PH_SIL
+        prev_sil = true
+      else
+        prev_sil = false
+      end
+    end
+    i = add i 1
+  end
+
+  if eq ntoks 0
+    ret KOK_ERR_EMPTY_TEXT
+  end
+  if gt tot_frames KOK_MAX_FRAMES
+    ret KOK_ERR_DURATION
+  end
+
+  put kokTokCount 0 ntoks
+  put kokTokFrames 0 tot_frames
+  ret KOK_OK
+end
+
+note =========================================================================
+note 3. Tensor Manifest Validator (kok_validate_tensors)
+note =========================================================================
+
+fn kok_dtype_bytes dt uint to ulong
+  if eq dt KOK_DT_F32
+    ret 4
+  end
+  if eq dt KOK_DT_F16
+    ret 2
+  end
+  if eq dt KOK_DT_BF16
+    ret 2
+  end
+  if eq dt KOK_DT_Q8_0
+    ret 1
+  end
+  ret 0
+end
+
+fn kok_manifest_reset to void
+  put kokManCount 0 0
+  put kokManNamesPos 0 0
+  put kokValChecked 0 0
+  put kokValLastErr 0 KOK_OK
+end
+
+fn kok_manifest_count to ulong
+  ret get kokManCount 0
+end
+
+fn kok_val_checked_count to ulong
+  ret get kokValChecked 0
+end
+
+fn kok_val_last_err to int
+  ret get kokValLastErr 0
+end
+
+fn kok_manifest_add name view uchar * nlen ulong d0 ulong d1 ulong d2 ulong nbytes ulong dtype uint to int
+  if eq nlen 0
+    ret KOK_ERR_TENSOR_MISSING
+  end
+  if gt nlen len name
+    ret KOK_ERR_BUF
+  end
+  if gt nlen 127
+    ret KOK_ERR_BUF
+  end
+  cnt = get kokManCount 0
+  if ge cnt KOK_MAX_MANIFEST_TENSORS
+    ret KOK_ERR_MANIFEST_FULL
+  end
+  npos = get kokManNamesPos 0
+  if gt add npos nlen KOK_MANIFEST_NAMES_CAP
+    ret KOK_ERR_MANIFEST_FULL
+  end
+  i = ulong 0
+  while lt i nlen bound 128
+    put kokManNames add npos i get name i
+    i = add i 1
+  end
+  put kokManNameOff cnt npos
+  put kokManNameLen cnt nlen
+  put kokManD0 cnt d0
+  put kokManD1 cnt d1
+  put kokManD2 cnt d2
+  put kokManNbytes cnt nbytes
+  put kokManDtype cnt dtype
+  put kokManNamesPos 0 add npos nlen
+  put kokManCount 0 add cnt 1
+  ret KOK_OK
+end
+
+fn kok_manifest_find name view uchar * nlen ulong to long
+  cnt = get kokManCount 0
+  i = ulong 0
+  while lt i cnt bound 64
+    if eq get kokManNameLen i nlen
+      off = get kokManNameOff i
+      ok = true
+      j = ulong 0
+      while lt j nlen bound 128
+        if ne get kokManNames add off j get name j
+          ok = false
+          break
+        end
+        j = add j 1
+      end
+      if ok
+        ret long i
+      end
+    end
+    i = add i 1
+  end
+  ret -1
+end
+
+fn kok_check_tensor name view uchar * nlen ulong exp_d0 ulong exp_d1 ulong exp_d2 ulong to int
+  idx = kok_manifest_find name nlen
+  if lt idx 0
+    put kokValLastErr 0 KOK_ERR_TENSOR_MISSING
+    ret KOK_ERR_TENSOR_MISSING
+  end
+  ui = ulong idx
+  if ne get kokManD0 ui exp_d0
+    put kokValLastErr 0 KOK_ERR_TENSOR_SHAPE
+    ret KOK_ERR_TENSOR_SHAPE
+  end
+  if ne get kokManD1 ui exp_d1
+    put kokValLastErr 0 KOK_ERR_TENSOR_SHAPE
+    ret KOK_ERR_TENSOR_SHAPE
+  end
+  if ne get kokManD2 ui exp_d2
+    put kokValLastErr 0 KOK_ERR_TENSOR_SHAPE
+    ret KOK_ERR_TENSOR_SHAPE
+  end
+  eb = kok_dtype_bytes get kokManDtype ui
+  if eq eb 0
+    put kokValLastErr 0 KOK_ERR_TENSOR_SIZE
+    ret KOK_ERR_TENSOR_SIZE
+  end
+  min_bytes = mul mul mul exp_d0 exp_d1 exp_d2 eb
+  if lt get kokManNbytes ui min_bytes
+    put kokValLastErr 0 KOK_ERR_TENSOR_SIZE
+    ret KOK_ERR_TENSOR_SIZE
+  end
+  put kokValChecked 0 add get kokValChecked 0 1
+  ret KOK_OK
+end
+
+note Required Kokoro-82M Encoder, Predictor, Vocoder & Voice Style tensors
+text kokT_bert_emb     "bert.embeddings.word_embeddings.weight"
+text kokT_bert_map     "bert.encoder.embedding_hidden_mapping_in.weight"
+text kokT_bert_q       "bert.encoder.albert_layer.attention.query.weight"
+text kokT_bert_ffn     "bert.encoder.albert_layer.ffn.weight"
+text kokT_bert_proj    "bert_encoder.weight"
+text kokT_text_emb     "text_encoder.embedding.weight"
+text kokT_pred_te_lstm "predictor.text_encoder.lstms.0.weight_ih_l0"
+text kokT_pred_lstm    "predictor.lstm.weight_ih_l0"
+text kokT_pred_dur     "predictor.duration_proj.linear_layer.weight"
+text kokT_pred_f0      "predictor.F0_proj.weight"
+text kokT_pred_n       "predictor.N_proj.weight"
+text kokT_dec_enc      "decoder.encode.conv1.weight"
+text kokT_voc_ups0     "decoder.generator.ups.0.weight"
+text kokT_voc_res0     "decoder.generator.resblocks.0.convs1.0.weight"
+text kokT_voc_post     "decoder.generator.conv_post.weight"
+text kokT_style_pack   "voices.style_pack.weight"
+
+fn kok_validate_tensors to int
+  put kokValChecked 0 0
+  put kokValLastErr 0 KOK_OK
+
+  note 1. ALBERT/BERT + Text Encoder tensors
+  rc = kok_check_tensor kokT_bert_emb len kokT_bert_emb KOK_VOCAB_SIZE KOK_BERT_EMB_DIM 1
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_bert_map len kokT_bert_map KOK_BERT_HIDDEN KOK_BERT_EMB_DIM 1
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_bert_q len kokT_bert_q KOK_BERT_HIDDEN KOK_BERT_HIDDEN 1
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_bert_ffn len kokT_bert_ffn KOK_BERT_FFN KOK_BERT_HIDDEN 1
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_bert_proj len kokT_bert_proj KOK_TEXT_ENC_DIM KOK_BERT_HIDDEN 1
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_text_emb len kokT_text_emb KOK_VOCAB_SIZE KOK_TEXT_ENC_DIM 1
+  if ne rc KOK_OK
+    ret rc
+  end
+
+  note 2. BiLSTM Duration & Prosody Predictor tensors
+  rc = kok_check_tensor kokT_pred_te_lstm len kokT_pred_te_lstm KOK_PRED_LSTM_IH KOK_BERT_HIDDEN 1
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_pred_lstm len kokT_pred_lstm KOK_PRED_LSTM_IH KOK_BERT_HIDDEN 1
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_pred_dur len kokT_pred_dur KOK_PRED_DUR_OUT KOK_PRED_HIDDEN 1
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_pred_f0 len kokT_pred_f0 1 KOK_PRED_HIDDEN 1
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_pred_n len kokT_pred_n 1 KOK_PRED_HIDDEN 1
+  if ne rc KOK_OK
+    ret rc
+  end
+
+  note 3. iSTFTNet Decoder / Vocoder tensors
+  rc = kok_check_tensor kokT_dec_enc len kokT_dec_enc KOK_DEC_DIM KOK_DEC_IN_CH 3
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_voc_ups0 len kokT_voc_ups0 KOK_DEC_DIM KOK_VOC_UPS_CH 20
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_voc_res0 len kokT_voc_res0 KOK_VOC_UPS_CH KOK_VOC_UPS_CH 3
+  if ne rc KOK_OK
+    ret rc
+  end
+  rc = kok_check_tensor kokT_voc_post len kokT_voc_post KOK_VOC_ISTFT_BINS KOK_VOC_POST_CH 7
+  if ne rc KOK_OK
+    ret rc
+  end
+
+  note 4. Voice Style Embedding Pack (4 voices x 512 dims)
+  rc = kok_check_tensor kokT_style_pack len kokT_style_pack KOK_VOICE_COUNT KOK_STYLE_DIM 1
+  if ne rc KOK_OK
+    ret rc
+  end
+
+  ret KOK_OK
+end
+
+note =========================================================================
+note 4. 2/4/8 GB VRAM Budget Planner (kok_plan_vram)
+note =========================================================================
+
+fn kok_plan_reset to void
+  put kokPlanTier 0 KOK_TIER_UNSUPPORTED
+  put kokPlanMode 0 KOK_MODE_NONE
+  put kokPlanPeakB 0 0
+  put kokPlanBudgetB 0 0
+end
+
+fn kok_plan_tier to uint
+  ret get kokPlanTier 0
+end
+
+fn kok_plan_mode to uint
+  ret get kokPlanMode 0
+end
+
+fn kok_plan_peak_vram_bytes to ulong
+  ret get kokPlanPeakB 0
+end
+
+fn kok_plan_budget_bytes to ulong
+  ret get kokPlanBudgetB 0
+end
+
+fn kok_plan_vram vram_mb ulong to int
+  kok_plan_reset
+  if lt vram_mb KOK_MIN_VRAM_MB
+    ret KOK_ERR_VRAM
+  end
+
+  tier = KOK_TIER_2GB
+  reserve_mb = ulong 256
+  mode = KOK_MODE_RESIDENT_Q8
+  wt_mb = KOK_WEIGHTS_Q8_MB
+
+  if ge vram_mb 8192
+    tier = KOK_TIER_8GB_PLUS
+    reserve_mb = ulong 768
+    mode = KOK_MODE_RESIDENT_BF16
+    wt_mb = KOK_WEIGHTS_BF16_MB
+  else
+    if ge vram_mb 4096
+      tier = KOK_TIER_4GB
+      reserve_mb = ulong 512
+      mode = KOK_MODE_RESIDENT_BF16
+      wt_mb = KOK_WEIGHTS_BF16_MB
+    end
+  end
+
+  budget_mb = sub vram_mb reserve_mb
+  peak_mb = add wt_mb KOK_RUNTIME_SCRATCH_MB
+  if gt peak_mb budget_mb
+    ret KOK_ERR_VRAM
+  end
+
+  put kokPlanTier 0 tier
+  put kokPlanMode 0 mode
+  put kokPlanPeakB 0 mul peak_mb KOK_MIB_BYTES
+  put kokPlanBudgetB 0 mul budget_mb KOK_MIB_BYTES
+  ret KOK_OK
+end
+
+note =========================================================================
+note 5. Harmonic-Source Formant / iSTFTNet Host Vocoder & 24 kHz WAV Writer
+note =========================================================================
+
+fn kok_wr_u16_le buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn kok_wr_u32_le buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn kok_wr_s16_le buf edit uchar * off ulong v long to void
+  if gt v 32767
+    v = long 32767
+  end
+  if lt v -32767
+    v = long -32767
+  end
+  u = ulong 0
+  if lt v 0
+    u = ulong add v 65536
+  else
+    u = ulong v
+  end
+  kok_wr_u16_le buf off u
+end
+
+fn kok_formant_f1 ph uint to f64
+  if eq ph KOK_PH_VOWEL_A
+    ret f64 730.0
+  end
+  if eq ph KOK_PH_VOWEL_E
+    ret f64 530.0
+  end
+  if eq ph KOK_PH_VOWEL_I
+    ret f64 270.0
+  end
+  if eq ph KOK_PH_VOWEL_O
+    ret f64 570.0
+  end
+  if eq ph KOK_PH_VOWEL_U
+    ret f64 300.0
+  end
+  if eq ph KOK_PH_NASAL
+    ret f64 350.0
+  end
+  if eq ph KOK_PH_FRICATIVE
+    ret f64 1600.0
+  end
+  if eq ph KOK_PH_PLOSIVE
+    ret f64 900.0
+  end
+  ret f64 0.0
+end
+
+fn kok_formant_f2 ph uint to f64
+  if eq ph KOK_PH_VOWEL_A
+    ret f64 1090.0
+  end
+  if eq ph KOK_PH_VOWEL_E
+    ret f64 1840.0
+  end
+  if eq ph KOK_PH_VOWEL_I
+    ret f64 2290.0
+  end
+  if eq ph KOK_PH_VOWEL_O
+    ret f64 840.0
+  end
+  if eq ph KOK_PH_VOWEL_U
+    ret f64 870.0
+  end
+  if eq ph KOK_PH_NASAL
+    ret f64 1250.0
+  end
+  if eq ph KOK_PH_FRICATIVE
+    ret f64 3200.0
+  end
+  if eq ph KOK_PH_PLOSIVE
+    ret f64 1950.0
+  end
+  ret f64 0.0
+end
+
+fn kok_formant_f3 ph uint to f64
+  if eq ph KOK_PH_VOWEL_A
+    ret f64 2440.0
+  end
+  if eq ph KOK_PH_VOWEL_E
+    ret f64 2480.0
+  end
+  if eq ph KOK_PH_VOWEL_I
+    ret f64 3010.0
+  end
+  if eq ph KOK_PH_VOWEL_O
+    ret f64 2410.0
+  end
+  if eq ph KOK_PH_VOWEL_U
+    ret f64 2240.0
+  end
+  if eq ph KOK_PH_NASAL
+    ret f64 2350.0
+  end
+  if eq ph KOK_PH_FRICATIVE
+    ret f64 4600.0
+  end
+  if eq ph KOK_PH_PLOSIVE
+    ret f64 2900.0
+  end
+  ret f64 0.0
+end
+
+fn kok_total_frames dur view ulong * ntoks ulong to ulong
+  if eq ntoks 0
+    ret 0
+  end
+  if gt ntoks len dur
+    ret 0
+  end
+  tot = ulong 0
+  i = ulong 0
+  while lt i ntoks bound 2048
+    d = get dur i
+    if eq d 0
+      ret 0
+    end
+    tot = add tot d
+    i = add i 1
+  end
+  ret tot
+end
+
+fn kok_synth_voice_pcm16 voice_id uint ph view uint * dur view ulong * ntoks ulong pcm_out edit uchar * to int
+  pcm_off = get kokPcmOff 0
+  put kokPcmOff 0 0
+  if not kok_voice_valid voice_id
+    ret KOK_ERR_VOICE
+  end
+  if eq ntoks 0
+    ret KOK_ERR_DURATION
+  end
+  if gt ntoks len ph
+    ret KOK_ERR_BUF
+  end
+  if gt ntoks len dur
+    ret KOK_ERR_BUF
+  end
+
+  tot_frames = kok_total_frames dur ntoks
+  if eq tot_frames 0
+    ret KOK_ERR_DURATION
+  end
+  if gt tot_frames KOK_MAX_FRAMES
+    ret KOK_ERR_DURATION
+  end
+
+  tot_samples = mul tot_frames KOK_HOP_SAMPLES
+  pcm_bytes = mul tot_samples 4
+  if gt add pcm_off pcm_bytes len pcm_out
+    ret KOK_ERR_BUF
+  end
+
+  f0_base = f64 kok_voice_pitch_hz voice_id
+  fscale = kok_voice_formant_scale voice_id
+  twopi = f64 6.283185307179586
+  sr_f = f64 KOK_SAMPLE_RATE
+  tot_s_f = f64 tot_samples
+
+  gidx = ulong 0
+  t = ulong 0
+  while lt t ntoks bound 2048
+    p = get ph t
+    n_samp = mul get dur t KOK_HOP_SAMPLES
+    n_s_f = f64 n_samp
+    f1 = mul kok_formant_f1 p fscale
+    f2 = mul kok_formant_f2 p fscale
+    f3 = mul kok_formant_f3 p fscale
+
+    voiced = true
+    if eq p KOK_PH_SIL
+      voiced = false
+    end
+    if eq p KOK_PH_PAUSE
+      voiced = false
+    end
+
+    amp = f64 0.72
+    if eq p KOK_PH_NASAL
+      amp = f64 0.56
+    end
+    if eq p KOK_PH_FRICATIVE
+      amp = f64 0.34
+    end
+    if eq p KOK_PH_PLOSIVE
+      amp = f64 0.48
+    end
+
+    s = ulong 0
+    while lt s n_samp bound 262144
+      yl = f64 0.0
+      yr = f64 0.0
+      if voiced
+        note Smooth raised-cosine phoneme envelope to eliminate boundary clicks
+        u_pos = div f64 s n_s_f
+        env = mul f64 0.5 sub f64 1.0 kok_cos mul twopi u_pos
+        note Gentle prosodic pitch declination across utterance
+        prog = div f64 gidx tot_s_f
+        f0 = mul f0_base sub f64 1.06 mul f64 0.14 prog
+        t_sec = div f64 gidx sr_f
+
+        note Glottal fundamental + 2nd harmonic + F1/F2/F3 formant resonances
+        ph0 = mul mul twopi f0 t_sec
+        ph1 = mul mul twopi f1 t_sec
+        ph2 = mul mul twopi f2 t_sec
+        ph3 = mul mul twopi f3 t_sec
+
+        g_src = add mul f64 0.55 kok_sin ph0 mul f64 0.25 kok_sin mul f64 2.0 ph0
+        f_l = add mul f64 0.50 kok_sin ph1 add mul f64 0.30 kok_sin ph2 mul f64 0.18 kok_sin ph3
+        f_r = add mul f64 0.50 kok_cos ph1 add mul f64 0.30 kok_cos ph2 mul f64 0.18 kok_cos ph3
+
+        yl = mul mul env amp add mul f64 0.55 g_src mul f64 0.65 f_l
+        yr = mul mul env amp add mul f64 0.55 g_src mul f64 0.65 f_r
+      end
+      sl = mul kok_soft_clip yl f64 24000.0
+      sr_out = mul kok_soft_clip yr f64 24000.0
+      off = add pcm_off mul gidx 4
+      kok_wr_s16_le pcm_out off long sl
+      kok_wr_s16_le pcm_out add off 2 long sr_out
+      gidx = add gidx 1
+      s = add s 1
+    end
+    t = add t 1
+  end
+  ret KOK_OK
+end
+
+fn kok_last_wav_bytes to ulong
+  ret get kokLastWavB 0
+end
+
+fn kok_write_wav_24k voice_id uint ph view uint * dur view ulong * ntoks ulong wav_out edit uchar * to int
+  put kokLastWavB 0 0
+  if not kok_voice_valid voice_id
+    ret KOK_ERR_VOICE
+  end
+  if eq ntoks 0
+    ret KOK_ERR_DURATION
+  end
+  tot_frames = kok_total_frames dur ntoks
+  if eq tot_frames 0
+    ret KOK_ERR_DURATION
+  end
+  if gt tot_frames KOK_MAX_FRAMES
+    ret KOK_ERR_DURATION
+  end
+
+  tot_samples = mul tot_frames KOK_HOP_SAMPLES
+  data_sz = mul tot_samples 4
+  tot_sz = add 44 data_sz
+  if lt len wav_out tot_sz
+    ret KOK_ERR_BUF
+  end
+
+  note Standard 44-byte 24 kHz 16-bit stereo RIFF/WAVE header
+  put wav_out 0 82
+  put wav_out 1 73
+  put wav_out 2 70
+  put wav_out 3 70
+  kok_wr_u32_le wav_out 4 add 36 data_sz
+  put wav_out 8 87
+  put wav_out 9 65
+  put wav_out 10 86
+  put wav_out 11 69
+  put wav_out 12 102
+  put wav_out 13 109
+  put wav_out 14 116
+  put wav_out 15 32
+  kok_wr_u32_le wav_out 16 16
+  kok_wr_u16_le wav_out 20 1
+  kok_wr_u16_le wav_out 22 KOK_CHANNELS
+  kok_wr_u32_le wav_out 24 KOK_SAMPLE_RATE
+  kok_wr_u32_le wav_out 28 mul mul KOK_SAMPLE_RATE KOK_CHANNELS 2
+  kok_wr_u16_le wav_out 32 mul KOK_CHANNELS 2
+  kok_wr_u16_le wav_out 34 16
+  put wav_out 36 100
+  put wav_out 37 97
+  put wav_out 38 116
+  put wav_out 39 97
+  kok_wr_u32_le wav_out 40 data_sz
+
+  put kokPcmOff 0 44
+  rc = kok_synth_voice_pcm16 voice_id ph dur ntoks wav_out
+  if ne rc KOK_OK
+    ret rc
+  end
+  put kokLastWavB 0 tot_sz
+  ret KOK_OK
+end
