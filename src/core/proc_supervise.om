@@ -1,0 +1,237 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Shared Modular Core Process-Group Supervisor & 0700 Runtime Dir (src/core/proc_supervise.om).
+note Standalone hdr om2 module; uses PSUP_ / psup_ prefixes for zero symbol collisions.
+
+note =========================================================================
+note Status Codes & Canonical OS Constants
+note =========================================================================
+const PSUP_OK             int   0
+const PSUP_RUNNING        int   0
+const PSUP_EXITED         int   1
+
+const PSUP_ERR_ARGS       int   -1
+const PSUP_ERR_PATH       int   -2
+const PSUP_ERR_IO         int   -3
+const PSUP_ERR_PERM       int   -4
+const PSUP_ERR_PROC       int   -5
+
+const PSUP_MAX_PATH_BYTES ulong 512
+const PSUP_MODE_0700      int   448
+const PSUP_EPERM          long  -1
+const PSUP_ESRCH          long  -3
+const PSUP_EINTR          long  -4
+const PSUP_ECHILD         long  -10
+const PSUP_EEXIST         long  -17
+
+const PSUP_WNOHANG        int   1
+const PSUP_SIGTERM        int   15
+const PSUP_SIGKILL        int   9
+const PSUP_MAX_GRACE_MS   uint  10000
+const PSUP_POLL_SLICE_MS  uint  10
+const PSUP_POLL_SLICE_NS  long  10000000
+
+global psupWaitStatus uchar 4
+global psupDirProbe   uchar 256
+
+note =========================================================================
+note Directory Path Validation
+note Rejects empty, > 512, > len(path), NUL/control bytes, and .. traversal.
+note =========================================================================
+fn psup_validate_dir_path path view uchar * plen ulong to int
+  ensures or eq result PSUP_OK eq result PSUP_ERR_PATH
+  if eq plen 0
+    ret PSUP_ERR_PATH
+  end
+  if gt plen len path
+    ret PSUP_ERR_PATH
+  end
+  if gt plen PSUP_MAX_PATH_BYTES
+    ret PSUP_ERR_PATH
+  end
+  seg_len = ulong 0
+  seg_dots = ulong 0
+  i = ulong 0
+  while lt i plen bound 512
+    c = get path i
+    if lt c 32
+      ret PSUP_ERR_PATH
+    end
+    if eq c 127
+      ret PSUP_ERR_PATH
+    end
+    if eq c 47
+      if eq seg_len 2
+        if eq seg_dots 2
+          ret PSUP_ERR_PATH
+        end
+      end
+      seg_len = 0
+      seg_dots = 0
+    else
+      seg_len = add seg_len 1
+      if eq c 46
+        seg_dots = add seg_dots 1
+      end
+    end
+    i = add i 1
+  end
+  if eq seg_len 2
+    if eq seg_dots 2
+      ret PSUP_ERR_PATH
+    end
+  end
+  ret PSUP_OK
+end
+
+note =========================================================================
+note Owner-Verified 0700 Runtime Directory Creation & Hardening
+note Creates dir with 0700 (allowing EEXIST), verifies it is a directory,
+note and enforces chmod 0700 (kernel-verifying ownership). Fails closed.
+note =========================================================================
+fn psup_ensure_runtime_dir path view uchar * plen ulong to int
+  ensures and ge result PSUP_ERR_PROC le result PSUP_OK
+  if ne psup_validate_dir_path path plen PSUP_OK
+    ret PSUP_ERR_PATH
+  end
+  rc_md = makedir path 0 plen PSUP_MODE_0700
+  if lt rc_md 0
+    if ne rc_md PSUP_EEXIST
+      ret PSUP_ERR_IO
+    end
+  end
+  fdl = fopen path 0 plen 0 0
+  if lt fdl 0
+    ret PSUP_ERR_IO
+  end
+  fd = int fdl
+  rc_gd = getdnts fd psupDirProbe 0 256
+  ign_c = fclose fd
+  if lt rc_gd 0
+    ret PSUP_ERR_PATH
+  end
+  rc_ch = chmod path 0 plen PSUP_MODE_0700
+  if lt rc_ch 0
+    ret PSUP_ERR_PERM
+  end
+  ret PSUP_OK
+end
+
+note =========================================================================
+note Process Liveness Probe (killpid pid 0)
+note Returns 1 if alive, 0 if dead/reaped (ESRCH), < 0 on invalid pid or error.
+note =========================================================================
+fn psup_pid_alive pid int to int
+  ensures and ge result PSUP_ERR_PROC le result 1
+  if le pid 0
+    ret PSUP_ERR_ARGS
+  end
+  rc = killpid pid 0
+  if eq rc 0
+    ret 1
+  end
+  if eq rc PSUP_ESRCH
+    ret 0
+  end
+  if eq rc PSUP_EPERM
+    ret 1
+  end
+  ret PSUP_ERR_PROC
+end
+
+note =========================================================================
+note Non-Blocking Child Reap (waitpid WNOHANG)
+note Returns PSUP_RUNNING (0), PSUP_EXITED (1) with exit status in out_status[0],
+note or < 0 on invalid pid / undersized buffer / error (zero zombies).
+note =========================================================================
+fn psup_poll_reap pid int out_status edit int * to int
+  ensures and ge result PSUP_ERR_PROC le result PSUP_EXITED
+  if le pid 0
+    ret PSUP_ERR_ARGS
+  end
+  if lt len out_status 1
+    ret PSUP_ERR_ARGS
+  end
+  put out_status 0 0
+  put psupWaitStatus 0 0
+  put psupWaitStatus 1 0
+  put psupWaitStatus 2 0
+  put psupWaitStatus 3 0
+  r = waitpid pid psupWaitStatus 0 4 PSUP_WNOHANG
+  if eq r 0
+    ret PSUP_RUNNING
+  end
+  if eq r long pid
+    b0 = int get psupWaitStatus 0
+    b1 = int get psupWaitStatus 1
+    sig = and b0 127
+    if eq sig 0
+      put out_status 0 b1
+    else
+      put out_status 0 add 128 sig
+    end
+    ret PSUP_EXITED
+  end
+  ret PSUP_ERR_PROC
+end
+
+note =========================================================================
+note Bounded Child Termination (SIGTERM -> bounded WNOHANG poll -> SIGKILL -> reap)
+note Fails closed on pid <= 0 or grace_ms > 10000. Guarantees zero zombies.
+note =========================================================================
+fn psup_terminate_child pid int grace_ms uint to int
+  ensures and ge result PSUP_ERR_PROC le result PSUP_EXITED
+  if le pid 0
+    ret PSUP_ERR_ARGS
+  end
+  if gt grace_ms PSUP_MAX_GRACE_MS
+    ret PSUP_ERR_ARGS
+  end
+  r0 = waitpid pid psupWaitStatus 0 4 PSUP_WNOHANG
+  if eq r0 long pid
+    ret PSUP_EXITED
+  end
+  if lt r0 0
+    ret PSUP_ERR_PROC
+  end
+  ks1 = killpid pid PSUP_SIGTERM
+  if lt ks1 0
+    if ne ks1 PSUP_ESRCH
+      ret PSUP_ERR_PROC
+    end
+  end
+  max_polls = div add grace_ms sub PSUP_POLL_SLICE_MS 1 PSUP_POLL_SLICE_MS
+  poll = uint 0
+  while lt poll max_polls bound 1000
+    rp = waitpid pid psupWaitStatus 0 4 PSUP_WNOHANG
+    if eq rp long pid
+      ret PSUP_EXITED
+    end
+    if lt rp 0
+      ret PSUP_ERR_PROC
+    end
+    ign_sl = sleepns PSUP_POLL_SLICE_NS
+    poll = add poll 1
+  end
+  rp2 = waitpid pid psupWaitStatus 0 4 PSUP_WNOHANG
+  if eq rp2 long pid
+    ret PSUP_EXITED
+  end
+  ks2 = killpid pid PSUP_SIGKILL
+  if lt ks2 0
+    if ne ks2 PSUP_ESRCH
+      ret PSUP_ERR_PROC
+    end
+  end
+  tries = uint 0
+  while lt tries 16 bound 16
+    rf = waitpid pid psupWaitStatus 0 4 0
+    if eq rf long pid
+      ret PSUP_EXITED
+    end
+    if ne rf PSUP_EINTR
+      ret PSUP_ERR_PROC
+    end
+    tries = add tries 1
+  end
+  ret PSUP_ERR_PROC
+end

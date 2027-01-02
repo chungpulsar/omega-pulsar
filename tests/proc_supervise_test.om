@@ -1,0 +1,235 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Core Process-Group Supervisor Test Suite (positive + 8 negative-control mutants).
+note Composes after hdr om2 + src/core/proc_supervise.om.
+
+text pstTestDir    "/tmp/psup_test_dir"
+text pstTestFile   "/tmp/psup_not_a_dir"
+text pstTrav1      "/tmp/../tmp/psup_bad_dir"
+text pstTrav2      "../psup_bad_dir"
+text pstTrav3      ".."
+text pstTrav4      "a/.."
+text pstEmpty      ""
+text pstBadCtrl    "/tmp/psup\nbad"
+
+text pstPassMsg    "PROC_SUPERVISE_TEST PASS\n"
+text pstFailPfx    "PROC_SUPERVISE_TEST FAIL code="
+text pstNl         "\n"
+
+fn pst_cleanup to void
+  ign0 = rmdir pstTestDir 0 len pstTestDir
+  ign1 = unlink pstTestFile 0 len pstTestFile
+end
+
+fn pst_fail code int to int
+  pst_cleanup
+  ign0 = write 1 pstFailPfx 0 len pstFailPfx
+  b = new uchar 16 0
+  v = ulong code
+  if eq v 0
+    put b 0 48
+    ign1 = write 1 b 0 1
+  else
+    n = ulong 0
+    while gt v 0 bound 16
+      put b n uchar add 48 rem v 10
+      v = div v 10
+      n = add n 1
+    end
+    for i ulong n bound 16
+      ign2 = write 1 b sub sub n 1 i 1
+    end
+  end
+  ign3 = write 1 pstNl 0 len pstNl
+  ret code
+end
+
+fn main to int
+  pst_cleanup
+  st = new int 1 0
+
+  note =======================================================================
+  note Positive 1: Create & verify 0700 runtime dir + idempotent re-check
+  note =======================================================================
+  if ne psup_validate_dir_path pstTestDir len pstTestDir PSUP_OK
+    ret pst_fail 1
+  end
+  rc_d1 = psup_ensure_runtime_dir pstTestDir len pstTestDir
+  if ne rc_d1 PSUP_OK
+    ret pst_fail 2
+  end
+  rc_d2 = psup_ensure_runtime_dir pstTestDir len pstTestDir
+  if ne rc_d2 PSUP_OK
+    ret pst_fail 3
+  end
+
+  note =======================================================================
+  note Positive 2: Fork quick child exiting 0 -> reap cleanly via psup_poll_reap
+  note =======================================================================
+  p1 = fork
+  if lt p1 0
+    ret pst_fail 4
+  end
+  if eq p1 0
+    exit 0
+  end
+  pid1 = int p1
+  reaped1 = int 0
+  put st 0 99
+  w1 = uint 0
+  while lt w1 200 bound 200
+    rr1 = psup_poll_reap pid1 st
+    if eq rr1 PSUP_EXITED
+      reaped1 = 1
+      w1 = 200
+    else
+      if lt rr1 0
+        ret pst_fail 5
+      end
+      ign_s1 = sleepns 5000000
+      w1 = add w1 1
+    end
+  end
+  if ne reaped1 1
+    ret pst_fail 6
+  end
+  if ne get st 0 0
+    ret pst_fail 7
+  end
+  if ne psup_pid_alive pid1 0
+    ret pst_fail 8
+  end
+
+  note =======================================================================
+  note Positive 3: Fork sleeping child -> terminate via psup_terminate_child(pid, 200)
+  note Confirm reaped cleanly with 0 zombies (psup_pid_alive == 0).
+  note =======================================================================
+  p2 = fork
+  if lt p2 0
+    ret pst_fail 9
+  end
+  if eq p2 0
+    sc = uint 0
+    while lt sc 200 bound 200
+      ign_cs = sleepns 50000000
+      sc = add sc 1
+    end
+    exit 0
+  end
+  pid2 = int p2
+  if ne psup_pid_alive pid2 1
+    ign_k2 = psup_terminate_child pid2 200
+    ret pst_fail 10
+  end
+  rt2 = psup_terminate_child pid2 200
+  if ne rt2 PSUP_EXITED
+    ret pst_fail 11
+  end
+  if ne psup_pid_alive pid2 0
+    ret pst_fail 12
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 1: pid <= 0 in psup_pid_alive fails closed
+  note =======================================================================
+  if ge psup_pid_alive 0 0
+    ret pst_fail 21
+  end
+  if ge psup_pid_alive -1 0
+    ret pst_fail 22
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 2: pid <= 0 in psup_poll_reap fails closed
+  note =======================================================================
+  if ge psup_poll_reap 0 st 0
+    ret pst_fail 23
+  end
+  if ge psup_poll_reap -5 st 0
+    ret pst_fail 24
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 3: pid <= 0 in psup_terminate_child fails closed
+  note =======================================================================
+  if ge psup_terminate_child 0 100 0
+    ret pst_fail 25
+  end
+  if ge psup_terminate_child -9 100 0
+    ret pst_fail 26
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 4: grace_ms = 20000 > 10000 fails closed
+  note =======================================================================
+  if ge psup_terminate_child int getpid 20000 0
+    ret pst_fail 27
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 5: .. traversal in psup_ensure_runtime_dir fails closed
+  note =======================================================================
+  if ne psup_ensure_runtime_dir pstTrav1 len pstTrav1 PSUP_ERR_PATH
+    ret pst_fail 28
+  end
+  if ne psup_ensure_runtime_dir pstTrav2 len pstTrav2 PSUP_ERR_PATH
+    ret pst_fail 29
+  end
+  if ne psup_ensure_runtime_dir pstTrav3 len pstTrav3 PSUP_ERR_PATH
+    ret pst_fail 30
+  end
+  if ne psup_ensure_runtime_dir pstTrav4 len pstTrav4 PSUP_ERR_PATH
+    ret pst_fail 31
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 6: empty & oversized (> 512) path fail closed
+  note =======================================================================
+  if ne psup_ensure_runtime_dir pstEmpty 0 PSUP_ERR_PATH
+    ret pst_fail 32
+  end
+  bigPath = new uchar 520 97
+  put bigPath 0 47
+  if ne psup_ensure_runtime_dir bigPath 513 PSUP_ERR_PATH
+    ret pst_fail 33
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 7: embedded NUL & control bytes fail closed
+  note =======================================================================
+  nulBuf = new uchar 16 97
+  put nulBuf 0 47
+  put nulBuf 4 0
+  if ne psup_ensure_runtime_dir nulBuf 8 PSUP_ERR_PATH
+    ret pst_fail 34
+  end
+  put nulBuf 4 127
+  if ne psup_ensure_runtime_dir nulBuf 8 PSUP_ERR_PATH
+    ret pst_fail 35
+  end
+  if ne psup_ensure_runtime_dir pstBadCtrl len pstBadCtrl PSUP_ERR_PATH
+    ret pst_fail 36
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 8: regular file at dir path & plen > len(path)
+  note and non-child PID in psup_poll_reap all fail closed
+  note =======================================================================
+  fd_f = fopen pstTestFile 0 len pstTestFile 577 384
+  if lt fd_f 0
+    ret pst_fail 37
+  end
+  ign_cf = fclose int fd_f
+  if ne psup_ensure_runtime_dir pstTestFile len pstTestFile PSUP_ERR_PATH
+    ret pst_fail 38
+  end
+  if ne psup_validate_dir_path pstTestDir add len pstTestDir 1 PSUP_ERR_PATH
+    ret pst_fail 39
+  end
+  if ge psup_poll_reap int getpid st 0
+    ret pst_fail 40
+  end
+
+  pst_cleanup
+  ign_ok = write 1 pstPassMsg 0 len pstPassMsg
+  ret 0
+end

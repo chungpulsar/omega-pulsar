@@ -1,0 +1,491 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note Pure-Omega integration & negative-control test for bin/pack-tar.
+note Verifies --help, deterministic byte-for-byte identical POSIX ustar archive across
+note reversed input order (LICENSE release/CURRENT.tsv vs release/CURRENT.tsv LICENSE),
+note ustar magic at offset 257, zero local home-dir leaks, and 8 negative-control mutants
+note (all must exit non-zero and write zero output file).
+
+const O_RDONLY   int 0
+const O_WRONLY   int 1
+
+global g_pout    uchar 8
+global g_av      uchar 4096
+global g_av_n    ulong 1
+global g_av_c    ulong 1
+global g_st      uchar 4
+global g_out     uchar 16384
+global g_out_n   ulong 1
+global g_use_tmp uint  1
+
+text t_bin_rel   "./bin/pack-tar"
+text t_bin_tmp   "/tmp/pack-tar"
+text t_devnull   "/dev/null"
+
+text t_f_help    "--help"
+text t_f_out     "--out"
+text t_f_bogus   "--bogus"
+
+text t_out_a     "/tmp/ptar_a.tar"
+text t_out_b     "/tmp/ptar_b.tar"
+text t_out_neg   "/tmp/ptar_neg.tar"
+
+text t_f_lic     "LICENSE"
+text t_f_tsv     "release/CURRENT.tsv"
+text t_f_noent   "no_such_ptar_999"
+text t_f_abs     "/etc/hostname"
+text t_f_trav    "../LICENSE"
+text t_f_dir     "release"
+text t_f_long    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+text t_pat_usage "Usage: pack-tar"
+text t_pat_ok    "OK /tmp/ptar_"
+text t_pat_lic   "LICENSE"
+text t_pat_mode  "0000644"
+text t_pat_zero  "0000000"
+text t_pat_mtime "15125334400"
+text t_pat_ustar "ustar"
+text t_pat_root  "root"
+
+text t_pass      "PACK_TAR_TEST PASS\n"
+text t_fail_pfx  "PACK_TAR_TEST FAIL step="
+
+fn put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn cleanup_tmp to void
+  u0 = unlink t_out_a 0 len t_out_a
+  u1 = unlink t_out_b 0 len t_out_b
+  u2 = unlink t_out_neg 0 len t_out_neg
+end
+
+fn fail_step step ulong to int
+  cleanup_tmp
+  put_s 2 t_fail_pfx
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign = write 2 b 0 4
+  ret 1
+end
+
+fn fd_le buf view uchar * off ulong to int
+  b0 = uint get buf off
+  b1 = uint get buf add off 1
+  b2 = uint get buf add off 2
+  b3 = uint get buf add off 3
+  ret int or or or b0 shl b1 8 shl b2 16 shl b3 24
+end
+
+fn av_reset to void
+  put g_av_n 0 2
+  put g_av_c 0 0
+end
+
+fn av_push_n s view uchar * n ulong to void
+  p = get g_av_n 0
+  put g_av p uchar and n 255
+  put g_av add p 1 uchar and shr n 8 255
+  i = ulong 0
+  while lt i n bound 2048
+    put g_av add add p 2 i get s i
+    i = add i 1
+  end
+  put g_av_n 0 add add p 2 n
+  c = add get g_av_c 0 1
+  put g_av_c 0 c
+  put g_av 0 uchar and c 255
+  put g_av 1 uchar and shr c 8 255
+end
+
+fn av_push s view uchar * to void
+  av_push_n s len s
+end
+
+fn av_push_bin to void
+  if ne get g_use_tmp 0 0
+    av_push t_bin_tmp
+  else
+    av_push t_bin_rel
+  end
+end
+
+fn eq_at buf view uchar * blen ulong off ulong pat view uchar * to bool
+  pl = len pat
+  if gt add off pl blen
+    ret false
+  end
+  i = ulong 0
+  while lt i pl bound 256
+    if ne get buf add off i get pat i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn contains_pat_n buf view uchar * blen ulong pat view uchar * pl ulong to int
+  if or eq pl 0 gt pl blen
+    ret 0
+  end
+  lim = add sub blen pl 1
+  i = ulong 0
+  while lt i lim bound 65536
+    ok = int 1
+    j = ulong 0
+    while lt j pl bound 256
+      if ne get buf add i j get pat j
+        ok = int 0
+        break
+      end
+      j = add j 1
+    end
+    if eq ok 1
+      ret 1
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn contains_pat buf view uchar * blen ulong pat view uchar * to int
+  ret contains_pat_n buf blen pat len pat
+end
+
+fn has_home_leak buf view uchar * blen ulong to int
+  pat = new uchar 6 0
+  put pat 0 47
+  put pat 1 104
+  put pat 2 111
+  put pat 3 109
+  put pat 4 101
+  put pat 5 47
+  ret contains_pat_n buf blen pat 6
+end
+
+fn file_exists path view uchar * to bool
+  fdl = fopen path 0 len path O_RDONLY 0
+  if lt fdl 0
+    ret false
+  end
+  ign = fclose int fdl
+  ret true
+end
+
+fn read_all_file path view uchar * dst edit uchar * cap ulong to long
+  fdl = fopen path 0 len path O_RDONLY 0
+  if lt fdl 0
+    ret -1
+  end
+  fd = int fdl
+  tot = ulong 0
+  while lt tot cap bound 1024
+    r = read fd dst tot sub cap tot
+    if lt r 0
+      ign0 = fclose fd
+      ret -2
+    end
+    if eq r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  ign1 = fclose fd
+  ret long tot
+end
+
+fn run_cmd quiet_err int to int
+  put g_out_n 0 0
+  if lt pipefds g_pout 0 8 0 0
+    ret -10
+  end
+  out_r = fd_le g_pout 0
+  out_w = fd_le g_pout 4
+  pid = fork
+  if lt pid 0
+    ign0 = fclose out_r
+    ign1 = fclose out_w
+    ret -11
+  end
+  if eq pid 0
+    if ne out_w 1
+      if lt dupfd out_w 1 0 0
+        exit 127
+      end
+      ign_cw = fclose out_w
+    end
+    if ne quiet_err 0
+      dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+      if ge dn 0
+        dn_i = int dn
+        ign_de = dupfd dn_i 2 0
+        ign_dc = fclose dn_i
+      end
+    end
+    ign_or = fclose out_r
+    ex0 = execprog g_av 0 get g_av_n 0
+    exit 127
+  end
+  ign_p = fclose out_w
+  tot = ulong 0
+  while lt tot 16380 bound 1024
+    rd = read out_r g_out tot sub 16380 tot
+    if lt rd 0
+      if eq rd -4
+        continue
+      end
+      break
+    end
+    if eq rd 0
+      break
+    end
+    tot = add tot ulong rd
+  end
+  ign_r = fclose out_r
+  put g_out_n 0 tot
+  w = waitpid int pid g_st 0 4 0
+  if ne w pid
+    ret -12
+  end
+  if ne get g_st 0 0
+    ret -13
+  end
+  ret int get g_st 1
+end
+
+fn main to int
+  if file_exists t_bin_rel
+    put g_use_tmp 0 0
+  else
+    if file_exists t_bin_tmp
+      put g_use_tmp 0 1
+    else
+      ret fail_step 1
+    end
+  end
+
+  cleanup_tmp
+
+  note Positive 1: --help exits 0 and prints usage
+  av_reset
+  av_push_bin
+  av_push t_f_help
+  rc_h = run_cmd 1
+  if ne rc_h 0
+    ret fail_step 2
+  end
+  if eq contains_pat g_out get g_out_n 0 t_pat_usage 0
+    ret fail_step 3
+  end
+  if ne has_home_leak g_out get g_out_n 0 0
+    ret fail_step 4
+  end
+
+  note Positive 2: Run A (LICENSE release/CURRENT.tsv) -> /tmp/ptar_a.tar
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_a
+  av_push t_f_lic
+  av_push t_f_tsv
+  rc_a = run_cmd 1
+  if ne rc_a 0
+    ret fail_step 5
+  end
+  if eq contains_pat g_out get g_out_n 0 t_pat_ok 0
+    ret fail_step 6
+  end
+  if ne has_home_leak g_out get g_out_n 0 0
+    ret fail_step 7
+  end
+
+  note Positive 3: Run B (reversed order: release/CURRENT.tsv LICENSE) -> /tmp/ptar_b.tar
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_b
+  av_push t_f_tsv
+  av_push t_f_lic
+  rc_b = run_cmd 1
+  if ne rc_b 0
+    ret fail_step 8
+  end
+  if eq contains_pat g_out get g_out_n 0 t_pat_ok 0
+    ret fail_step 9
+  end
+  if ne has_home_leak g_out get g_out_n 0 0
+    ret fail_step 10
+  end
+
+  note Positive 4: Verify exact byte-for-byte identity between Run A and Run B
+  buf_a = new uchar 65536 0
+  buf_b = new uchar 65536 0
+  na_l = read_all_file t_out_a buf_a 65536
+  nb_l = read_all_file t_out_b buf_b 65536
+  if or lt na_l 2048 lt nb_l 2048
+    ret fail_step 11
+  end
+  if ne na_l nb_l
+    ret fail_step 12
+  end
+  na = ulong na_l
+  if ne rem na 512 0
+    ret fail_step 13
+  end
+  i = ulong 0
+  while lt i na bound 65536
+    if ne get buf_a i get buf_b i
+      ret fail_step 14
+    end
+    i = add i 1
+  end
+
+  note Positive 5: Verify ustar header fields (name, mode, uid, gid, mtime, ustar magic, root) and zero home leaks
+  if not eq_at buf_a na 0 t_pat_lic
+    ret fail_step 15
+  end
+  if not eq_at buf_a na 100 t_pat_mode
+    ret fail_step 16
+  end
+  if not eq_at buf_a na 108 t_pat_zero
+    ret fail_step 17
+  end
+  if not eq_at buf_a na 116 t_pat_zero
+    ret fail_step 18
+  end
+  if not eq_at buf_a na 136 t_pat_mtime
+    ret fail_step 19
+  end
+  if not eq_at buf_a na 257 t_pat_ustar
+    ret fail_step 20
+  end
+  if or ne get buf_a 262 0 or ne get buf_a 263 48 ne get buf_a 264 48
+    ret fail_step 21
+  end
+  if not eq_at buf_a na 265 t_pat_root
+    ret fail_step 22
+  end
+  if not eq_at buf_a na 297 t_pat_root
+    ret fail_step 23
+  end
+  if ne has_home_leak buf_a na 0
+    ret fail_step 24
+  end
+
+  note Negative Control 1: unknown flag --bogus exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_bogus
+  av_push t_f_lic
+  nc1 = run_cmd 1
+  if eq nc1 0
+    ret fail_step 30
+  end
+  if file_exists t_out_neg
+    ret fail_step 31
+  end
+
+  note Negative Control 2: missing --out exits non-zero
+  av_reset
+  av_push_bin
+  av_push t_f_lic
+  nc2 = run_cmd 1
+  if eq nc2 0
+    ret fail_step 32
+  end
+
+  note Negative Control 3: 0 input files exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  nc3 = run_cmd 1
+  if eq nc3 0
+    ret fail_step 33
+  end
+  if file_exists t_out_neg
+    ret fail_step 34
+  end
+
+  note Negative Control 4: nonexistent relative file exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_noent
+  nc4 = run_cmd 1
+  if eq nc4 0
+    ret fail_step 35
+  end
+  if file_exists t_out_neg
+    ret fail_step 36
+  end
+
+  note Negative Control 5: leading slash (/etc/hostname) exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_abs
+  nc5 = run_cmd 1
+  if eq nc5 0
+    ret fail_step 37
+  end
+  if file_exists t_out_neg
+    ret fail_step 38
+  end
+
+  note Negative Control 6: .. traversal (../LICENSE) exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_trav
+  nc6 = run_cmd 1
+  if eq nc6 0
+    ret fail_step 39
+  end
+  if file_exists t_out_neg
+    ret fail_step 40
+  end
+
+  note Negative Control 7: member path > 99 bytes exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_long
+  nc7 = run_cmd 1
+  if eq nc7 0
+    ret fail_step 41
+  end
+  if file_exists t_out_neg
+    ret fail_step 42
+  end
+
+  note Negative Control 8: directory input (release) exits non-zero and writes zero output file
+  av_reset
+  av_push_bin
+  av_push t_f_out
+  av_push t_out_neg
+  av_push t_f_dir
+  nc8 = run_cmd 1
+  if eq nc8 0
+    ret fail_step 43
+  end
+  if file_exists t_out_neg
+    ret fail_step 44
+  end
+
+  cleanup_tmp
+  put_s 1 t_pass
+  ret 0
+end

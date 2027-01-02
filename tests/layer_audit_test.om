@@ -1,0 +1,703 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note tests/layer_audit_test.om: Pure-Omega 6-Layer One-Way Dependency Graph
+note and Zero-Syscall Pure-Core Auditor (REQ-PURE-02).
+note Validates:
+note   1. 6-layer classifier (la_path_layer: 0=core, 1=os, 2=img, 3=gpu, 4=ui, 5=cli/tools)
+note   2. src/UNITS.tsv every unit row resolves to a valid layer 0..5
+note   3. build_targets.tsv one-way dependency rules (core-only, gpu, cli targets)
+note   4. Zero raw I/O/network/process syscalls in 9 pure-leaf modules
+note   5. Fail-closed negative-control mutants (all must reject with exact error codes)
+
+const O_RDONLY int 0
+
+const LA_LAYER_UNKNOWN int -1
+const LA_LAYER_CORE    int 0
+const LA_LAYER_OS      int 1
+const LA_LAYER_IMG     int 2
+const LA_LAYER_GPU     int 3
+const LA_LAYER_UI      int 4
+const LA_LAYER_CLI     int 5
+
+const LA_OK                int 0
+const LA_ERR_IO            int 1
+const LA_ERR_EMPTY         int 2
+const LA_ERR_FORMAT        int 3
+const LA_ERR_UNKNOWN_LAYER int 4
+const LA_ERR_INVERSION     int 5
+const LA_ERR_SYSCALL       int 6
+
+const MAX_FILE_BYTES ulong 65536
+
+global g_file uchar 65536
+global g_col_off ulong 4
+global g_col_len ulong 4
+
+text t_units_path   "src/UNITS.tsv"
+text t_targets_path "build_targets.tsv"
+text t_units_hdr    "unit\trole\towning_gate"
+
+text t_pfx_core  "src/core/"
+text t_pfx_os    "src/os/"
+text t_pfx_img   "src/img/"
+text t_pfx_gpu   "src/gpu/"
+text t_pfx_ui    "src/ui/"
+text t_pfx_tools "tools/"
+text t_pfx_cli0  "src/0"
+text t_sfx_om    ".om"
+
+text t_kind_src   "src"
+text t_kind_skip2 "skip2"
+
+text t_tgt_cli            "cli"
+text t_tgt_core           "core"
+text t_tgt_core_dash      "core-"
+text t_tgt_core_under     "core_"
+text t_tgt_flux3_w        "flux3-worker"
+text t_tgt_ltx25_w        "ltx25-worker"
+text t_tgt_flux3_vk_w     "flux3-vk-worker"
+text t_tgt_ltx25_vk_w     "ltx25-vk-worker"
+text t_tgt_gpu_bench      "gpu-bench"
+
+text t_note_sp   "note "
+text t_note_tab  "note\t"
+text t_note_only "note"
+
+text t_sys_open     "open "
+text t_sys_socknew  "socknew "
+text t_sys_execprog "execprog "
+text t_sys_execenv  "execenv "
+text t_sys_fork     "fork"
+
+text t_leaf_0 "src/gpu/fp8_nvfp4.om"
+text t_leaf_1 "src/gpu/dit_ops.om"
+text t_leaf_2 "src/gpu/stream_dma.om"
+text t_leaf_3 "src/img/15_inspect.om"
+text t_leaf_4 "src/img/16_audio_mix.om"
+text t_leaf_5 "src/img/17_contact_sheet.om"
+text t_leaf_6 "src/img/18_color_grade.om"
+text t_leaf_7 "src/ui/05_plat_common.om"
+text t_leaf_8 "src/ui/05b_dirty_tile.om"
+
+text t_pass_a   "LAYER_AUDIT_TEST PASS units="
+text t_pass_b   " pure_leaves="
+text t_fail_pfx "LAYER_AUDIT_TEST FAIL step="
+text t_code_mid " code="
+text t_nl       "\n"
+
+note Negative-control mutants (all must fail closed)
+text t_mut_gpu_ui      "flux3-worker\tsrc\tsrc/ui/01_ui_core.om\n"
+text t_mut_cli_gpu     "cli\tsrc\tsrc/gpu/nvrm_ctx.om\n"
+text t_mut_unknown     "evil/hack.om"
+text t_mut_sys_open    "fn bad path view uchar * to long\n  fd = open path 0 0\n  ret fd\nend\n"
+text t_mut_sys_socknew "fn bad2 to long\n  s = socknew 2 1 0\n  ret s\nend\n"
+text t_mut_core_gpu    "core-only\tsrc\tsrc/core/sha256.om\ncore-only\tsrc\tsrc/gpu/nvrm_ctx.om\n"
+text t_mut_gpu_cli0    "gpu-bench\tsrc\tsrc/01_rt.om\n"
+text t_mut_sys_fork    "fn bad3 to long\n  p = fork\n  ret p\nend\n"
+text t_pos_comment_sys "note fd = open path 0 0\n  note s = socknew 2 1 0\nfn ok x int to int\n  ret x\nend\n"
+
+fn put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn put_u64 fd int val ulong to void
+  b = new uchar 24 0
+  if eq val 0
+    put b 0 48
+    ign0 = write fd b 0 1
+    ret
+  end
+  v = val
+  n = ulong 0
+  while gt v 0 bound 24
+    put b n uchar add 48 rem v 10
+    v = div v 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i n bound 24
+    ign1 = write fd b sub sub n 1 i 1
+    i = add i 1
+  end
+end
+
+fn fail_step step ulong code int to int
+  ensures eq result 1
+  put_s 2 t_fail_pfx
+  put_u64 2 step
+  put_s 2 t_code_mid
+  if lt code 0
+    put_u64 2 ulong sub 0 code
+  else
+    put_u64 2 ulong code
+  end
+  put_s 2 t_nl
+  ret 1
+end
+
+fn slice_eq_text buf view uchar * off ulong n ulong pat view uchar * to int
+  requires le off len buf
+  ensures or eq result 0 eq result 1
+  if ne n len pat
+    ret 0
+  end
+  if gt n sub len buf off
+    ret 0
+  end
+  i = ulong 0
+  while lt i n bound 512
+    if ne get buf add off i get pat i
+      ret 0
+    end
+    i = add i 1
+  end
+  ret 1
+end
+
+fn slice_starts_with buf view uchar * off ulong n ulong pat view uchar * to int
+  requires le off len buf
+  ensures or eq result 0 eq result 1
+  plen = len pat
+  if lt n plen
+    ret 0
+  end
+  if gt plen sub len buf off
+    ret 0
+  end
+  i = ulong 0
+  while lt i plen bound 128
+    if ne get buf add off i get pat i
+      ret 0
+    end
+    i = add i 1
+  end
+  ret 1
+end
+
+fn slice_ends_with buf view uchar * off ulong n ulong pat view uchar * to int
+  requires le off len buf
+  ensures or eq result 0 eq result 1
+  plen = len pat
+  if lt n plen
+    ret 0
+  end
+  if gt n sub len buf off
+    ret 0
+  end
+  base = add off sub n plen
+  i = ulong 0
+  while lt i plen bound 128
+    if ne get buf add base i get pat i
+      ret 0
+    end
+    i = add i 1
+  end
+  ret 1
+end
+
+fn slice_contains buf view uchar * off ulong n ulong pat view uchar * to int
+  requires le off len buf
+  ensures or eq result 0 eq result 1
+  plen = len pat
+  if eq plen 0
+    ret 1
+  end
+  if lt n plen
+    ret 0
+  end
+  if gt n sub len buf off
+    ret 0
+  end
+  limit = add sub n plen 1
+  i = ulong 0
+  while lt i limit bound 4096
+    matched = int 1
+    j = ulong 0
+    while lt j plen bound 64
+      if ne get buf add add off i j get pat j
+        matched = 0
+        break
+      end
+      j = add j 1
+    end
+    if eq matched 1
+      ret 1
+    end
+    i = add i 1
+  end
+  ret 0
+end
+
+fn la_is_cli_src0 buf view uchar * off ulong n ulong to int
+  requires le off len buf
+  ensures or eq result 0 eq result 1
+  if ne slice_starts_with buf off n t_pfx_cli0 1
+    ret 0
+  end
+  if ne slice_ends_with buf off n t_sfx_om 1
+    ret 0
+  end
+  note Ensure no additional slash after "src/"
+  i = ulong 4
+  while lt i n bound 256
+    if eq get buf add off i 47
+      ret 0
+    end
+    i = add i 1
+  end
+  ret 1
+end
+
+fn la_path_layer buf view uchar * off ulong n ulong to int
+  requires le off len buf
+  ensures ge result -1
+  ensures le result 5
+  if eq n 0
+    ret LA_LAYER_UNKNOWN
+  end
+  if gt n sub len buf off
+    ret LA_LAYER_UNKNOWN
+  end
+  if eq slice_starts_with buf off n t_pfx_core 1
+    ret LA_LAYER_CORE
+  end
+  if eq slice_starts_with buf off n t_pfx_os 1
+    ret LA_LAYER_OS
+  end
+  if eq slice_starts_with buf off n t_pfx_img 1
+    ret LA_LAYER_IMG
+  end
+  if eq slice_starts_with buf off n t_pfx_gpu 1
+    ret LA_LAYER_GPU
+  end
+  if eq slice_starts_with buf off n t_pfx_ui 1
+    ret LA_LAYER_UI
+  end
+  if eq slice_starts_with buf off n t_pfx_tools 1
+    ret LA_LAYER_CLI
+  end
+  if eq la_is_cli_src0 buf off n 1
+    ret LA_LAYER_CLI
+  end
+  ret LA_LAYER_UNKNOWN
+end
+
+fn split_3_cols buf view uchar * line_off ulong line_len ulong to int
+  requires le line_off len buf
+  ensures or eq result 0 eq result 1
+  col = ulong 0
+  start = line_off
+  i = ulong 0
+  while lt i line_len bound 4096
+    if eq get buf add line_off i 9
+      if ge col 2
+        ret 0
+      end
+      put g_col_off col start
+      put g_col_len col sub add line_off i start
+      col = add col 1
+      start = add add line_off i 1
+    end
+    i = add i 1
+  end
+  if ne col 2
+    ret 0
+  end
+  put g_col_off 2 start
+  put g_col_len 2 sub add line_off line_len start
+  ret 1
+end
+
+fn is_gpu_target buf view uchar * off ulong n ulong to int
+  requires le off len buf
+  ensures or eq result 0 eq result 1
+  if eq slice_eq_text buf off n t_tgt_flux3_w 1
+    ret 1
+  end
+  if eq slice_eq_text buf off n t_tgt_ltx25_w 1
+    ret 1
+  end
+  if eq slice_eq_text buf off n t_tgt_flux3_vk_w 1
+    ret 1
+  end
+  if eq slice_eq_text buf off n t_tgt_ltx25_vk_w 1
+    ret 1
+  end
+  if eq slice_eq_text buf off n t_tgt_gpu_bench 1
+    ret 1
+  end
+  ret 0
+end
+
+fn is_core_target buf view uchar * off ulong n ulong to int
+  requires le off len buf
+  ensures or eq result 0 eq result 1
+  if eq slice_eq_text buf off n t_tgt_core 1
+    ret 1
+  end
+  if eq slice_starts_with buf off n t_tgt_core_dash 1
+    ret 1
+  end
+  if eq slice_starts_with buf off n t_tgt_core_under 1
+    ret 1
+  end
+  ret 0
+end
+
+fn la_audit_units_tsv buf view uchar * n ulong out_units edit ulong * to int
+  requires le n len buf
+  requires ge len out_units 1
+  ensures ge result 0
+  ensures le result 6
+  put out_units 0 0
+  if eq n 0
+    ret LA_ERR_EMPTY
+  end
+  pos = ulong 0
+  line_no = ulong 0
+  units = ulong 0
+  while lt pos n bound 1024
+    line_start = pos
+    while lt pos n bound 4096
+      if eq get buf pos 10
+        break
+      end
+      pos = add pos 1
+    end
+    line_end = pos
+    if lt pos n
+      pos = add pos 1
+    end
+    if and gt line_end line_start eq get buf sub line_end 1 13
+      line_end = sub line_end 1
+    end
+    line_len = sub line_end line_start
+    if eq line_no 0
+      if ne slice_eq_text buf line_start line_len t_units_hdr 1
+        ret LA_ERR_FORMAT
+      end
+    else
+      if gt line_len 0
+        if ne split_3_cols buf line_start line_len 1
+          ret LA_ERR_FORMAT
+        end
+        u_off = get g_col_off 0
+        u_len = get g_col_len 0
+        layer = la_path_layer buf u_off u_len
+        if eq layer LA_LAYER_UNKNOWN
+          ret LA_ERR_UNKNOWN_LAYER
+        end
+        units = add units 1
+      end
+    end
+    line_no = add line_no 1
+  end
+  put out_units 0 units
+  if eq units 0
+    ret LA_ERR_EMPTY
+  end
+  ret LA_OK
+end
+
+fn la_audit_targets_tsv buf view uchar * n ulong to int
+  requires le n len buf
+  ensures ge result 0
+  ensures le result 6
+  if eq n 0
+    ret LA_ERR_EMPTY
+  end
+  pos = ulong 0
+  while lt pos n bound 2048
+    line_start = pos
+    while lt pos n bound 4096
+      if eq get buf pos 10
+        break
+      end
+      pos = add pos 1
+    end
+    line_end = pos
+    if lt pos n
+      pos = add pos 1
+    end
+    if and gt line_end line_start eq get buf sub line_end 1 13
+      line_end = sub line_end 1
+    end
+    line_len = sub line_end line_start
+    if gt line_len 0
+      if ne get buf line_start 35
+        if ne split_3_cols buf line_start line_len 1
+          ret LA_ERR_FORMAT
+        end
+        t_off = get g_col_off 0
+        t_len = get g_col_len 0
+        k_off = get g_col_off 1
+        k_len = get g_col_len 1
+        v_off = get g_col_off 2
+        v_len = get g_col_len 2
+        is_src = or eq slice_eq_text buf k_off k_len t_kind_src 1 eq slice_eq_text buf k_off k_len t_kind_skip2 1
+        if is_src
+          layer = la_path_layer buf v_off v_len
+          if eq layer LA_LAYER_UNKNOWN
+            ret LA_ERR_UNKNOWN_LAYER
+          end
+          note Rule 1: core-only targets must never link non-core upward layers
+          if eq is_core_target buf t_off t_len 1
+            if ne layer LA_LAYER_CORE
+              ret LA_ERR_INVERSION
+            end
+          end
+          note Rule 2: gpu targets must never link src/ui/ or CLI src/0*.om
+          if eq is_gpu_target buf t_off t_len 1
+            if or eq layer LA_LAYER_UI eq la_is_cli_src0 buf v_off v_len 1
+              ret LA_ERR_INVERSION
+            end
+          end
+          note Rule 3: cli target must never link src/gpu/ or src/ui/
+          if eq slice_eq_text buf t_off t_len t_tgt_cli 1
+            if or eq layer LA_LAYER_GPU eq layer LA_LAYER_UI
+              ret LA_ERR_INVERSION
+            end
+          end
+        end
+      end
+    end
+  end
+  ret LA_OK
+end
+
+fn la_audit_pure_source buf view uchar * n ulong to int
+  requires le n len buf
+  ensures ge result 0
+  ensures le result 6
+  pos = ulong 0
+  while lt pos n bound 4096
+    line_start = pos
+    while lt pos n bound 4096
+      if eq get buf pos 10
+        break
+      end
+      pos = add pos 1
+    end
+    line_end = pos
+    if lt pos n
+      pos = add pos 1
+    end
+    if and gt line_end line_start eq get buf sub line_end 1 13
+      line_end = sub line_end 1
+    end
+    note Skip leading spaces and tabs
+    t_start = line_start
+    while lt t_start line_end bound 256
+      ch = get buf t_start
+      if and ne ch 32 ne ch 9
+        break
+      end
+      t_start = add t_start 1
+    end
+    t_len = sub line_end t_start
+    if gt t_len 0
+      is_comment = int 0
+      if eq get buf t_start 35
+        is_comment = 1
+      end
+      if eq slice_starts_with buf t_start t_len t_note_sp 1
+        is_comment = 1
+      end
+      if eq slice_starts_with buf t_start t_len t_note_tab 1
+        is_comment = 1
+      end
+      if eq slice_eq_text buf t_start t_len t_note_only 1
+        is_comment = 1
+      end
+      if eq is_comment 0
+        if eq slice_contains buf t_start t_len t_sys_open 1
+          ret LA_ERR_SYSCALL
+        end
+        if eq slice_contains buf t_start t_len t_sys_socknew 1
+          ret LA_ERR_SYSCALL
+        end
+        if eq slice_contains buf t_start t_len t_sys_execprog 1
+          ret LA_ERR_SYSCALL
+        end
+        if eq slice_contains buf t_start t_len t_sys_execenv 1
+          ret LA_ERR_SYSCALL
+        end
+        if eq slice_contains buf t_start t_len t_sys_fork 1
+          ret LA_ERR_SYSCALL
+        end
+      end
+    end
+  end
+  ret LA_OK
+end
+
+fn read_file_to_global path view uchar * to long
+  fdl = fopen path 0 len path O_RDONLY 0
+  if lt fdl 0
+    ret -1
+  end
+  fd = int fdl
+  tot = ulong 0
+  while lt tot MAX_FILE_BYTES bound 1024
+    r = read fd g_file tot sub MAX_FILE_BYTES tot
+    if lt r 0
+      ign0 = fclose fd
+      ret -2
+    end
+    if eq r 0
+      break
+    end
+    tot = add tot ulong r
+  end
+  ign1 = fclose fd
+  ret long tot
+end
+
+fn audit_pure_leaf_file path view uchar * to int
+  ensures ge result 0
+  ensures le result 6
+  nr = read_file_to_global path
+  if le nr 0
+    ret LA_ERR_IO
+  end
+  rc = la_audit_pure_source g_file ulong nr
+  ret rc
+end
+
+fn main to int
+  units_out = new ulong 1 0
+
+  note =======================================================================
+  note 1. Positive Test: src/UNITS.tsv every unit resolves to layer 0..5
+  note =======================================================================
+  nr = read_file_to_global t_units_path
+  if le nr 0
+    ret fail_step 1 LA_ERR_IO
+  end
+  rc = la_audit_units_tsv g_file ulong nr units_out
+  if ne rc LA_OK
+    ret fail_step 2 rc
+  end
+  unit_count = get units_out 0
+  if eq unit_count 0
+    ret fail_step 3 LA_ERR_EMPTY
+  end
+
+  note =======================================================================
+  note 2. Positive Test: build_targets.tsv one-way dependency graph
+  note =======================================================================
+  nr = read_file_to_global t_targets_path
+  if le nr 0
+    ret fail_step 4 LA_ERR_IO
+  end
+  rc = la_audit_targets_tsv g_file ulong nr
+  if ne rc LA_OK
+    ret fail_step 5 rc
+  end
+
+  note =======================================================================
+  note 3. Positive Test: Zero-syscall audit on 9 pure-leaf modules
+  note =======================================================================
+  rc = audit_pure_leaf_file t_leaf_0
+  if ne rc LA_OK
+    ret fail_step 10 rc
+  end
+  rc = audit_pure_leaf_file t_leaf_1
+  if ne rc LA_OK
+    ret fail_step 11 rc
+  end
+  rc = audit_pure_leaf_file t_leaf_2
+  if ne rc LA_OK
+    ret fail_step 12 rc
+  end
+  rc = audit_pure_leaf_file t_leaf_3
+  if ne rc LA_OK
+    ret fail_step 13 rc
+  end
+  rc = audit_pure_leaf_file t_leaf_4
+  if ne rc LA_OK
+    ret fail_step 14 rc
+  end
+  rc = audit_pure_leaf_file t_leaf_5
+  if ne rc LA_OK
+    ret fail_step 15 rc
+  end
+  rc = audit_pure_leaf_file t_leaf_6
+  if ne rc LA_OK
+    ret fail_step 16 rc
+  end
+  rc = audit_pure_leaf_file t_leaf_7
+  if ne rc LA_OK
+    ret fail_step 17 rc
+  end
+  rc = audit_pure_leaf_file t_leaf_8
+  if ne rc LA_OK
+    ret fail_step 18 rc
+  end
+
+  note Positive comment-ignoring sanity check
+  rc = la_audit_pure_source t_pos_comment_sys len t_pos_comment_sys
+  if ne rc LA_OK
+    ret fail_step 19 rc
+  end
+
+  note =======================================================================
+  note 4. Negative-Control Mutants (all 8 must fail closed)
+  note =======================================================================
+  note NC1: Simulated gpu target linking src/ui/01_ui_core.om -> LA_ERR_INVERSION
+  rc = la_audit_targets_tsv t_mut_gpu_ui len t_mut_gpu_ui
+  if ne rc LA_ERR_INVERSION
+    ret fail_step 21 rc
+  end
+
+  note NC2: Simulated cli target linking src/gpu/nvrm_ctx.om -> LA_ERR_INVERSION
+  rc = la_audit_targets_tsv t_mut_cli_gpu len t_mut_cli_gpu
+  if ne rc LA_ERR_INVERSION
+    ret fail_step 22 rc
+  end
+
+  note NC3: Unknown path "evil/hack.om" -> LA_LAYER_UNKNOWN
+  ly = la_path_layer t_mut_unknown 0 len t_mut_unknown
+  if ne ly LA_LAYER_UNKNOWN
+    ret fail_step 23 ly
+  end
+
+  note NC4: Pure-leaf source containing "fd = open path 0 0\n" -> LA_ERR_SYSCALL
+  rc = la_audit_pure_source t_mut_sys_open len t_mut_sys_open
+  if ne rc LA_ERR_SYSCALL
+    ret fail_step 24 rc
+  end
+
+  note NC5: Pure-leaf source containing "s = socknew 2 1 0\n" -> LA_ERR_SYSCALL
+  rc = la_audit_pure_source t_mut_sys_socknew len t_mut_sys_socknew
+  if ne rc LA_ERR_SYSCALL
+    ret fail_step 25 rc
+  end
+
+  note NC6: Simulated core-only target linking src/gpu/nvrm_ctx.om -> LA_ERR_INVERSION
+  rc = la_audit_targets_tsv t_mut_core_gpu len t_mut_core_gpu
+  if ne rc LA_ERR_INVERSION
+    ret fail_step 26 rc
+  end
+
+  note NC7: Simulated gpu-bench target linking CLI src/01_rt.om -> LA_ERR_INVERSION
+  rc = la_audit_targets_tsv t_mut_gpu_cli0 len t_mut_gpu_cli0
+  if ne rc LA_ERR_INVERSION
+    ret fail_step 27 rc
+  end
+
+  note NC8: Pure-leaf source containing "p = fork\n" -> LA_ERR_SYSCALL
+  rc = la_audit_pure_source t_mut_sys_fork len t_mut_sys_fork
+  if ne rc LA_ERR_SYSCALL
+    ret fail_step 28 rc
+  end
+
+  put_s 1 t_pass_a
+  put_u64 1 unit_count
+  put_s 1 t_pass_b
+  put_u64 1 9
+  put_s 1 t_nl
+  ret 0
+end

@@ -1,0 +1,593 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Deterministic POSIX USTAR (.tar) Packer CLI (bin/pack-tar).
+note Composes with: hdr om2 + src/core/fs_atomic.om + src/core/sha256.om + tools/pack_tar.om.
+note Sorts member paths lexicographically, writes fixed uid/gid=0, uname/gname=root,
+note fixed UTC mtime 2026-01-01T00:00:00Z (1767225600 = 15125334400 octal),
+note mode 0000755 for ELF executables and 0000644 otherwise, exact POSIX ustar checksum,
+note 512-byte padded payloads, two 512-byte zero EOF blocks, and atomic .new -> rename.
+
+const PTAR_O_DIRECTORY     int   16384
+const PTAR_MAX_FILES       ulong 512
+const PTAR_MAX_MEMBER      ulong 99
+const PTAR_MEMBER_STRIDE   ulong 100
+const PTAR_MAX_PATH        ulong 1024
+const PTAR_MAX_FILE_BYTES  ulong 268435456
+const PTAR_IO_CHUNK        ulong 65536
+const PTAR_MODE_0644       ulong 420
+const PTAR_MODE_0755       ulong 493
+const PTAR_MTIME_EPOCH     ulong 1767225600
+
+global ptarArgBuf          uchar 1032
+global ptarOutPath         uchar 1032
+global ptarOutLen          ulong 1
+global ptarNewPath         uchar 1040
+global ptarRenBuf          uchar 2088
+
+global ptarNames           uchar 51200
+global ptarNameLens        ulong 512
+global ptarOrder           ulong 512
+global ptarSizes           ulong 512
+global ptarModes           ulong 512
+global ptarFileCnt         ulong 1
+
+global ptarMemberBuf       uchar 104
+global ptarHdr             uchar 512
+global ptarZeroBlk         uchar 1024
+global ptarIoBuf           uchar 65536
+global ptarTotalBytes      ulong 1
+
+text ptarT_usage           "Usage: pack-tar [--help] --out <archive.tar> <file1> [file2 ...]\n"
+text ptarT_f_help          "--help"
+text ptarT_f_h             "-h"
+text ptarT_f_out           "--out"
+
+text ptarT_e_flag          "error: unknown argument\n"
+text ptarT_e_out_val       "error: missing or invalid --out value\n"
+text ptarT_e_out_dup       "error: duplicate --out flag\n"
+text ptarT_e_out_req       "error: --out <archive.tar> is required\n"
+text ptarT_e_no_files      "error: at least one input file is required\n"
+text ptarT_e_member        "error: invalid member path\n"
+text ptarT_e_too_many      "error: too many input files\n"
+text ptarT_e_input         "error: input file missing, directory, or unreadable\n"
+text ptarT_e_write         "error: failed to write archive atomically\n"
+
+text ptarT_ok_pfx          "OK "
+text ptarT_sp              " "
+text ptarT_nl              "\n"
+
+fn ptar_put_s fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn ptar_put_n fd int buf view uchar * n ulong to void
+  if gt n 0
+    ign = write fd buf 0 n
+  end
+end
+
+fn ptar_put_u64 fd int v ulong to void
+  rev = new uchar 24 0
+  dig = new uchar 24 0
+  if eq v 0
+    put dig 0 48
+    ign0 = write fd dig 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put rev n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i n bound 24
+    put dig i get rev sub sub n 1 i
+    i = add i 1
+  end
+  ign1 = write fd dig 0 n
+end
+
+fn ptar_eq_text buf view uchar * blen ulong s view uchar * to bool
+  if ne blen len s
+    ret false
+  end
+  if gt blen len buf
+    ret false
+  end
+  i = ulong 0
+  while lt i blen bound 256
+    if ne get buf i get s i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn ptar_set_out src view uchar * n ulong to bool
+  if or eq n 0 gt n PTAR_MAX_PATH
+    ret false
+  end
+  if gt n len src
+    ret false
+  end
+  if not core_path_safe src n
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 1024
+    put ptarOutPath i get src i
+    i = add i 1
+  end
+  put ptarOutLen 0 n
+  ret true
+end
+
+fn ptar_is_valid_member path view uchar * n ulong to bool
+  if or eq n 0 gt n PTAR_MAX_MEMBER
+    ret false
+  end
+  if gt n len path
+    ret false
+  end
+  if eq get path 0 47
+    ret false
+  end
+  if not core_path_safe path n
+    ret false
+  end
+  ret true
+end
+
+fn ptar_add_member path view uchar * n ulong to int
+  ensures and ge result 0 le result 2
+  if not ptar_is_valid_member path n
+    ret 1
+  end
+  cnt = get ptarFileCnt 0
+  if ge cnt PTAR_MAX_FILES
+    ret 2
+  end
+  base = mul cnt PTAR_MEMBER_STRIDE
+  i = ulong 0
+  while lt i n bound 100
+    put ptarNames add base i get path i
+    i = add i 1
+  end
+  put ptarNames add base n 0
+  put ptarNameLens cnt n
+  put ptarOrder cnt cnt
+  put ptarFileCnt 0 add cnt 1
+  ret 0
+end
+
+fn ptar_cmp_member a ulong b ulong to int
+  requires and lt a PTAR_MAX_FILES lt b PTAR_MAX_FILES
+  ensures and ge result -1 le result 1
+  la = get ptarNameLens a
+  lb = get ptarNameLens b
+  mn = la
+  if lt lb mn
+    mn = lb
+  end
+  ba = mul a PTAR_MEMBER_STRIDE
+  bb = mul b PTAR_MEMBER_STRIDE
+  i = ulong 0
+  while lt i mn bound 100
+    ca = get ptarNames add ba i
+    cb = get ptarNames add bb i
+    if lt ca cb
+      ret -1
+    end
+    if gt ca cb
+      ret 1
+    end
+    i = add i 1
+  end
+  if lt la lb
+    ret -1
+  end
+  if gt la lb
+    ret 1
+  end
+  ret 0
+end
+
+fn ptar_sort_members to void
+  cnt = get ptarFileCnt 0
+  if le cnt 1
+    ret
+  end
+  i = ulong 1
+  while lt i cnt bound 512
+    key = get ptarOrder i
+    j = i
+    while gt j 0 bound 512
+      prev = get ptarOrder sub j 1
+      if le ptar_cmp_member prev key 0
+        break
+      end
+      put ptarOrder j prev
+      j = sub j 1
+    end
+    put ptarOrder j key
+    i = add i 1
+  end
+end
+
+fn ptar_load_member_name mi ulong to ulong
+  requires lt mi PTAR_MAX_FILES
+  ensures le result PTAR_MAX_MEMBER
+  n = get ptarNameLens mi
+  if gt n PTAR_MAX_MEMBER
+    ret 0
+  end
+  base = mul mi PTAR_MEMBER_STRIDE
+  i = ulong 0
+  while lt i n bound 100
+    put ptarMemberBuf i get ptarNames add base i
+    i = add i 1
+  end
+  put ptarMemberBuf n 0
+  ret n
+end
+
+fn ptar_probe_members to bool
+  cnt = get ptarFileCnt 0
+  k = ulong 0
+  while lt k cnt bound 512
+    mi = get ptarOrder k
+    mlen = ptar_load_member_name mi
+    if eq mlen 0
+      ret false
+    end
+    dflags = or CORE_O_RDONLY PTAR_O_DIRECTORY
+    dfd = fopen ptarMemberBuf 0 mlen dflags 0
+    if ge dfd 0
+      ign_dc = fclose int dfd
+      ret false
+    end
+    fdl = fopen ptarMemberBuf 0 mlen CORE_O_RDONLY 0
+    if lt fdl 0
+      ret false
+    end
+    fd = int fdl
+    sz = fseek fd 0 CORE_SEEK_END
+    if lt sz 0
+      ign_c0 = fclose fd
+      ret false
+    end
+    usz = ulong sz
+    if gt usz PTAR_MAX_FILE_BYTES
+      ign_c1 = fclose fd
+      ret false
+    end
+    mode = PTAR_MODE_0644
+    if ge usz 4
+      if lt fseek fd 0 CORE_SEEK_SET 0
+        ign_c2 = fclose fd
+        ret false
+      end
+      r4 = read fd ptarIoBuf 0 4
+      if ne r4 4
+        ign_c3 = fclose fd
+        ret false
+      end
+      if and and and eq get ptarIoBuf 0 127 eq get ptarIoBuf 1 69 eq get ptarIoBuf 2 76 eq get ptarIoBuf 3 70
+        mode = PTAR_MODE_0755
+      end
+    end
+    ign_c4 = fclose fd
+    put ptarSizes mi usz
+    put ptarModes mi mode
+    k = add k 1
+  end
+  ret true
+end
+
+fn ptar_put_octal_hdr off ulong digits ulong val ulong to void
+  requires and gt digits 0 le digits 11
+  requires le add add off digits 1 512
+  v = val
+  i = ulong 0
+  while lt i digits bound 12
+    pos = sub sub add off digits 1 i
+    put ptarHdr pos uchar add 48 and v 7
+    v = shr v 3
+    i = add i 1
+  end
+  put ptarHdr add off digits 0
+end
+
+fn ptar_hdr_checksum hdr view uchar * to ulong
+  requires ge len hdr 512
+  ensures le result 130560
+  sum = ulong 0
+  for i ulong 512
+    sum = add sum ulong get hdr i
+  end
+  ret sum
+end
+
+fn ptar_build_header mi ulong to void
+  requires lt mi PTAR_MAX_FILES
+  for z ulong 512
+    put ptarHdr z 0
+  end
+  mlen = get ptarNameLens mi
+  base = mul mi PTAR_MEMBER_STRIDE
+  i = ulong 0
+  while lt i mlen bound 100
+    put ptarHdr i get ptarNames add base i
+    i = add i 1
+  end
+  ptar_put_octal_hdr 100 7 get ptarModes mi
+  ptar_put_octal_hdr 108 7 0
+  ptar_put_octal_hdr 116 7 0
+  ptar_put_octal_hdr 124 11 get ptarSizes mi
+  ptar_put_octal_hdr 136 11 PTAR_MTIME_EPOCH
+  for sp ulong 8
+    put ptarHdr add 148 sp 32
+  end
+  put ptarHdr 156 48
+  put ptarHdr 257 117
+  put ptarHdr 258 115
+  put ptarHdr 259 116
+  put ptarHdr 260 97
+  put ptarHdr 261 114
+  put ptarHdr 262 0
+  put ptarHdr 263 48
+  put ptarHdr 264 48
+  put ptarHdr 265 114
+  put ptarHdr 266 111
+  put ptarHdr 267 111
+  put ptarHdr 268 116
+  put ptarHdr 297 114
+  put ptarHdr 298 111
+  put ptarHdr 299 111
+  put ptarHdr 300 116
+  ptar_put_octal_hdr 329 7 0
+  ptar_put_octal_hdr 337 7 0
+  ck = ptar_hdr_checksum ptarHdr
+  ptar_put_octal_hdr 148 6 ck
+  put ptarHdr 155 32
+end
+
+fn ptar_stream_file out_fd int mi ulong to bool
+  requires ge out_fd 0
+  requires lt mi PTAR_MAX_FILES
+  usz = get ptarSizes mi
+  if eq usz 0
+    ret true
+  end
+  mlen = ptar_load_member_name mi
+  if eq mlen 0
+    ret false
+  end
+  fdl = fopen ptarMemberBuf 0 mlen CORE_O_RDONLY 0
+  if lt fdl 0
+    ret false
+  end
+  in_fd = int fdl
+  done = ulong 0
+  while lt done usz bound 65536
+    rem_b = sub usz done
+    chunk = rem_b
+    if gt chunk PTAR_IO_CHUNK
+      chunk = PTAR_IO_CHUNK
+    end
+    r = read in_fd ptarIoBuf 0 chunk
+    if le r 0
+      ign_c0 = fclose in_fd
+      ret false
+    end
+    got = ulong r
+    if not core_write_all_fd out_fd ptarIoBuf got
+      ign_c1 = fclose in_fd
+      ret false
+    end
+    done = add done got
+  end
+  ign_c2 = fclose in_fd
+  ret eq done usz
+end
+
+fn ptar_write_archive to bool
+  put ptarTotalBytes 0 0
+  olen = get ptarOutLen 0
+  if or eq olen 0 gt olen PTAR_MAX_PATH
+    ret false
+  end
+  new_len = add olen 4
+  if gt new_len len ptarNewPath
+    ret false
+  end
+  i = ulong 0
+  while lt i olen bound 1024
+    put ptarNewPath i get ptarOutPath i
+    i = add i 1
+  end
+  put ptarNewPath olen 46
+  put ptarNewPath add olen 1 110
+  put ptarNewPath add olen 2 101
+  put ptarNewPath add olen 3 119
+
+  flags = or or CORE_O_WRONLY CORE_O_CREAT CORE_O_TRUNC
+  fdl = fopen ptarNewPath 0 new_len flags CORE_MODE_0644
+  if lt fdl 0
+    ret false
+  end
+  out_fd = int fdl
+  tot = ulong 0
+  cnt = get ptarFileCnt 0
+  k = ulong 0
+  while lt k cnt bound 512
+    mi = get ptarOrder k
+    ptar_build_header mi
+    if not core_write_all_fd out_fd ptarHdr 512
+      ign_c0 = fclose out_fd
+      ign_u0 = unlink ptarNewPath 0 new_len
+      ret false
+    end
+    tot = add tot 512
+    if not ptar_stream_file out_fd mi
+      ign_c1 = fclose out_fd
+      ign_u1 = unlink ptarNewPath 0 new_len
+      ret false
+    end
+    usz = get ptarSizes mi
+    tot = add tot usz
+    rem512 = rem usz 512
+    if ne rem512 0
+      pad = sub 512 rem512
+      if not core_write_all_fd out_fd ptarZeroBlk pad
+        ign_c2 = fclose out_fd
+        ign_u2 = unlink ptarNewPath 0 new_len
+        ret false
+      end
+      tot = add tot pad
+    end
+    k = add k 1
+  end
+
+  if not core_write_all_fd out_fd ptarZeroBlk 1024
+    ign_c3 = fclose out_fd
+    ign_u3 = unlink ptarNewPath 0 new_len
+    ret false
+  end
+  tot = add tot 1024
+
+  if lt fclose out_fd 0
+    ign_u4 = unlink ptarNewPath 0 new_len
+    ret false
+  end
+
+  pkt_len = add add 6 new_len olen
+  if gt pkt_len len ptarRenBuf
+    ign_u5 = unlink ptarNewPath 0 new_len
+    ret false
+  end
+  put ptarRenBuf 0 2
+  put ptarRenBuf 1 0
+  put ptarRenBuf 2 uchar and new_len 255
+  put ptarRenBuf 3 uchar and shr new_len 8 255
+  j = ulong 0
+  while lt j new_len bound 1040
+    put ptarRenBuf add 4 j get ptarNewPath j
+    j = add j 1
+  end
+  off2 = add 4 new_len
+  put ptarRenBuf off2 uchar and olen 255
+  put ptarRenBuf add off2 1 uchar and shr olen 8 255
+  m = ulong 0
+  while lt m olen bound 1024
+    put ptarRenBuf add add off2 2 m get ptarOutPath m
+    m = add m 1
+  end
+
+  rc_ren = renames ptarRenBuf 0 pkt_len 0
+  if lt rc_ren 0
+    ign_u6 = unlink ptarNewPath 0 new_len
+    ret false
+  end
+  put ptarTotalBytes 0 tot
+  ret true
+end
+
+fn main to int
+  put ptarFileCnt 0 0
+  put ptarOutLen 0 0
+  want_help = false
+  has_out = false
+
+  ac = ulong argcnt
+  idx = ulong 1
+  while lt idx ac bound 1024
+    an = argread idx ptarArgBuf 0 1028
+    if le an 0
+      ptar_put_s 2 ptarT_e_flag
+      ret 2
+    end
+    al = ulong an
+    if or ptar_eq_text ptarArgBuf al ptarT_f_help ptar_eq_text ptarArgBuf al ptarT_f_h
+      want_help = true
+      idx = add idx 1
+      continue
+    end
+    if ptar_eq_text ptarArgBuf al ptarT_f_out
+      if has_out
+        ptar_put_s 2 ptarT_e_out_dup
+        ret 2
+      end
+      idx = add idx 1
+      if ge idx ac
+        ptar_put_s 2 ptarT_e_out_val
+        ret 2
+      end
+      on = argread idx ptarArgBuf 0 1028
+      if le on 0
+        ptar_put_s 2 ptarT_e_out_val
+        ret 2
+      end
+      if not ptar_set_out ptarArgBuf ulong on
+        ptar_put_s 2 ptarT_e_out_val
+        ret 2
+      end
+      has_out = true
+      idx = add idx 1
+      continue
+    end
+    if eq get ptarArgBuf 0 45
+      ptar_put_s 2 ptarT_e_flag
+      ret 2
+    end
+    add_rc = ptar_add_member ptarArgBuf al
+    if eq add_rc 1
+      ptar_put_s 2 ptarT_e_member
+      ret 3
+    end
+    if eq add_rc 2
+      ptar_put_s 2 ptarT_e_too_many
+      ret 3
+    end
+    idx = add idx 1
+  end
+
+  if want_help
+    ptar_put_s 1 ptarT_usage
+    ret 0
+  end
+
+  if not has_out
+    ptar_put_s 2 ptarT_e_out_req
+    ret 2
+  end
+
+  cnt = get ptarFileCnt 0
+  if eq cnt 0
+    ptar_put_s 2 ptarT_e_no_files
+    ret 2
+  end
+
+  ptar_sort_members
+
+  if not ptar_probe_members
+    ptar_put_s 2 ptarT_e_input
+    ret 4
+  end
+
+  if not ptar_write_archive
+    ptar_put_s 2 ptarT_e_write
+    ret 5
+  end
+
+  ptar_put_s 1 ptarT_ok_pfx
+  ptar_put_n 1 ptarOutPath get ptarOutLen 0
+  ptar_put_s 1 ptarT_sp
+  ptar_put_u64 1 cnt
+  ptar_put_s 1 ptarT_sp
+  ptar_put_u64 1 get ptarTotalBytes 0
+  ptar_put_s 1 ptarT_nl
+  ret 0
+end
