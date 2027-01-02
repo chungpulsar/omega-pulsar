@@ -9,20 +9,7 @@
 *A local AI image & 22B video/audio studio (`8–24 GB VRAM`) in `1.6 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.*
 
 <p>
-  <img alt="100% Pure Omega 2.1.7" src="https://img.shields.io/badge/Omega-2.1.7%20Pure%20Static-38BDF8?style=flat-square&labelColor=0F172A">
-  <img alt="License MIT" src="https://img.shields.io/badge/License-MIT-34D399?style=flat-square&labelColor=0F172A">
-  <img alt="Zero Dependencies" src="https://img.shields.io/badge/Deps-0%20CUDA%20%C2%B7%200%20Python%20%C2%B7%200%20libc-818CF8?style=flat-square&labelColor=0F172A">
-  <img alt="RTX 4090 143.24 TFLOPs" src="https://img.shields.io/badge/RTX%204090-143.24%20TFLOPs%20%C2%B7%200%20ULP-22D3EE?style=flat-square&labelColor=0F172A">
-</p>
-
-<p>
-  <img alt="Formats" src="https://img.shields.io/badge/Formats-PNG%20%C2%B7%20JPG%20%C2%B7%20QOI%20%C2%B7%20SVG%20%C2%B7%20SPV1%20%C2%B7%20MP4%20%C2%B7%20M4A%20%C2%B7%20WAV%20%C2%B7%20GGUF%20%C2%B7%20Safetensors-0EA5E9?style=flat-square&labelColor=0F172A">
-</p>
-
-<p>
-  <img alt="RTX 4000 sm_89 PASS" src="https://img.shields.io/badge/RTX%204000%20sm__89-PASS-10B981?style=flat-square&labelColor=0F172A">
-  <img alt="GPU Targets" src="https://img.shields.io/badge/GPUs-RTX%203000%20%C2%B7%205000%20%C2%B7%20RDNA%203%2F4%20%C2%B7%20Xe2%20%C2%B7%20AGX%20%C2%B7%20Vulkan%201.1-6366F1?style=flat-square&labelColor=0F172A">
-  <img alt="OS Targets" src="https://img.shields.io/badge/OS-Linux%20x86__64%2FARM64%20%C2%B7%20macOS%20ARM64%20%C2%B7%20WSL2-38BDF8?style=flat-square&labelColor=0F172A">
+  <img alt="OmegaPulsar 1.7.0 Badges: Pure Omega 2.1.7, MIT License, Zero Dependencies, RTX 4090 143.24 TFLOPs, Formats, GPUs, and OS Targets" src="docs/badges-bar.svg" width="100%">
 </p>
 
 **[Download `v1.7.0`](https://github.com/chungpulsar/omega-pulsar/releases/tag/v1.7.0)** · **[60-Second Setup](docs/GETTING-STARTED.md)** · **[WSL2 Quickstart](docs/WSL2-QUICKSTART.md)** · **[Test Your GPU (3 min)](docs/HARDWARE-TESTING.md)** · **[Architecture](docs/ARCHITECTURE.md)** · **[Docs Hub](docs/README.md)**
