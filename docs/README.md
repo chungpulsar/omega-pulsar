@@ -9,6 +9,7 @@ Welcome to the OmegaPulsar docs. Everything is organized into four quick groups 
 - **[GETTING-STARTED.md](GETTING-STARTED.md)** — 60-second setup, exact local weight paths, `--check`, `--vram`, `--backend`, 8–24 GB VRAM tiers, and universal MP4 export.
 - **[AGENT-STUDIO.md](AGENT-STUDIO.md)** — `--daemon` (`0.66 s` warm), `--agent`, `--pipe`, masked edits, and `bin/om-media` workflows for coding agents.
 - **[HARDWARE-TESTING.md](HARDWARE-TESTING.md)** — 3-minute guide to verify RTX 3000/4000/5000, AMD RX 7000/9000, or Intel Arc GPUs and submit a hardware test report.
+- **[WSL2-QUICKSTART.md](WSL2-QUICKSTART.md)** — Windows 11 + WSL2 quickstart (`--backend vk` / CPU fallback; `NOT_RUN` / `BLOCKED_HARDWARE` — community testers welcome).
 - **[CONTRIBUTING.md](../CONTRIBUTING.md)** — Pure-Omega `2.1.7` rules, `0 Python`, `src/UNITS.tsv`, and verification gates.
 
 ## Architecture & Hardware

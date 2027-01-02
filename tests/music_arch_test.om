@@ -1,0 +1,481 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/music_arch.om (Stable Audio Open 1.0, ACE-Step 3.5B, LTX-2.5 Audio-Only
+note                          descriptors, tensor layout math, 4/8/12/16/24 GB VRAM
+note                          budget planner, and 16-bit PCM WAV quality oracle)
+
+text t_mus_pass "MUSIC_ARCH_TEST PASS\n"
+text t_mus_fail "MUSIC_ARCH_TEST FAIL step="
+
+fn must_fail step ulong to int
+  ign = write 2 t_mus_fail 0 len t_mus_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn must_wr_u16 buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+end
+
+fn must_wr_u32 buf edit uchar * off ulong v ulong to void
+  put buf off uchar and v 255
+  put buf add off 1 uchar and shr v 8 255
+  put buf add off 2 uchar and shr v 16 255
+  put buf add off 3 uchar and shr v 24 255
+end
+
+fn must_wr_s16 buf edit uchar * off ulong v long to void
+  u = ulong 0
+  if lt v 0
+    u = ulong add v 65536
+  else
+    u = ulong v
+  end
+  must_wr_u16 buf off u
+end
+
+note Write standard 44-byte RIFF/WAVE PCM header into buf
+fn must_init_wav_hdr buf edit uchar * sr ulong ch ulong bps ulong data_sz ulong to void
+  note "RIFF"
+  put buf 0 82
+  put buf 1 73
+  put buf 2 70
+  put buf 3 70
+  must_wr_u32 buf 4 add 36 data_sz
+  note "WAVE"
+  put buf 8 87
+  put buf 9 65
+  put buf 10 86
+  put buf 11 69
+  note "fmt "
+  put buf 12 102
+  put buf 13 109
+  put buf 14 116
+  put buf 15 32
+  must_wr_u32 buf 16 16
+  must_wr_u16 buf 20 1
+  must_wr_u16 buf 22 ch
+  must_wr_u32 buf 24 sr
+  byte_rate = mul mul sr ch div bps 8
+  block_align = mul ch div bps 8
+  must_wr_u32 buf 28 byte_rate
+  must_wr_u16 buf 32 block_align
+  must_wr_u16 buf 34 bps
+  note "data"
+  put buf 36 100
+  put buf 37 97
+  put buf 38 116
+  put buf 39 97
+  must_wr_u32 buf 40 data_sz
+end
+
+note Deterministic integer triangle-wave approximation of a stereo musical chord
+note (avoids libm dependency, produces smooth non-clipping 44.1 kHz stereo PCM)
+fn must_tri_wave phase ulong period ulong amp long to long
+  p = rem phase period
+  half = div period 2
+  qtr = div period 4
+  if lt p qtr
+    ret div mul amp long p long qtr
+  end
+  if lt p add half qtr
+    d = sub long p long half
+    ret sub 0 div mul amp d long qtr
+  end
+  d2 = sub long p long period
+  ret div mul amp d2 long qtr
+end
+
+fn test_music_descriptors_and_math to int
+  note 1. Stable Audio Open 1.0 (1.2B)
+  if not music_model_valid MUSIC_MODEL_STABLE_AUDIO_OPEN
+    ret must_fail 1
+  end
+  if ne music_model_sample_rate MUSIC_MODEL_STABLE_AUDIO_OPEN 44100
+    ret must_fail 2
+  end
+  if ne music_model_channels MUSIC_MODEL_STABLE_AUDIO_OPEN 2
+    ret must_fail 3
+  end
+  if ne music_model_max_dur_s MUSIC_MODEL_STABLE_AUDIO_OPEN 47
+    ret must_fail 4
+  end
+  if ne music_model_vae_type MUSIC_MODEL_STABLE_AUDIO_OPEN MUSIC_VAE_OOBLECK
+    ret must_fail 5
+  end
+  if ne music_model_cond_type MUSIC_MODEL_STABLE_AUDIO_OPEN MUSIC_COND_T5_BASE
+    ret must_fail 6
+  end
+  if ne music_model_latent_ch MUSIC_MODEL_STABLE_AUDIO_OPEN 64
+    ret must_fail 7
+  end
+  if ne music_model_hop_samples MUSIC_MODEL_STABLE_AUDIO_OPEN 2048
+    ret must_fail 8
+  end
+  if ne music_model_dit_dim MUSIC_MODEL_STABLE_AUDIO_OPEN 1536
+    ret must_fail 9
+  end
+  if ne music_model_dit_heads MUSIC_MODEL_STABLE_AUDIO_OPEN 24
+    ret must_fail 10
+  end
+  if ne music_model_dit_layers MUSIC_MODEL_STABLE_AUDIO_OPEN 24
+    ret must_fail 11
+  end
+  if ne music_model_dit_head_dim MUSIC_MODEL_STABLE_AUDIO_OPEN 64
+    ret must_fail 12
+  end
+  if ne music_model_params_m MUSIC_MODEL_STABLE_AUDIO_OPEN 1200
+    ret must_fail 13
+  end
+
+  note 2. ACE-Step (3.5B)
+  if not music_model_valid MUSIC_MODEL_ACE_STEP
+    ret must_fail 14
+  end
+  if ne music_model_sample_rate MUSIC_MODEL_ACE_STEP 44100
+    ret must_fail 15
+  end
+  if ne music_model_max_dur_s MUSIC_MODEL_ACE_STEP 240
+    ret must_fail 16
+  end
+  if ne music_model_vae_type MUSIC_MODEL_ACE_STEP MUSIC_VAE_DCAE
+    ret must_fail 17
+  end
+  if ne music_model_cond_type MUSIC_MODEL_ACE_STEP MUSIC_COND_LYRICS_TAGS
+    ret must_fail 18
+  end
+  if ne music_model_attn_type MUSIC_MODEL_ACE_STEP MUSIC_ATTN_LINEAR
+    ret must_fail 19
+  end
+  if ne music_model_dit_dim MUSIC_MODEL_ACE_STEP 2560
+    ret must_fail 20
+  end
+  if ne music_model_dit_heads MUSIC_MODEL_ACE_STEP 20
+    ret must_fail 21
+  end
+  if ne music_model_dit_head_dim MUSIC_MODEL_ACE_STEP 128
+    ret must_fail 22
+  end
+  if ne music_model_params_m MUSIC_MODEL_ACE_STEP 3500
+    ret must_fail 23
+  end
+
+  note 3. LTX-2.5 Audio-Only
+  if not music_model_valid MUSIC_MODEL_LTX25_AUDIO
+    ret must_fail 24
+  end
+  if ne music_model_sample_rate MUSIC_MODEL_LTX25_AUDIO 24000
+    ret must_fail 25
+  end
+  if ne music_model_channels MUSIC_MODEL_LTX25_AUDIO 2
+    ret must_fail 26
+  end
+  if ne music_model_vae_type MUSIC_MODEL_LTX25_AUDIO MUSIC_VAE_LTX25_CAUSAL
+    ret must_fail 27
+  end
+  if ne music_model_latent_ch MUSIC_MODEL_LTX25_AUDIO 128
+    ret must_fail 28
+  end
+  if ne music_model_hop_samples MUSIC_MODEL_LTX25_AUDIO 960
+    ret must_fail 29
+  end
+
+  note 4. Duration, PCM & latent frame math
+  note Stable Audio Open 47s: 47 * 44100 = 2072700 samples, ceil(2072700/2048) = 1013 frames
+  if ne music_pcm_samples MUSIC_MODEL_STABLE_AUDIO_OPEN 47 2072700
+    ret must_fail 30
+  end
+  if ne music_pcm_bytes MUSIC_MODEL_STABLE_AUDIO_OPEN 47 8290800
+    ret must_fail 31
+  end
+  if ne music_latent_frames MUSIC_MODEL_STABLE_AUDIO_OPEN 47 1013
+    ret must_fail 32
+  end
+  if ne music_latent_elements MUSIC_MODEL_STABLE_AUDIO_OPEN 47 64832
+    ret must_fail 33
+  end
+  if ne music_latent_bytes_bf16 MUSIC_MODEL_STABLE_AUDIO_OPEN 47 129664
+    ret must_fail 34
+  end
+  note ACE-Step 240s: 240 * 44100 = 10584000 samples, ceil(10584000/4096) = 2584 frames
+  if ne music_pcm_samples MUSIC_MODEL_ACE_STEP 240 10584000
+    ret must_fail 35
+  end
+  if ne music_latent_frames MUSIC_MODEL_ACE_STEP 240 2584
+    ret must_fail 36
+  end
+  if ne music_latent_elements MUSIC_MODEL_ACE_STEP 240 330752
+    ret must_fail 37
+  end
+  note LTX-2.5 Audio-Only 10s: 10 * 24000 = 240000 samples, 240000 / 960 = 250 frames (25 Hz)
+  if ne music_latent_frames MUSIC_MODEL_LTX25_AUDIO 10 250
+    ret must_fail 38
+  end
+
+  note 5. VRAM tier & budget planner (4/8/12/16/24 GB)
+  if ne music_vram_tier 4096 MUSIC_TIER_4GB
+    ret must_fail 40
+  end
+  if ne music_vram_tier 8192 MUSIC_TIER_8GB
+    ret must_fail 41
+  end
+  if ne music_vram_tier 12288 MUSIC_TIER_12GB
+    ret must_fail 42
+  end
+  if ne music_vram_tier 16384 MUSIC_TIER_16GB
+    ret must_fail 43
+  end
+  if ne music_vram_tier 24576 MUSIC_TIER_24GB_PLUS
+    ret must_fail 44
+  end
+
+  note Stable Audio Open fits 4/8/12/16/24 GB (offload at 4 GB, resident BF16 at >= 8 GB)
+  if ne music_budget_mb 4096 MUSIC_MODEL_STABLE_AUDIO_OPEN 3584
+    ret must_fail 45
+  end
+  if ne music_streaming_mode 4096 MUSIC_MODEL_STABLE_AUDIO_OPEN MUSIC_STREAM_LAYER_OFFLOAD
+    ret must_fail 46
+  end
+  if ne music_budget_mb 8192 MUSIC_MODEL_STABLE_AUDIO_OPEN 7424
+    ret must_fail 47
+  end
+  if ne music_streaming_mode 8192 MUSIC_MODEL_STABLE_AUDIO_OPEN MUSIC_STREAM_RESIDENT_BF16
+    ret must_fail 48
+  end
+  if ne music_budget_mb 12288 MUSIC_MODEL_STABLE_AUDIO_OPEN 11264
+    ret must_fail 49
+  end
+  if ne music_budget_mb 16384 MUSIC_MODEL_STABLE_AUDIO_OPEN 15360
+    ret must_fail 50
+  end
+  if ne music_budget_mb 24576 MUSIC_MODEL_STABLE_AUDIO_OPEN 23040
+    ret must_fail 51
+  end
+
+  note ACE-Step 3.5B fits 8/12/16/24 GB (offload at 8 GB, resident BF16 at >= 12 GB)
+  if ne music_budget_mb 8192 MUSIC_MODEL_ACE_STEP 7424
+    ret must_fail 52
+  end
+  if ne music_streaming_mode 8192 MUSIC_MODEL_ACE_STEP MUSIC_STREAM_LAYER_OFFLOAD
+    ret must_fail 53
+  end
+  if ne music_budget_mb 12288 MUSIC_MODEL_ACE_STEP 11264
+    ret must_fail 54
+  end
+  if ne music_streaming_mode 12288 MUSIC_MODEL_ACE_STEP MUSIC_STREAM_RESIDENT_BF16
+    ret must_fail 55
+  end
+  if ne music_budget_mb 24576 MUSIC_MODEL_ACE_STEP 23040
+    ret must_fail 56
+  end
+
+  note LTX-2.5 Audio-Only fits 8/12/16/24 GB
+  if ne music_budget_mb 8192 MUSIC_MODEL_LTX25_AUDIO 7424
+    ret must_fail 57
+  end
+  if ne music_streaming_mode 12288 MUSIC_MODEL_LTX25_AUDIO MUSIC_STREAM_RESIDENT_BF16
+    ret must_fail 58
+  end
+  ret 0
+end
+
+fn test_wav_valid_chord to int
+  note Synthesize 1024 stereo frames @ 44.1 kHz (A major triad: ~440/554/659 Hz)
+  nframes = ulong 1024
+  data_sz = mul nframes 4
+  tot_sz = add 44 data_sz
+  wav = new uchar 4140 0
+  must_init_wav_hdr wav 44100 2 16 data_sz
+
+  i = ulong 0
+  while lt i nframes bound 2048
+    s1 = must_tri_wave i 100 6000
+    s2 = must_tri_wave i 80 4500
+    s3 = must_tri_wave i 67 3500
+    l_samp = add add s1 s2 s3
+    r_samp = add sub s1 s2 s3
+    off = add 44 mul i 4
+    must_wr_s16 wav off l_samp
+    must_wr_s16 wav add off 2 r_samp
+    i = add i 1
+  end
+
+  rc = music_verify_wav wav tot_sz
+  if ne rc MUSIC_WAV_OK
+    ret must_fail 60
+  end
+  if ne music_wav_last_sr 44100
+    ret must_fail 61
+  end
+  if ne music_wav_last_ch 2
+    ret must_fail 62
+  end
+  if ne music_wav_last_bps 16
+    ret must_fail 63
+  end
+  if ne music_wav_last_nsamp 2048
+    ret must_fail 64
+  end
+  if lt music_wav_last_mean_abs 1000
+    ret must_fail 65
+  end
+  if lt music_wav_last_span 8000
+    ret must_fail 66
+  end
+  if ne music_wav_last_clip_pct 0
+    ret must_fail 67
+  end
+  ret 0
+end
+
+fn test_music_negative_mutants to int
+  nframes = ulong 256
+  data_sz = mul nframes 4
+  tot_sz = add 44 data_sz
+
+  note Mutant 1: Corrupt/missing RIFF and WAVE magic
+  m1 = new uchar 1068 0
+  must_init_wav_hdr m1 44100 2 16 data_sz
+  put m1 0 88
+  if ne music_verify_wav m1 tot_sz MUSIC_WAV_ERR_MAGIC
+    ret must_fail 70
+  end
+  put m1 0 82
+  put m1 8 88
+  if ne music_verify_wav m1 tot_sz MUSIC_WAV_ERR_MAGIC
+    ret must_fail 71
+  end
+
+  note Mutant 2: Truncated WAV (<= 44 bytes and chunk size > buffer)
+  m2 = new uchar 44 0
+  if ne music_verify_wav m2 44 MUSIC_WAV_ERR_TRUNCATED
+    ret must_fail 72
+  end
+  if ne music_verify_wav m2 12 MUSIC_WAV_ERR_TRUNCATED
+    ret must_fail 73
+  end
+  m2b = new uchar 1068 0
+  must_init_wav_hdr m2b 44100 2 16 add data_sz 64
+  if ne music_verify_wav m2b tot_sz MUSIC_WAV_ERR_TRUNCATED
+    ret must_fail 74
+  end
+
+  note Mutant 3: All-zero silent WAV
+  m3 = new uchar 1068 0
+  must_init_wav_hdr m3 44100 2 16 data_sz
+  if ne music_verify_wav m3 tot_sz MUSIC_WAV_ERR_SILENT
+    ret must_fail 75
+  end
+
+  note Mutant 4: Constant DC-offset flatline WAV (+8192 on every sample)
+  m4 = new uchar 1068 0
+  must_init_wav_hdr m4 44100 2 16 data_sz
+  i = ulong 0
+  while lt i mul nframes 2 bound 1024
+    must_wr_s16 m4 add 44 mul i 2 8192
+    i = add i 1
+  end
+  if ne music_verify_wav m4 tot_sz MUSIC_WAV_ERR_DC_STUCK
+    ret must_fail 76
+  end
+
+  note Mutant 5: 100% hard-clipped +/-32767 square noise WAV
+  m5 = new uchar 1068 0
+  must_init_wav_hdr m5 44100 2 16 data_sz
+  i = ulong 0
+  while lt i mul nframes 2 bound 1024
+    if eq and i 1 0
+      must_wr_s16 m5 add 44 mul i 2 32767
+    else
+      must_wr_s16 m5 add 44 mul i 2 -32767
+    end
+    i = add i 1
+  end
+  if ne music_verify_wav m5 tot_sz MUSIC_WAV_ERR_CLIPPED
+    ret must_fail 77
+  end
+
+  note Mutant 6: Invalid sample rate (0 and 999999) and channels=0
+  m6a = new uchar 1068 0
+  must_init_wav_hdr m6a 0 2 16 data_sz
+  if ne music_verify_wav m6a tot_sz MUSIC_WAV_ERR_RATE
+    ret must_fail 78
+  end
+  m6b = new uchar 1068 0
+  must_init_wav_hdr m6b 999999 2 16 data_sz
+  if ne music_verify_wav m6b tot_sz MUSIC_WAV_ERR_RATE
+    ret must_fail 79
+  end
+  m6c = new uchar 1068 0
+  must_init_wav_hdr m6c 44100 0 16 data_sz
+  if ne music_verify_wav m6c tot_sz MUSIC_WAV_ERR_CHANNELS
+    ret must_fail 80
+  end
+
+  note Mutant 7: Undersized VRAM (2048 MiB) & out-of-range durations (0 s / >240 s)
+  if ne music_vram_tier 2048 MUSIC_TIER_UNSUPPORTED
+    ret must_fail 81
+  end
+  if ne music_budget_mb 2048 MUSIC_MODEL_ACE_STEP 0
+    ret must_fail 82
+  end
+  if ne music_budget_mb 4096 MUSIC_MODEL_ACE_STEP 0
+    ret must_fail 83
+  end
+  if ne music_streaming_mode 2048 MUSIC_MODEL_ACE_STEP MUSIC_STREAM_NONE
+    ret must_fail 84
+  end
+  if music_duration_valid MUSIC_MODEL_ACE_STEP 0
+    ret must_fail 85
+  end
+  if music_duration_valid MUSIC_MODEL_ACE_STEP 241
+    ret must_fail 86
+  end
+  if music_duration_valid MUSIC_MODEL_STABLE_AUDIO_OPEN 48
+    ret must_fail 87
+  end
+  if ne music_latent_frames MUSIC_MODEL_ACE_STEP 0 0
+    ret must_fail 88
+  end
+  if ne music_latent_frames MUSIC_MODEL_ACE_STEP 241 0
+    ret must_fail 89
+  end
+
+  note Mutant 8: Non-PCM format tag (IEEE float = 3) & unknown model ID
+  m8 = new uchar 1068 0
+  must_init_wav_hdr m8 44100 2 16 data_sz
+  must_wr_u16 m8 20 3
+  if ne music_verify_wav m8 tot_sz MUSIC_WAV_ERR_FORMAT
+    ret must_fail 90
+  end
+  if music_model_valid 99
+    ret must_fail 91
+  end
+  if ne music_budget_mb 24576 99 0
+    ret must_fail 92
+  end
+  ret 0
+end
+
+fn main to int
+  r0 = test_music_descriptors_and_math
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_wav_valid_chord
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_music_negative_mutants
+  if ne r2 0
+    ret r2
+  end
+  ign = write 1 t_mus_pass 0 len t_mus_pass
+  ret 0
+end

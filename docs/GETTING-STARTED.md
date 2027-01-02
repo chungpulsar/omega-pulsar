@@ -76,6 +76,8 @@ Two optional flags let you control memory and GPU backend explicitly:
 ./build vk-workers && ./omegapulsar --backend vk --model flux3-klein "golden hour Kyoto garden"
 ```
 
+> **Windows 11 + WSL2:** Direct NVRM (`/dev/nvidia*`) is unavailable in WSL2 (`/dev/dxg`); see [WSL2-QUICKSTART.md](WSL2-QUICKSTART.md) for `--backend vk` and CPU fallback instructions (`NOT_RUN` / `BLOCKED_HARDWARE`).
+
 ---
 
 ## 5. Generate Your First Image or Video

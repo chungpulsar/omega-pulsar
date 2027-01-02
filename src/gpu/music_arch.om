@@ -1,0 +1,669 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Standalone Music & Audio Model Architecture Table, Tensor Layout
+note Specs, VRAM/Streaming Budget Planner (4/8/12/16/24 GB), and 16-bit PCM WAV
+note Audio Quality Verification Oracle (music_verify_wav).
+note Models:
+note   1. Stable Audio Open 1.0 (1.2B): 44.1 kHz stereo, 47 s max, Oobleck VAE
+note      (64 ch, 2048x hop), 24-layer DiT (dim=1536, 24 heads), T5-base cond.
+note   2. ACE-Step (3.5B): 44.1 kHz stereo, 240 s max, DCAE VAE (8x16 latent,
+note      4096x effective hop), Linear-Attention DiT (dim=2560, 20 heads),
+note      lyrics + style tags conditioning.
+note   3. LTX-2.5 Audio-Only: 24 kHz stereo, 20 s max, reuses ltx25-22b audio
+note      DiT (dim=2048, 32 heads) + Causal Audio VAE (128 ch, 960x hop) +
+note      BigVGAN-v2 neural vocoder.
+note Uses MUSIC_ / music_ prefixes for zero collision with other src/gpu/*.om units.
+
+note =========================================================================
+note Model, VAE, Conditioning, Attention, Tier & Streaming Constants
+note =========================================================================
+const MUSIC_MODEL_UNKNOWN           uint 0
+const MUSIC_MODEL_STABLE_AUDIO_OPEN uint 1
+const MUSIC_MODEL_ACE_STEP          uint 2
+const MUSIC_MODEL_LTX25_AUDIO       uint 3
+const MUSIC_MODEL_COUNT             ulong 3
+
+const MUSIC_VAE_NONE                uint 0
+const MUSIC_VAE_OOBLECK             uint 1
+const MUSIC_VAE_DCAE                uint 2
+const MUSIC_VAE_LTX25_CAUSAL        uint 3
+
+const MUSIC_COND_NONE               uint 0
+const MUSIC_COND_T5_BASE            uint 1
+const MUSIC_COND_LYRICS_TAGS        uint 2
+const MUSIC_COND_QWEN3_TEXT         uint 3
+
+const MUSIC_ATTN_NONE               uint 0
+const MUSIC_ATTN_FLASH_SDPA         uint 1
+const MUSIC_ATTN_LINEAR             uint 2
+
+const MUSIC_TIER_UNSUPPORTED        uint 0
+const MUSIC_TIER_4GB                uint 1
+const MUSIC_TIER_8GB                uint 2
+const MUSIC_TIER_12GB               uint 3
+const MUSIC_TIER_16GB               uint 4
+const MUSIC_TIER_24GB_PLUS          uint 5
+
+const MUSIC_STREAM_NONE             uint 0
+const MUSIC_STREAM_LAYER_OFFLOAD    uint 1
+const MUSIC_STREAM_RESIDENT_BF16    uint 2
+
+note =========================================================================
+note WAV Audio Quality Oracle Status Codes & Thresholds
+note =========================================================================
+const MUSIC_WAV_OK                  int 0
+const MUSIC_WAV_ERR_TRUNCATED       int 1
+const MUSIC_WAV_ERR_MAGIC           int 2
+const MUSIC_WAV_ERR_NO_FMT          int 3
+const MUSIC_WAV_ERR_FORMAT          int 4
+const MUSIC_WAV_ERR_CHANNELS        int 5
+const MUSIC_WAV_ERR_RATE            int 6
+const MUSIC_WAV_ERR_NO_DATA         int 7
+const MUSIC_WAV_ERR_SILENT          int 8
+const MUSIC_WAV_ERR_DC_STUCK        int 9
+const MUSIC_WAV_ERR_CLIPPED         int 10
+
+const MUSIC_WAV_MIN_SR              ulong 8000
+const MUSIC_WAV_MAX_SR              ulong 96000
+const MUSIC_WAV_MIN_MEAN_ABS        ulong 16
+const MUSIC_WAV_MIN_SPAN            ulong 32
+const MUSIC_WAV_MAX_CLIP_PCT        ulong 50
+const MUSIC_WAV_CLIP_LEVEL          ulong 32767
+
+note =========================================================================
+note Model Descriptor Table Globals (indexed 0..2 for models 1..3)
+note =========================================================================
+global musicTabReady   uint 1
+global musicId         uint 3
+global musicSr         uint 3
+global musicCh         uint 3
+global musicMaxDur     uint 3
+global musicVae        uint 3
+global musicCond       uint 3
+global musicAttn       uint 3
+global musicLatCh      uint 3
+global musicLatFreq    uint 3
+global musicHop        uint 3
+global musicDitDim     uint 3
+global musicDitHeads   uint 3
+global musicDitLayers  uint 3
+global musicParamsM    uint 3
+global musicMinVramMb  ulong 3
+global musicResVramMb  ulong 3
+
+note Last-parsed WAV oracle telemetry globals
+global musicWavSr      ulong 1
+global musicWavCh      ulong 1
+global musicWavBps     ulong 1
+global musicWavNsamp   ulong 1
+global musicWavMeanAbs ulong 1
+global musicWavPeakAbs ulong 1
+global musicWavSpan    ulong 1
+global musicWavClipPct ulong 1
+
+fn music_set_audio idx ulong id uint sr uint ch uint maxd uint vae uint cond uint attn uint to void
+  put musicId idx id
+  put musicSr idx sr
+  put musicCh idx ch
+  put musicMaxDur idx maxd
+  put musicVae idx vae
+  put musicCond idx cond
+  put musicAttn idx attn
+end
+
+fn music_set_lat idx ulong lch uint lfrq uint hop uint dim uint hds uint lyrs uint to void
+  put musicLatCh idx lch
+  put musicLatFreq idx lfrq
+  put musicHop idx hop
+  put musicDitDim idx dim
+  put musicDitHeads idx hds
+  put musicDitLayers idx lyrs
+end
+
+fn music_set_mem idx ulong pm uint minv ulong resv ulong to void
+  put musicParamsM idx pm
+  put musicMinVramMb idx minv
+  put musicResVramMb idx resv
+end
+
+fn music_init_table to void
+  if ne get musicTabReady 0 0
+    ret
+  end
+  note 0: Stable Audio Open 1.0 (1.2B): 44.1 kHz stereo, 47 s, Oobleck (64 ch, 2048 hop), 24L DiT (1536, 24h), T5-base
+  music_set_audio 0 MUSIC_MODEL_STABLE_AUDIO_OPEN 44100 2 47 MUSIC_VAE_OOBLECK MUSIC_COND_T5_BASE MUSIC_ATTN_FLASH_SDPA
+  music_set_lat 0 64 1 2048 1536 24 24
+  music_set_mem 0 1200 4096 8192
+  note 1: ACE-Step (3.5B): 44.1 kHz stereo, 240 s, DCAE (8x16 latent, 4096 hop), 24L Linear-Attn DiT (2560, 20h), lyrics+tags
+  music_set_audio 1 MUSIC_MODEL_ACE_STEP 44100 2 240 MUSIC_VAE_DCAE MUSIC_COND_LYRICS_TAGS MUSIC_ATTN_LINEAR
+  music_set_lat 1 8 16 4096 2560 20 24
+  music_set_mem 1 3500 8192 12288
+  note 2: LTX-2.5 Audio-Only: 24 kHz stereo, 20 s, Causal Audio VAE + BigVGAN-v2 (128 ch, 960 hop), 48L Audio DiT (2048, 32h), Qwen3 text
+  music_set_audio 2 MUSIC_MODEL_LTX25_AUDIO 24000 2 20 MUSIC_VAE_LTX25_CAUSAL MUSIC_COND_QWEN3_TEXT MUSIC_ATTN_FLASH_SDPA
+  music_set_lat 2 128 1 960 2048 32 48
+  music_set_mem 2 2200 8192 12288
+  put musicTabReady 0 1
+end
+
+fn music_lookup_idx model_id uint to long
+  music_init_table
+  for i ulong MUSIC_MODEL_COUNT bound 4
+    if eq get musicId i model_id
+      ret long i
+    end
+  end
+  ret -1
+end
+
+fn music_model_valid model_id uint to bool
+  ret ge music_lookup_idx model_id 0
+end
+
+fn music_model_sample_rate model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicSr ulong idx
+end
+
+fn music_model_channels model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicCh ulong idx
+end
+
+fn music_model_max_dur_s model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicMaxDur ulong idx
+end
+
+fn music_model_vae_type model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret MUSIC_VAE_NONE
+  end
+  ret get musicVae ulong idx
+end
+
+fn music_model_cond_type model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret MUSIC_COND_NONE
+  end
+  ret get musicCond ulong idx
+end
+
+fn music_model_attn_type model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret MUSIC_ATTN_NONE
+  end
+  ret get musicAttn ulong idx
+end
+
+fn music_model_latent_ch model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicLatCh ulong idx
+end
+
+fn music_model_latent_freq model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicLatFreq ulong idx
+end
+
+fn music_model_hop_samples model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicHop ulong idx
+end
+
+fn music_model_dit_dim model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicDitDim ulong idx
+end
+
+fn music_model_dit_heads model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicDitHeads ulong idx
+end
+
+fn music_model_dit_layers model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicDitLayers ulong idx
+end
+
+fn music_model_dit_head_dim model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  h = get musicDitHeads ulong idx
+  if eq h 0
+    ret 0
+  end
+  ret div get musicDitDim ulong idx h
+end
+
+fn music_model_params_m model_id uint to uint
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicParamsM ulong idx
+end
+
+fn music_model_min_vram_mb model_id uint to ulong
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicMinVramMb ulong idx
+end
+
+fn music_model_resident_vram_mb model_id uint to ulong
+  idx = music_lookup_idx model_id
+  if lt idx 0
+    ret 0
+  end
+  ret get musicResVramMb ulong idx
+end
+
+note =========================================================================
+note Duration, PCM & Latent Tensor Layout Math
+note =========================================================================
+
+fn music_duration_valid model_id uint dur_s ulong to bool
+  if eq dur_s 0
+    ret false
+  end
+  maxd = ulong music_model_max_dur_s model_id
+  if eq maxd 0
+    ret false
+  end
+  ret le dur_s maxd
+end
+
+fn music_pcm_samples model_id uint dur_s ulong to ulong
+  if not music_duration_valid model_id dur_s
+    ret 0
+  end
+  ret mul dur_s ulong music_model_sample_rate model_id
+end
+
+fn music_pcm_bytes model_id uint dur_s ulong to ulong
+  ns = music_pcm_samples model_id dur_s
+  if eq ns 0
+    ret 0
+  end
+  ch = ulong music_model_channels model_id
+  ret mul mul ns ch 2
+end
+
+fn music_latent_frames model_id uint dur_s ulong to ulong
+  ns = music_pcm_samples model_id dur_s
+  if eq ns 0
+    ret 0
+  end
+  hop = ulong music_model_hop_samples model_id
+  if eq hop 0
+    ret 0
+  end
+  ret div add ns sub hop 1 hop
+end
+
+fn music_latent_elements model_id uint dur_s ulong to ulong
+  nf = music_latent_frames model_id dur_s
+  if eq nf 0
+    ret 0
+  end
+  lch = ulong music_model_latent_ch model_id
+  lfrq = ulong music_model_latent_freq model_id
+  ret mul mul nf lch lfrq
+end
+
+fn music_latent_bytes_bf16 model_id uint dur_s ulong to ulong
+  ret mul music_latent_elements model_id dur_s 2
+end
+
+note =========================================================================
+note VRAM Tier & Streaming Budget Planner (4/8/12/16/24 GB Tiers)
+note =========================================================================
+
+fn music_vram_tier vram_mb ulong to uint
+  if lt vram_mb 4096
+    ret MUSIC_TIER_UNSUPPORTED
+  end
+  if lt vram_mb 8192
+    ret MUSIC_TIER_4GB
+  end
+  if lt vram_mb 12288
+    ret MUSIC_TIER_8GB
+  end
+  if lt vram_mb 16384
+    ret MUSIC_TIER_12GB
+  end
+  if lt vram_mb 24576
+    ret MUSIC_TIER_16GB
+  end
+  ret MUSIC_TIER_24GB_PLUS
+end
+
+fn music_vram_pool_mb vram_mb ulong to ulong
+  tier = music_vram_tier vram_mb
+  if eq tier MUSIC_TIER_UNSUPPORTED
+    ret 0
+  end
+  if eq tier MUSIC_TIER_4GB
+    ret sub vram_mb 512
+  end
+  if eq tier MUSIC_TIER_8GB
+    ret sub vram_mb 768
+  end
+  if le tier MUSIC_TIER_16GB
+    ret sub vram_mb 1024
+  end
+  ret sub vram_mb 1536
+end
+
+fn music_budget_mb vram_mb ulong model_id uint to ulong
+  min_v = music_model_min_vram_mb model_id
+  if eq min_v 0
+    ret 0
+  end
+  if lt vram_mb min_v
+    ret 0
+  end
+  ret music_vram_pool_mb vram_mb
+end
+
+fn music_streaming_mode vram_mb ulong model_id uint to uint
+  b = music_budget_mb vram_mb model_id
+  if eq b 0
+    ret MUSIC_STREAM_NONE
+  end
+  res_v = music_model_resident_vram_mb model_id
+  if ge vram_mb res_v
+    ret MUSIC_STREAM_RESIDENT_BF16
+  end
+  ret MUSIC_STREAM_LAYER_OFFLOAD
+end
+
+note =========================================================================
+note Pure-Omega 16-bit PCM RIFF/WAVE Audio Quality Oracle (music_verify_wav)
+note =========================================================================
+
+fn music_rd_u16_le buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  ret or b0 shl b1 8
+end
+
+fn music_rd_u32_le buf view uchar * off ulong to ulong
+  b0 = ulong get buf off
+  b1 = ulong get buf add off 1
+  b2 = ulong get buf add off 2
+  b3 = ulong get buf add off 3
+  ret or or b0 shl b1 8 or shl b2 16 shl b3 24
+end
+
+fn music_wav_reset_stats to void
+  put musicWavSr 0 0
+  put musicWavCh 0 0
+  put musicWavBps 0 0
+  put musicWavNsamp 0 0
+  put musicWavMeanAbs 0 0
+  put musicWavPeakAbs 0 0
+  put musicWavSpan 0 0
+  put musicWavClipPct 0 0
+end
+
+fn music_wav_last_sr to ulong
+  ret get musicWavSr 0
+end
+
+fn music_wav_last_ch to ulong
+  ret get musicWavCh 0
+end
+
+fn music_wav_last_bps to ulong
+  ret get musicWavBps 0
+end
+
+fn music_wav_last_nsamp to ulong
+  ret get musicWavNsamp 0
+end
+
+fn music_wav_last_mean_abs to ulong
+  ret get musicWavMeanAbs 0
+end
+
+fn music_wav_last_peak_abs to ulong
+  ret get musicWavPeakAbs 0
+end
+
+fn music_wav_last_span to ulong
+  ret get musicWavSpan 0
+end
+
+fn music_wav_last_clip_pct to ulong
+  ret get musicWavClipPct 0
+end
+
+fn music_verify_wav buf view uchar * buf_len ulong to int
+  music_wav_reset_stats
+  if le buf_len 44
+    ret MUSIC_WAV_ERR_TRUNCATED
+  end
+  if gt buf_len len buf
+    ret MUSIC_WAV_ERR_TRUNCATED
+  end
+
+  note Verify RIFF (82,73,70,70) and WAVE (87,65,86,69)
+  if ne get buf 0 82
+    ret MUSIC_WAV_ERR_MAGIC
+  end
+  if ne get buf 1 73
+    ret MUSIC_WAV_ERR_MAGIC
+  end
+  if ne get buf 2 70
+    ret MUSIC_WAV_ERR_MAGIC
+  end
+  if ne get buf 3 70
+    ret MUSIC_WAV_ERR_MAGIC
+  end
+  if ne get buf 8 87
+    ret MUSIC_WAV_ERR_MAGIC
+  end
+  if ne get buf 9 65
+    ret MUSIC_WAV_ERR_MAGIC
+  end
+  if ne get buf 10 86
+    ret MUSIC_WAV_ERR_MAGIC
+  end
+  if ne get buf 11 69
+    ret MUSIC_WAV_ERR_MAGIC
+  end
+
+  fmt_ok = ulong 0
+  data_ok = ulong 0
+  ch = ulong 0
+  sr = ulong 0
+  bps = ulong 0
+  data_off = ulong 0
+  data_sz = ulong 0
+
+  cpos = ulong 12
+  while le add cpos 8 buf_len bound 256
+    c0 = ulong get buf cpos
+    c1 = ulong get buf add cpos 1
+    c2 = ulong get buf add cpos 2
+    c3 = ulong get buf add cpos 3
+    csz = music_rd_u32_le buf add cpos 4
+    rem_b = sub buf_len add cpos 8
+    if gt csz rem_b
+      ret MUSIC_WAV_ERR_TRUNCATED
+    end
+
+    note Match "fmt " (102, 109, 116, 32)
+    if eq c0 102
+      if eq c1 109
+        if eq c2 116
+          if eq c3 32
+            if lt csz 16
+              ret MUSIC_WAV_ERR_NO_FMT
+            end
+            ftag = music_rd_u16_le buf add cpos 8
+            ch = music_rd_u16_le buf add cpos 10
+            sr = music_rd_u32_le buf add cpos 12
+            bps = music_rd_u16_le buf add cpos 22
+            if ne ftag 1
+              ret MUSIC_WAV_ERR_FORMAT
+            end
+            if ne bps 16
+              ret MUSIC_WAV_ERR_FORMAT
+            end
+            if lt ch 1
+              ret MUSIC_WAV_ERR_CHANNELS
+            end
+            if gt ch 2
+              ret MUSIC_WAV_ERR_CHANNELS
+            end
+            if lt sr MUSIC_WAV_MIN_SR
+              ret MUSIC_WAV_ERR_RATE
+            end
+            if gt sr MUSIC_WAV_MAX_SR
+              ret MUSIC_WAV_ERR_RATE
+            end
+            fmt_ok = ulong 1
+          end
+        end
+      end
+    end
+
+    note Match "data" (100, 97, 116, 97)
+    if eq c0 100
+      if eq c1 97
+        if eq c2 116
+          if eq c3 97
+            data_off = add cpos 8
+            data_sz = csz
+            data_ok = ulong 1
+          end
+        end
+      end
+    end
+
+    nxt = add add cpos 8 csz
+    if ne and csz 1 0
+      nxt = add nxt 1
+    end
+    if le nxt cpos
+      break
+    end
+    cpos = nxt
+  end
+
+  if eq fmt_ok 0
+    ret MUSIC_WAV_ERR_NO_FMT
+  end
+  if eq data_ok 0
+    ret MUSIC_WAV_ERR_NO_DATA
+  end
+  if eq data_sz 0
+    ret MUSIC_WAV_ERR_NO_DATA
+  end
+
+  frame_bytes = mul ch 2
+  if lt data_sz frame_bytes
+    ret MUSIC_WAV_ERR_NO_DATA
+  end
+  if ne rem data_sz frame_bytes 0
+    ret MUSIC_WAV_ERR_TRUNCATED
+  end
+
+  nsamp = div data_sz 2
+  sum_abs = ulong 0
+  peak_abs = ulong 0
+  clip_cnt = ulong 0
+  min_s = long 32767
+  max_s = long -32768
+
+  i = ulong 0
+  while lt i nsamp bound 67108864
+    soff = add data_off mul i 2
+    u = music_rd_u16_le buf soff
+    s = long u
+    if ge s 32768
+      s = sub s 65536
+    end
+    if lt s min_s
+      min_s = s
+    end
+    if gt s max_s
+      max_s = s
+    end
+    as = s
+    if lt as 0
+      as = sub 0 as
+    end
+    uabs = ulong as
+    sum_abs = add sum_abs uabs
+    if gt uabs peak_abs
+      peak_abs = uabs
+    end
+    if ge uabs MUSIC_WAV_CLIP_LEVEL
+      clip_cnt = add clip_cnt 1
+    end
+    i = add i 1
+  end
+
+  mean_abs = div sum_abs nsamp
+  span_l = sub max_s min_s
+  span = ulong 0
+  if gt span_l 0
+    span = ulong span_l
+  end
+  clip_pct = div mul clip_cnt 100 nsamp
+
+  put musicWavSr 0 sr
+  put musicWavCh 0 ch
+  put musicWavBps 0 bps
+  put musicWavNsamp 0 nsamp
+  put musicWavMeanAbs 0 mean_abs
+  put musicWavPeakAbs 0 peak_abs
+  put musicWavSpan 0 span
+  put musicWavClipPct 0 clip_pct
+
+  if lt mean_abs MUSIC_WAV_MIN_MEAN_ABS
+    ret MUSIC_WAV_ERR_SILENT
+  end
+  if lt span MUSIC_WAV_MIN_SPAN
+    ret MUSIC_WAV_ERR_DC_STUCK
+  end
+  if ge clip_pct MUSIC_WAV_MAX_CLIP_PCT
+    ret MUSIC_WAV_ERR_CLIPPED
+  end
+  ret MUSIC_WAV_OK
+end
