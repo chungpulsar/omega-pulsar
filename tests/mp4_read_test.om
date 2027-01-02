@@ -1,6 +1,376 @@
-note omegapulsar Pure-Omega MP4 I_PCM reader test (12_mp4_read.om).
+note omegapulsar Pure-Omega MP4 I_PCM reader + M4A audio-only round-trip & NC test (12_mp4_read.om + bin/om-media).
+
+const MRT_M4A_BRAND ulong 1295270176
+const MRT_MDAT ulong 1835295092
+const MRT_SOUN ulong 1936684398
+const MRT_MP4A ulong 1836069985
+const MRT_ESDS ulong 1702061171
+const MRT_STSC ulong 1937011555
+const MRT_OMGA ulong 1867335521
+
+global g_mrt_av uchar 1024
+global g_mrt_av_n ulong 1
+global g_mrt_av_c ulong 1
+global g_mrt_st uchar 4
 
 text t_mr_ok "MP4_READ_TEST PASS\n"
+text t_mr_bin "bin/om-media"
+text t_mr_spv "bin/spv2mp4"
+text t_mr_aud "audio"
+text t_mr_out "--out"
+text t_mr_ver "--verify"
+text t_mr_null "/dev/null"
+text t_mr_wav "/tmp/sp_m4a_rt.wav"
+text t_mr_m4a "/tmp/sp_m4a_rt.m4a"
+text t_mr_bwav "/tmp/sp_m4a_bad.wav"
+text t_mr_bm4a "/tmp/sp_m4a_bad.m4a"
+text t_mr_cwav "/tmp/sp_m4a_corrupt.wav"
+text t_mr_cm4a "/tmp/sp_m4a_corrupt.m4a"
+
+fn mrt_av_reset to void
+put g_mrt_av 0 uchar 0
+put g_mrt_av 1 uchar 0
+put g_mrt_av_n 0 2
+put g_mrt_av_c 0 0
+end
+
+fn mrt_av_push s view uchar * to void
+n = len s
+p = get g_mrt_av_n 0
+put g_mrt_av p uchar and n 255
+put g_mrt_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 256
+put g_mrt_av add add p 2 i get s i
+i = add i 1
+end
+put g_mrt_av_n 0 add add p 2 n
+c = add get g_mrt_av_c 0 1
+put g_mrt_av_c 0 c
+put g_mrt_av 0 uchar and c 255
+put g_mrt_av 1 uchar and shr c 8 255
+end
+
+fn mrt_run_quiet to int
+dn = fopen t_mr_null 0 len t_mr_null O_WRONLY 0
+if lt dn 0
+ret -1
+end
+pid = fork
+if lt pid 0
+z0 = fclose int dn
+ret -1
+end
+if eq pid 0
+z1 = dupfd int dn 1 0
+z2 = dupfd int dn 2 0
+r = execprog g_mrt_av 0 get g_mrt_av_n 0
+exit 127
+end
+z3 = fclose int dn
+w = waitpid int pid g_mrt_st 0 4 0
+if ne w pid
+ret -1
+end
+if ne get g_mrt_st 0 0
+ret -1
+end
+ret int get g_mrt_st 1
+end
+
+fn mrt_exists path view uchar * to int
+fd = fopen path 0 len path O_RDONLY 0
+if lt fd 0
+ret 0
+end
+z = fclose int fd
+ret 1
+end
+
+fn mrt_put_u16_le off ulong v ulong to void
+put g_out off uchar and v 255
+put g_out add off 1 uchar and shr v 8 255
+end
+
+fn mrt_put_u32_le off ulong v ulong to void
+put g_out off uchar and v 255
+put g_out add off 1 uchar and shr v 8 255
+put g_out add off 2 uchar and shr v 16 255
+put g_out add off 3 uchar and shr v 24 255
+end
+
+fn mrt_write_wav path view uchar * nsamp ulong trunc_bytes ulong to int
+data_sz = mul nsamp 4
+tot = add 44 data_sz
+if gt trunc_bytes 0
+tot = trunc_bytes
+end
+er = enlarge g_out tot
+if lt er 0
+ret -1
+end
+note RIFF header
+put g_out 0 82
+put g_out 1 73
+put g_out 2 70
+put g_out 3 70
+mrt_put_u32_le 4 add 36 data_sz
+put g_out 8 87
+put g_out 9 65
+put g_out 10 86
+put g_out 11 69
+note fmt chunk (PCM=1, stereo=2, 48000 Hz, 16-bit)
+put g_out 12 102
+put g_out 13 109
+put g_out 14 116
+put g_out 15 32
+mrt_put_u32_le 16 16
+mrt_put_u16_le 20 1
+mrt_put_u16_le 22 2
+mrt_put_u32_le 24 48000
+mrt_put_u32_le 28 192000
+mrt_put_u16_le 32 4
+mrt_put_u16_le 34 16
+note data chunk
+put g_out 36 100
+put g_out 37 97
+put g_out 38 116
+put g_out 39 97
+mrt_put_u32_le 40 data_sz
+if eq trunc_bytes 0
+i = ulong 0
+while lt i nsamp bound 65536
+note Stereo triangle wave (~440 Hz L, ~660 Hz R)
+pl = rem mul i 440 48000
+sl = long pl
+if gt pl 24000
+sl = sub long 48000 long pl
+end
+sl = sub sl long 12000
+if lt sl 0
+sl = add sl long 65536
+end
+pr = rem mul i 660 48000
+sr = long pr
+if gt pr 24000
+sr = sub long 48000 long pr
+end
+sr = sub sr long 12000
+if lt sr 0
+sr = add sr long 65536
+end
+o = add 44 mul i 4
+mrt_put_u16_le o ulong sl
+mrt_put_u16_le add o 2 ulong sr
+i = add i 1
+end
+else
+i = ulong 44
+while lt i tot bound 65536
+put g_out i uchar 0
+i = add i 1
+end
+end
+put g_out_len 0 tot
+n = len path
+k = ulong 0
+while lt k n bound 256
+put g_path2 k get path k
+k = add k 1
+end
+put g_path2_n 0 n
+ret file_write_all 2
+end
+
+fn mrt_has_4cc_in p ulong lim ulong tag ulong to int
+cur = p
+while le add cur 4 lim bound 65536
+if eq rd_u32_be cur tag
+ret 1
+end
+cur = add cur 1
+end
+ret 0
+end
+
+fn mrt_test_m4a to int
+note 1) Generate synthetic 0.2s stereo 48kHz 16-bit PCM WAV (9600 samples = 38444 bytes)
+if lt mrt_write_wav t_mr_wav 9600 0 0
+ret 20
+end
+z_rm0 = unlink t_mr_m4a 0 len t_mr_m4a
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_aud
+mrt_av_push t_mr_wav
+mrt_av_push t_mr_out
+mrt_av_push t_mr_m4a
+rc = mrt_run_quiet
+z_rm1 = unlink t_mr_wav 0 len t_mr_wav
+if ne rc 0
+z_rm2 = unlink t_mr_m4a 0 len t_mr_m4a
+ret 21
+end
+
+note 2) Verify M4A oMGa SHA-256 integrity via bin/spv2mp4 --verify
+mrt_av_reset
+mrt_av_push t_mr_spv
+mrt_av_push t_mr_ver
+mrt_av_push t_mr_m4a
+rc_v = mrt_run_quiet
+if ne rc_v 0
+z_rm3 = unlink t_mr_m4a 0 len t_mr_m4a
+ret 22
+end
+
+note 3) Read M4A and verify ftyp(M4A ), moov(soun, mp4a, esds, stts, stsc, stsz, stco, oMGa, zero vide), mdat(non-zero)
+n = len t_mr_m4a
+k = ulong 0
+while lt k n bound 256
+put g_path1 k get t_mr_m4a k
+k = add k 1
+end
+put g_path1_n 0 n
+if lt file_read_all 1 0
+z_rm4 = unlink t_mr_m4a 0 len t_mr_m4a
+ret 23
+end
+z_rm5 = unlink t_mr_m4a 0 len t_mr_m4a
+
+fsz = get g_in_len 0
+note Must be non-empty and significantly compressed vs 38444-byte WAV
+if or lt fsz 256 ge fsz 12000
+ret 24
+end
+
+has_ftyp = uint 0
+has_moov = uint 0
+has_mdat = uint 0
+moov_off = ulong 0
+moov_end = ulong 0
+pos = ulong 0
+while le add pos 8 fsz bound 32
+bsz = rd_u32_be pos
+btag = rd_u32_be add pos 4
+hsz = ulong 8
+if eq bsz 1
+if gt add pos 16 fsz
+ret 25
+end
+bsz = mp4r_rd_u64_be add pos 8
+hsz = ulong 16
+end
+if or lt bsz hsz gt add pos bsz fsz
+ret 26
+end
+if eq btag MP4R_FTYP
+if lt bsz 16
+ret 27
+end
+if ne rd_u32_be add pos 8 MRT_M4A_BRAND
+ret 28
+end
+has_ftyp = uint 1
+end
+if eq btag MP4R_MOOV
+has_moov = uint 1
+moov_off = add pos hsz
+moov_end = add pos bsz
+end
+if eq btag MRT_MDAT
+if le sub bsz hsz 0
+ret 29
+end
+has_mdat = uint 1
+end
+pos = add pos bsz
+end
+
+if or eq has_ftyp 0 or eq has_moov 0 eq has_mdat 0
+ret 30
+end
+if eq mrt_has_4cc_in moov_off moov_end MRT_SOUN 0
+ret 31
+end
+if ne mrt_has_4cc_in moov_off moov_end MP4R_VIDE 0
+ret 32
+end
+if eq mrt_has_4cc_in moov_off moov_end MRT_MP4A 0
+ret 33
+end
+if eq mrt_has_4cc_in moov_off moov_end MRT_ESDS 0
+ret 34
+end
+if eq mrt_has_4cc_in moov_off moov_end MP4R_STTS 0
+ret 35
+end
+if eq mrt_has_4cc_in moov_off moov_end MRT_STSC 0
+ret 36
+end
+if eq mrt_has_4cc_in moov_off moov_end MP4R_STSZ 0
+ret 37
+end
+if eq mrt_has_4cc_in moov_off moov_end MP4R_STCO 0
+ret 38
+end
+if eq mrt_has_4cc_in moov_off moov_end MRT_OMGA 0
+ret 39
+end
+
+note 4) Negative-control mutant A: truncated WAV (header claims 9600 samples, only 100 bytes present) must fail closed
+if lt mrt_write_wav t_mr_bwav 9600 144 0
+ret 40
+end
+z_rm6 = unlink t_mr_bm4a 0 len t_mr_bm4a
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_aud
+mrt_av_push t_mr_bwav
+mrt_av_push t_mr_out
+mrt_av_push t_mr_bm4a
+rc_bad = mrt_run_quiet
+z_rm7 = unlink t_mr_bwav 0 len t_mr_bwav
+if or eq rc_bad 0 ne mrt_exists t_mr_bm4a 0
+z_rm8 = unlink t_mr_bm4a 0 len t_mr_bm4a
+ret 41
+end
+
+note 5) Negative-control mutant B: corrupt non-WAV bytes must fail closed with zero output file
+er2 = enlarge g_out 16
+if lt er2 0
+ret 42
+end
+put g_out 0 66
+put g_out 1 65
+put g_out 2 68
+put g_out 3 33
+put g_out_len 0 4
+nc = len t_mr_cwav
+kc = ulong 0
+while lt kc nc bound 256
+put g_path2 kc get t_mr_cwav kc
+kc = add kc 1
+end
+put g_path2_n 0 nc
+if lt file_write_all 2 0
+ret 43
+end
+z_rm9 = unlink t_mr_cm4a 0 len t_mr_cm4a
+mrt_av_reset
+mrt_av_push t_mr_bin
+mrt_av_push t_mr_aud
+mrt_av_push t_mr_cwav
+mrt_av_push t_mr_out
+mrt_av_push t_mr_cm4a
+rc_cor = mrt_run_quiet
+z_rm10 = unlink t_mr_cwav 0 len t_mr_cwav
+if or eq rc_cor 0 ne mrt_exists t_mr_cm4a 0
+z_rm11 = unlink t_mr_cm4a 0 len t_mr_cm4a
+ret 44
+end
+
+ret 0
+end
 
 fn main to int
 crc32_init
@@ -40,6 +410,10 @@ if or ne get g_w 0 16 ne get g_h 0 16
 ret 10
 end
 f = add f 1
+end
+m4a_rc = mrt_test_m4a
+if ne m4a_rc 0
+ret m4a_rc
 end
 put_t 1 t_mr_ok
 ret 0

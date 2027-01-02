@@ -62,7 +62,7 @@ global g_om_trim_e uint 1
 global g_om_trim_he uint 1
 
 text t_om_ver_out "om-media 1.2.0\n"
-text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n  om-media overlay <base.png|base.spv> <mark.png> <out.png|out.spv> [--x <px>] [--y <px>] [--opacity <0..100>] [--fps <1..120>]\n  om-media svg2png <in.svg> <out.png> [--size <WxH>] [--bg <RRGGBB>]\n"
+text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media audio <in.wav> --out <out.m4a>\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n  om-media overlay <base.png|base.spv> <mark.png> <out.png|out.spv> [--x <px>] [--y <px>] [--opacity <0..100>] [--fps <1..120>]\n  om-media svg2png <in.svg> <out.png> [--size <WxH>] [--bg <RRGGBB>]\n"
 
 text t_om_f_ver "--version"
 text t_om_f_vers "-V"
@@ -70,6 +70,7 @@ text t_om_f_hlp "--help"
 text t_om_f_hlps "-h"
 text t_om_c_dt "drawtext"
 text t_om_c_enc "encode"
+text t_om_c_aud "audio"
 text t_om_c_p2s "png2spv"
 text t_om_c_sed "spv-edit"
 text t_om_c_fit "fit"
@@ -2302,6 +2303,96 @@ put_t 1 t_om_nl
 ret 0
 end
 
+fn om_cmd_audio ac ulong to int
+if ne ac 5
+put_t 2 t_om_e_arg
+ret 2
+end
+put g_om_in_n 0 0
+put g_om_out_n 0 0
+has_in = uint 0
+has_out = uint 0
+
+ai = ulong 2
+while lt ai ac bound 16
+an = om_arg_read ai
+if le an 0
+put_t 2 t_om_e_arg
+ret 2
+end
+uan = ulong an
+if eq get g_om_arg 0 45
+if eq om_tok_eq g_om_arg 0 uan t_om_f_out 1
+if or ne has_out 0 ge add ai 1 ac
+put_t 2 t_om_e_arg
+ret 2
+end
+on = om_arg_read add ai 1
+if or le on 0 or gt on 4090 eq get g_om_arg 0 45
+put_t 2 t_om_e_arg
+ret 2
+end
+uon = ulong on
+k = ulong 0
+while lt k uon bound 4096
+put g_om_out k get g_om_arg k
+k = add k 1
+end
+put g_om_out_n 0 uon
+has_out = uint 1
+ai = add ai 2
+else
+put_t 2 t_om_e_arg
+ret 2
+end
+else
+if or ne has_in 0 gt uan 4090
+put_t 2 t_om_e_arg
+ret 2
+end
+k = ulong 0
+while lt k uan bound 4096
+put g_om_in k get g_om_arg k
+k = add k 1
+end
+put g_om_in_n 0 uan
+has_in = uint 1
+ai = add ai 1
+end
+end
+
+if or eq has_in 0 eq has_out 0
+put_t 2 t_om_e_arg
+ret 2
+end
+
+mp4_reset
+put g_om_aud_nsamp 0 0
+put g_om_has_audio 0 0
+
+if le om_load_wav_at g_om_in 0 get g_om_in_n 0 0 1 0
+put_t 2 t_om_e_wav
+ret 1
+end
+nsamp = get g_om_aud_nsamp 0
+if eq nsamp 0
+put_t 2 t_om_e_wav
+ret 1
+end
+if lt aac_push_audio_from_wav_pcm nsamp 0
+put_t 2 t_om_e_aud
+ret 1
+end
+if lt mp4_write_m4a g_om_out get g_om_out_n 0 AAC_SR 0
+put_t 2 t_om_e_mout
+ret 1
+end
+
+ign_w = write 1 g_om_out 0 get g_om_out_n 0
+put_t 1 t_om_nl
+ret 0
+end
+
 fn main to int
 crc32_init
 ac = ulong argcnt
@@ -2337,6 +2428,9 @@ ret om_cmd_drawtext ac
 end
 if eq om_tok_eq g_om_arg 0 un1 t_om_c_enc 1
 ret om_cmd_encode ac
+end
+if eq om_tok_eq g_om_arg 0 un1 t_om_c_aud 1
+ret om_cmd_audio ac
 end
 if eq om_tok_eq g_om_arg 0 un1 t_om_c_p2s 1
 ret om_cmd_png2spv ac

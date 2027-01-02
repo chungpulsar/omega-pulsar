@@ -1,0 +1,455 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note OmegaPulsar built-in Pure-Omega Studio Agent worker (bin/agent-worker).
+note Protocol (tab-separated plain text on stdin/stdout, zero JSON/HTTP/Python/sh):
+note   UI -> Agent: CTX\t[id=<id>\t][model=<m>\t]mode=<img|vid>\tmask=<0|1>
+note                USER\t<text>
+note   Agent -> UI: TEXT\t<reply>
+note                ACT\t<gen|edit|animate>\t<prompt>
+note                DONE
+
+const LINE_CAP ulong 4096
+const OUT_CAP ulong 2040
+
+global g_arg uchar 256
+global g_rbuf uchar 4096
+global g_line uchar 4096
+global g_line_len ulong 1
+global g_line_ovf uint 1
+
+global g_ctx_mode uint 1
+global g_ctx_mask uint 1
+
+global g_prompt uchar 2048
+global g_prompt_len ulong 1
+
+text t_ver "omega-agent-worker 1.0.0\n"
+text t_help "Usage: agent-worker [--version|--help]\nReads CTX/USER tab-separated lines on stdin and writes TEXT/ACT/DONE on stdout.\n"
+text t_err_arg "error: unknown argument\n"
+text t_f_ver "--version"
+text t_f_v "-v"
+text t_f_help "--help"
+text t_f_h "-h"
+
+text t_k_mode_img "mode=img"
+text t_k_mode_vid "mode=vid"
+text t_k_mask_0 "mask=0"
+text t_k_mask_1 "mask=1"
+
+text t_kw_help "help"
+text t_kw_q "?"
+text t_kw_animate "animate"
+text t_kw_video "video"
+text t_kw_motion "motion"
+text t_kw_music "music"
+text t_kw_audio "audio"
+text t_kw_edit "edit"
+text t_kw_fix "fix"
+text t_kw_replace "replace"
+
+text t_txt_pfx "TEXT\t"
+text t_act_gen "ACT\tgen\t"
+text t_act_edit "ACT\tedit\t"
+text t_act_anim "ACT\tanimate\t"
+text t_done "DONE\n"
+text t_nl "\n"
+
+text t_msg_empty "Please enter a prompt or command (scene, \"edit ...\", \"animate ...\", \"music ...\", or \"help\")."
+text t_msg_help "Studio Agent ready. Type a scene to generate, \"edit <change>\" (or paint a mask) to refine, \"animate <motion>\" for video, or \"music <mood>\" for audio-visual clips."
+text t_msg_need_anim "Describe the motion to animate (e.g. \"animate gentle rain over neon streets\")."
+text t_msg_need_music "Describe the mood or scene for the audio-visual clip (e.g. \"music calm ocean sunset\")."
+text t_msg_need_edit "Describe what to change (e.g. \"edit replace the sky with golden sunset clouds\")."
+text t_msg_bad "Unrecognized input; expected CTX or USER."
+
+text t_msg_gen "Prepared image generation prompt."
+text t_msg_edit "Prepared edit prompt."
+text t_msg_edit_mask "Prepared masked edit prompt for the selected region."
+text t_msg_anim "Prepared animation prompt for video generation."
+text t_msg_music "Prepared audio-visual animation prompt with sound cues."
+
+text t_cue_gen ", studio lighting, balanced composition, crisp detail"
+text t_cue_edit ", seamless lighting match, sharp detail, consistent composition"
+text t_cue_anim ", smooth cinematic camera motion, natural lighting, fluid temporal coherence"
+text t_cue_music ", synchronized ambient audio soundtrack, rhythmic cinematic motion"
+text t_w_audio "audio"
+text t_w_sound "sound"
+
+fn put_s fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn to_lower c uchar to uchar
+if and ge c 65 le c 90
+ret add c 32
+end
+ret c
+end
+
+fn is_ws c uchar to int
+if or eq c 32 or eq c 9 eq c 13
+ret 1
+end
+ret 0
+end
+
+fn slice_eq_exact buf view uchar * off ulong n ulong s view uchar * to int
+if ne n len s
+ret 0
+end
+i = ulong 0
+while lt i n bound 256
+if ne get buf add off i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn slice_eq_ci buf view uchar * off ulong n ulong s view uchar * to int
+if ne n len s
+ret 0
+end
+i = ulong 0
+while lt i n bound 64
+if ne to_lower get buf add off i get s i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn slice_contains_ci buf view uchar * off ulong n ulong pat view uchar * to int
+pl = len pat
+if or eq pl 0 gt pl n
+ret 0
+end
+lim = add sub n pl 1
+i = ulong 0
+while lt i lim bound 2048
+ok = int 1
+j = ulong 0
+while lt j pl bound 32
+if ne to_lower get buf add add off i j get pat j
+ok = int 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn has_comma buf view uchar * off ulong n ulong to int
+i = ulong 0
+while lt i n bound 2048
+if eq get buf add off i 44
+ret 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn prompt_reset to void
+put g_prompt_len 0 0
+end
+
+fn prompt_append_buf buf view uchar * off ulong n ulong to void
+p = get g_prompt_len 0
+i = ulong 0
+while lt i n bound 2048
+if ge p OUT_CAP
+break
+end
+c = get buf add off i
+if or eq c 9 or eq c 10 eq c 13
+c = uchar 32
+end
+put g_prompt p c
+p = add p 1
+i = add i 1
+end
+put g_prompt_len 0 p
+end
+
+fn prompt_append_text s view uchar * to void
+p = get g_prompt_len 0
+sn = len s
+i = ulong 0
+while lt i sn bound 256
+if ge p OUT_CAP
+break
+end
+put g_prompt p get s i
+p = add p 1
+i = add i 1
+end
+put g_prompt_len 0 p
+end
+
+fn emit_text_done msg view uchar * to void
+put_s 1 t_txt_pfx
+put_s 1 msg
+put_s 1 t_nl
+put_s 1 t_done
+end
+
+fn emit_action msg view uchar * act_pfx view uchar * to void
+put_s 1 t_txt_pfx
+put_s 1 msg
+put_s 1 t_nl
+put_s 1 act_pfx
+ign = write 1 g_prompt 0 get g_prompt_len 0
+put_s 1 t_nl
+put_s 1 t_done
+end
+
+fn handle_ctx n ulong to void
+put g_ctx_mode 0 0
+put g_ctx_mask 0 0
+pos = ulong 3
+while lt pos n bound 128
+while and lt pos n eq get g_line pos 9 bound 128
+pos = add pos 1
+end
+if ge pos n
+break
+end
+fs = pos
+while and lt pos n ne get g_line pos 9 bound 256
+pos = add pos 1
+end
+fl = sub pos fs
+if eq slice_eq_exact g_line fs fl t_k_mode_vid 1
+put g_ctx_mode 0 1
+end
+if eq slice_eq_exact g_line fs fl t_k_mode_img 1
+put g_ctx_mode 0 0
+end
+if eq slice_eq_exact g_line fs fl t_k_mask_1 1
+put g_ctx_mask 0 1
+end
+if eq slice_eq_exact g_line fs fl t_k_mask_0 1
+put g_ctx_mask 0 0
+end
+end
+end
+
+fn trim_skip_sep off ulong endp ulong to ulong
+p = off
+if and lt p endp eq get g_line p 58
+p = add p 1
+end
+while and lt p endp eq is_ws get g_line p 1 bound 4096
+p = add p 1
+end
+ret p
+end
+
+fn handle_user n ulong to void
+s = ulong 5
+e = n
+while and lt s e eq is_ws get g_line s 1 bound 4096
+s = add s 1
+end
+while and gt e s eq is_ws get g_line sub e 1 1 bound 4096
+e = sub e 1
+end
+ulen = sub e s
+if eq ulen 0
+emit_text_done t_msg_empty
+ret
+end
+
+note Extract first word (stopping at whitespace or colon)
+w_end = s
+while and lt w_end e and eq is_ws get g_line w_end 0 ne get g_line w_end 58 bound 64
+w_end = add w_end 1
+end
+wlen = sub w_end s
+rest_s = trim_skip_sep w_end e
+rest_n = sub e rest_s
+
+note Intent 1: help
+if or eq slice_eq_ci g_line s wlen t_kw_help 1 eq slice_eq_ci g_line s wlen t_kw_q 1
+emit_text_done t_msg_help
+ret
+end
+
+note Intent 2: music / audio -> animate with audio cue
+if or eq slice_eq_ci g_line s wlen t_kw_music 1 eq slice_eq_ci g_line s wlen t_kw_audio 1
+if eq rest_n 0
+emit_text_done t_msg_need_music
+ret
+end
+prompt_reset
+prompt_append_buf g_line rest_s rest_n
+if and eq slice_contains_ci g_line rest_s rest_n t_w_audio 0 eq slice_contains_ci g_line rest_s rest_n t_w_sound 0
+prompt_append_text t_cue_music
+end
+emit_action t_msg_music t_act_anim
+ret
+end
+
+note Intent 3: animate / video / motion -> animate
+if or eq slice_eq_ci g_line s wlen t_kw_animate 1 or eq slice_eq_ci g_line s wlen t_kw_video 1 eq slice_eq_ci g_line s wlen t_kw_motion 1
+if eq rest_n 0
+emit_text_done t_msg_need_anim
+ret
+end
+prompt_reset
+prompt_append_buf g_line rest_s rest_n
+if and lt rest_n 48 eq has_comma g_line rest_s rest_n 0
+prompt_append_text t_cue_anim
+end
+emit_action t_msg_anim t_act_anim
+ret
+end
+
+note Intent 4: edit / fix / replace -> edit
+if or eq slice_eq_ci g_line s wlen t_kw_edit 1 or eq slice_eq_ci g_line s wlen t_kw_fix 1 eq slice_eq_ci g_line s wlen t_kw_replace 1
+if eq rest_n 0
+emit_text_done t_msg_need_edit
+ret
+end
+prompt_reset
+prompt_append_buf g_line rest_s rest_n
+if and lt rest_n 48 eq has_comma g_line rest_s rest_n 0
+prompt_append_text t_cue_edit
+end
+if ne get g_ctx_mask 0 0
+emit_action t_msg_edit_mask t_act_edit
+else
+emit_action t_msg_edit t_act_edit
+end
+ret
+end
+
+note Intent 5: active mask in CTX -> edit
+if ne get g_ctx_mask 0 0
+prompt_reset
+prompt_append_buf g_line s ulen
+if and lt ulen 48 eq has_comma g_line s ulen 0
+prompt_append_text t_cue_edit
+end
+emit_action t_msg_edit_mask t_act_edit
+ret
+end
+
+note Intent 6: video mode in CTX -> animate
+if ne get g_ctx_mode 0 0
+prompt_reset
+prompt_append_buf g_line s ulen
+if and lt ulen 48 eq has_comma g_line s ulen 0
+prompt_append_text t_cue_anim
+end
+emit_action t_msg_anim t_act_anim
+ret
+end
+
+note Default: image generation -> gen
+prompt_reset
+prompt_append_buf g_line s ulen
+if and lt ulen 48 eq has_comma g_line s ulen 0
+prompt_append_text t_cue_gen
+end
+emit_action t_msg_gen t_act_gen
+end
+
+fn process_line n ulong to void
+if eq n 0
+ret
+end
+note Check CTX (exact "CTX" or "CTX\t...")
+if and ge n 3 and eq get g_line 0 67 and eq get g_line 1 84 eq get g_line 2 88
+if or eq n 3 eq get g_line 3 9
+handle_ctx n
+ret
+end
+end
+note Check USER\t...
+if and ge n 5 and eq get g_line 0 85 and eq get g_line 1 83 and eq get g_line 2 69 and eq get g_line 3 82 eq get g_line 4 9
+handle_user n
+ret
+end
+note Unknown / garbage input: fail closed cleanly with TEXT + DONE, zero ACT
+emit_text_done t_msg_bad
+end
+
+fn main to int
+ac = argcnt
+if gt ac 1
+if gt ac 2
+put_s 2 t_err_arg
+ret 2
+end
+an = argread 1 g_arg 0 255
+if le an 0
+put_s 2 t_err_arg
+ret 2
+end
+al = ulong an
+if or eq slice_eq_exact g_arg 0 al t_f_ver 1 eq slice_eq_exact g_arg 0 al t_f_v 1
+put_s 1 t_ver
+ret 0
+end
+if or eq slice_eq_exact g_arg 0 al t_f_help 1 eq slice_eq_exact g_arg 0 al t_f_h 1
+put_s 1 t_help
+ret 0
+end
+put_s 2 t_err_arg
+ret 2
+end
+
+put g_ctx_mode 0 0
+put g_ctx_mask 0 0
+put g_line_len 0 0
+put g_line_ovf 0 0
+
+while true bound 1048576
+r = read 0 g_rbuf 0 4096
+if lt r 0
+if eq r -4
+continue
+end
+break
+end
+if eq r 0
+break
+end
+rn = ulong r
+i = ulong 0
+while lt i rn bound 4096
+c = get g_rbuf i
+if eq c 10
+process_line get g_line_len 0
+put g_line_len 0 0
+put g_line_ovf 0 0
+else
+if ne c 13
+ll = get g_line_len 0
+if lt ll 4090
+put g_line ll c
+put g_line_len 0 add ll 1
+else
+put g_line_ovf 0 1
+end
+end
+end
+i = add i 1
+end
+end
+
+if gt get g_line_len 0 0
+process_line get g_line_len 0
+end
+ret 0
+end

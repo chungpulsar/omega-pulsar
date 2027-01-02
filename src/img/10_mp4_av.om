@@ -1107,3 +1107,306 @@ end
 end
 ret 0
 end
+
+note ISO/IEC 14496-12 / 14496-14 audio-only .m4a (AAC-LC stereo 48kHz) track & container writer
+fn mp4_build_m4a_atrak sr ulong mdat_base ulong use_co64 uint to void
+nf = get mp4_a_nf 0
+nsamp = mul nf 1024
+
+tr = mp4_box_open 116 114 97 107
+th = mp4_fbox_open 116 107 104 100 0 3
+mp4_mv_zeros 8
+mp4_mv_be32 1
+mp4_mv_be32 0
+mp4_mv_be32 nsamp
+mp4_mv_zeros 8
+mp4_mv_be16 0
+mp4_mv_be16 1
+mp4_mv_be16 0x0100
+mp4_mv_be16 0
+mp4_mv_matrix
+mp4_mv_zeros 8
+mp4_box_close th
+
+md = mp4_box_open 109 100 105 97
+mh = mp4_fbox_open 109 100 104 100 0 0
+mp4_mv_zeros 8
+mp4_mv_be32 sr
+mp4_mv_be32 nsamp
+mp4_mv_be16 0x55c4
+mp4_mv_be16 0
+mp4_box_close mh
+
+hd = mp4_fbox_open 104 100 108 114 0 0
+mp4_mv_be32 0
+mp4_mv_4cc 115 111 117 110
+mp4_mv_zeros 12
+mp4_mv_u8 0
+mp4_box_close hd
+
+mi = mp4_box_open 109 105 110 102
+sm = mp4_fbox_open 115 109 104 100 0 0
+mp4_mv_zeros 4
+mp4_box_close sm
+di = mp4_box_open 100 105 110 102
+dr = mp4_fbox_open 100 114 101 102 0 0
+mp4_mv_be32 1
+ur = mp4_fbox_open 117 114 108 32 0 1
+mp4_box_close ur
+mp4_box_close dr
+mp4_box_close di
+
+sb = mp4_box_open 115 116 98 108
+sd = mp4_fbox_open 115 116 115 100 0 0
+mp4_mv_be32 1
+
+note mp4a sample entry + ISO/IEC 14496-14 esds box (AAC-LC 48kHz Stereo -> 0x11 0x90)
+ma = mp4_box_open 109 112 52 97
+mp4_mv_zeros 6
+mp4_mv_be16 1
+mp4_mv_zeros 8
+mp4_mv_be16 2
+mp4_mv_be16 16
+mp4_mv_zeros 4
+mp4_mv_be32 shl sr 16
+es = mp4_fbox_open 101 115 100 115 0 0
+note ES_Descriptor (tag=0x03, len=25, ES_ID=1, flags=0)
+mp4_mv_u8 0x03
+mp4_mv_u8 25
+mp4_mv_be16 1
+mp4_mv_u8 0x00
+note DecoderConfigDescriptor (tag=0x04, len=17, objType=0x40, streamType=0x15, bufDB=6144, maxBR=192000, avgBR=168000)
+mp4_mv_u8 0x04
+mp4_mv_u8 17
+mp4_mv_u8 0x40
+mp4_mv_u8 0x15
+mp4_mv_u8 0x00
+mp4_mv_u8 0x18
+mp4_mv_u8 0x00
+mp4_mv_be32 192000
+mp4_mv_be32 168000
+note DecoderSpecificInfo (tag=0x05, len=2, AudioSpecificConfig = 0x11 0x90)
+mp4_mv_u8 0x05
+mp4_mv_u8 2
+mp4_mv_u8 0x11
+mp4_mv_u8 0x90
+note SLConfigDescriptor (tag=0x06, len=1, predefined=2)
+mp4_mv_u8 0x06
+mp4_mv_u8 1
+mp4_mv_u8 0x02
+mp4_box_close es
+mp4_box_close ma
+mp4_box_close sd
+
+ts = mp4_fbox_open 115 116 116 115 0 0
+mp4_mv_be32 1
+mp4_mv_be32 nf
+mp4_mv_be32 1024
+mp4_box_close ts
+
+sc = mp4_fbox_open 115 116 115 99 0 0
+mp4_mv_be32 1
+mp4_mv_be32 1
+mp4_mv_be32 1
+mp4_mv_be32 1
+mp4_box_close sc
+
+sz = mp4_fbox_open 115 116 115 122 0 0
+mp4_mv_be32 0
+mp4_mv_be32 nf
+for i ulong nf bound 65536
+mp4_mv_be32 get mp4_a_sz i
+end
+mp4_box_close sz
+
+if eq use_co64 0
+co = mp4_fbox_open 115 116 99 111 0 0
+mp4_mv_be32 nf
+for i ulong nf bound 65536
+mp4_mv_be32 add mdat_base get mp4_a_off i
+end
+mp4_box_close co
+else
+co6 = mp4_fbox_open 99 111 54 52 0 0
+mp4_mv_be32 nf
+for i ulong nf bound 65536
+mp4_mv_be64 add mdat_base get mp4_a_off i
+end
+mp4_box_close co6
+end
+
+mp4_box_close sb
+mp4_box_close mi
+mp4_box_close md
+mp4_box_close tr
+end
+
+fn mp4_build_m4a_moov sr ulong mdat_base ulong use_co64 uint to void
+nf = get mp4_a_nf 0
+nsamp = mul nf 1024
+put mp4_moov_n 0 0
+mv = mp4_box_open 109 111 111 118
+mh = mp4_fbox_open 109 118 104 100 0 0
+mp4_mv_zeros 8
+mp4_mv_be32 sr
+mp4_mv_be32 nsamp
+mp4_mv_be32 0x00010000
+mp4_mv_be16 0x0100
+mp4_mv_zeros 10
+mp4_mv_matrix
+mp4_mv_zeros 24
+mp4_mv_be32 2
+mp4_box_close mh
+
+mp4_build_m4a_atrak sr mdat_base use_co64
+
+note Append oMGa SHA-256 verification box inside moov
+om = mp4_box_open 111 77 71 97
+for k ulong 64
+mp4_mv_u8 ulong get sh_hex k
+end
+mp4_box_close om
+mp4_box_close mv
+end
+
+note Write audio-only .m4a (ftyp M4A /isom + moov single soun track + mdat). Fails closed on empty/invalid audio.
+fn mp4_write_m4a path view uchar * plen ulong sr ulong to int
+mdat_n = get mp4_mdat_n 0
+nf = get mp4_a_nf 0
+if or eq plen 0 or eq mdat_n 0 or eq nf 0 or gt nf MP4_MAX_SAMPLES ne sr 48000
+ret -1
+end
+
+note Compute SHA-256 over mdat payload in 64 MiB chunks
+sh_begin
+mi = ulong 0
+while lt mi mdat_n bound 128
+ch_h = sub mdat_n mi
+if gt ch_h 67108864
+ch_h = ulong 67108864
+end
+mj = ulong 0
+while lt mj ch_h bound 67108864
+sh_push_byte get mp4_mdat add mi mj
+mj = add mj 1
+end
+mi = add mi ch_h
+end
+sh_finish
+
+use_co64 = uint 0
+mdat_hdr_sz = ulong 8
+if ge mdat_n 4227858432
+use_co64 = uint 1
+mdat_hdr_sz = ulong 16
+end
+
+note ftyp = 32 bytes ("M4A ", ver=0, compat="M4A ","mp41","isom","iso2")
+mp4_build_m4a_moov sr 0 use_co64
+moov_n = get mp4_moov_n 0
+mdat_base = add add 32 moov_n mdat_hdr_sz
+mp4_build_m4a_moov sr mdat_base use_co64
+
+fdl = fopen path 0 plen 577 420
+if lt fdl 0
+ret -1
+end
+fd = int fdl
+
+ft = new uchar 32 0
+put ft 3 32
+put ft 4 102
+put ft 5 116
+put ft 6 121
+put ft 7 112
+put ft 8 77
+put ft 9 52
+put ft 10 65
+put ft 11 32
+put ft 16 77
+put ft 17 52
+put ft 18 65
+put ft 19 32
+put ft 20 109
+put ft 21 112
+put ft 22 52
+put ft 23 49
+put ft 24 105
+put ft 25 115
+put ft 26 111
+put ft 27 109
+put ft 28 105
+put ft 29 115
+put ft 30 111
+put ft 31 50
+if ne write fd ft 0 32 32
+ign0 = fclose fd
+ign_u0 = unlink path 0 plen
+ret -1
+end
+
+done = ulong 0
+while lt done moov_n bound 10000
+ch = sub moov_n done
+if gt ch 1048576
+ch = ulong 1048576
+end
+wr = write fd mp4_moov done ch
+if le wr 0
+ign1 = fclose fd
+ign_u1 = unlink path 0 plen
+ret -1
+end
+done = add done ulong wr
+end
+
+mh16 = new uchar 16 0
+if eq use_co64 0
+bsz32 = add 8 mdat_n
+put mh16 0 uchar and shr bsz32 24 255
+put mh16 1 uchar and shr bsz32 16 255
+put mh16 2 uchar and shr bsz32 8 255
+put mh16 3 uchar and bsz32 255
+put mh16 4 109
+put mh16 5 100
+put mh16 6 97
+put mh16 7 116
+if ne write fd mh16 0 8 8
+ign2 = fclose fd
+ign_u2 = unlink path 0 plen
+ret -1
+end
+else
+put mh16 3 1
+put mh16 4 109
+put mh16 5 100
+put mh16 6 97
+put mh16 7 116
+lsz = add 16 mdat_n
+for k ulong 8
+put mh16 add 8 k uchar and shr lsz mul sub 7 k 8 255
+end
+if ne write fd mh16 0 16 16
+ign2b = fclose fd
+ign_u2b = unlink path 0 plen
+ret -1
+end
+end
+
+done2 = ulong 0
+while lt done2 mdat_n bound 10000
+ch2 = sub mdat_n done2
+if gt ch2 1048576
+ch2 = ulong 1048576
+end
+wr2 = write fd mp4_mdat done2 ch2
+if le wr2 0
+ign3 = fclose fd
+ign_u3 = unlink path 0 plen
+ret -1
+end
+done2 = add done2 ulong wr2
+end
+ign4 = fclose fd
+ret 0
+end

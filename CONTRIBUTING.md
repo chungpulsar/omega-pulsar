@@ -6,9 +6,9 @@ OmegaPulsar is a **100% clean-room MIT Pure Omega** local media studio. Every co
 
 ## Non-Negotiable Architecture Rules
 
-1. **100% Pure Omega (`0 Python`, `0 C/C++`, `0 Rust`, `0 libc`, `0 CUDA`, `0 Vulkan`):**
+1. **100% Pure Omega (`0 Python`, `0 C/C++`, `0 Rust`, `0 libc`, `0 CUDA`, `0 Vulkan`, `0 .sh`, `0 Makefile`):**
    - The only build dependency is the pinned Omega compiler (`omc 2.1.7`, `sha256: e0589639a33a7f3abefa8d7de56f1b1ae548695a33b21530be8d82e488907ec9`).
-   - Do not add `.py`, `.c`, `.cpp`, `.rs`, or external runtime scripts. Offline weight converters or format tools belong in Pure Omega (or an external repo), never Python in this tree.
+   - Do not add `.py`, `.c`, `.cpp`, `.rs`, `.sh`, `Makefile`, or external runtime scripts. Offline weight converters, hooks, and format tools belong in Pure Omega (or an external repo), never Python or shell scripts in this tree.
 2. **Air-Gapped Static Binaries:**
    - Compiled binaries must never embed URLs, `/usr/bin/curl`, or network calls, and must never contain local `/home/` paths.
 3. **Register Every New `.om` Module in `src/UNITS.tsv`:**
@@ -51,7 +51,19 @@ The cleanest way to add a new model architecture without touching core CLI or UI
 
 ---
 
+## Community Channels & Issue Forms
+
+- **[GitHub Discussions](https://github.com/chungpulsar/omega-pulsar/discussions):** Ask questions, share renders, or coordinate GPU/OS bring-up before opening a large PR.
+- **Hardware Test Report (`.github/ISSUE_TEMPLATE/hardware-report.yml`):** Use the [Hardware Test Report](https://github.com/chungpulsar/omega-pulsar/issues/new?template=hardware-report.yml) form to submit GPU, OS, or WSL2 test results.
+- **Model / Music Preset Request (`.github/ISSUE_TEMPLATE/model-request.yml`):** Use the [Model / Music Preset Request](https://github.com/chungpulsar/omega-pulsar/issues/new?template=model-request.yml) form to propose new image, video, music/audio, or upscaler workers.
+
+---
+
 ## Commit Hygiene
 
+- Install the Pure-Omega static ELF pre-commit hook (`0` `.sh` scripts) via `tools/install_hooks.om`:
+  ```bash
+  ./omc-x86_64 --target x86linux --out /tmp/install_hooks < tools/install_hooks.om && /tmp/install_hooks
+  ```
 - Small, atomic, single-concern commits: `<type>(<scope>): <summary>` (e.g., `feat(gpu): add 8-16 GB streaming for FLUX.3`).
 - Run `git diff --cached --check` (zero whitespace errors) and commit with `TZ=UTC`.

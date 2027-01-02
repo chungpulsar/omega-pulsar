@@ -1,0 +1,305 @@
+target x86linux
+om2
+
+note SPDX-License-Identifier: MIT
+note Pure-Omega integration & negative-control test for bin/agent-worker.
+
+const O_WRONLY int 1
+
+global g_pin uchar 8
+global g_pout uchar 8
+global g_av uchar 2048
+global g_av_n ulong 1
+global g_av_c ulong 1
+global g_st uchar 4
+global g_out uchar 16384
+global g_out_n ulong 1
+
+text t_bin "./bin/agent-worker"
+text t_devnull "/dev/null"
+text t_f_ver "--version"
+text t_f_help "--help"
+text t_f_bogus "--bogus"
+
+text t_in_gen "CTX\tid=1\tmodel=flux3-klein\tmode=img\tmask=0\nUSER\tred fox in pine forest\n"
+text t_in_edit "CTX\tmode=img\tmask=1\nUSER\tgolden sunrise sky\n"
+text t_in_anim "CTX\tmode=img\tmask=0\nUSER\tanimate gentle rain over neon streets\n"
+text t_in_music "CTX\tmode=img\tmask=0\nUSER\tmusic midnight jazz in a rainy cafe\n"
+text t_in_help "CTX\tmode=img\tmask=0\nUSER\thelp\n"
+text t_in_empty "CTX\tmode=img\tmask=0\nUSER\t   \n"
+text t_in_garbage "GARBAGE_PROTOCOL_LINE\t12345\n"
+
+text t_p_text "TEXT\t"
+text t_p_act "ACT\t"
+text t_p_act_gen "ACT\tgen\tred fox in pine forest"
+text t_p_act_edit "ACT\tedit\tgolden sunrise sky"
+text t_p_act_anim "ACT\tanimate\tgentle rain over neon streets"
+text t_p_act_music "ACT\tanimate\tmidnight jazz in a rainy cafe"
+text t_p_audio "audio"
+text t_p_done "\nDONE\n"
+text t_p_ver "omega-agent-worker"
+
+text t_ok "AGENT_WORKER_TEST PASS\n"
+text t_f1 "AGENT_WORKER_TEST FAIL: img gen\n"
+text t_f2 "AGENT_WORKER_TEST FAIL: masked edit\n"
+text t_f3 "AGENT_WORKER_TEST FAIL: animate\n"
+text t_f4 "AGENT_WORKER_TEST FAIL: music audio cue\n"
+text t_f5 "AGENT_WORKER_TEST FAIL: help\n"
+text t_f6 "AGENT_WORKER_TEST FAIL: NC empty USER\n"
+text t_f7 "AGENT_WORKER_TEST FAIL: NC garbage input\n"
+text t_f8 "AGENT_WORKER_TEST FAIL: NC --bogus flag\n"
+text t_f9 "AGENT_WORKER_TEST FAIL: --version/--help\n"
+
+fn put_s fd int s view uchar * to void
+ign = write fd s 0 len s
+end
+
+fn fd_le buf view uchar * off ulong to int
+b0 = uint get buf off
+b1 = uint get buf add off 1
+b2 = uint get buf add off 2
+b3 = uint get buf add off 3
+ret int or or or b0 shl b1 8 shl b2 16 shl b3 24
+end
+
+fn av_reset to void
+put g_av_n 0 2
+put g_av_c 0 0
+end
+
+fn av_push s view uchar * to void
+p = get g_av_n 0
+n = len s
+put g_av p uchar and n 255
+put g_av add p 1 uchar and shr n 8 255
+i = ulong 0
+while lt i n bound 256
+put g_av add add p 2 i get s i
+i = add i 1
+end
+put g_av_n 0 add add p 2 n
+c = add get g_av_c 0 1
+put g_av_c 0 c
+put g_av 0 uchar and c 255
+put g_av 1 uchar and shr c 8 255
+end
+
+fn contains_pat buf view uchar * blen ulong pat view uchar * to int
+pl = len pat
+if or eq pl 0 gt pl blen
+ret 0
+end
+lim = add sub blen pl 1
+i = ulong 0
+while lt i lim bound 16384
+ok = int 1
+j = ulong 0
+while lt j pl bound 256
+if ne get buf add i j get pat j
+ok = int 0
+break
+end
+j = add j 1
+end
+if eq ok 1
+ret 1
+end
+i = add i 1
+end
+ret 0
+end
+
+fn run_pipe_test input view uchar * in_len ulong quiet_err int to int
+put g_out_n 0 0
+if lt pipefds g_pin 0 8 0 0
+ret -10
+end
+if lt pipefds g_pout 0 8 0 0
+c0 = fclose fd_le g_pin 0
+c1 = fclose fd_le g_pin 4
+ret -11
+end
+in_r = fd_le g_pin 0
+in_w = fd_le g_pin 4
+out_r = fd_le g_pout 0
+out_w = fd_le g_pout 4
+pid = fork
+if lt pid 0
+f0 = fclose in_r
+f1 = fclose in_w
+f2 = fclose out_r
+f3 = fclose out_w
+ret -12
+end
+if eq pid 0
+if ne in_r 0
+if lt dupfd in_r 0 0 0
+exit 127
+end
+ign_cr = fclose in_r
+end
+if ne out_w 1
+if lt dupfd out_w 1 0 0
+exit 127
+end
+ign_cw = fclose out_w
+end
+if ne quiet_err 0
+dn = fopen t_devnull 0 len t_devnull O_WRONLY 0
+if ge dn 0
+dn_i = int dn
+ign_de = dupfd dn_i 2 0
+ign_dc = fclose dn_i
+end
+end
+ign_iw = fclose in_w
+ign_or = fclose out_r
+ex0 = execprog g_av 0 get g_av_n 0
+exit 127
+end
+p0 = fclose in_r
+p1 = fclose out_w
+if gt in_len 0
+wpos = ulong 0
+while lt wpos in_len bound 1024
+wr = write in_w input wpos sub in_len wpos
+if le wr 0
+if eq wr -4
+continue
+end
+break
+end
+wpos = add wpos ulong wr
+end
+end
+p2 = fclose in_w
+tot = ulong 0
+while lt tot 16380 bound 1024
+rd = read out_r g_out tot sub 16380 tot
+if lt rd 0
+if eq rd -4
+continue
+end
+break
+end
+if eq rd 0
+break
+end
+tot = add tot ulong rd
+end
+p3 = fclose out_r
+put g_out_n 0 tot
+w = waitpid int pid g_st 0 4 0
+if ne w pid
+ret -13
+end
+if ne get g_st 0 0
+ret -14
+end
+ret int get g_st 1
+end
+
+fn main to int
+note Test 1: Image generation (mode=img, mask=0) -> TEXT, ACT\tgen\t..., DONE
+av_reset
+av_push t_bin
+rc1 = run_pipe_test t_in_gen len t_in_gen 0
+n1 = get g_out_n 0
+if or ne rc1 0 or eq contains_pat g_out n1 t_p_text 0 or eq contains_pat g_out n1 t_p_act_gen 0 eq contains_pat g_out n1 t_p_done 0
+put_s 2 t_f1
+ret 1
+end
+
+note Test 2: Masked edit (mode=img, mask=1) -> TEXT, ACT\tedit\t..., DONE
+av_reset
+av_push t_bin
+rc2 = run_pipe_test t_in_edit len t_in_edit 0
+n2 = get g_out_n 0
+if or ne rc2 0 or eq contains_pat g_out n2 t_p_text 0 or eq contains_pat g_out n2 t_p_act_edit 0 eq contains_pat g_out n2 t_p_done 0
+put_s 2 t_f2
+ret 2
+end
+
+note Test 3: Animate intent -> TEXT, ACT\tanimate\t..., DONE
+av_reset
+av_push t_bin
+rc3 = run_pipe_test t_in_anim len t_in_anim 0
+n3 = get g_out_n 0
+if or ne rc3 0 or eq contains_pat g_out n3 t_p_text 0 or eq contains_pat g_out n3 t_p_act_anim 0 eq contains_pat g_out n3 t_p_done 0
+put_s 2 t_f3
+ret 3
+end
+
+note Test 4: Music intent -> TEXT, ACT\tanimate\t... with audio cue, DONE
+av_reset
+av_push t_bin
+rc4 = run_pipe_test t_in_music len t_in_music 0
+n4 = get g_out_n 0
+if or ne rc4 0 or eq contains_pat g_out n4 t_p_act_music 0 or eq contains_pat g_out n4 t_p_audio 0 eq contains_pat g_out n4 t_p_done 0
+put_s 2 t_f4
+ret 4
+end
+
+note Test 5: Help intent -> TEXT + DONE, no ACT
+av_reset
+av_push t_bin
+rc5 = run_pipe_test t_in_help len t_in_help 0
+n5 = get g_out_n 0
+if or ne rc5 0 or eq contains_pat g_out n5 t_p_text 0 or ne contains_pat g_out n5 t_p_act 0 eq contains_pat g_out n5 t_p_done 0
+put_s 2 t_f5
+ret 5
+end
+
+note Negative-control 1: Empty USER\t emits NO ACT line, emits TEXT + DONE, exits 0
+av_reset
+av_push t_bin
+rc6 = run_pipe_test t_in_empty len t_in_empty 0
+n6 = get g_out_n 0
+if or ne rc6 0 or eq contains_pat g_out n6 t_p_text 0 or ne contains_pat g_out n6 t_p_act 0 eq contains_pat g_out n6 t_p_done 0
+put_s 2 t_f6
+ret 6
+end
+
+note Negative-control 2: Unknown garbage input fails closed cleanly (DONE, NO ACT, exit 0)
+av_reset
+av_push t_bin
+rc7 = run_pipe_test t_in_garbage len t_in_garbage 0
+n7 = get g_out_n 0
+if or ne rc7 0 or eq contains_pat g_out n7 t_p_done 0 ne contains_pat g_out n7 t_p_act 0
+put_s 2 t_f7
+ret 7
+end
+
+note Negative-control 3: --bogus flag exits non-zero
+av_reset
+av_push t_bin
+av_push t_f_bogus
+rc8 = run_pipe_test t_in_empty 0 1
+if eq rc8 0
+put_s 2 t_f8
+ret 8
+end
+
+note CLI flags: --version and --help exit 0
+av_reset
+av_push t_bin
+av_push t_f_ver
+rc9a = run_pipe_test t_in_empty 0 0
+n9a = get g_out_n 0
+if or ne rc9a 0 eq contains_pat g_out n9a t_p_ver 0
+put_s 2 t_f9
+ret 9
+end
+
+av_reset
+av_push t_bin
+av_push t_f_help
+rc9b = run_pipe_test t_in_empty 0 0
+if ne rc9b 0
+put_s 2 t_f9
+ret 10
+end
+
+put_s 1 t_ok
+ret 0
+end
