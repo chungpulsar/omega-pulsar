@@ -5,7 +5,7 @@ note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, fp8_nvfp4.om, spv_f
 note   spv_nvfp4.om, spv_flash_attn.om, spv_dit_ops.om, dit_ops.om.
 note
 note Usage:
-note   gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal|ditop_rmsnorm|ditop_rope|ditop_swiglu|ditop_adaln_zero]
+note   gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal|flash_attn_d128|ditop_rmsnorm|ditop_rope|ditop_swiglu|ditop_adaln_zero]
 note             [--iters N] [--warmup N]
 note   gpu-bench --list
 note   gpu-bench --help
@@ -19,17 +19,21 @@ const GB_KERN_FP8 ulong 1
 const GB_KERN_NVFP4 ulong 2
 const GB_KERN_FA_NC ulong 3
 const GB_KERN_FA_CA ulong 4
-const GB_KERN_DIT_RMS ulong 5
-const GB_KERN_DIT_ROPE ulong 6
-const GB_KERN_DIT_SWI ulong 7
-const GB_KERN_DIT_ADA ulong 8
+const GB_KERN_FA_D128 ulong 5
+const GB_KERN_DIT_RMS ulong 6
+const GB_KERN_DIT_ROPE ulong 7
+const GB_KERN_DIT_SWI ulong 8
+const GB_KERN_DIT_ADA ulong 9
 
 const GB_MAX_ITERS ulong 10000
 const GB_MAX_WARMUP ulong 1000
 
 const GB_FA_SEQ ulong 64
 const GB_FA_HD ulong 32
-const GB_FA_ELEMS ulong 2048
+const GB_FA128_SEQ ulong 128
+const GB_FA128_HD ulong 128
+const GB_FA_MAX_ELEMS ulong 16384
+const GB_FA_CHUNK_ELEMS ulong 8192
 
 const GB_DOP_ROWS ulong 16
 const GB_DOP_DIM ulong 128
@@ -45,8 +49,8 @@ global gb_fp8B uchar 8192
 global gb_fp8S f32 64
 global gb_fp8C f32 4096
 
-text gb_t_help "Usage: gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal|ditop_rmsnorm|ditop_rope|ditop_swiglu|ditop_adaln_zero] [--iters N] [--warmup N] | --list | --help\nRuns live SM_89 GPU kernel microbenchmarks with CPU oracle parity verification and emits TSV.\n"
-text gb_t_list "fp8_gemm\nnvfp4_gemm\nflash_attn_noncausal\nflash_attn_causal\nditop_rmsnorm\nditop_rope\nditop_swiglu\nditop_adaln_zero\n"
+text gb_t_help "Usage: gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal|flash_attn_d128|ditop_rmsnorm|ditop_rope|ditop_swiglu|ditop_adaln_zero] [--iters N] [--warmup N] | --list | --help\nRuns live SM_89 GPU kernel microbenchmarks with CPU oracle parity verification and emits TSV.\n"
+text gb_t_list "fp8_gemm\nnvfp4_gemm\nflash_attn_noncausal\nflash_attn_causal\nflash_attn_d128\nditop_rmsnorm\nditop_rope\nditop_swiglu\nditop_adaln_zero\n"
 text gb_t_hdr "kernel\tm\tn\tk\titers\tus_per_iter\tverdict\n"
 
 text gb_t_f_help "--help"
@@ -62,6 +66,7 @@ text gb_t_k_fp8 "fp8_gemm"
 text gb_t_k_nvfp4 "nvfp4_gemm"
 text gb_t_k_fa_nc "flash_attn_noncausal"
 text gb_t_k_fa_ca "flash_attn_causal"
+text gb_t_k_fa_d128 "flash_attn_d128"
 text gb_t_k_rms "ditop_rmsnorm"
 text gb_t_k_rope "ditop_rope"
 text gb_t_k_swi "ditop_swiglu"
@@ -507,14 +512,45 @@ fn gb_bench_nvfp4 warmup ulong iters ulong to int
   ret 1
 end
 
-fn gb_fa_upload src view f32 * dst_elem ulong stg ulong to bool
-  for i ulong GB_FA_ELEMS bound 2048
-    vk_w32 add 16384 mul i 4 bitcast uint get src i
+fn gb_fa_upload src view f32 * dst_elem ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 8
+    rem_n = sub n pos
+    ch = rem_n
+    if gt ch GB_FA_CHUNK_ELEMS
+      ch = GB_FA_CHUNK_ELEMS
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint get src add pos i
+    end
+    if not vk_upload VK_BUF_WORK mul add dst_elem pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
   end
-  ret vk_upload VK_BUF_WORK mul dst_elem 4 stg mul GB_FA_ELEMS 4
+  ret true
 end
 
-fn gb_bench_flash_attn causal uint warmup ulong iters ulong to int
+fn gb_fa_download dst edit f32 * src_elem ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 8
+    rem_n = sub n pos
+    ch = rem_n
+    if gt ch GB_FA_CHUNK_ELEMS
+      ch = GB_FA_CHUNK_ELEMS
+    end
+    if not vk_download stg VK_BUF_WORK mul add src_elem pos 4 mul ch 4
+      ret false
+    end
+    for i ulong ch bound 8192
+      put dst add pos i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn gb_bench_flash_attn seq_len ulong hd ulong causal uint name view uchar * warmup ulong iters ulong to int
   spv_sz = emit_flash_attn_f32_buf 15
   pipe = vk_create_pipeline SPV_BASE spv_sz
   if eq pipe 0
@@ -522,13 +558,14 @@ fn gb_bench_flash_attn causal uint warmup ulong iters ulong to int
     ret 1
   end
 
-  q = new f32 2048 0.0f32
-  k = new f32 2048 0.0f32
-  v = new f32 2048 0.0f32
-  o_gpu = new f32 2048 0.0f32
-  o_ref = new f32 2048 0.0f32
+  elems = mul seq_len hd
+  q = new f32 GB_FA_MAX_ELEMS 0.0f32
+  k = new f32 GB_FA_MAX_ELEMS 0.0f32
+  v = new f32 GB_FA_MAX_ELEMS 0.0f32
+  o_gpu = new f32 GB_FA_MAX_ELEMS 0.0f32
+  o_ref = new f32 GB_FA_MAX_ELEMS 0.0f32
 
-  for i ulong GB_FA_ELEMS bound 2048
+  for i ulong elems bound 16384
     q_i = sub long rem add mul i 17 5 23 11
     k_i = sub long rem add mul i 31 11 29 14
     v_i = sub long rem add mul i 13 7 19 9
@@ -537,30 +574,34 @@ fn gb_bench_flash_attn causal uint warmup ulong iters ulong to int
     put v i mul f32 v_i 0.11f32
   end
 
+  off_k = elems
+  off_v = mul elems 2
+  off_o = mul elems 3
+
   base = get vkState 14
   stg = add base 16384
-  if not gb_fa_upload q 0 stg
+  if not gb_fa_upload q 0 elems stg
     gb_puts 2 gb_t_err_exec
     ret 1
   end
-  if not gb_fa_upload k 2048 stg
+  if not gb_fa_upload k off_k elems stg
     gb_puts 2 gb_t_err_exec
     ret 1
   end
-  if not gb_fa_upload v 4096 stg
+  if not gb_fa_upload v off_v elems stg
     gb_puts 2 gb_t_err_exec
     ret 1
   end
 
-  scale_f32 = f32 div f64 1.0 ditop_sqrt_f64 f64 GB_FA_HD
+  scale_f32 = f32 div f64 1.0 ditop_sqrt_f64 f64 hd
   scale_bits = bitcast uint scale_f32
 
   vk_w32 3072 0
-  vk_w32 3076 2048
-  vk_w32 3080 4096
-  vk_w32 3084 6144
-  vk_w32 3088 uint GB_FA_SEQ
-  vk_w32 3092 uint GB_FA_HD
+  vk_w32 3076 uint off_k
+  vk_w32 3080 uint off_v
+  vk_w32 3084 uint off_o
+  vk_w32 3088 uint seq_len
+  vk_w32 3092 uint hd
   vk_w32 3096 causal
   vk_w32 3100 scale_bits
 
@@ -569,7 +610,7 @@ fn gb_bench_flash_attn causal uint warmup ulong iters ulong to int
       gb_puts 2 gb_t_err_exec
       ret 1
     end
-    vk_cmd_dispatch pipe 3072 32 GB_FA_SEQ 1 1
+    vk_cmd_dispatch pipe 3072 32 seq_len 1 1
     if not vk_cmd_submit_wait
       gb_puts 2 gb_t_err_exec
       ret 1
@@ -582,7 +623,7 @@ fn gb_bench_flash_attn causal uint warmup ulong iters ulong to int
       gb_puts 2 gb_t_err_exec
       ret 1
     end
-    vk_cmd_dispatch pipe 3072 32 GB_FA_SEQ 1 1
+    vk_cmd_dispatch pipe 3072 32 seq_len 1 1
     if not vk_cmd_submit_wait
       gb_puts 2 gb_t_err_exec
       ret 1
@@ -594,15 +635,12 @@ fn gb_bench_flash_attn causal uint warmup ulong iters ulong to int
     el = ulong sub t1 t0
   end
 
-  if not vk_download stg VK_BUF_WORK 24576 mul GB_FA_ELEMS 4
+  if not gb_fa_download o_gpu off_o elems stg
     gb_puts 2 gb_t_err_exec
     ret 1
   end
-  for i ulong GB_FA_ELEMS bound 2048
-    put o_gpu i bitcast f32 vk_r32 add 16384 mul i 4
-  end
 
-  if ne ditop_flash_config long GB_FA_SEQ long GB_FA_HD 16 16 int causal DITOP_OK
+  if ne ditop_flash_config long seq_len long hd 16 16 int causal DITOP_OK
     gb_puts 2 gb_t_err_exec
     ret 1
   end
@@ -612,7 +650,7 @@ fn gb_bench_flash_attn causal uint warmup ulong iters ulong to int
   end
 
   ok = true
-  for i ulong GB_FA_ELEMS bound 2048
+  for i ulong elems bound 16384
     got = get o_gpu i
     if gb_is_nan_or_inf got
       ok = false
@@ -624,11 +662,7 @@ fn gb_bench_flash_attn causal uint warmup ulong iters ulong to int
     end
   end
 
-  if eq causal 0
-    gb_emit_row gb_t_k_fa_nc GB_FA_SEQ GB_FA_SEQ GB_FA_HD iters el ok
-  else
-    gb_emit_row gb_t_k_fa_ca GB_FA_SEQ GB_FA_SEQ GB_FA_HD iters el ok
-  end
+  gb_emit_row name seq_len seq_len hd iters el ok
   if ok
     ret 0
   end
@@ -1088,6 +1122,9 @@ fn gb_parse_kernel buf view uchar * blen ulong to long
   if gb_streq buf blen gb_t_k_fa_ca
     ret long GB_KERN_FA_CA
   end
+  if gb_streq buf blen gb_t_k_fa_d128
+    ret long GB_KERN_FA_D128
+  end
   if gb_streq buf blen gb_t_k_rms
     ret long GB_KERN_DIT_RMS
   end
@@ -1227,12 +1264,17 @@ fn main to int
     end
   end
   if or eq kern GB_KERN_ALL eq kern GB_KERN_FA_NC
-    if ne gb_bench_flash_attn 0 warmup iters 0
+    if ne gb_bench_flash_attn GB_FA_SEQ GB_FA_HD 0 gb_t_k_fa_nc warmup iters 0
       rc = int 1
     end
   end
   if or eq kern GB_KERN_ALL eq kern GB_KERN_FA_CA
-    if ne gb_bench_flash_attn 1 warmup iters 0
+    if ne gb_bench_flash_attn GB_FA_SEQ GB_FA_HD 1 gb_t_k_fa_ca warmup iters 0
+      rc = int 1
+    end
+  end
+  if or eq kern GB_KERN_ALL eq kern GB_KERN_FA_D128
+    if ne gb_bench_flash_attn GB_FA128_SEQ GB_FA128_HD 0 gb_t_k_fa_d128 warmup iters 0
       rc = int 1
     end
   end

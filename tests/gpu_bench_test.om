@@ -38,6 +38,7 @@ text t_v_999999 "999999"
 text t_v_99999 "99999"
 text t_v_abc "abc"
 text t_v_fp8 "fp8_gemm"
+text t_v_fa128 "flash_attn_d128"
 text t_v_rms "ditop_rmsnorm"
 text t_v_bogus "bogus"
 
@@ -46,6 +47,7 @@ text t_s_fp8 "fp8_gemm\n"
 text t_s_nvfp4 "nvfp4_gemm\n"
 text t_s_fanc "flash_attn_noncausal\n"
 text t_s_faca "flash_attn_causal\n"
+text t_s_fa128 "flash_attn_d128\n"
 text t_s_rms "ditop_rmsnorm\n"
 text t_s_rope "ditop_rope\n"
 text t_s_swi "ditop_swiglu\n"
@@ -55,11 +57,13 @@ text t_s_row_fp8 "fp8_gemm\t64\t64\t128\t10\t"
 text t_s_row_nv4 "nvfp4_gemm\t64\t64\t128\t10\t"
 text t_s_row_fanc "flash_attn_noncausal\t64\t64\t32\t10\t"
 text t_s_row_faca "flash_attn_causal\t64\t64\t32\t10\t"
+text t_s_row_fa128 "flash_attn_d128\t128\t128\t128\t10\t"
 text t_s_row_rms "ditop_rmsnorm\t16\t128\t1\t10\t"
 text t_s_row_rope "ditop_rope\t32\t64\t1\t10\t"
 text t_s_row_swi "ditop_swiglu\t2048\t1\t1\t10\t"
 text t_s_row_ada "ditop_adaln_zero\t16\t128\t1\t10\t"
 text t_s_row_fp8_5 "fp8_gemm\t64\t64\t128\t5\t"
+text t_s_row_fa128_5 "flash_attn_d128\t128\t128\t128\t5\t"
 text t_s_row_rms_5 "ditop_rmsnorm\t16\t128\t1\t5\t"
 text t_s_fp8_name "fp8_gemm"
 text t_s_nv4_name "nvfp4_gemm"
@@ -73,6 +77,7 @@ text t_e_list "GPU_BENCH_TEST FAIL: --list\n"
 text t_e_run "GPU_BENCH_TEST FAIL: --run live GPU benchmark\n"
 text t_e_single "GPU_BENCH_TEST FAIL: --kernel fp8_gemm single benchmark\n"
 text t_e_single_rms "GPU_BENCH_TEST FAIL: --kernel ditop_rmsnorm single benchmark\n"
+text t_e_single_fa128 "GPU_BENCH_TEST FAIL: --kernel flash_attn_d128 single benchmark\n"
 text t_e_nogpu "GPU_BENCH_TEST FAIL: --run without /dev/nvidiactl did not fail closed\n"
 text t_e_nc1 "GPU_BENCH_TEST FAIL: NC1 --bogus did not fail closed\n"
 text t_e_nc2 "GPU_BENCH_TEST FAIL: NC2 --iters 0 did not fail closed\n"
@@ -237,7 +242,7 @@ fn main to int
     ret 1
   end
 
-  note 2. --list exits 0 and lists all 8 kernels (works without GPU)
+  note 2. --list exits 0 and lists all 9 kernels (works without GPU)
   av_start
   av_push t_f_list
   rc = run_cmd 1
@@ -259,6 +264,10 @@ fn main to int
     ret 1
   end
   if eq contains_pat g_out ol t_s_faca 0
+    put_s 2 t_e_list
+    ret 1
+  end
+  if eq contains_pat g_out ol t_s_fa128 0
     put_s 2 t_e_list
     ret 1
   end
@@ -310,6 +319,10 @@ fn main to int
       ret 1
     end
     if eq contains_pat g_out ol t_s_row_faca 0
+      put_s 2 t_e_run
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_row_fa128 0
       put_s 2 t_e_run
       ret 1
     end
@@ -391,6 +404,34 @@ fn main to int
     end
     if ne contains_pat g_out ol t_s_fp8_name 0
       put_s 2 t_e_single_rms
+      ret 1
+    end
+
+    note 3d. Single-kernel --kernel flash_attn_d128 filter
+    av_start
+    av_push t_f_run
+    av_push t_f_kernel
+    av_push t_v_fa128
+    av_push t_f_iters
+    av_push t_v_5
+    av_push t_f_warmup
+    av_push t_v_1
+    rc = run_cmd 0
+    ol = get g_out_n 0
+    if ne rc 0
+      put_s 2 t_e_single_fa128
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_row_fa128_5 0
+      put_s 2 t_e_single_fa128
+      ret 1
+    end
+    if eq contains_pat g_out ol t_s_pass 0
+      put_s 2 t_e_single_fa128
+      ret 1
+    end
+    if ne contains_pat g_out ol t_s_fp8_name 0
+      put_s 2 t_e_single_fa128
       ret 1
     end
   else

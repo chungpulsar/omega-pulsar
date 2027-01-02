@@ -1,4 +1,4 @@
-note OmegaPulsar 02_font_raster.om: Layer C - 4K-safe XRGB8888 framebuffer + HiDPI rasterizer + TTF/8x8 text.
+note OmegaPulsar 02_font_raster.om: Layer C - 4K-safe XRGB8888 framebuffer + HiDPI rasterizer + Pure-Omega vector font / TTF text.
 
 global g_fb uchar *
 global g_fb_cap ulong 1
@@ -12,8 +12,18 @@ global g_bg_mode uint 1
 global g_scale uint 1
 global g_clip uint 4
 global g_tbuf uchar 256
+global g_fb_env_chk uint 1
+global g_fb_use_ttf_env uint 1
+global g_fb_env_buf uchar 64
+global g_fb_omf_cfg uint 6
 
-text t_font "0000000000000000183C3C18180018000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000018187E1818000000000000001818300000007E000000000000000000181800060C1830604000003C666E7666663C001838181818187E003C66061C30607E003C66061C06663C000C1C3C6C7E0C0C007E607C0606663C003C607C6666663C007E060C18303030003C66663C66663C003C66663E060C380000181800181800000000000000000000000000000000000000000000000000000000000000000000183C66667E6666007C66667C66667C003C66606060663C00786C6666666C78007E60607860607E007E606078606060003C66606E66663E006666667E666666003C18181818183C001E0C0C0C6C6C3800666C7870786C66006060606060607E0063777F6B6363630066767E7E6E6666003C66666666663C007C66667C606060003C6666666A6C36007C66667C6C6666003C66603C06663C007E181818181818006666666666663C0066666666663C18006363636B7F77630066663C183C6666006666663C181818007E060C1830607E0000000000000000000000000000000000000000000000000000000000000000000000000000007E00000000000000000000003C063E663E000060607C66667C0000003C6060603C000006063E66663E0000003C667E603C00001C30783030300000003E66663E063C0060607C666666000018003818183C00000C001C0C0C6C38006060666C786C660038181818183C000000667F7F6B630000007C666666660000003C6666663C0000007C66667C606000003E66663E060600007C666060600000003E603C067C0000307C3030301C000000666666663E0000006666663C18000000636B7F7F36000000663C183C660000006666663E063C00007E0C18307E00"
+text t_fb_env_ttf "OMEGAPULSAR_USE_TTF=1"
+text t_fb_def_f0 "NotoSans-Regular.ttf"
+text t_fb_def_f1 "DejaVuSans.ttf"
+text t_fb_def_f2 "LiberationSans-Regular.ttf"
+text t_fb_def_f3 "AdwaitaSans-Regular.ttf"
+text t_fb_def_f4 "FreeSans.ttf"
+text t_fb_def_f5 "DroidSansFallbackFull.ttf"
 
 fn sc_px v uint to uint
 s = get g_scale 0
@@ -1464,43 +1474,192 @@ put g_fb add o 1 uchar shr add mul and shr col 8 255 al mul uint get g_fb add o 
 put g_fb add o 2 uchar shr add mul and shr col 16 255 al mul uint get g_fb add o 2 inv 8
 end
 
-fn fb_hex b uchar to uint
-if and ge b 48 le b 57
-ret uint sub b 48
+fn fb_buf_eq a view uchar * alen ulong b view uchar * to uint
+if ne alen len b
+ret 0
 end
-if and ge b 65 le b 70
-ret uint add sub b 65 10
+i = ulong 0
+while lt i alen bound 256
+if ne get a i get b i
+ret 0
+end
+i = add i 1
+end
+ret 1
+end
+
+fn fb_check_ttf_env to void
+if ne get g_fb_env_chk 0 0
+ret
+end
+put g_fb_env_chk 0 1
+put g_fb_use_ttf_env 0 0
+ec = ulong envcnt
+ei = ulong 0
+while lt ei ec bound 1024
+en = envread ei g_fb_env_buf 0 64
+if gt en 0
+if eq fb_buf_eq g_fb_env_buf ulong en t_fb_env_ttf 1
+put g_fb_use_ttf_env 0 1
+ret
+end
+end
+ei = add ei 1
+end
+end
+
+fn fb_ttf_is_default to uint
+n = get g_ttf_nlen 0
+if eq n 0
+ret 1
+end
+if eq fb_buf_eq g_ttf_name n t_fb_def_f0 1
+ret 1
+end
+if eq fb_buf_eq g_ttf_name n t_fb_def_f1 1
+ret 1
+end
+if eq fb_buf_eq g_ttf_name n t_fb_def_f2 1
+ret 1
+end
+if eq fb_buf_eq g_ttf_name n t_fb_def_f3 1
+ret 1
+end
+if eq fb_buf_eq g_ttf_name n t_fb_def_f4 1
+ret 1
+end
+if eq fb_buf_eq g_ttf_name n t_fb_def_f5 1
+ret 1
 end
 ret 0
 end
 
-fn fb_char8 x int y int c uint sc uint col uint to void
-idx = uint 0
-if and ge c 32 le c 122
-idx = sub c 32
+fn fb_omf_map_cp cp uint to uint
+if and ge cp 32 le cp 126
+ret cp
 end
-base = mul ulong idx 16
-if gt add base 16 len t_font
-base = ulong 0
+if or eq cp 8211 eq cp 8212
+ret 45
 end
-row = uint 0
-while lt row 8 bound 8
-hi = fb_hex get t_font add base mul ulong row 2
-lo = fb_hex get t_font add add base mul ulong row 2 1
-bits = or shl hi 4 lo
-colx = uint 0
-while lt colx 8 bound 8
-if ne and bits shl uint 1 sub 7 colx 0
-px = add x int mul colx sc
-py = add y int mul row sc
-if and ge px 0 ge py 0
-fb_rect_phys uint px uint py sc sc col
+ret 0
+end
+
+fn fb_use_omf cp uint to uint
+fb_check_ttf_env
+if eq get g_ttf_ok 0 0
+ret 1
+end
+if ne get g_fb_use_ttf_env 0 0
+ret 0
+end
+if eq fb_ttf_is_default 0
+ret 0
+end
+if ne fb_omf_map_cp cp 0
+ret 1
+end
+ret 0
+end
+
+fn fb_omf_px px uint to uint
+h = div add mul px 72 50 100
+if lt h OMF_MIN_PX
+h = OMF_MIN_PX
+end
+if gt h 232
+h = uint 232
+end
+ret h
+end
+
+fn fb_blit_omf_rgba tmp view uchar * ox int oy int sw uint sh uint col uint to void
+c0 = int get g_clip 0
+c1 = int get g_clip 1
+c2 = int get g_clip 2
+c3 = int get g_clip 3
+py = uint 0
+while lt py sh bound 512
+sy = add oy int py
+if and ge sy c1 lt sy c3
+row_off = mul mul ulong py ulong sw 4
+pxi = uint 0
+while lt pxi sw bound 512
+al = uint get tmp add add row_off mul ulong pxi 4 3
+if ne al 0
+sx = add ox int pxi
+if and ge sx c0 lt sx c2
+fb_blend_px uint sx uint sy col al
 end
 end
-colx = add colx 1
+pxi = add pxi 1
 end
-row = add row 1
 end
+py = add py 1
+end
+end
+
+fn fb_draw_omf_small ch uint ox int oy int sw uint sh uint col uint to void
+tmp_s = new uchar 20480 0
+drs = omf_draw_glyph_rgba tmp_s g_fb_omf_cfg ch
+if ge drs 0
+fb_blit_omf_rgba tmp_s ox oy sw sh col
+end
+end
+
+fn fb_draw_omf_large ch uint ox int oy int sw uint sh uint col uint to void
+tmp_l = new uchar 655360 0
+drl = omf_draw_glyph_rgba tmp_l g_fb_omf_cfg ch
+if ge drl 0
+fb_blit_omf_rgba tmp_l ox oy sw sh col
+end
+end
+
+fn fb_draw_omf_ch x int y int ch uint px uint col uint to uint
+opx = fb_omf_px px
+adv = omf_glyph_advance ch opx
+if eq ch 32
+ret adv
+end
+ca = shr col 24
+if eq ca 0
+ret adv
+end
+y_off = div add mul px 16 50 100
+pad = add div mul opx 5 84 5
+ml = add div mul 3 opx 20 pad
+mt = ml
+mr = add div add mul 24 opx 19 20 pad
+mb = add div add mul 29 opx 19 20 pad
+sw = add ml mr
+sh = add mt mb
+ox = sub x int ml
+oy = sub add y int y_off int mt
+c0 = int get g_clip 0
+c1 = int get g_clip 1
+c2 = int get g_clip 2
+c3 = int get g_clip 3
+if or le add ox int sw c0 ge ox c2
+ret adv
+end
+if or le add oy int sh c1 ge oy c3
+ret adv
+end
+need = mul mul ulong sw ulong sh 4
+if gt need 655360
+ret adv
+end
+put g_fb_omf_cfg 0 sw
+put g_fb_omf_cfg 1 sh
+put g_fb_omf_cfg 2 ml
+put g_fb_omf_cfg 3 mt
+put g_fb_omf_cfg 4 opx
+put g_fb_omf_cfg 5 uint 0xffffffff
+if le need 20480
+fb_draw_omf_small ch ox oy sw sh col
+else
+fb_draw_omf_large ch ox oy sw sh col
+end
+ret adv
 end
 
 fn utf8_decode a view uchar * pos ulong n ulong to ulong
@@ -1533,15 +1692,15 @@ ret or shl ulong 63 8 1
 end
 
 fn fb_measure_cp_phys cp uint px uint to uint
-if ne get g_ttf_ok 0 0
+if ne fb_use_omf cp 0
+ch = fb_omf_map_cp cp
+if eq ch 0
+ch = uint 63
+end
+ret omf_glyph_advance ch fb_omf_px px
+end
 sl = ttf_get_glyph cp px
 ret get g_gc_adv sl
-end
-sc = div add px 7 8
-if eq sc 0
-sc = uint 1
-end
-ret mul sc 8
 end
 
 fn fb_measure_utf8_phys a view uchar * off ulong n ulong px uint to uint
@@ -1575,18 +1734,25 @@ ret fb_measure_utf8 s 0 len s lpx
 end
 
 fn fb_line_h_phys px uint to uint
-if ne get g_ttf_ok 0 0
+if ne fb_use_omf 65 0
+lh = div add mul px 5 2 4
+min_lh = add fb_omf_px px 4
+if lt lh min_lh
+lh = min_lh
+end
+ret lh
+end
 ret ttf_line_h px
-end
-sc = div add px 7 8
-if eq sc 0
-sc = uint 1
-end
-ret add mul sc 8 4
 end
 
 fn fb_draw_cp_phys x int y int cp uint px uint col uint to uint
-if ne get g_ttf_ok 0 0
+if ne fb_use_omf cp 0
+ch = fb_omf_map_cp cp
+if eq ch 0
+ch = uint 63
+end
+ret fb_draw_omf_ch x y ch px col
+end
 sl = ttf_get_glyph cp px
 bw = get g_gc_bw sl
 bh = get g_gc_bh sl
@@ -1616,13 +1782,6 @@ end
 py = add py 1
 end
 ret adv
-end
-sc = div add px 7 8
-if eq sc 0
-sc = uint 1
-end
-fb_char8 x y cp sc col
-ret mul sc 8
 end
 
 fn fb_draw_utf8_phys xy ulong a view uchar * off ulong n ulong pxc ulong to uint
