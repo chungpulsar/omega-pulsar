@@ -13,6 +13,7 @@ text fwErrDim "ERR invalid dimensions\n"
 text fwErrVram "ERR insufficient VRAM or Vulkan init failed\n"
 text fwErrGen "ERR generation failed\n"
 text fwErrPng "ERR png write failed\n"
+text fwErrRef2x "ERR refine-2x failed: dimensions exceed 2x refine bounds\n"
 text fwKDiff "diffusion_model_path="
 text fwKLlm  "llm_path="
 text fwKVae  "vae_path="
@@ -929,6 +930,34 @@ end
 ign_pcw = pc_write_entry fwCacheDir len fwCacheDir 20480 uint nTok pcBuf needB
 end
 
+fn fw_refine_2x_dims_ok W ulong H ulong to bool
+w2 = mul W 2
+h2 = mul H 2
+if or gt w2 4096 or gt h2 4096 gt mul w2 h2 9437184
+ret false
+end
+if ne tr_validate_dims w2 h2 TR_OK
+ret false
+end
+srcBytes = mul mul W H 3
+dstBytes = mul mul w2 h2 3
+if gt srcBytes len fwRefSrc
+ret false
+end
+if gt dstBytes 3145728
+if lt H 64
+ret false
+end
+rowBytesSrc = mul W 3
+stripSrcBytes = mul rowBytesSrc 64
+stripDstBytes = mul mul w2 128 3
+if or gt stripSrcBytes len fwRefStrip gt stripDstBytes 3145728
+ret false
+end
+end
+ret true
+end
+
 fn fw_refine_2x_png_raw W ulong H ulong to bool
 w2 = mul W 2
 h2 = mul H 2
@@ -1662,7 +1691,9 @@ end
 outW = W
 outH = H
 if and eq get fwRefine2x 0 1 eq get meActive 0 0
-if fw_refine_2x_png_raw W H
+if not fw_refine_2x_png_raw W H
+ret 32
+end
 outW = mul W 2
 outH = mul H 2
 if ne get wioDebug 0 0
@@ -1676,7 +1707,6 @@ wio_putu_fd 2 outW
 ign_d3 = write 2 fwRef2xX 0 len fwRef2xX
 wio_putu_fd 2 outH
 ign_d4 = write 2 wioNl 0 1
-end
 end
 end
 if ne me_composite_write fwOutPath get fwOutLen 0 outW outH 0
@@ -1977,12 +2007,22 @@ if or lt genW 64 or gt genW 2048 or lt genH 64 or gt genH 2048 or ne rem genW 16
 ign_ed = write 1 fwErrDim 0 len fwErrDim
 continue
 end
+if and eq get fwRefine2x 0 1 ne get meActive 0 2
+if not fw_refine_2x_dims_ok genW genH
+ign_er2p = write 1 fwErrRef2x 0 len fwErrRef2x
+continue
+end
+end
 if eq steps 0
 steps = ulong 4
 end
 rc = fw_generate genW genH steps seed
 if eq rc 1
 ign_ev = write 1 fwErrVram 0 len fwErrVram
+continue
+end
+if eq rc 32
+ign_er2 = write 1 fwErrRef2x 0 len fwErrRef2x
 continue
 end
 if ne rc 0

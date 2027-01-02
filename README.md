@@ -12,10 +12,10 @@
 
 <br/>
 
-**[Download `v1.4.0` (`1.2 MB`)](https://github.com/chungpulsar/omega-pulsar/releases/tag/v1.4.0)** · **[60-Second Setup](docs/GETTING-STARTED.md)** · **[Test Your GPU (3 min)](docs/HARDWARE-TESTING.md)** · **[Architecture](docs/ARCHITECTURE.md)** · **[Docs Hub](docs/README.md)**
+**[Download `v1.5.0` (`1.2 MB`)](https://github.com/chungpulsar/omega-pulsar/releases/tag/v1.5.0)** · **[60-Second Setup](docs/GETTING-STARTED.md)** · **[Test Your GPU (3 min)](docs/HARDWARE-TESTING.md)** · **[Architecture](docs/ARCHITECTURE.md)** · **[Docs Hub](docs/README.md)**
 
 > **Formats:** `PNG` · `JPG` · `QOI` · `SVG` · `SPV1` · `MP4 (H.264 + AAC-LC)` · `M4A` · `WAV (24/48 kHz)` · `GGUF` · `Safetensors`
-> **Live RTX 4090 `PASS`:** `flux3-klein` (`Q8_0`, `--refine-2x`, `.jpg`/`--ref`, prompt cache `-799 ms`) · `ltx25-22b` (`Q6_K` unified HMMA, `--audio-only`, `3.28x` cache) · GPU `FP8` (`E4M3FN`, `0.000000` err) · `O(N)` Tiled `FlashAttention-2` (`3e-8` err) · `bin/propose-edit` · `bin/om-media` · `RELEASE_GATE` `18/18` + 2-build ELF byte-identity
+> **Live RTX 4090 `PASS`:** `flux3-klein` (`Q8_0`, `--refine-2x`, `.jpg`/`--ref`, prompt cache `-799 ms`) · `ltx25-22b` (`Q6_K` unified HMMA, `--audio-only`, `3.28x` cache) · GPU `FP8` (`E4M3FN`, `0.000000` err) · `NVFP4` (`spv_nvfp4.om`, `0.000003` err) · `O(N)` Tiled `FlashAttention-2` (`3e-8` err) · Shared `DiT Ops` (`spv_dit_ops.om`, `1.2e-7..3.6e-7`) · `bin/propose-edit` · `bin/om-media` · `RELEASE_GATE` `18/18` + 2-build ELF byte-identity
 > **GPUs (Host `PASS` / Silicon `BLOCKED_HARDWARE`):** `RTX 3000 (sm_86)` · `RTX 5000 (sm_120)` · `AMD RDNA 3/4 (/dev/kfd)` · `Intel Arc Xe2` · `Apple Silicon (AGX)` · `Vulkan 1.1`
 > **Audio / Voice (Host `PASS` / Weights `BLOCKED_HARDWARE`):** `Stable Audio Open 1.0` · `ACE-Step 3.5B` · `Kokoro-82M Voice TTS`
 > **CPUs / OS:** `Linux x86-64` · `Linux ARM64 (Asahi)` · `macOS ARM64 (cross-compile)` · `Windows 11 WSL2`
@@ -31,7 +31,7 @@
 
 ```text
 Typical AI Stack : Browser → Electron → Python → PyTorch → CUDA → cuDNN → Vulkan → FFmpeg   (~12 GB)
-OmegaPulsar 1.4  : Pure-Omega Static ELFs ──▶ Linux Kernel (/dev/nvidia*, /dev/dri, /dev/snd) (~1.8 MB)
+OmegaPulsar 1.5  : Pure-Omega Static ELFs ──▶ Linux Kernel (/dev/nvidia*, /dev/dri, /dev/snd) (~1.8 MB)
 ```
 
 ```bash
@@ -74,7 +74,7 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 | **Studio UI & Capture** | `omegapulsar-ui`, `omegapulsar-drm`, `omegapulsar-rec` | Electron + Browser + OBS |
 | **Media & Vector Engine** | `bin/om-media` (`src/img/01..14_*.om`) | FFmpeg + ImageMagick + `rsvg-convert` |
 
-- **Direct `/dev/nvidia*` `SM_89` Compiler & Live RTX 4090 Kernels (`PASS`):** Compiles SPIR-V shaders in `~4 ms` to Ada Tensor-Core SASS — powering `flux3-klein` (`Q8_0`, `--refine-2x`, `.jpg`/`--ref`, prompt cache `-799 ms` cold HIT), `ltx25-22b` (`Q6_K` unified `HMMA` Tensor-Core GEMM, `--audio-only`, prompt cache `3.28x` faster text encode), live GPU `FP8` (`E4M3FN`, `max_abs_err=0.000000`), and live GPU `O(N)` Tiled `FlashAttention-2` (`max_abs_err=3e-8`).
+- **Direct `/dev/nvidia*` `SM_89` Compiler & Live RTX 4090 Kernels (`PASS`):** Compiles SPIR-V shaders in `~4 ms` to Ada Tensor-Core SASS — powering `flux3-klein` (`Q8_0`, `--refine-2x`, `.jpg`/`--ref`, prompt cache `-799 ms` cold HIT), `ltx25-22b` (`Q6_K` unified `HMMA` Tensor-Core GEMM, `--audio-only`, prompt cache `3.28x` faster text encode), live GPU `FP8` (`E4M3FN`, `max_abs_err=0.000000`), live GPU `NVFP4` (`spv_nvfp4.om`, `PURE_OMEGA_VK_NVFP4 PASS max_abs_err=0.000003`), live GPU `O(N)` Tiled `FlashAttention-2` (`max_abs_err=3e-8`), and live GPU shared `DiT Ops` (`spv_dit_ops.om`, `PURE_OMEGA_VK_DIT_OPS PASS 1.2e-7..3.6e-7`).
 - **Dual Zero-VRAM Studio UIs & Human-Gated Proposals:** Wayland (`omegapulsar-ui`) + **zero-socket** bare-metal Linux DRM/KMS + raw ALSA (`omegapulsar-drm`), with 4 built-in themes (`Lunar`, `Pulsar`, `Darkroom`, `Daylight`) and a Human-Gated Proposal Queue (`bin/propose-edit` + Studio UI `Accept`/`Reject` pills with pixel-exact outside-mask guard).
 - **Pure-Omega Media, Audio & Auto-Tune Stack:** Clean-room H.264 + AAC-LC `.mp4` / lossless `.spv` recorder (`omegapulsar-rec`), all-in-one media CLI (`bin/om-media`: `encode`, `audio` `.m4a`, `master --sr 48000` DSP + 24→48 kHz upsampler, `jpg`/`jpg2png`, `svg2png`, `drawtext`, `fit`, `overlay`, `png2spv`, `spv-edit`), closed-loop quality analyzer (`bin/auto-tune`), and `oMGa` verifier (`bin/spv2mp4`).
 - **6/6 Drake's Laws `PASS`:** 100% offline, zero `make`, `127/127` fail-closed `UB_AUDIT_TEST`, `RELEASE_GATE` `18/18` checks + 2-build ELF byte-identity (`17/17` mutants), frozen `1.0.0` schemas ([ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). See [GPU & Architecture Status](#gpu--architecture-status) and [COMPATIBILITY.md](docs/COMPATIBILITY.md).
@@ -95,7 +95,7 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 | Platform / Architecture | Status | Details |
 | :--- | :--- | :--- |
 | **Linux x86-64 (AMD Ryzen/EPYC & Intel CPUs)** | **`PASS`** | Static Pure-Omega ELFs (`0` Python, `0` CUDA, `0` FFmpeg, `0` libc, `0` `.sh`, `0` `Makefile`) |
-| **NVIDIA Ada Lovelace (`sm_89`: RTX 4060 / 4070 / 4080 / 4090, 8–24 GB)** | **`PASS` / `VISUALLY_VERIFIED`** | Direct zero-`.so` workers across 8/12/16/24 GB VRAM tiers: `flux3-klein` (`Q8_0`, `--refine-2x`, `.jpg`/`--ref`, prompt cache `-799 ms` cold HIT, bit-exact SHA-256), `ltx25-22b` (`Q6_K` unified `HMMA` Tensor-Core GEMM, `--audio-only`, prompt cache `3.28x` faster text encode, stereo audio & seamless `>5 s`), live GPU `FP8` (`E4M3FN`, `max_abs_err=0.000000`), and live GPU `O(N)` Tiled `FlashAttention-2` (`max_abs_err=3e-8`) |
+| **NVIDIA Ada Lovelace (`sm_89`: RTX 4060 / 4070 / 4080 / 4090, 8–24 GB)** | **`PASS` / `VISUALLY_VERIFIED`** | Direct zero-`.so` workers across 8/12/16/24 GB VRAM tiers: `flux3-klein` (`Q8_0`, `--refine-2x`, `.jpg`/`--ref`, prompt cache `-799 ms` cold HIT, bit-exact SHA-256), `ltx25-22b` (`Q6_K` unified `HMMA` Tensor-Core GEMM, `--audio-only`, prompt cache `3.28x` faster text encode, stereo audio & seamless `>5 s`), live GPU `FP8` (`E4M3FN`, `max_abs_err=0.000000`), live GPU `NVFP4` (`spv_nvfp4.om`, `PURE_OMEGA_VK_NVFP4 PASS max_abs_err=0.000003`), live GPU `O(N)` Tiled `FlashAttention-2` (`max_abs_err=3e-8`), and live GPU shared `DiT Ops` (`spv_dit_ops.om`, `PURE_OMEGA_VK_DIT_OPS PASS 1.2e-7..3.6e-7`) |
 | **NVIDIA Ampere (`sm_86`: RTX 3060–3090, 8–24 GB)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `AMPERE_COMPUTE_B (0xc7c0)` + `SASS_VERSION=0x86` + `sm86_arch.om` (`SM86_TEST PASS`) — hardware testers welcome! |
 | **NVIDIA Blackwell (`sm_120`: RTX 5070–5090)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `bw_arch.om` + `sm120_enc.om` + `qmd_v5.om` + `spv_sm120_cc.om` + `NVFP4` (`BW_ARCH`/`SM120`/`SPV_SM120`/`FP8_NVFP4_TEST` host `PASS`) — hardware testers welcome! |
 | **AMD RDNA 3/4 (RX 7000 / 9000)** | Host **`PASS`** · Silicon **`BLOCKED_HARDWARE`** | `/dev/kfd` HSA AQL + `rdna3_arch.om` + `rdna3_enc.om` + `kfd_ctx.om` + `spv_rdna3_cc.om` (`RDNA3_TEST`, `KFD_CTX_TEST`, `SPV_RDNA3_TEST` host `PASS`) — hardware testers welcome! |
@@ -179,12 +179,12 @@ Layout: `models/{diffusion,llm,vae,ltx2.5,lora}` for local weights, plus `.tsv` 
 - **CLI controls:** `--vram <MiB>` (`2048..131072`, overrides live NVRM detection and forwards `OMEGAPULSAR_VRAM_MB=<N>`), `--backend <auto|ada|vk>` (`auto` default: uses direct zero-lib Ada on NVIDIA, auto-falls back to `./bin/omega-*-vk-worker` on AMD/Intel or when direct Ada is absent; honors `OMEGAPULSAR_BACKEND=ada|vk`).
 - **Studio UI controls:** clickable `VRAM: Auto / 16 GB / 12 GB / 8 GB` cap cycler with `Resident / Streamed` badge, and universal `Export MP4` routed through `bin/om-media encode` (CAVLC H.264 + AAC-LC).
 
-### What's Shipped (`v1.4.0` / `v1.5.0-dev`) & Coming Next
+### What's Shipped (`v1.5.0`) & Coming Next
 
 - **Supported Today (Live RTX 4090 `PASS` / `VISUALLY_VERIFIED`):**
   - `flux3-klein` (`Q8_0`, `--refine-2x` 2× tiled refine, `.jpg`/`--ref` & `--init`, masked `--region`, LoRA parser, prompt cache `-799 ms` cold HIT, 8–24 GB VRAM).
   - `ltx25-22b` (`Q6_K` unified `HMMA` Tensor-Core GEMM, video + synchronized stereo audio, `--audio-only` live RTX 4090 `PASS`, prompt cache `3.28x` faster text encode, T2V & I2V, seamless `>5 s` MultiDiffusion & HD cross-fade, 8–24 GB VRAM).
-  - Live GPU `FP8` (`E4M3FN`, `max_abs_err=0.000000`) and live GPU `O(N)` Tiled `FlashAttention-2` (`max_abs_err=3e-8`) direct `sm_89` kernels.
+  - Live GPU `FP8` (`E4M3FN`, `max_abs_err=0.000000`), live GPU `NVFP4` (`spv_nvfp4.om`, `PURE_OMEGA_VK_NVFP4 PASS max_abs_err=0.000003`), live GPU `O(N)` Tiled `FlashAttention-2` (`max_abs_err=3e-8`), and live GPU shared `DiT Ops` (`spv_dit_ops.om`, `PURE_OMEGA_VK_DIT_OPS PASS 1.2e-7..3.6e-7`) direct `sm_89` kernels.
   - Human-Gated Proposal Queue (`bin/propose-edit` + Studio UI `Accept`/`Reject` pills with pixel-exact outside-mask guard), `bin/om-media` (`encode`, `audio`, `master --sr 48000`, `jpg`/`jpg2png`, `svg2png`, `fit`, `overlay`, `drawtext`, `png2spv`, `spv-edit`), `bin/auto-tune`, and `RELEASE_GATE` `18/18` checks + 2-build ELF byte-identity.
 - **Host `PASS` / Silicon or Weights `BLOCKED_HARDWARE` (Community Testing Welcome):**
   - Direct-to-silicon GPU backends: **NVIDIA `sm_86`** (RTX 3060–3090), **NVIDIA `sm_120`** (RTX 5070–5090 + `NVFP4`), **AMD RDNA 3/4**, **Intel Arc Xe2**, and **Apple Silicon AGX (`G13–G16`)**, plus non-4090 Vulkan ICD qualification (`./build vk-workers`, `--backend auto|vk`).
@@ -268,7 +268,7 @@ With a prompt, OmegaPulsar runs one generation, prints `out/NNNN.png (X.XXs)` (o
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md` & [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). |
 | `--pipe` | Line-delimited warm-VRAM `stdin`/`stdout` protocol used by `omegapulsar-ui` / `omegapulsar-drm`. |
 | `--daemon` / `--daemon-stop` | Start or stop a persistent warm-VRAM CLI daemon (`0.66s` one-shot `flux3-klein`). |
-| `--version` / `-V` | Print version (`omegapulsar 1.4.0`) and exit `0`. |
+| `--version` / `-V` | Print version (`omegapulsar 1.5.0`) and exit `0`. |
 
 Interactive commands: `:size WxH`, `:steps N`, `:cfg F`, `:seed N|random`, `:n N`, `:model <preset>`, `:neg [text]`, `:lora [spec]`, `:ref [png]`, `:init [png]`, `:mask [spec]`, `:strength [F]`, `:replay <id>`, `:history`, `:open`, `:help`, `:quit`.
 
@@ -312,7 +312,7 @@ omega-pulsar/
 - **`1.0.0`** *(per [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md))* — Lunar Bokeh & Darkroom Studio UI + 5-metric local GPU monitor drawer, `2×16 MiB` async `STAGE` DMA (`flux3-klein` `512²` `0.94s` warm / `3.02s` cold, `1024²` `2.99s` warm), full-VRAM `ltx25-22b` DiT+VAE residency (`3.41s` warm / `10.75s` cold with stereo audio), 100% offline binaries (`--pull` & all URLs removed), zero-socket Linux DRM/KMS + raw ALSA backend (`omegapulsar-drm`), Pure-Omega ITU-T H.264 + ISO AAC-LC scripted recorder (`omegapulsar-rec`), Pure-Omega media CLI (`bin/om-media`), 100% Pure-Omega report/gate toolchain, 127-check fail-closed `UB_AUDIT_TEST`, and frozen `1.0.0` CLI/IPC/TSV schemas across all `8/8` static ELFs.
 - **`1.1.0`** — Omega `2.1.7` toolchain upgrade, `flux3-klein` `0.66s` warm (`512²`) / `2.45s` (`1024²`) + persistent `--daemon` mode, `ltx25-22b` `2.21s` warm video / `4.57s` + BigVGAN stereo audio (including audio connector BF16 fix, >6 s scratch fix, and RFC 9639 24 kHz FLAC rate fix), `THEME_PULSAR` relativistic cosmic UI theme, V1b SVG brand kit (`docs/BRAND-AND-LOGO.md`), and Pure-Omega `bin/om-media` vector & video suite (`fit`, `overlay`, `svg2png`, `png2spv`, `spv-edit`, `encode`) + `omegapulsar-rec --spv`.
 - **`1.2.0`** — 8–24 GB VRAM tiers (`flux3-klein` bit-exact SHA-256 & `ltx25-22b` + stereo audio on RTX 4090), live NVRM `vramFree` auto-fallback, `--vram <MiB>`, `--check` (devices + binaries + preset weights), `--backend <auto|ada|vk>`, `worker=` hardened (`bin/omega-*` only) custom preset plugins + GGUF file-bounds checks, Studio UI VRAM cap cycler + `Resident / Streamed` badge + `kind=refine` + universal `om-media` Export MP4, seamless `>5 s` video (MultiDiffusion & HD cross-fade), canonical `gpu_abi.om` + modularized UI, direct-to-silicon foundations (`sm_86`, `sm_120`, AMD RDNA 3/4, Intel Arc Xe2 — host `PASS`, silicon `BLOCKED_HARDWARE`) + opt-in Vulkan 1.1 `./build vk-workers` (both `flux3-klein` 8 GB bit-exact & `ltx25-22b` 25f+audio live `VISUALLY_VERIFIED` on RTX 4090 Vulkan ICD), and plain-English guides (`ARCHITECTURE.md`, `GETTING-STARTED.md`, `HARDWARE-TESTING.md`, `AGENT-STUDIO.md`, `CONTRIBUTING.md`, `docs/README.md`).
-- **`1.4.0` / `1.5.0-dev`** — Live RTX 4090 `PASS` for `flux3-klein` (`--refine-2x`, `.jpg`/`--ref`, prompt cache `-799 ms` cold HIT), `ltx25-22b` (`Q6_K` unified `HMMA` Tensor-Core GEMM, `--audio-only`, prompt cache `3.28x` faster text encode), live GPU `FP8` (`E4M3FN`, `max_abs_err=0.000000`), and live GPU `O(N)` Tiled `FlashAttention-2` (`max_abs_err=3e-8`); Human-Gated Proposal Queue (`bin/propose-edit` + Studio UI `Accept`/`Reject`), Pure-Omega `om-media` (`jpg`/`jpg2png`, `master --sr 48000`, `audio`, `encode`, `svg2png`), `RELEASE_GATE` `18/18` checks + 2-build ELF byte-identity, unified `os_abi.om` (`x86linux`/`a64linux`/`a64macos` `PASS`), and host-verified Stable Audio Open 1.0, ACE-Step 3.5B & Kokoro-82M Voice TTS engines (`BLOCKED_HARDWARE` on live weights).
+- **`1.4.0` – `1.5.0`** — Live RTX 4090 `PASS` for `flux3-klein` (`--refine-2x`, `.jpg`/`--ref`, prompt cache `-799 ms` cold HIT), `ltx25-22b` (`Q6_K` unified `HMMA` Tensor-Core GEMM, `--audio-only`, prompt cache `3.28x` faster text encode), live GPU `FP8` (`E4M3FN`, `max_abs_err=0.000000`), live GPU `NVFP4` (`spv_nvfp4.om`, `PURE_OMEGA_VK_NVFP4 PASS max_abs_err=0.000003`), live GPU `O(N)` Tiled `FlashAttention-2` (`max_abs_err=3e-8`), and live GPU shared `DiT Ops` (`spv_dit_ops.om`, `PURE_OMEGA_VK_DIT_OPS PASS 1.2e-7..3.6e-7`); Human-Gated Proposal Queue (`bin/propose-edit` + Studio UI `Accept`/`Reject`), Pure-Omega `om-media` (`jpg`/`jpg2png`, `master --sr 48000`, `audio`, `encode`, `svg2png`), `RELEASE_GATE` `18/18` checks + 2-build ELF byte-identity, unified `os_abi.om` (`x86linux`/`a64linux`/`a64macos` `PASS`), and host-verified Stable Audio Open 1.0, ACE-Step 3.5B & Kokoro-82M Voice TTS engines (`BLOCKED_HARDWARE` on live weights).
 
 ## Help Build & Test OmegaPulsar
 
