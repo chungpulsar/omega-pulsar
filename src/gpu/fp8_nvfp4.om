@@ -1,0 +1,599 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega OCP FP8 (E4M3FN) & Blackwell NVFP4 (E2M1 + E4M3 16-elem micro-block scale)
+note Quantization, Dequantization, Block-Scaled GEMM Reference Oracle, and Arch Capability Planner.
+note Zero external libraries; clean integer/float bitcasts only.
+note Uses FP8_ / NVFP4_ / fp8_ / nvfp4_ prefixes for zero collision with other src/gpu/ modules.
+
+const FP8_E4M3_MAX_F32   f32 448.0
+const FP8_E4M3_MIN_SUB   f32 0.001953125
+const FP8_E4M3_NAN_POS   uchar 0x7f
+const FP8_E4M3_NAN_NEG   uchar 0xff
+const FP8_E4M3_MAX_POS   uchar 0x7e
+const FP8_E4M3_ONE       uchar 0x38
+
+const NVFP4_BLOCK_SIZE   ulong 16
+const NVFP4_BLOCK_BYTES  ulong 8
+const NVFP4_E2M1_MAX_F32 f32 6.0
+const NVFP4_SCALE_DIV    f32 2688.0
+
+note Architecture IDs (both NVRM arch IDs and SM version numbers accepted)
+const FP8_ARCH_AMPERE    ulong 0x170
+const FP8_ARCH_ADA       ulong 0x190
+const FP8_ARCH_BLACKWELL ulong 0x1b0
+const FP8_SM_AMPERE      ulong 86
+const FP8_SM_ADA         ulong 89
+const FP8_SM_BLACKWELL   ulong 120
+
+note Capability bitmask flags
+const FP8_CAP_NONE           uint 0x00
+const FP8_CAP_FP8_EMULATED   uint 0x01
+const FP8_CAP_FP8_NATIVE     uint 0x02
+const NVFP4_CAP_EMULATED     uint 0x04
+const NVFP4_CAP_NATIVE       uint 0x08
+const FP8_CAP_BLOCK_SCALE_HW uint 0x10
+
+note Quantization format IDs
+const FP8_FMT_FP32   ulong 1
+const FP8_FMT_BF16   ulong 2
+const FP8_FMT_E4M3   ulong 3
+const NVFP4_FMT_E2M1 ulong 4
+
+note =========================================================================
+note Scalar F32 classification helpers
+note =========================================================================
+
+fn fp8_is_finite_f32 x f32 to bool
+  u = bitcast uint x
+  ret ne and u 0x7f800000 0x7f800000
+end
+
+fn fp8_abs_f32 x f32 to f32
+  u = bitcast uint x
+  ret bitcast f32 and u 0x7fffffff
+end
+
+note =========================================================================
+note OCP FP8 E4M3FN Codec (1 sign, 4 exp bias=7, 3 mant; no Inf; NaN=0x7F/0xFF)
+note =========================================================================
+
+fn fp8_e4m3_is_nan b uchar to bool
+  ret eq and uint b 0x7f 0x7f
+end
+
+fn fp8_e4m3_decode_f32 b uchar to f32
+  u = uint b
+  s = and shr u 7 1
+  e = and shr u 3 15
+  m = and u 7
+  sign_bit = shl s 31
+  if and eq e 15 eq m 7
+    ret bitcast f32 or sign_bit 0x7fc00000
+  end
+  if eq e 0
+    if eq m 0
+      ret bitcast f32 sign_bit
+    end
+    note Subnormal: m in 1..7, value = m * 2^-9
+    e32 = uint 118
+    mant = uint 0
+    if ge m 4
+      e32 = uint 120
+      mant = and shl m 1 7
+    else
+      if ge m 2
+        e32 = uint 119
+        mant = and shl m 2 7
+      else
+        e32 = uint 118
+        mant = uint 0
+      end
+    end
+    ret bitcast f32 or sign_bit or shl e32 23 shl mant 20
+  end
+  e32 = add e 120
+  ret bitcast f32 or sign_bit or shl e32 23 shl m 20
+end
+
+fn fp8_e4m3_encode_f32 x f32 to uchar
+  u = bitcast uint x
+  s = and shr u 31 1
+  e32 = and shr u 23 255
+  m32 = and u 0x7fffff
+  sign_b = uchar shl s 7
+
+  note NaN or Inf -> E4M3FN NaN (0x7F / 0xFF)
+  if eq e32 255
+    ret or sign_b FP8_E4M3_NAN_POS
+  end
+
+  note Zero or F32 subnormal -> signed zero
+  if eq e32 0
+    ret sign_b
+  end
+
+  note Unbiased E4M3 exponent: e8 = int(e32) - 120
+  e8 = sub int e32 120
+
+  note Overflow / saturation to +/-448.0 (0x7E / 0xFE)
+  if gt e8 15
+    ret or sign_b FP8_E4M3_MAX_POS
+  end
+
+  if eq e8 15
+    m_top = shr m32 20
+    rem_m = and m32 0xfffff
+    if or gt rem_m 0x80000 and eq rem_m 0x80000 ne and m_top 1 0
+      m_top = add m_top 1
+    end
+    if ge m_top 7
+      ret or sign_b FP8_E4M3_MAX_POS
+    end
+    ret or sign_b uchar or shl uint 15 3 m_top
+  end
+
+  if ge e8 1
+    m_top = shr m32 20
+    rem_m = and m32 0xfffff
+    if or gt rem_m 0x80000 and eq rem_m 0x80000 ne and m_top 1 0
+      m_top = add m_top 1
+      if eq m_top 8
+        m_top = uint 0
+        e8 = add e8 1
+      end
+    end
+    ret or sign_b uchar or shl uint e8 3 m_top
+  end
+
+  note Subnormal or underflow (e8 <= 0)
+  sh = sub 21 e8
+  if gt sh 24
+    ret sign_b
+  end
+  sig = or 0x800000 m32
+  shu = uint sh
+  q = shr sig shu
+  mask = sub shl uint 1 shu 1
+  rem_s = and sig mask
+  half = shl uint 1 sub shu 1
+  if or gt rem_s half and eq rem_s half ne and q 1 0
+    q = add q 1
+  end
+  if ge q 8
+    note Rounded up to smallest normal (e8=1, m=0 -> 0x08)
+    ret or sign_b uchar 0x08
+  end
+  ret or sign_b uchar q
+end
+
+note =========================================================================
+note FP8 Per-Tensor Quantization & Dequantization (clamp to +/-448.0)
+note =========================================================================
+
+fn fp8_quantize_tensor src view f32 * n ulong dst edit uchar * dst_cap ulong out_scale edit f32 * to bool
+  if or eq n 0 lt dst_cap n
+    ret false
+  end
+  amax = f32 0.0
+  for i ulong n bound 16777216
+    v = get src i
+    if not fp8_is_finite_f32 v
+      ret false
+    end
+    av = fp8_abs_f32 v
+    if gt av amax
+      amax = av
+    end
+  end
+  scale = f32 1.0
+  if gt amax 0.0f32
+    scale = div amax FP8_E4M3_MAX_F32
+  end
+  if or not fp8_is_finite_f32 scale le scale 0.0f32
+    ret false
+  end
+  put out_scale 0 scale
+  inv_scale = div 1.0f32 scale
+  for i ulong n bound 16777216
+    q = mul get src i inv_scale
+    if gt q FP8_E4M3_MAX_F32
+      q = FP8_E4M3_MAX_F32
+    end
+    if lt q neg FP8_E4M3_MAX_F32
+      q = neg FP8_E4M3_MAX_F32
+    end
+    put dst i fp8_e4m3_encode_f32 q
+  end
+  ret true
+end
+
+fn fp8_dequantize_tensor src view uchar * n ulong scale f32 dst edit f32 * dst_cap ulong to bool
+  if or eq n 0 lt dst_cap n
+    ret false
+  end
+  if or not fp8_is_finite_f32 scale le scale 0.0f32
+    ret false
+  end
+  for i ulong n bound 16777216
+    b = get src i
+    if fp8_e4m3_is_nan b
+      ret false
+    end
+    put dst i mul fp8_e4m3_decode_f32 b scale
+  end
+  ret true
+end
+
+note =========================================================================
+note Blackwell NVFP4 E2M1 Nibble Codec (4-bit: 1 sign, 2 exp bias=1, 1 mant)
+note Values: 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0 (signed)
+note =========================================================================
+
+fn nvfp4_e2m1_decode_nibble nib uchar to f32
+  u = and uint nib 15
+  s = and shr u 3 1
+  mag = and u 7
+  v = f32 0.0
+  if eq mag 1
+    v = f32 0.5
+  end
+  if eq mag 2
+    v = f32 1.0
+  end
+  if eq mag 3
+    v = f32 1.5
+  end
+  if eq mag 4
+    v = f32 2.0
+  end
+  if eq mag 5
+    v = f32 3.0
+  end
+  if eq mag 6
+    v = f32 4.0
+  end
+  if eq mag 7
+    v = f32 6.0
+  end
+  if ne s 0
+    ret bitcast f32 or bitcast uint v 0x80000000
+  end
+  ret v
+end
+
+fn nvfp4_e2m1_encode_f32 x f32 to uchar
+  if not fp8_is_finite_f32 x
+    ret uchar 0
+  end
+  u = bitcast uint x
+  s = and shr u 31 1
+  ax = fp8_abs_f32 x
+  code = uint 0
+  if le ax 0.25f32
+    code = uint 0
+  else
+    if lt ax 0.75f32
+      code = uint 1
+    else
+      if le ax 1.25f32
+        code = uint 2
+      else
+        if lt ax 1.75f32
+          code = uint 3
+        else
+          if le ax 2.5f32
+            code = uint 4
+          else
+            if lt ax 3.5f32
+              code = uint 5
+            else
+              if le ax 5.0f32
+                code = uint 6
+              else
+                code = uint 7
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  ret uchar or shl s 3 code
+end
+
+note =========================================================================
+note Blackwell NVFP4 16-Element Micro-Block Quantization & Dequantization
+note nvfp4_quantize_block16 returns E4M3 scale byte [0..254], or -1 on error.
+note Tensor layout in packed uchar buffer: [n/2 data bytes | n/16 scale bytes].
+note =========================================================================
+
+fn nvfp4_quantize_block16 src view f32 * src_off ulong tensor_scale f32 dst_data edit uchar * dst_off ulong to int
+  if or not fp8_is_finite_f32 tensor_scale le tensor_scale 0.0f32
+    ret -1
+  end
+  bmax = f32 0.0
+  for k ulong NVFP4_BLOCK_SIZE bound 16
+    v = get src add src_off k
+    if not fp8_is_finite_f32 v
+      ret -1
+    end
+    av = fp8_abs_f32 v
+    if gt av bmax
+      bmax = av
+    end
+  end
+
+  if eq bmax 0.0f32
+    for j ulong NVFP4_BLOCK_BYTES bound 8
+      put dst_data add dst_off j uchar 0
+    end
+    ret int FP8_E4M3_ONE
+  end
+
+  raw_bs = div bmax mul NVFP4_E2M1_MAX_F32 tensor_scale
+  if lt raw_bs FP8_E4M3_MIN_SUB
+    raw_bs = FP8_E4M3_MIN_SUB
+  end
+  if gt raw_bs FP8_E4M3_MAX_F32
+    raw_bs = FP8_E4M3_MAX_F32
+  end
+  bs_u8 = fp8_e4m3_encode_f32 raw_bs
+  if fp8_e4m3_is_nan bs_u8
+    ret -1
+  end
+  bs_f32 = fp8_e4m3_decode_f32 bs_u8
+  if le bs_f32 0.0f32
+    ret -1
+  end
+
+  inv_eff = div 1.0f32 mul bs_f32 tensor_scale
+  for j ulong NVFP4_BLOCK_BYTES bound 8
+    idx0 = add src_off shl j 1
+    idx1 = add idx0 1
+    v0 = mul get src idx0 inv_eff
+    v1 = mul get src idx1 inv_eff
+    n0 = nvfp4_e2m1_encode_f32 v0
+    n1 = nvfp4_e2m1_encode_f32 v1
+    packed = uchar or and uint n0 15 shl and uint n1 15 4
+    put dst_data add dst_off j packed
+  end
+  ret int bs_u8
+end
+
+fn nvfp4_dequantize_block16 src_data view uchar * src_off ulong bscale_fp8 uchar tensor_scale f32 dst edit f32 * dst_off ulong to bool
+  if or not fp8_is_finite_f32 tensor_scale le tensor_scale 0.0f32
+    ret false
+  end
+  if fp8_e4m3_is_nan bscale_fp8
+    ret false
+  end
+  bs = fp8_e4m3_decode_f32 bscale_fp8
+  if lt bs 0.0f32
+    ret false
+  end
+  eff = mul bs tensor_scale
+  for j ulong NVFP4_BLOCK_BYTES bound 8
+    pb = get src_data add src_off j
+    lo = uchar and uint pb 15
+    hi = uchar and shr uint pb 4 15
+    idx0 = add dst_off shl j 1
+    put dst idx0 mul nvfp4_e2m1_decode_nibble lo eff
+    put dst add idx0 1 mul nvfp4_e2m1_decode_nibble hi eff
+  end
+  ret true
+end
+
+fn nvfp4_packed_bytes n ulong to ulong
+  if or eq n 0 ne rem n NVFP4_BLOCK_SIZE 0
+    ret 0
+  end
+  ret add shr n 1 div n NVFP4_BLOCK_SIZE
+end
+
+fn nvfp4_quantize_tensor src view f32 * n ulong dst_buf edit uchar * dst_cap ulong out_tensor_scale edit f32 * to bool
+  need = nvfp4_packed_bytes n
+  if or eq need 0 lt dst_cap need
+    ret false
+  end
+  amax = f32 0.0
+  for i ulong n bound 16777216
+    v = get src i
+    if not fp8_is_finite_f32 v
+      ret false
+    end
+    av = fp8_abs_f32 v
+    if gt av amax
+      amax = av
+    end
+  end
+  tscale = f32 1.0
+  if gt amax 0.0f32
+    tscale = div amax NVFP4_SCALE_DIV
+  end
+  if or not fp8_is_finite_f32 tscale le tscale 0.0f32
+    ret false
+  end
+  put out_tensor_scale 0 tscale
+  data_bytes = shr n 1
+  n_blocks = div n NVFP4_BLOCK_SIZE
+  for b ulong n_blocks bound 1048576
+    bs = nvfp4_quantize_block16 src mul b NVFP4_BLOCK_SIZE tscale dst_buf mul b NVFP4_BLOCK_BYTES
+    if lt bs 0
+      ret false
+    end
+    put dst_buf add data_bytes b uchar bs
+  end
+  ret true
+end
+
+fn nvfp4_dequantize_tensor src_buf view uchar * src_len ulong n ulong tensor_scale f32 dst edit f32 * dst_cap ulong to bool
+  need = nvfp4_packed_bytes n
+  if or eq need 0 or lt src_len need lt dst_cap n
+    ret false
+  end
+  if or not fp8_is_finite_f32 tensor_scale le tensor_scale 0.0f32
+    ret false
+  end
+  data_bytes = shr n 1
+  n_blocks = div n NVFP4_BLOCK_SIZE
+  for b ulong n_blocks bound 1048576
+    bs_u8 = get src_buf add data_bytes b
+    ok = nvfp4_dequantize_block16 src_buf mul b NVFP4_BLOCK_BYTES bs_u8 tensor_scale dst mul b NVFP4_BLOCK_SIZE
+    if not ok
+      ret false
+    end
+  end
+  ret true
+end
+
+note =========================================================================
+note Blackwell NVFP4 Block-Scaled GEMM Reference Oracle
+note C[M x N] = A_nvfp4[M x K] * B_nvfp4[N x K]^T (K must be multiple of 16)
+note dims[0..7] = [M, N, K, a_len, b_len, out_cap, u32_bits(a_tscale), u32_bits(b_tscale)]
+note =========================================================================
+
+fn nvfp4_matmul_ref a_buf view uchar * b_buf view uchar * dims view ulong * out_c edit f32 * to bool
+  m = get dims 0
+  n = get dims 1
+  k = get dims 2
+  a_len = get dims 3
+  b_len = get dims 4
+  out_cap = get dims 5
+  a_tscale = bitcast f32 uint get dims 6
+  b_tscale = bitcast f32 uint get dims 7
+
+  if or eq m 0 or eq n 0 eq k 0
+    ret false
+  end
+  if ne rem k NVFP4_BLOCK_SIZE 0
+    ret false
+  end
+  if or not fp8_is_finite_f32 a_tscale le a_tscale 0.0f32
+    ret false
+  end
+  if or not fp8_is_finite_f32 b_tscale le b_tscale 0.0f32
+    ret false
+  end
+
+  k_blocks = div k NVFP4_BLOCK_SIZE
+  row_bytes = shr k 1
+  a_data_bytes = mul m row_bytes
+  b_data_bytes = mul n row_bytes
+  a_need = add a_data_bytes mul m k_blocks
+  b_need = add b_data_bytes mul n k_blocks
+  c_need = mul m n
+  if or lt a_len a_need or lt b_len b_need lt out_cap c_need
+    ret false
+  end
+
+  tscale_prod = mul a_tscale b_tscale
+  for mi ulong m bound 4096
+    a_row_d = mul mi row_bytes
+    a_row_s = add a_data_bytes mul mi k_blocks
+    for ni ulong n bound 4096
+      b_row_d = mul ni row_bytes
+      b_row_s = add b_data_bytes mul ni k_blocks
+      acc = f32 0.0
+      for kb ulong k_blocks bound 4096
+        sa_u8 = get a_buf add a_row_s kb
+        sb_u8 = get b_buf add b_row_s kb
+        if or fp8_e4m3_is_nan sa_u8 fp8_e4m3_is_nan sb_u8
+          ret false
+        end
+        sa = fp8_e4m3_decode_f32 sa_u8
+        sb = fp8_e4m3_decode_f32 sb_u8
+        if or lt sa 0.0f32 lt sb 0.0f32
+          ret false
+        end
+        a_off = add a_row_d mul kb NVFP4_BLOCK_BYTES
+        b_off = add b_row_d mul kb NVFP4_BLOCK_BYTES
+        blk_dot = f32 0.0
+        for j ulong NVFP4_BLOCK_BYTES bound 8
+          ba = get a_buf add a_off j
+          bb = get b_buf add b_off j
+          a0 = nvfp4_e2m1_decode_nibble uchar and uint ba 15
+          a1 = nvfp4_e2m1_decode_nibble uchar and shr uint ba 4 15
+          b0 = nvfp4_e2m1_decode_nibble uchar and uint bb 15
+          b1 = nvfp4_e2m1_decode_nibble uchar and shr uint bb 4 15
+          blk_dot = add blk_dot add mul a0 b0 mul a1 b1
+        end
+        acc = add acc mul blk_dot mul sa sb
+      end
+      put out_c add mul mi n ni mul acc tscale_prod
+    end
+  end
+  ret true
+end
+
+note =========================================================================
+note Arch Capability Matrix & VRAM Savings Planner
+note =========================================================================
+
+fn fp8_nvfp4_arch_caps arch_id ulong to uint
+  if or eq arch_id FP8_ARCH_AMPERE eq arch_id FP8_SM_AMPERE
+    ret or FP8_CAP_FP8_EMULATED NVFP4_CAP_EMULATED
+  end
+  if or eq arch_id FP8_ARCH_ADA eq arch_id FP8_SM_ADA
+    ret or FP8_CAP_FP8_NATIVE NVFP4_CAP_EMULATED
+  end
+  if or eq arch_id FP8_ARCH_BLACKWELL eq arch_id FP8_SM_BLACKWELL
+    ret or FP8_CAP_FP8_NATIVE or NVFP4_CAP_NATIVE FP8_CAP_BLOCK_SCALE_HW
+  end
+  ret FP8_CAP_NONE
+end
+
+fn fp8_arch_supports_native arch_id ulong to bool
+  caps = fp8_nvfp4_arch_caps arch_id
+  ret ne and caps FP8_CAP_FP8_NATIVE 0
+end
+
+fn nvfp4_arch_supports_native arch_id ulong to bool
+  caps = fp8_nvfp4_arch_caps arch_id
+  ret ne and caps NVFP4_CAP_NATIVE 0
+end
+
+fn fp8_nvfp4_validate_exec arch_id ulong fmt ulong require_native bool to bool
+  caps = fp8_nvfp4_arch_caps arch_id
+  if eq caps FP8_CAP_NONE
+    ret false
+  end
+  if or eq fmt FP8_FMT_FP32 eq fmt FP8_FMT_BF16
+    ret true
+  end
+  if eq fmt FP8_FMT_E4M3
+    if require_native
+      ret ne and caps FP8_CAP_FP8_NATIVE 0
+    end
+    ret ne and caps or FP8_CAP_FP8_NATIVE FP8_CAP_FP8_EMULATED 0
+  end
+  if eq fmt NVFP4_FMT_E2M1
+    if require_native
+      ret ne and caps NVFP4_CAP_NATIVE 0
+    end
+    ret ne and caps or NVFP4_CAP_NATIVE NVFP4_CAP_EMULATED 0
+  end
+  ret false
+end
+
+fn fp8_nvfp4_estimate_bytes n_elems ulong fmt ulong to ulong
+  if eq n_elems 0
+    ret 0
+  end
+  if eq fmt FP8_FMT_FP32
+    ret mul n_elems 4
+  end
+  if eq fmt FP8_FMT_BF16
+    ret mul n_elems 2
+  end
+  if eq fmt FP8_FMT_E4M3
+    note 1 byte per element + 4-byte FP32 per-tensor scale
+    ret add n_elems 4
+  end
+  if eq fmt NVFP4_FMT_E2M1
+    if ne rem n_elems NVFP4_BLOCK_SIZE 0
+      ret 0
+    end
+    note 0.5 bytes/elem + 1 byte E4M3 scale per 16 elems + 4-byte FP32 tensor scale
+    ret add add shr n_elems 1 div n_elems NVFP4_BLOCK_SIZE 4
+  end
+  ret 0
+end

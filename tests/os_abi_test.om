@@ -1,0 +1,433 @@
+note SPDX-License-Identifier: MIT
+note tests/os_abi_test.om: Pure-Omega host verification test + 9 negative-control mutants
+note for src/os/os_abi.om (Unified Cross-OS ABI Contract & Path/Font/Binary Validator).
+note Composes after hdr om2 + src/os/os_abi.om. Portable across x86linux, a64linux, a64macos.
+
+text t_oat_pass "OS_ABI_TEST PASS\n"
+text t_oat_fail "OS_ABI_TEST FAIL step="
+
+text t_oat_p_ok1 "out/0001.png"
+text t_oat_p_ok2 "models/flux3.tsv"
+text t_oat_p_ok3 "/usr/share/fonts/TTF/DejaVuSans.ttf"
+text t_oat_p_ok4 "foo..bar/baz.png"
+text t_oat_p_ok5 ".hidden/file.txt"
+
+text t_oat_p_bad1 "../secret"
+text t_oat_p_bad2 "a/../b"
+text t_oat_p_bad3 ".."
+text t_oat_p_bad4 "a/.."
+text t_oat_p_bad5 "/tmp/../etc/passwd"
+text t_oat_p_empty ""
+
+fn oat_fail step ulong to int
+  ign = write 2 t_oat_fail 0 len t_oat_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn oat_bytes_eq a view uchar * b view uchar * n ulong to bool
+  if or gt n len a gt n len b
+    ret false
+  end
+  i = ulong 0
+  while lt i n bound 4096
+    if ne get a i get b i
+      ret false
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn oat_make_elf64 buf edit uchar * mach uint to void
+  i = ulong 0
+  while lt i 32 bound 32
+    put buf i 0
+    i = add i 1
+  end
+  put buf 0 127
+  put buf 1 69
+  put buf 2 76
+  put buf 3 70
+  put buf 4 2
+  put buf 5 1
+  put buf 16 2
+  put buf 18 uchar and mach 255
+  put buf 19 uchar and shr mach 8 255
+end
+
+fn oat_make_macho64 buf edit uchar * to void
+  i = ulong 0
+  while lt i 32 bound 32
+    put buf i 0
+    i = add i 1
+  end
+  note MH_MAGIC_64 = 0xfeedfacf (LE: cf fa ed fe)
+  put buf 0 207
+  put buf 1 250
+  put buf 2 237
+  put buf 3 254
+  note CPU_TYPE_ARM64 = 0x0100000c (LE: 0c 00 00 01)
+  put buf 4 12
+  put buf 5 0
+  put buf 6 0
+  put buf 7 1
+  note MH_EXECUTE = 2
+  put buf 12 2
+end
+
+fn main to int
+  note =======================================================================
+  note Positive 1: Target ID validation across all 3 canonical targets
+  note =======================================================================
+  if not osabi_target_valid OSABI_TARGET_X86LINUX
+    ret oat_fail 1
+  end
+  if not osabi_target_valid OSABI_TARGET_A64LINUX
+    ret oat_fail 2
+  end
+  if not osabi_target_valid OSABI_TARGET_A64MACOS
+    ret oat_fail 3
+  end
+  if not osabi_target_is_linux OSABI_TARGET_X86LINUX
+    ret oat_fail 4
+  end
+  if not osabi_target_is_linux OSABI_TARGET_A64LINUX
+    ret oat_fail 5
+  end
+  if osabi_target_is_linux OSABI_TARGET_A64MACOS
+    ret oat_fail 6
+  end
+  if not osabi_target_is_macos OSABI_TARGET_A64MACOS
+    ret oat_fail 7
+  end
+
+  note =======================================================================
+  note Positive 2: open(2) flag translation across x86linux, a64linux, a64macos
+  note =======================================================================
+  f_wct = or or OSABI_O_WRONLY OSABI_O_CREAT OSABI_O_TRUNC
+  f_rac = or or OSABI_O_RDWR OSABI_O_APPEND OSABI_O_CLOEXEC
+
+  note Linux: WRONLY|CREAT|TRUNC = 1 | 64 | 512 = 577
+  if ne osabi_translate_open_flags OSABI_TARGET_X86LINUX f_wct 577
+    ret oat_fail 10
+  end
+  if ne osabi_translate_open_flags OSABI_TARGET_A64LINUX f_wct 577
+    ret oat_fail 11
+  end
+  note Linux: RDWR|APPEND|CLOEXEC = 2 | 1024 | 524288 = 525314
+  if ne osabi_translate_open_flags OSABI_TARGET_X86LINUX f_rac 525314
+    ret oat_fail 12
+  end
+  if ne osabi_translate_open_flags OSABI_TARGET_A64LINUX f_rac 525314
+    ret oat_fail 13
+  end
+  if ne osabi_translate_open_flags OSABI_TARGET_X86LINUX OSABI_O_RDONLY 0
+    ret oat_fail 14
+  end
+
+  note macOS Darwin: WRONLY|CREAT|TRUNC = 1 | 0x0200 (512) | 0x0400 (1024) = 1537
+  if ne osabi_translate_open_flags OSABI_TARGET_A64MACOS f_wct 1537
+    ret oat_fail 15
+  end
+  note macOS Darwin: RDWR|APPEND|CLOEXEC = 2 | 0x0008 (8) | 0x1000000 (16777216) = 16777226
+  if ne osabi_translate_open_flags OSABI_TARGET_A64MACOS f_rac 16777226
+    ret oat_fail 16
+  end
+  if ne osabi_translate_open_flags OSABI_TARGET_A64MACOS OSABI_O_RDONLY 0
+    ret oat_fail 17
+  end
+
+  note =======================================================================
+  note Positive 3: mmap(2) protection & flag translation across all 3 targets
+  note =======================================================================
+  p_rw = or OSABI_PROT_READ OSABI_PROT_WRITE
+  if ne osabi_translate_mmap_prot OSABI_TARGET_X86LINUX p_rw 3
+    ret oat_fail 20
+  end
+  if ne osabi_translate_mmap_prot OSABI_TARGET_A64LINUX p_rw 3
+    ret oat_fail 21
+  end
+  if ne osabi_translate_mmap_prot OSABI_TARGET_A64MACOS p_rw 3
+    ret oat_fail 22
+  end
+
+  m_pa = or OSABI_MAP_PRIVATE OSABI_MAP_ANON
+  note Linux: MAP_PRIVATE(0x02) | MAP_ANONYMOUS(0x20) = 0x22 (34)
+  if ne osabi_translate_mmap_flags OSABI_TARGET_X86LINUX m_pa 34
+    ret oat_fail 23
+  end
+  if ne osabi_translate_mmap_flags OSABI_TARGET_A64LINUX m_pa 34
+    ret oat_fail 24
+  end
+  note macOS Darwin: MAP_PRIVATE(0x02) | MAP_ANON(0x1000) = 0x1002 (4098)
+  if ne osabi_translate_mmap_flags OSABI_TARGET_A64MACOS m_pa 4098
+    ret oat_fail 25
+  end
+  note MAP_SHARED | MAP_FIXED = 0x01 | 0x10 = 17 on both Linux and Darwin
+  m_sf = or OSABI_MAP_SHARED OSABI_MAP_FIXED
+  if ne osabi_translate_mmap_flags OSABI_TARGET_X86LINUX m_sf 17
+    ret oat_fail 26
+  end
+  if ne osabi_translate_mmap_flags OSABI_TARGET_A64MACOS m_sf 17
+    ret oat_fail 27
+  end
+
+  note =======================================================================
+  note Positive 4: Safe path validator accepts clean relative & local paths
+  note =======================================================================
+  if not osabi_validate_safe_path t_oat_p_ok1 len t_oat_p_ok1
+    ret oat_fail 30
+  end
+  if not osabi_validate_safe_path t_oat_p_ok2 len t_oat_p_ok2
+    ret oat_fail 31
+  end
+  if not osabi_validate_safe_path t_oat_p_ok3 len t_oat_p_ok3
+    ret oat_fail 32
+  end
+  if not osabi_validate_safe_path t_oat_p_ok4 len t_oat_p_ok4
+    ret oat_fail 33
+  end
+  if not osabi_validate_safe_path t_oat_p_ok5 len t_oat_p_ok5
+    ret oat_fail 34
+  end
+
+  note =======================================================================
+  note Positive 5: Binary magic validator for ELF64 (x86/a64) & Mach-O 64 (arm64)
+  note =======================================================================
+  hdr = new uchar 32 0
+  oat_make_elf64 hdr OSABI_EM_X86_64
+  if not osabi_verify_binary_magic OSABI_TARGET_X86LINUX hdr 32
+    ret oat_fail 40
+  end
+  oat_make_elf64 hdr OSABI_EM_AARCH64
+  if not osabi_verify_binary_magic OSABI_TARGET_A64LINUX hdr 32
+    ret oat_fail 41
+  end
+  oat_make_macho64 hdr
+  if not osabi_verify_binary_magic OSABI_TARGET_A64MACOS hdr 32
+    ret oat_fail 42
+  end
+
+  note =======================================================================
+  note Positive 6: Platform font search path lookup for Linux & macOS
+  note =======================================================================
+  if ne osabi_font_count OSABI_TARGET_X86LINUX 6
+    ret oat_fail 50
+  end
+  if ne osabi_font_count OSABI_TARGET_A64LINUX 6
+    ret oat_fail 51
+  end
+  if ne osabi_font_count OSABI_TARGET_A64MACOS 4
+    ret oat_fail 52
+  end
+
+  fbuf = new uchar 256 0
+  fl0 = osabi_font_path OSABI_TARGET_X86LINUX 0 fbuf 256
+  if ne fl0 long len t_osabi_font_lin_0
+    ret oat_fail 53
+  end
+  if not oat_bytes_eq fbuf t_osabi_font_lin_0 ulong fl0
+    ret oat_fail 54
+  end
+  if not osabi_validate_safe_path fbuf ulong fl0
+    ret oat_fail 55
+  end
+
+  fl5 = osabi_font_path OSABI_TARGET_A64LINUX 5 fbuf 256
+  if ne fl5 long len t_osabi_font_lin_5
+    ret oat_fail 56
+  end
+  if not oat_bytes_eq fbuf t_osabi_font_lin_5 ulong fl5
+    ret oat_fail 57
+  end
+
+  fm0 = osabi_font_path OSABI_TARGET_A64MACOS 0 fbuf 256
+  if ne fm0 long len t_osabi_font_mac_0
+    ret oat_fail 58
+  end
+  if not oat_bytes_eq fbuf t_osabi_font_mac_0 ulong fm0
+    ret oat_fail 59
+  end
+  if not osabi_validate_safe_path fbuf ulong fm0
+    ret oat_fail 60
+  end
+
+  fm3 = osabi_font_path OSABI_TARGET_A64MACOS 3 fbuf 256
+  if ne fm3 long len t_osabi_font_mac_3
+    ret oat_fail 61
+  end
+  if not oat_bytes_eq fbuf t_osabi_font_mac_3 ulong fm3
+    ret oat_fail 62
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 1: Unknown target ID (0, 4, 99) fails closed
+  note =======================================================================
+  if osabi_target_valid 0
+    ret oat_fail 70
+  end
+  if osabi_target_valid 4
+    ret oat_fail 71
+  end
+  if ne osabi_translate_open_flags 99 OSABI_O_RDONLY OSABI_FLAG_INVALID
+    ret oat_fail 72
+  end
+  if ne osabi_translate_mmap_flags 0 m_pa OSABI_FLAG_INVALID
+    ret oat_fail 73
+  end
+  if ne osabi_translate_mmap_prot 4 p_rw OSABI_FLAG_INVALID
+    ret oat_fail 74
+  end
+  if ne osabi_font_count 99 0
+    ret oat_fail 75
+  end
+  if ne osabi_font_path 99 0 fbuf 256 -1
+    ret oat_fail 76
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 2: Unsupported open flag bit or invalid accmode=3
+  note =======================================================================
+  if ne osabi_translate_open_flags OSABI_TARGET_X86LINUX 64 OSABI_FLAG_INVALID
+    ret oat_fail 80
+  end
+  if ne osabi_translate_open_flags OSABI_TARGET_A64MACOS 128 OSABI_FLAG_INVALID
+    ret oat_fail 81
+  end
+  if ne osabi_translate_open_flags OSABI_TARGET_X86LINUX 3 OSABI_FLAG_INVALID
+    ret oat_fail 82
+  end
+  if ne osabi_translate_open_flags OSABI_TARGET_A64MACOS 7 OSABI_FLAG_INVALID
+    ret oat_fail 83
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 3: Unsupported mmap flag/prot bit or conflicting flags
+  note =======================================================================
+  if ne osabi_translate_mmap_flags OSABI_TARGET_X86LINUX 16 OSABI_FLAG_INVALID
+    ret oat_fail 85
+  end
+  if ne osabi_translate_mmap_flags OSABI_TARGET_A64MACOS 0 OSABI_FLAG_INVALID
+    ret oat_fail 86
+  end
+  if ne osabi_translate_mmap_flags OSABI_TARGET_X86LINUX or OSABI_MAP_SHARED OSABI_MAP_PRIVATE OSABI_FLAG_INVALID
+    ret oat_fail 87
+  end
+  if ne osabi_translate_mmap_prot OSABI_TARGET_A64LINUX 8 OSABI_FLAG_INVALID
+    ret oat_fail 88
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 4: .. path traversal components fail closed
+  note =======================================================================
+  if osabi_validate_safe_path t_oat_p_bad1 len t_oat_p_bad1
+    ret oat_fail 90
+  end
+  if osabi_validate_safe_path t_oat_p_bad2 len t_oat_p_bad2
+    ret oat_fail 91
+  end
+  if osabi_validate_safe_path t_oat_p_bad3 len t_oat_p_bad3
+    ret oat_fail 92
+  end
+  if osabi_validate_safe_path t_oat_p_bad4 len t_oat_p_bad4
+    ret oat_fail 93
+  end
+  if osabi_validate_safe_path t_oat_p_bad5 len t_oat_p_bad5
+    ret oat_fail 94
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 5: Empty path & overlong path (>4096) fail closed
+  note =======================================================================
+  if osabi_validate_safe_path t_oat_p_empty 0
+    ret oat_fail 95
+  end
+  bigp = new uchar 4100 97
+  if osabi_validate_safe_path bigp 4097
+    ret oat_fail 96
+  end
+  if not osabi_validate_safe_path bigp 4096
+    ret oat_fail 97
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 6: Embedded NUL byte (and control char) fails closed
+  note =======================================================================
+  nulb = new uchar 8 97
+  put nulb 3 0
+  if osabi_validate_safe_path nulb 8
+    ret oat_fail 98
+  end
+  put nulb 3 10
+  if osabi_validate_safe_path nulb 8
+    ret oat_fail 99
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 7: Wrong ELF e_machine for target fails closed
+  note =======================================================================
+  oat_make_elf64 hdr OSABI_EM_AARCH64
+  if osabi_verify_binary_magic OSABI_TARGET_X86LINUX hdr 32
+    ret oat_fail 100
+  end
+  oat_make_elf64 hdr OSABI_EM_X86_64
+  if osabi_verify_binary_magic OSABI_TARGET_A64LINUX hdr 32
+    ret oat_fail 101
+  end
+  note Wrong ELF class (32-bit class=1) fails closed
+  put hdr 4 1
+  if osabi_verify_binary_magic OSABI_TARGET_X86LINUX hdr 32
+    ret oat_fail 102
+  end
+  note Truncated ELF buffer (<20 bytes) fails closed
+  oat_make_elf64 hdr OSABI_EM_X86_64
+  if osabi_verify_binary_magic OSABI_TARGET_X86LINUX hdr 19
+    ret oat_fail 103
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 8: Wrong/truncated Mach-O magic or cputype fails closed
+  note =======================================================================
+  oat_make_macho64 hdr
+  if osabi_verify_binary_magic OSABI_TARGET_A64MACOS hdr 15
+    ret oat_fail 104
+  end
+  note Corrupt magic byte (0xfeedface 32-bit instead of 0xfeedfacf 64-bit)
+  put hdr 0 206
+  if osabi_verify_binary_magic OSABI_TARGET_A64MACOS hdr 32
+    ret oat_fail 105
+  end
+  note Wrong cputype (x86_64 0x01000007 instead of arm64 0x0100000c)
+  oat_make_macho64 hdr
+  put hdr 4 7
+  if osabi_verify_binary_magic OSABI_TARGET_A64MACOS hdr 32
+    ret oat_fail 106
+  end
+  note Passing ELF header to a64macos fails closed
+  oat_make_elf64 hdr OSABI_EM_AARCH64
+  if osabi_verify_binary_magic OSABI_TARGET_A64MACOS hdr 32
+    ret oat_fail 107
+  end
+
+  note =======================================================================
+  note Negative-Control Mutant 9: Out-of-range font index & tiny buffer fail closed
+  note =======================================================================
+  if ne osabi_font_path OSABI_TARGET_X86LINUX 6 fbuf 256 -1
+    ret oat_fail 108
+  end
+  if ne osabi_font_path OSABI_TARGET_A64MACOS 4 fbuf 256 -1
+    ret oat_fail 109
+  end
+  if ne osabi_font_path OSABI_TARGET_X86LINUX 0 fbuf 8 -1
+    ret oat_fail 110
+  end
+
+  ign = write 1 t_oat_pass 0 len t_oat_pass
+  ret 0
+end

@@ -1,0 +1,617 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Unified DiT Building Blocks & O(N) VRAM Tiled FlashAttention-2 Engine
+note (src/gpu/dit_ops.om, ISS-25 + ISS-26 Part 3).
+note Standalone module (no external dependencies; composes with hdr om2 and dit_math.om).
+note Unique symbol prefixes: DITOP_ (constants), ditop_ (functions/globals).
+
+const DITOP_OK int 0
+const DITOP_ERR_DIM int -1
+const DITOP_ERR_TILE int -2
+const DITOP_ERR_FLAG int -3
+const DITOP_ERR_EPS int -4
+const DITOP_ERR_THETA int -5
+const DITOP_ERR_NAN int -6
+const DITOP_ERR_BUF int -7
+const DITOP_ERR_ODD int -8
+
+const DITOP_MAX_SEQ ulong 65536
+const DITOP_MAX_HD ulong 512
+const DITOP_MAX_TILE ulong 256
+const DITOP_MAX_N ulong 16777216
+
+global ditopPlanValid ulong 1
+global ditopPlanFlashBytes ulong 1
+global ditopPlanNaiveBytes ulong 1
+global ditopPlanQTiles ulong 1
+global ditopPlanKVTiles ulong 1
+global ditopPlanSavings f64 1
+
+global ditopCfgValid ulong 1
+global ditopCfgSeq ulong 1
+global ditopCfgHd ulong 1
+global ditopCfgBr ulong 1
+global ditopCfgBc ulong 1
+global ditopCfgCausal ulong 1
+
+global ditopOTile f64 *
+global ditopSTile f64 *
+
+note IEEE-754 f32 NaN predicate via bitcast (immune to float comparison quirks).
+fn ditop_is_nan_f32 x f32 to bool
+  u = bitcast uint x
+  eb = and shr u 23 255
+  fb = and u 8388607
+  ret and eq eb 255 ne fb 0
+end
+
+note IEEE-754 f64 NaN predicate via bitcast.
+fn ditop_is_nan_f64 x f64 to bool
+  u = bitcast ulong x
+  eb = and shr u 52 2047
+  fb = and u 4503599627370495
+  ret and eq eb 2047 ne fb 0
+end
+
+fn ditop_abs_f64 x f64 to f64
+  if lt x f64 0.0
+    ret neg x
+  end
+  ret x
+end
+
+note Pure-Omega f64 sqrt via IEEE-754 exponent halving + 10 Newton-Raphson iterations.
+fn ditop_sqrt_f64 x f64 to f64
+  if le x f64 0.0
+    ret f64 0.0
+  end
+  u = bitcast ulong x
+  eb = long and shr u 52 2047
+  he = add div sub eb 1023 2 1023
+  if lt he 1
+    he = long 1
+  end
+  if gt he 2046
+    he = long 2046
+  end
+  g = bitcast f64 shl ulong he 52
+  for it ulong 10
+    g = mul f64 0.5 add g div x g
+  end
+  ret g
+end
+
+note Pure-Omega f64 exp(x) via range reduction x = k*ln(2) + r, |r| <= ln(2)/2,
+note 10th-degree Taylor polynomial, and IEEE-754 2^k scaling.
+fn ditop_exp_f64 x f64 to f64
+  if lt x f64 -700.0
+    ret f64 0.0
+  end
+  if gt x f64 700.0
+    x = f64 700.0
+  end
+  ln2 = f64 0.6931471805599453
+  kf = div x ln2
+  k = long kf
+  if ge kf f64 0.0
+    if ge sub kf f64 k f64 0.5
+      k = add k 1
+    end
+  end
+  if lt kf f64 0.0
+    if le sub kf f64 k f64 -0.5
+      k = sub k 1
+    end
+  end
+  r = sub x mul f64 k ln2
+  p = f64 1.0
+  p = add f64 1.0 mul r mul p f64 0.1
+  p = add f64 1.0 mul r mul p f64 0.1111111111111111
+  p = add f64 1.0 mul r mul p f64 0.125
+  p = add f64 1.0 mul r mul p f64 0.14285714285714285
+  p = add f64 1.0 mul r mul p f64 0.16666666666666666
+  p = add f64 1.0 mul r mul p f64 0.2
+  p = add f64 1.0 mul r mul p f64 0.25
+  p = add f64 1.0 mul r mul p f64 0.3333333333333333
+  p = add f64 1.0 mul r mul p f64 0.5
+  p = add f64 1.0 mul r p
+  eb = add k 1023
+  if le eb 0
+    ret f64 0.0
+  end
+  if ge eb 2047
+    eb = long 2046
+  end
+  sc = bitcast f64 shl ulong eb 52
+  ret mul p sc
+end
+
+note Pure-Omega f64 natural logarithm ln(x) for x > 0 via mantissa/exponent split
+note and atanh series ln(m) = 2*(t + t^3/3 + ... + t^13/13), t = (m-1)/(m+1).
+fn ditop_ln_f64 x f64 to f64
+  if le x f64 0.0
+    ret f64 0.0
+  end
+  u = bitcast ulong x
+  e = sub long and shr u 52 2047 1023
+  mb = or and u 4503599627370495 shl ulong 1023 52
+  m = bitcast f64 mb
+  if gt m f64 1.4142135623730951
+    m = mul m f64 0.5
+    e = add e 1
+  end
+  t = div sub m f64 1.0 add m f64 1.0
+  t2 = mul t t
+  s = f64 0.07692307692307693
+  s = add f64 0.09090909090909091 mul t2 s
+  s = add f64 0.1111111111111111 mul t2 s
+  s = add f64 0.14285714285714285 mul t2 s
+  s = add f64 0.2 mul t2 s
+  s = add f64 0.3333333333333333 mul t2 s
+  s = add f64 1.0 mul t2 s
+  ln_m = mul f64 2.0 mul t s
+  ret add ln_m mul f64 e f64 0.6931471805599453
+end
+
+note Pure-Omega f64 cos(x) with 2*pi reduction and 12th-degree Taylor polynomial.
+fn ditop_cos_f64 x f64 to f64
+  twopi = f64 6.283185307179586
+  pi = f64 3.141592653589793
+  hpi = f64 1.5707963267948966
+  k = long div x twopi
+  r = sub x mul f64 k twopi
+  if gt r pi
+    r = sub r twopi
+  end
+  if lt r neg pi
+    r = add r twopi
+  end
+  sign = f64 1.0
+  if gt r hpi
+    r = sub pi r
+    sign = f64 -1.0
+  end
+  if lt r neg hpi
+    r = sub neg pi r
+    sign = f64 -1.0
+  end
+  r2 = mul r r
+  p = f64 0.00000000208767569878681
+  p = add f64 -0.0000002755731922398589 mul r2 p
+  p = add f64 0.0000248015873015873 mul r2 p
+  p = add f64 -0.001388888888888889 mul r2 p
+  p = add f64 0.041666666666666664 mul r2 p
+  p = add f64 -0.5 mul r2 p
+  p = add f64 1.0 mul r2 p
+  ret mul sign p
+end
+
+fn ditop_sin_f64 x f64 to f64
+  ret ditop_cos_f64 sub x f64 1.5707963267948966
+end
+
+note Plan O(N) tiled FlashAttention-2 scratch bytes vs naive O(N^2) score matrix bytes.
+note Populates global plan state; returns DITOP_OK or negative error code.
+fn ditop_flash_plan seq_len long head_dim long n_heads long br long bc long to int
+  put ditopPlanValid 0 0
+  put ditopPlanFlashBytes 0 0
+  put ditopPlanNaiveBytes 0 0
+  put ditopPlanQTiles 0 0
+  put ditopPlanKVTiles 0 0
+  put ditopPlanSavings 0 f64 0.0
+  if le seq_len 0
+    ret DITOP_ERR_DIM
+  end
+  if gt ulong seq_len DITOP_MAX_SEQ
+    ret DITOP_ERR_DIM
+  end
+  if le head_dim 0
+    ret DITOP_ERR_DIM
+  end
+  if gt ulong head_dim DITOP_MAX_HD
+    ret DITOP_ERR_DIM
+  end
+  if le n_heads 0
+    ret DITOP_ERR_DIM
+  end
+  if le br 0
+    ret DITOP_ERR_TILE
+  end
+  if gt ulong br DITOP_MAX_TILE
+    ret DITOP_ERR_TILE
+  end
+  if le bc 0
+    ret DITOP_ERR_TILE
+  end
+  if gt ulong bc DITOP_MAX_TILE
+    ret DITOP_ERR_TILE
+  end
+  n = ulong seq_len
+  nh = ulong n_heads
+  ubr = ulong br
+  ubc = ulong bc
+  qt = div sub add n ubr 1 ubr
+  kvt = div sub add n ubc 1 ubc
+  note Per-head O(N) scratch: running row stats m[N] + l[N] (2*N f32s) + 1 active Br*Bc f32 tile
+  flash_b = mul nh mul add mul 2 n mul ubr ubc 4
+  note Naive O(N^2) scratch: full H * N * N f32 attention score matrix
+  naive_b = mul nh mul mul n n 4
+  ratio = div f64 naive_b f64 flash_b
+  put ditopPlanValid 0 1
+  put ditopPlanFlashBytes 0 flash_b
+  put ditopPlanNaiveBytes 0 naive_b
+  put ditopPlanQTiles 0 qt
+  put ditopPlanKVTiles 0 kvt
+  put ditopPlanSavings 0 ratio
+  ret DITOP_OK
+end
+
+fn ditop_plan_valid to bool
+  ret eq get ditopPlanValid 0 1
+end
+
+fn ditop_plan_flash_bytes to ulong
+  ret get ditopPlanFlashBytes 0
+end
+
+fn ditop_plan_naive_bytes to ulong
+  ret get ditopPlanNaiveBytes 0
+end
+
+fn ditop_plan_q_tiles to ulong
+  ret get ditopPlanQTiles 0
+end
+
+fn ditop_plan_kv_tiles to ulong
+  ret get ditopPlanKVTiles 0
+end
+
+fn ditop_plan_savings_ratio to f64
+  ret get ditopPlanSavings 0
+end
+
+note Configure active FlashAttention-2 dispatch parameters (fail-closed validation).
+note Must succeed (DITOP_OK) before calling ditop_flash_attn_f32(out, q, k, v).
+fn ditop_flash_config seq_len long head_dim long br long bc long causal int to int
+  put ditopCfgValid 0 0
+  if le seq_len 0
+    ret DITOP_ERR_DIM
+  end
+  if gt ulong seq_len DITOP_MAX_SEQ
+    ret DITOP_ERR_DIM
+  end
+  if le head_dim 0
+    ret DITOP_ERR_DIM
+  end
+  if gt ulong head_dim DITOP_MAX_HD
+    ret DITOP_ERR_DIM
+  end
+  if le br 0
+    ret DITOP_ERR_TILE
+  end
+  if gt ulong br DITOP_MAX_TILE
+    ret DITOP_ERR_TILE
+  end
+  if le bc 0
+    ret DITOP_ERR_TILE
+  end
+  if gt ulong bc DITOP_MAX_TILE
+    ret DITOP_ERR_TILE
+  end
+  if and ne causal 0 ne causal 1
+    ret DITOP_ERR_FLAG
+  end
+  put ditopCfgSeq 0 ulong seq_len
+  put ditopCfgHd 0 ulong head_dim
+  put ditopCfgBr 0 ulong br
+  put ditopCfgBc 0 ulong bc
+  put ditopCfgCausal 0 ulong causal
+  put ditopCfgValid 0 1
+  ret DITOP_OK
+end
+
+note Online-softmax block-tiled FlashAttention-2 in O(N) memory (zero N*N matrix).
+note Q, K, V, Out are row-major [seq_len, head_dim] f32 buffers.
+note Uses active config from ditop_flash_config(seq_len, head_dim, br, bc, causal).
+fn ditop_flash_attn_f32 dst edit f32 * q view f32 * k view f32 * v view f32 * to int
+  if ne get ditopCfgValid 0 1
+    ret DITOP_ERR_DIM
+  end
+  n = get ditopCfgSeq 0
+  d = get ditopCfgHd 0
+  ubr = get ditopCfgBr 0
+  ubc = get ditopCfgBc 0
+  causal = int get ditopCfgCausal 0
+  need = mul n d
+  if or lt len dst need or lt len q need or lt len k need lt len v need
+    ret DITOP_ERR_BUF
+  end
+  note Fail-closed NaN scan on Q, K, V
+  for idx ulong need bound 33554432
+    if or ditop_is_nan_f32 get q idx or ditop_is_nan_f32 get k idx ditop_is_nan_f32 get v idx
+      ret DITOP_ERR_NAN
+    end
+  end
+
+  scale = div f64 1.0 ditop_sqrt_f64 f64 d
+  neg_inf = mul f64 -1000000000.0 f64 1000000000.0
+  m_tile = new f64 256 0.0
+  l_tile = new f64 256 0.0
+  ign_o = enlarge ditopOTile mul ubr d
+  ign_s = enlarge ditopSTile mul ubr ubc
+
+  qt = div sub add n ubr 1 ubr
+  kvt = div sub add n ubc 1 ubc
+
+  for qb ulong qt bound 65536
+    qi = mul qb ubr
+    q_rows = sub n qi
+    if gt q_rows ubr
+      q_rows = ubr
+    end
+    for r ulong q_rows bound 256
+      put m_tile r neg_inf
+      put l_tile r f64 0.0
+      r_off = mul r d
+      for di ulong d bound 512
+        put ditopOTile add r_off di f64 0.0
+      end
+    end
+
+    for kb ulong kvt bound 65536
+      kj = mul kb ubc
+      note Causal skip: entire KV tile lies strictly after all rows in Q tile
+      if and eq causal 1 ge kj add qi q_rows
+        break
+      end
+      k_cols = sub n kj
+      if gt k_cols ubc
+        k_cols = ubc
+      end
+
+      for r ulong q_rows bound 256
+        q_idx = add qi r
+        q_off = mul q_idx d
+        s_off = mul r ubc
+        m_ij = neg_inf
+        has_valid = ulong 0
+
+        for c ulong k_cols bound 256
+          k_idx = add kj c
+          if and eq causal 1 gt k_idx q_idx
+            put ditopSTile add s_off c neg_inf
+          else
+            k_off = mul k_idx d
+            acc = f64 0.0
+            for di ulong d bound 512
+              acc = add acc mul f64 get q add q_off di f64 get k add k_off di
+            end
+            sc = mul acc scale
+            put ditopSTile add s_off c sc
+            if or eq has_valid 0 gt sc m_ij
+              m_ij = sc
+            end
+            has_valid = ulong 1
+          end
+        end
+
+        if eq has_valid 1
+          m_old = get m_tile r
+          l_old = get l_tile r
+          m_new = m_old
+          if gt m_ij m_new
+            m_new = m_ij
+          end
+          alpha = f64 0.0
+          if gt l_old f64 0.0
+            alpha = ditop_exp_f64 sub m_old m_new
+          end
+          o_off = mul r d
+          for di ulong d bound 512
+            put ditopOTile add o_off di mul get ditopOTile add o_off di alpha
+          end
+          l_ij = f64 0.0
+          for c ulong k_cols bound 256
+            k_idx = add kj c
+            if or eq causal 0 le k_idx q_idx
+              p = ditop_exp_f64 sub get ditopSTile add s_off c m_new
+              l_ij = add l_ij p
+              v_off = mul k_idx d
+              for di ulong d bound 512
+                put ditopOTile add o_off di add get ditopOTile add o_off di mul p f64 get v add v_off di
+              end
+            end
+          end
+          put l_tile r add mul alpha l_old l_ij
+          put m_tile r m_new
+        end
+      end
+    end
+
+    for r ulong q_rows bound 256
+      inv_l = div f64 1.0 get l_tile r
+      o_off = mul r d
+      dst_off = mul add qi r d
+      for di ulong d bound 512
+        put dst add dst_off di f32 mul get ditopOTile add o_off di inv_l
+      end
+    end
+  end
+  ret DITOP_OK
+end
+
+note RMSNorm: out[i] = x[i] / sqrt(mean(x^2) + eps) * weight[i].
+note Fail-closed on n<=0, eps<=0, NaN inputs, or short buffers.
+fn ditop_rmsnorm_f32 dst edit f32 * x view f32 * weight view f32 * n long eps f32 to int
+  if le n 0
+    ret DITOP_ERR_DIM
+  end
+  if gt ulong n DITOP_MAX_N
+    ret DITOP_ERR_DIM
+  end
+  if or ditop_is_nan_f32 eps le eps 0.0f32
+    ret DITOP_ERR_EPS
+  end
+  un = ulong n
+  if or lt len dst un or lt len x un lt len weight un
+    ret DITOP_ERR_BUF
+  end
+  ss = f64 0.0
+  for i ulong un bound 16777216
+    xi = get x i
+    wi = get weight i
+    if or ditop_is_nan_f32 xi ditop_is_nan_f32 wi
+      ret DITOP_ERR_NAN
+    end
+    xf = f64 xi
+    ss = add ss mul xf xf
+  end
+  mean_sq = div ss f64 un
+  inv_rms = div f64 1.0 ditop_sqrt_f64 add mean_sq f64 eps
+  for i ulong un bound 16777216
+    put dst i f32 mul mul f64 get x i inv_rms f64 get weight i
+  end
+  ret DITOP_OK
+end
+
+note Rotary Position Embedding (RoPE) applied in-place to x[seq_len, head_dim].
+note Rotates interleaved pairs (2i, 2i+1) by angle pos * theta^(-2i/head_dim).
+note Fail-closed on seq_len<=0, head_dim<=0, odd head_dim, theta<=0, NaN inputs.
+fn ditop_rope_apply_f32 x edit f32 * seq_len long head_dim long theta f32 to int
+  if le seq_len 0
+    ret DITOP_ERR_DIM
+  end
+  if gt ulong seq_len DITOP_MAX_SEQ
+    ret DITOP_ERR_DIM
+  end
+  if le head_dim 0
+    ret DITOP_ERR_DIM
+  end
+  if gt ulong head_dim DITOP_MAX_HD
+    ret DITOP_ERR_DIM
+  end
+  if ne rem ulong head_dim 2 0
+    ret DITOP_ERR_ODD
+  end
+  if or ditop_is_nan_f32 theta le theta 0.0f32
+    ret DITOP_ERR_THETA
+  end
+  n = ulong seq_len
+  d = ulong head_dim
+  need = mul n d
+  if lt len x need
+    ret DITOP_ERR_BUF
+  end
+  for idx ulong need bound 33554432
+    if ditop_is_nan_f32 get x idx
+      ret DITOP_ERR_NAN
+    end
+  end
+  half = div d 2
+  ln_th = ditop_ln_f64 f64 theta
+  inv_freq = new f64 256 0.0
+  for i ulong half bound 256
+    ex = neg mul ln_th div mul f64 2.0 f64 i f64 d
+    put inv_freq i ditop_exp_f64 ex
+  end
+  for pos ulong n bound 65536
+    row = mul pos d
+    for i ulong half bound 256
+      ang = mul f64 pos get inv_freq i
+      c = ditop_cos_f64 ang
+      s = ditop_sin_f64 ang
+      p0 = add row mul i 2
+      p1 = add p0 1
+      x0 = f64 get x p0
+      x1 = f64 get x p1
+      put x p0 f32 sub mul x0 c mul x1 s
+      put x p1 f32 add mul x0 s mul x1 c
+    end
+  end
+  ret DITOP_OK
+end
+
+note SwiGLU activation: out[i] = silu(gate[i]) * up[i], where silu(g) = g / (1 + exp(-g)).
+note Fail-closed on n<=0, NaN inputs, or short buffers.
+fn ditop_swiglu_f32 dst edit f32 * gate view f32 * up view f32 * n long to int
+  if le n 0
+    ret DITOP_ERR_DIM
+  end
+  if gt ulong n DITOP_MAX_N
+    ret DITOP_ERR_DIM
+  end
+  un = ulong n
+  if or lt len dst un or lt len gate un lt len up un
+    ret DITOP_ERR_BUF
+  end
+  for i ulong un bound 16777216
+    gi = get gate i
+    ui = get up i
+    if or ditop_is_nan_f32 gi ditop_is_nan_f32 ui
+      ret DITOP_ERR_NAN
+    end
+    gf = f64 gi
+    uf = f64 ui
+    silu = div gf add f64 1.0 ditop_exp_f64 neg gf
+    put dst i f32 mul silu uf
+  end
+  ret DITOP_OK
+end
+
+note Pack separate shift[n], scale[n], gate[n] vectors into mod[3*n] for ditop_adaln_zero_f32.
+fn ditop_pack_adaln_mod mod edit f32 * shift view f32 * scale view f32 * gate view f32 * to int
+  n = len shift
+  if or eq n 0 gt n DITOP_MAX_N
+    ret DITOP_ERR_DIM
+  end
+  if or lt len scale n or lt len gate n lt len mod mul 3 n
+    ret DITOP_ERR_BUF
+  end
+  for i ulong n bound 16777216
+    put mod i get shift i
+    put mod add n i get scale i
+    put mod add mul 2 n i get gate i
+  end
+  ret DITOP_OK
+end
+
+note AdaLN-Zero modulation: out[i] = gate[i] * (LayerNorm(x)[i] * (1 + scale[i]) + shift[i]).
+note mod[0..3*n-1] packs [shift[0..n-1], scale[0..n-1], gate[0..n-1]] (via ditop_pack_adaln_mod).
+note Used across FLUX.3, LTX-2.5, Stable Audio, and ACE-Step DiT blocks.
+note Fail-closed on n<=0, NaN inputs, or short buffers.
+fn ditop_adaln_zero_f32 dst edit f32 * x view f32 * mod view f32 * n long to int
+  if le n 0
+    ret DITOP_ERR_DIM
+  end
+  if gt ulong n DITOP_MAX_N
+    ret DITOP_ERR_DIM
+  end
+  un = ulong n
+  if or lt len dst un or lt len x un lt len mod mul 3 un
+    ret DITOP_ERR_BUF
+  end
+  sum = f64 0.0
+  for i ulong un bound 16777216
+    xi = get x i
+    shi = get mod i
+    sci = get mod add un i
+    gi = get mod add mul 2 un i
+    if or ditop_is_nan_f32 xi or ditop_is_nan_f32 shi or ditop_is_nan_f32 sci ditop_is_nan_f32 gi
+      ret DITOP_ERR_NAN
+    end
+    sum = add sum f64 xi
+  end
+  mean = div sum f64 un
+  vsum = f64 0.0
+  for i ulong un bound 16777216
+    diff = sub f64 get x i mean
+    vsum = add vsum mul diff diff
+  end
+  var = div vsum f64 un
+  inv_std = div f64 1.0 ditop_sqrt_f64 add var f64 0.000001
+  for i ulong un bound 16777216
+    nx = mul sub f64 get x i mean inv_std
+    mval = add mul nx add f64 1.0 f64 get mod add un i f64 get mod i
+    put dst i f32 mul f64 get mod add mul 2 un i mval
+  end
+  ret DITOP_OK
+end

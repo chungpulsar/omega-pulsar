@@ -1,0 +1,506 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + 10 negative-control mutants for:
+note   src/gpu/fp8_nvfp4.om (OCP FP8 E4M3FN, Blackwell NVFP4 E2M1, GEMM Oracle, Arch Planner)
+
+text t_fp8_pass "FP8_NVFP4_TEST PASS\n"
+text t_fp8_fail "FP8_NVFP4_TEST FAIL step="
+
+fn fp8_t_fail step ulong to int
+  ign = write 2 t_fp8_fail 0 len t_fp8_fail
+  b = new uchar 8 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn fp8_t_near a f32 b f32 tol f32 to bool
+  diff = fp8_abs_f32 sub a b
+  ret le diff tol
+end
+
+fn main to int
+  note =======================================================================
+  note 1. Positive checks: OCP FP8 E4M3FN scalar round-trip
+  note    (zeros, signs, subnormals, normals, max 448.0, saturation, NaN)
+  note =======================================================================
+
+  note +0.0 and -0.0
+  if ne fp8_e4m3_encode_f32 0.0f32 uchar 0x00
+    ret fp8_t_fail 1
+  end
+  if ne bitcast uint fp8_e4m3_decode_f32 uchar 0x00 0x00000000
+    ret fp8_t_fail 2
+  end
+  neg_zero = bitcast f32 uint 0x80000000
+  if ne fp8_e4m3_encode_f32 neg_zero uchar 0x80
+    ret fp8_t_fail 3
+  end
+  if ne bitcast uint fp8_e4m3_decode_f32 uchar 0x80 0x80000000
+    ret fp8_t_fail 4
+  end
+
+  note Smallest positive & negative subnormals (+/- 1/512 = 0.001953125)
+  if ne fp8_e4m3_encode_f32 0.001953125f32 uchar 0x01
+    ret fp8_t_fail 5
+  end
+  if not fp8_t_near fp8_e4m3_decode_f32 uchar 0x01 0.001953125f32 0.0f32
+    ret fp8_t_fail 6
+  end
+  if ne fp8_e4m3_encode_f32 -0.001953125f32 uchar 0x81
+    ret fp8_t_fail 7
+  end
+  if not fp8_t_near fp8_e4m3_decode_f32 uchar 0x81 -0.001953125f32 0.0f32
+    ret fp8_t_fail 8
+  end
+
+  note Largest subnormal (7/512 = 0.013671875 -> 0x07) & smallest normal (1/64 = 0.015625 -> 0x08)
+  if ne fp8_e4m3_encode_f32 0.013671875f32 uchar 0x07
+    ret fp8_t_fail 9
+  end
+  if not fp8_t_near fp8_e4m3_decode_f32 uchar 0x07 0.013671875f32 0.0f32
+    ret fp8_t_fail 10
+  end
+  if ne fp8_e4m3_encode_f32 0.015625f32 uchar 0x08
+    ret fp8_t_fail 11
+  end
+  if not fp8_t_near fp8_e4m3_decode_f32 uchar 0x08 0.015625f32 0.0f32
+    ret fp8_t_fail 12
+  end
+
+  note Standard normals: 1.0 -> 0x38, -1.5 -> 0xBC, 448.0 -> 0x7E, -448.0 -> 0xFE
+  if ne fp8_e4m3_encode_f32 1.0f32 uchar 0x38
+    ret fp8_t_fail 13
+  end
+  if not fp8_t_near fp8_e4m3_decode_f32 uchar 0x38 1.0f32 0.0f32
+    ret fp8_t_fail 14
+  end
+  if ne fp8_e4m3_encode_f32 -1.5f32 uchar 0xbc
+    ret fp8_t_fail 15
+  end
+  if not fp8_t_near fp8_e4m3_decode_f32 uchar 0xbc -1.5f32 0.0f32
+    ret fp8_t_fail 16
+  end
+  if ne fp8_e4m3_encode_f32 448.0f32 uchar 0x7e
+    ret fp8_t_fail 17
+  end
+  if not fp8_t_near fp8_e4m3_decode_f32 uchar 0x7e 448.0f32 0.0f32
+    ret fp8_t_fail 18
+  end
+  if ne fp8_e4m3_encode_f32 -448.0f32 uchar 0xfe
+    ret fp8_t_fail 19
+  end
+  if not fp8_t_near fp8_e4m3_decode_f32 uchar 0xfe -448.0f32 0.0f32
+    ret fp8_t_fail 20
+  end
+
+  note Finite values > 448.0 saturate to +/-448.0 (never NaN)
+  if ne fp8_e4m3_encode_f32 1000.0f32 uchar 0x7e
+    ret fp8_t_fail 21
+  end
+  if ne fp8_e4m3_encode_f32 -9999.0f32 uchar 0xfe
+    ret fp8_t_fail 22
+  end
+
+  note Exhaustive round-trip over all 254 non-NaN E4M3FN byte encodings
+  for bi ulong 256 bound 256
+    b = uchar bi
+    if fp8_e4m3_is_nan b
+      if and ne b 0x7f ne b 0xff
+        ret fp8_t_fail 23
+      end
+    else
+      fv = fp8_e4m3_decode_f32 b
+      if not fp8_is_finite_f32 fv
+        ret fp8_t_fail 24
+      end
+      re = fp8_e4m3_encode_f32 fv
+      if ne re b
+        ret fp8_t_fail 25
+      end
+    end
+  end
+
+  note =======================================================================
+  note 2. Positive checks: FP8 tensor quantize / dequantize round-trip
+  note =======================================================================
+  f_src = new f32 16 0.0f32
+  put f_src 0 0.0f32
+  put f_src 1 1.0f32
+  put f_src 2 -2.5f32
+  put f_src 3 12.75f32
+  put f_src 4 -64.0f32
+  put f_src 5 128.0f32
+  put f_src 6 -256.0f32
+  put f_src 7 896.0f32
+  put f_src 8 -896.0f32
+  put f_src 9 0.25f32
+  put f_src 10 -0.5f32
+  put f_src 11 33.5f32
+  put f_src 12 -45.25f32
+  put f_src 13 300.0f32
+  put f_src 14 -512.0f32
+  put f_src 15 448.0f32
+
+  f_q = new uchar 16 0
+  f_sc = new f32 1 0.0f32
+  f_out = new f32 16 0.0f32
+  if not fp8_quantize_tensor f_src 16 f_q 16 f_sc
+    ret fp8_t_fail 30
+  end
+  note amax = 896.0 -> scale = 896.0 / 448.0 = 2.0
+  if not fp8_t_near get f_sc 0 2.0f32 0.0001f32
+    ret fp8_t_fail 31
+  end
+  if not fp8_dequantize_tensor f_q 16 get f_sc 0 f_out 16
+    ret fp8_t_fail 32
+  end
+  for i ulong 16 bound 16
+    orig = get f_src i
+    rec = get f_out i
+    tol = add mul fp8_abs_f32 orig 0.07f32 0.05f32
+    if not fp8_t_near orig rec tol
+      ret fp8_t_fail 33
+    end
+  end
+
+  note =======================================================================
+  note 3. Positive checks: NVFP4 E2M1 nibble round-trip + 16-elem block
+  note =======================================================================
+  for ni ulong 16 bound 16
+    nib = uchar ni
+    fv = nvfp4_e2m1_decode_nibble nib
+    re = nvfp4_e2m1_encode_f32 fv
+    if ne re nib
+      ret fp8_t_fail 40
+    end
+  end
+
+  nv_src = new f32 32 0.0f32
+  for i ulong 32 bound 32
+    if lt i 16
+      v = mul sub f32 i 7.5f32 0.75f32
+      put nv_src i v
+    else
+      v = mul sub f32 sub i 16 7.5f32 0.2f32
+      put nv_src i v
+    end
+  end
+  note 32 elems -> 16 data bytes + 2 scale bytes = 18 bytes
+  nv_buf = new uchar 18 0
+  nv_tscale = new f32 1 0.0f32
+  nv_rec = new f32 32 0.0f32
+
+  if not nvfp4_quantize_tensor nv_src 32 nv_buf 18 nv_tscale
+    ret fp8_t_fail 41
+  end
+  if not nvfp4_dequantize_tensor nv_buf 18 32 get nv_tscale 0 nv_rec 32
+    ret fp8_t_fail 42
+  end
+  for i ulong 32 bound 32
+    orig = get nv_src i
+    rec = get nv_rec i
+    tol = add mul fp8_abs_f32 orig 0.20f32 0.35f32
+    if not fp8_t_near orig rec tol
+      ret fp8_t_fail 43
+    end
+  end
+
+  note =======================================================================
+  note 4. Positive checks: nvfp4_matmul_ref accuracy vs FP32 reference GEMM
+  note    M=4, N=4, K=32 (2 micro-blocks per row -> 64 data + 8 scales = 72B)
+  note =======================================================================
+  gm = ulong 4
+  gn = ulong 4
+  gk = ulong 32
+  a_f32 = new f32 128 0.0f32
+  b_f32 = new f32 128 0.0f32
+  for r ulong 4 bound 4
+    for c ulong 32 bound 32
+      va = mul sub f32 rem add mul r 7 c 7 3.0f32 0.5f32
+      vb = mul sub f32 rem add mul r 5 mul c 3 7 3.0f32 0.5f32
+      put a_f32 add mul r gk c va
+      put b_f32 add mul r gk c vb
+    end
+  end
+
+  a_buf = new uchar 72 0
+  a_ts = new f32 1 0.0f32
+  b_buf = new uchar 72 0
+  b_ts = new f32 1 0.0f32
+  c_nv = new f32 16 0.0f32
+
+  if not nvfp4_quantize_tensor a_f32 128 a_buf 72 a_ts
+    ret fp8_t_fail 50
+  end
+  if not nvfp4_quantize_tensor b_f32 128 b_buf 72 b_ts
+    ret fp8_t_fail 51
+  end
+
+  dims = new ulong 8 0
+  put dims 0 gm
+  put dims 1 gn
+  put dims 2 gk
+  put dims 3 72
+  put dims 4 72
+  put dims 5 16
+  put dims 6 ulong bitcast uint get a_ts 0
+  put dims 7 ulong bitcast uint get b_ts 0
+
+  if not nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 52
+  end
+
+  for mi ulong 4 bound 4
+    for ni ulong 4 bound 4
+      ref_acc = f32 0.0
+      for ki ulong 32 bound 32
+        ref_acc = add ref_acc mul get a_f32 add mul mi gk ki get b_f32 add mul ni gk ki
+      end
+      got = get c_nv add mul mi gn ni
+      tol = add mul fp8_abs_f32 ref_acc 0.08f32 0.5f32
+      if not fp8_t_near ref_acc got tol
+        ret fp8_t_fail 53
+      end
+    end
+  end
+
+  note =======================================================================
+  note 5. Positive checks: Arch capability matrix & VRAM savings planner
+  note =======================================================================
+  c86 = fp8_nvfp4_arch_caps FP8_SM_AMPERE
+  c89 = fp8_nvfp4_arch_caps FP8_SM_ADA
+  c120 = fp8_nvfp4_arch_caps FP8_SM_BLACKWELL
+  if ne c86 fp8_nvfp4_arch_caps FP8_ARCH_AMPERE
+    ret fp8_t_fail 60
+  end
+  if ne c89 fp8_nvfp4_arch_caps FP8_ARCH_ADA
+    ret fp8_t_fail 61
+  end
+  if ne c120 fp8_nvfp4_arch_caps FP8_ARCH_BLACKWELL
+    ret fp8_t_fail 62
+  end
+  if fp8_arch_supports_native FP8_SM_AMPERE
+    ret fp8_t_fail 63
+  end
+  if not fp8_arch_supports_native FP8_SM_ADA
+    ret fp8_t_fail 64
+  end
+  if not fp8_arch_supports_native FP8_SM_BLACKWELL
+    ret fp8_t_fail 65
+  end
+  if nvfp4_arch_supports_native FP8_SM_AMPERE
+    ret fp8_t_fail 66
+  end
+  if nvfp4_arch_supports_native FP8_SM_ADA
+    ret fp8_t_fail 67
+  end
+  if not nvfp4_arch_supports_native FP8_SM_BLACKWELL
+    ret fp8_t_fail 68
+  end
+  if not fp8_nvfp4_validate_exec FP8_SM_AMPERE FP8_FMT_E4M3 false
+    ret fp8_t_fail 69
+  end
+  if not fp8_nvfp4_validate_exec FP8_SM_ADA FP8_FMT_E4M3 true
+    ret fp8_t_fail 70
+  end
+  if not fp8_nvfp4_validate_exec FP8_SM_BLACKWELL NVFP4_FMT_E2M1 true
+    ret fp8_t_fail 71
+  end
+
+  note VRAM savings checks on 1M elements (1048576)
+  nel = ulong 1048576
+  b_bf16 = fp8_nvfp4_estimate_bytes nel FP8_FMT_BF16
+  b_fp8  = fp8_nvfp4_estimate_bytes nel FP8_FMT_E4M3
+  b_nv4  = fp8_nvfp4_estimate_bytes nel NVFP4_FMT_E2M1
+  if ne b_bf16 2097152
+    ret fp8_t_fail 72
+  end
+  if ne b_fp8 1048580
+    ret fp8_t_fail 73
+  end
+  if ne b_nv4 589828
+    ret fp8_t_fail 74
+  end
+  note Verify ~2x savings for FP8 (b_bf16 / b_fp8 >= 1.99x)
+  if lt mul b_bf16 100 mul b_fp8 199
+    ret fp8_t_fail 75
+  end
+  note Verify 3.5x..4.0x savings for NVFP4 vs BF16
+  if or lt mul b_bf16 10 mul b_nv4 35 gt mul b_bf16 10 mul b_nv4 40
+    ret fp8_t_fail 76
+  end
+
+  note =======================================================================
+  note 6. Negative-control mutants (all 10 MUST fail closed)
+  note =======================================================================
+  qnan = bitcast f32 uint 0x7fc00000
+  pinf = bitcast f32 uint 0x7f800000
+  ninf = bitcast f32 uint 0xff800000
+
+  note Mutant 1: NaN input rejected by fp8_quantize_tensor & nvfp4_quantize_tensor
+  bad_in = new f32 16 1.0f32
+  put bad_in 5 qnan
+  if fp8_quantize_tensor bad_in 16 f_q 16 f_sc
+    ret fp8_t_fail 81
+  end
+  if nvfp4_quantize_tensor bad_in 16 nv_buf 9 nv_tscale
+    ret fp8_t_fail 82
+  end
+
+  note Mutant 2: +Inf / -Inf input rejected by fp8_quantize_tensor & nvfp4_quantize_tensor
+  put bad_in 5 pinf
+  if fp8_quantize_tensor bad_in 16 f_q 16 f_sc
+    ret fp8_t_fail 83
+  end
+  put bad_in 5 ninf
+  if nvfp4_quantize_tensor bad_in 16 nv_buf 9 nv_tscale
+    ret fp8_t_fail 84
+  end
+
+  note Mutant 3: E4M3 0x7F (+NaN) & 0xFF (-NaN) handling & rejection
+  if or not fp8_e4m3_is_nan uchar 0x7f not fp8_e4m3_is_nan uchar 0xff
+    ret fp8_t_fail 85
+  end
+  if fp8_is_finite_f32 fp8_e4m3_decode_f32 uchar 0x7f
+    ret fp8_t_fail 86
+  end
+  put f_q 3 uchar 0x7f
+  if fp8_dequantize_tensor f_q 16 1.0f32 f_out 16
+    ret fp8_t_fail 87
+  end
+  put f_q 3 uchar 0xff
+  if fp8_dequantize_tensor f_q 16 1.0f32 f_out 16
+    ret fp8_t_fail 88
+  end
+  if nvfp4_dequantize_block16 nv_buf 0 uchar 0x7f 1.0f32 nv_rec 0
+    ret fp8_t_fail 89
+  end
+  put a_buf 64 uchar 0xff
+  if nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 90
+  end
+  put a_buf 64 FP8_E4M3_ONE
+
+  note Mutant 4: Zero / negative / NaN scale rejection
+  put f_q 3 uchar 0x38
+  if fp8_dequantize_tensor f_q 16 0.0f32 f_out 16
+    ret fp8_t_fail 91
+  end
+  if fp8_dequantize_tensor f_q 16 -1.0f32 f_out 16
+    ret fp8_t_fail 92
+  end
+  if fp8_dequantize_tensor f_q 16 qnan f_out 16
+    ret fp8_t_fail 93
+  end
+  if ge nvfp4_quantize_block16 nv_src 0 0.0f32 nv_buf 0 0
+    ret fp8_t_fail 94
+  end
+  if nvfp4_dequantize_block16 nv_buf 0 FP8_E4M3_ONE -2.0f32 nv_rec 0
+    ret fp8_t_fail 95
+  end
+  put dims 6 0
+  if nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 96
+  end
+  put dims 6 ulong bitcast uint get a_ts 0
+
+  note Mutant 5: Non-multiple-of-16 NVFP4 length rejection
+  if nvfp4_quantize_tensor nv_src 15 nv_buf 18 nv_tscale
+    ret fp8_t_fail 97
+  end
+  if nvfp4_dequantize_tensor nv_buf 18 17 1.0f32 nv_rec 32
+    ret fp8_t_fail 98
+  end
+  put dims 2 12
+  if nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 99
+  end
+  put dims 2 gk
+  if ne fp8_nvfp4_estimate_bytes 15 NVFP4_FMT_E2M1 0
+    ret fp8_t_fail 100
+  end
+
+  note Mutant 6: Truncated buffer capacity rejection
+  if fp8_quantize_tensor f_src 16 f_q 15 f_sc
+    ret fp8_t_fail 101
+  end
+  if fp8_dequantize_tensor f_q 16 1.0f32 f_out 15
+    ret fp8_t_fail 102
+  end
+  if nvfp4_quantize_tensor nv_src 32 nv_buf 17 nv_tscale
+    ret fp8_t_fail 103
+  end
+  if nvfp4_dequantize_tensor nv_buf 17 32 1.0f32 nv_rec 32
+    ret fp8_t_fail 104
+  end
+  put dims 3 71
+  if nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 105
+  end
+  put dims 3 72
+  put dims 5 15
+  if nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 106
+  end
+  put dims 5 16
+
+  note Mutant 7: Unsupported arch native NVFP4 / FP8 rejection & unknown arch
+  if fp8_nvfp4_validate_exec FP8_SM_AMPERE NVFP4_FMT_E2M1 true
+    ret fp8_t_fail 107
+  end
+  if fp8_nvfp4_validate_exec FP8_SM_ADA NVFP4_FMT_E2M1 true
+    ret fp8_t_fail 108
+  end
+  if fp8_nvfp4_validate_exec FP8_SM_AMPERE FP8_FMT_E4M3 true
+    ret fp8_t_fail 109
+  end
+  if ne fp8_nvfp4_arch_caps 0x999 FP8_CAP_NONE
+    ret fp8_t_fail 110
+  end
+  if fp8_nvfp4_validate_exec 0x999 FP8_FMT_FP32 false
+    ret fp8_t_fail 111
+  end
+
+  note Mutant 8: Bad format ID rejection
+  if ne fp8_nvfp4_estimate_bytes 1024 0 0
+    ret fp8_t_fail 112
+  end
+  if ne fp8_nvfp4_estimate_bytes 1024 99 0
+    ret fp8_t_fail 113
+  end
+  if fp8_nvfp4_validate_exec FP8_SM_BLACKWELL 99 false
+    ret fp8_t_fail 114
+  end
+
+  note Mutant 9: Zero-dim GEMM rejection
+  put dims 0 0
+  if nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 115
+  end
+  put dims 0 gm
+  put dims 1 0
+  if nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 116
+  end
+  put dims 1 gn
+  put dims 2 0
+  if nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 117
+  end
+  put dims 2 gk
+
+  note Mutant 10: Negative E4M3 micro-block scale (0xB8 = -1.0) rejected
+  if nvfp4_dequantize_block16 nv_buf 0 uchar 0xb8 1.0f32 nv_rec 0
+    ret fp8_t_fail 118
+  end
+  put a_buf 64 uchar 0xb8
+  if nvfp4_matmul_ref a_buf b_buf dims c_nv
+    ret fp8_t_fail 119
+  end
+
+  ign = write 1 t_fp8_pass 0 len t_fp8_pass
+  ret 0
+end

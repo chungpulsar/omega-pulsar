@@ -1,0 +1,368 @@
+note SPDX-License-Identifier: MIT
+note src/os/os_abi.om: Pure-Omega Unified Cross-OS ABI Contract & Path/Font/Binary Validator.
+note Standalone hdr om2 module; uses OSABI_ / osabi_ / t_osabi_ prefixes for zero symbol collisions
+note with src/os/00_linux.om and src/os/00_macos.om. Portable across x86linux, a64linux, a64macos.
+
+note =========================================================================
+note Canonical Target IDs
+note =========================================================================
+const OSABI_TARGET_X86LINUX uint 1
+const OSABI_TARGET_A64LINUX uint 2
+const OSABI_TARGET_A64MACOS uint 3
+
+note Fail-closed sentinel for invalid flag/prot translations
+const OSABI_FLAG_INVALID    uint 4294967295
+
+note =========================================================================
+note Canonical Portable open(2) Flags
+note =========================================================================
+const OSABI_O_RDONLY        uint 0
+const OSABI_O_WRONLY        uint 1
+const OSABI_O_RDWR          uint 2
+const OSABI_O_ACCMODE       uint 3
+const OSABI_O_CREAT         uint 4
+const OSABI_O_TRUNC         uint 8
+const OSABI_O_APPEND        uint 16
+const OSABI_O_CLOEXEC       uint 32
+const OSABI_O_KNOWN         uint 63
+
+note Linux (x86_64 / aarch64) open(2) flag bitmasks
+const OSABI_LIN_O_CREAT     uint 64
+const OSABI_LIN_O_TRUNC     uint 512
+const OSABI_LIN_O_APPEND    uint 1024
+const OSABI_LIN_O_CLOEXEC   uint 524288
+
+note macOS Darwin (arm64 <sys/fcntl.h>) open(2) flag bitmasks
+const OSABI_MAC_O_APPEND    uint 8
+const OSABI_MAC_O_CREAT     uint 512
+const OSABI_MAC_O_TRUNC     uint 1024
+const OSABI_MAC_O_CLOEXEC   uint 16777216
+
+note =========================================================================
+note Canonical Portable mmap(2) Protections & Flags
+note =========================================================================
+const OSABI_PROT_NONE       uint 0
+const OSABI_PROT_READ       uint 1
+const OSABI_PROT_WRITE      uint 2
+const OSABI_PROT_EXEC       uint 4
+const OSABI_PROT_KNOWN      uint 7
+
+const OSABI_MAP_SHARED      uint 1
+const OSABI_MAP_PRIVATE     uint 2
+const OSABI_MAP_FIXED       uint 4
+const OSABI_MAP_ANON        uint 8
+const OSABI_MAP_KNOWN       uint 15
+
+note Target mmap(2) flag bitmasks
+const OSABI_OS_MAP_SHARED   uint 1
+const OSABI_OS_MAP_PRIVATE  uint 2
+const OSABI_OS_MAP_FIXED    uint 16
+const OSABI_LIN_MAP_ANON    uint 32
+const OSABI_MAC_MAP_ANON    uint 4096
+
+note =========================================================================
+note Path & Binary Header Limits / Magic Constants
+note =========================================================================
+const OSABI_MAX_PATH        ulong 4096
+const OSABI_ELF_MIN_HDR     ulong 20
+const OSABI_MACHO_MIN_HDR   ulong 16
+const OSABI_EM_X86_64       uint 62
+const OSABI_EM_AARCH64      uint 183
+
+note =========================================================================
+note Platform System Font Search Table
+note =========================================================================
+const OSABI_FONT_CNT_LINUX  uint 6
+const OSABI_FONT_CNT_MACOS  uint 4
+
+text t_osabi_font_lin_0 "/usr/share/fonts/noto/NotoSans-Regular.ttf"
+text t_osabi_font_lin_1 "/usr/share/fonts/TTF/DejaVuSans.ttf"
+text t_osabi_font_lin_2 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+text t_osabi_font_lin_3 "/usr/share/fonts/liberation/LiberationSans-Regular.ttf"
+text t_osabi_font_lin_4 "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+text t_osabi_font_lin_5 "/usr/share/fonts/gnu-free/FreeSans.ttf"
+
+text t_osabi_font_mac_0 "/System/Library/Fonts/SFNS.ttf"
+text t_osabi_font_mac_1 "/System/Library/Fonts/Helvetica.ttc"
+text t_osabi_font_mac_2 "/System/Library/Fonts/Supplemental/Arial.ttf"
+text t_osabi_font_mac_3 "/Library/Fonts/Arial.ttf"
+
+note =========================================================================
+note Target Validation
+note =========================================================================
+fn osabi_target_valid target uint to bool
+  if eq target OSABI_TARGET_X86LINUX
+    ret true
+  end
+  if eq target OSABI_TARGET_A64LINUX
+    ret true
+  end
+  if eq target OSABI_TARGET_A64MACOS
+    ret true
+  end
+  ret false
+end
+
+fn osabi_target_is_linux target uint to bool
+  if eq target OSABI_TARGET_X86LINUX
+    ret true
+  end
+  if eq target OSABI_TARGET_A64LINUX
+    ret true
+  end
+  ret false
+end
+
+fn osabi_target_is_macos target uint to bool
+  ret eq target OSABI_TARGET_A64MACOS
+end
+
+note =========================================================================
+note Deterministic open(2) Flag Translator (fail-closed)
+note =========================================================================
+fn osabi_translate_open_flags target uint canon_flags uint to uint
+  if not osabi_target_valid target
+    ret OSABI_FLAG_INVALID
+  end
+  if ne and canon_flags OSABI_O_KNOWN canon_flags
+    ret OSABI_FLAG_INVALID
+  end
+  acc = and canon_flags OSABI_O_ACCMODE
+  if eq acc 3
+    ret OSABI_FLAG_INVALID
+  end
+  res = acc
+  if osabi_target_is_linux target
+    if ne and canon_flags OSABI_O_CREAT 0
+      res = or res OSABI_LIN_O_CREAT
+    end
+    if ne and canon_flags OSABI_O_TRUNC 0
+      res = or res OSABI_LIN_O_TRUNC
+    end
+    if ne and canon_flags OSABI_O_APPEND 0
+      res = or res OSABI_LIN_O_APPEND
+    end
+    if ne and canon_flags OSABI_O_CLOEXEC 0
+      res = or res OSABI_LIN_O_CLOEXEC
+    end
+    ret res
+  end
+  if ne and canon_flags OSABI_O_CREAT 0
+    res = or res OSABI_MAC_O_CREAT
+  end
+  if ne and canon_flags OSABI_O_TRUNC 0
+    res = or res OSABI_MAC_O_TRUNC
+  end
+  if ne and canon_flags OSABI_O_APPEND 0
+    res = or res OSABI_MAC_O_APPEND
+  end
+  if ne and canon_flags OSABI_O_CLOEXEC 0
+    res = or res OSABI_MAC_O_CLOEXEC
+  end
+  ret res
+end
+
+note =========================================================================
+note Deterministic mmap(2) Protection & Flag Translators (fail-closed)
+note =========================================================================
+fn osabi_translate_mmap_prot target uint canon_prot uint to uint
+  if not osabi_target_valid target
+    ret OSABI_FLAG_INVALID
+  end
+  if ne and canon_prot OSABI_PROT_KNOWN canon_prot
+    ret OSABI_FLAG_INVALID
+  end
+  ret canon_prot
+end
+
+fn osabi_translate_mmap_flags target uint canon_flags uint to uint
+  if not osabi_target_valid target
+    ret OSABI_FLAG_INVALID
+  end
+  if eq canon_flags 0
+    ret OSABI_FLAG_INVALID
+  end
+  if ne and canon_flags OSABI_MAP_KNOWN canon_flags
+    ret OSABI_FLAG_INVALID
+  end
+  has_shared = ne and canon_flags OSABI_MAP_SHARED 0
+  has_priv = ne and canon_flags OSABI_MAP_PRIVATE 0
+  if and has_shared has_priv
+    ret OSABI_FLAG_INVALID
+  end
+  res = uint 0
+  if has_shared
+    res = or res OSABI_OS_MAP_SHARED
+  end
+  if has_priv
+    res = or res OSABI_OS_MAP_PRIVATE
+  end
+  if ne and canon_flags OSABI_MAP_FIXED 0
+    res = or res OSABI_OS_MAP_FIXED
+  end
+  if ne and canon_flags OSABI_MAP_ANON 0
+    if osabi_target_is_linux target
+      res = or res OSABI_LIN_MAP_ANON
+    else
+      res = or res OSABI_MAC_MAP_ANON
+    end
+  end
+  ret res
+end
+
+note =========================================================================
+note Safe Relative / Local Path Validator (fail-closed)
+note Rejects empty, >4096 bytes, NUL/control bytes, and .. traversal components.
+note =========================================================================
+fn osabi_validate_safe_path path view uchar * n ulong to bool
+  if eq n 0
+    ret false
+  end
+  if gt n OSABI_MAX_PATH
+    ret false
+  end
+  if gt n len path
+    ret false
+  end
+  seg_len = ulong 0
+  seg_dots = ulong 0
+  i = ulong 0
+  while lt i n bound 4096
+    c = get path i
+    if lt c 32
+      ret false
+    end
+    if eq c 127
+      ret false
+    end
+    if or eq c 47 eq c 92
+      if and eq seg_len 2 eq seg_dots 2
+        ret false
+      end
+      seg_len = 0
+      seg_dots = 0
+    else
+      seg_len = add seg_len 1
+      if eq c 46
+        seg_dots = add seg_dots 1
+      end
+    end
+    i = add i 1
+  end
+  if and eq seg_len 2 eq seg_dots 2
+    ret false
+  end
+  ret true
+end
+
+note =========================================================================
+note Canonical Binary Magic Validator (ELF64 & Mach-O 64, fail-closed)
+note =========================================================================
+fn osabi_verify_binary_magic target uint buf view uchar * n ulong to bool
+  if not osabi_target_valid target
+    ret false
+  end
+  if gt n len buf
+    ret false
+  end
+  if osabi_target_is_linux target
+    if lt n OSABI_ELF_MIN_HDR
+      ret false
+    end
+    if or or ne get buf 0 127 ne get buf 1 69 or ne get buf 2 76 ne get buf 3 70
+      ret false
+    end
+    if ne get buf 4 2
+      ret false
+    end
+    if ne get buf 5 1
+      ret false
+    end
+    em = or uint get buf 18 shl uint get buf 19 8
+    if eq target OSABI_TARGET_X86LINUX
+      ret eq em OSABI_EM_X86_64
+    end
+    ret eq em OSABI_EM_AARCH64
+  end
+  if lt n OSABI_MACHO_MIN_HDR
+    ret false
+  end
+  note Mach-O 64-bit little-endian magic 0xfeedfacf
+  if or or ne get buf 0 207 ne get buf 1 250 or ne get buf 2 237 ne get buf 3 254
+    ret false
+  end
+  note CPU_TYPE_ARM64 = 0x0100000c (little-endian: 0x0c 0x00 0x00 0x01)
+  if or or ne get buf 4 12 ne get buf 5 0 or ne get buf 6 0 ne get buf 7 1
+    ret false
+  end
+  ret true
+end
+
+note =========================================================================
+note Platform Font Search Path Lookup (fail-closed)
+note =========================================================================
+fn osabi_font_count target uint to uint
+  if osabi_target_is_linux target
+    ret OSABI_FONT_CNT_LINUX
+  end
+  if osabi_target_is_macos target
+    ret OSABI_FONT_CNT_MACOS
+  end
+  ret 0
+end
+
+fn osabi_copy_text src view uchar * dst edit uchar * cap ulong to long
+  n = len src
+  if gt n cap
+    ret -1
+  end
+  if gt n len dst
+    ret -1
+  end
+  i = ulong 0
+  while lt i n bound 4096
+    put dst i get src i
+    i = add i 1
+  end
+  ret long n
+end
+
+fn osabi_font_path target uint idx uint dst edit uchar * cap ulong to long
+  if osabi_target_is_linux target
+    if eq idx 0
+      ret osabi_copy_text t_osabi_font_lin_0 dst cap
+    end
+    if eq idx 1
+      ret osabi_copy_text t_osabi_font_lin_1 dst cap
+    end
+    if eq idx 2
+      ret osabi_copy_text t_osabi_font_lin_2 dst cap
+    end
+    if eq idx 3
+      ret osabi_copy_text t_osabi_font_lin_3 dst cap
+    end
+    if eq idx 4
+      ret osabi_copy_text t_osabi_font_lin_4 dst cap
+    end
+    if eq idx 5
+      ret osabi_copy_text t_osabi_font_lin_5 dst cap
+    end
+    ret -1
+  end
+  if osabi_target_is_macos target
+    if eq idx 0
+      ret osabi_copy_text t_osabi_font_mac_0 dst cap
+    end
+    if eq idx 1
+      ret osabi_copy_text t_osabi_font_mac_1 dst cap
+    end
+    if eq idx 2
+      ret osabi_copy_text t_osabi_font_mac_2 dst cap
+    end
+    if eq idx 3
+      ret osabi_copy_text t_osabi_font_mac_3 dst cap
+    end
+    ret -1
+  end
+  ret -1
+end

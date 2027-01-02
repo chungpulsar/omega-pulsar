@@ -1,0 +1,559 @@
+note SPDX-License-Identifier: MIT
+note Standalone Pure-Omega host verification test + negative-control mutants for:
+note   src/gpu/dit_ops.om (Unified DiT Building Blocks & O(N) VRAM Tiled FlashAttention-2).
+note Composes with: hdr om2 + src/gpu/dit_ops.om + tests/dit_ops_test.om.
+
+text t_do_pass "DIT_OPS_TEST PASS\n"
+text t_do_fail "DIT_OPS_TEST FAIL step="
+text t_do_nc "flash_noncausal_max_err_e9="
+text t_do_ca "flash_causal_max_err_e9="
+text t_do_nl "\n"
+
+fn ditopt_write_u64 fd int val ulong to void
+  buf = new uchar 24 0
+  if eq val 0
+    put buf 0 48
+    ign = write fd buf 0 1
+    ret
+  end
+  tmp = new uchar 24 0
+  cnt = ulong 0
+  v = val
+  while gt v 0 bound 24
+    put tmp cnt uchar add 48 rem v 10
+    v = div v 10
+    cnt = add cnt 1
+  end
+  for i ulong cnt bound 24
+    put buf i get tmp sub sub cnt 1 i
+  end
+  ign2 = write fd buf 0 cnt
+end
+
+fn ditopt_fail step ulong to int
+  ign = write 2 t_do_fail 0 len t_do_fail
+  ditopt_write_u64 2 step
+  ign2 = write 2 t_do_nl 0 len t_do_nl
+  ret 1
+end
+
+note Deterministic pseudo-random f32 in [-1.0, 1.0] via LCG (reproducible across runs).
+fn ditopt_fill_det dst edit f32 * n ulong seed ulong to void
+  s = seed
+  for i ulong n bound 65536
+    s = add mul s 6364136223846793005 1442695040888963407
+    v = and shr s 33 65535
+    f = sub mul div f64 v f64 32767.5 f64 1.0 f64 1.0
+    put dst i f32 f
+  end
+end
+
+note Inline naive O(N^2) reference attention for exact parity oracle.
+global ditoptRefN ulong 1
+global ditoptRefD ulong 1
+global ditoptRefCausal ulong 1
+
+fn ditopt_naive_attn_f32 dst edit f32 * q view f32 * k view f32 * v view f32 * to void
+  n = get ditoptRefN 0
+  d = get ditoptRefD 0
+  causal = int get ditoptRefCausal 0
+  scale = div f64 1.0 ditop_sqrt_f64 f64 d
+  scores = new f64 4096 0.0
+  neg_inf = mul f64 -1000000000.0 f64 1000000000.0
+  for i ulong n bound 256
+    q_off = mul i d
+    row_off = mul i n
+    row_max = neg_inf
+    for j ulong n bound 256
+      if and eq causal 1 gt j i
+        put scores add row_off j neg_inf
+      else
+        k_off = mul j d
+        acc = f64 0.0
+        for di ulong d bound 64
+          acc = add acc mul f64 get q add q_off di f64 get k add k_off di
+        end
+        sc = mul acc scale
+        put scores add row_off j sc
+        if gt sc row_max
+          row_max = sc
+        end
+      end
+    end
+    sum_e = f64 0.0
+    for j ulong n bound 256
+      if or eq causal 0 le j i
+        e = ditop_exp_f64 sub get scores add row_off j row_max
+        put scores add row_off j e
+        sum_e = add sum_e e
+      else
+        put scores add row_off j f64 0.0
+      end
+    end
+    inv_s = div f64 1.0 sum_e
+    for di ulong d bound 64
+      acc = f64 0.0
+      for j ulong n bound 256
+        w = mul get scores add row_off j inv_s
+        acc = add acc mul w f64 get v add mul j d di
+      end
+      put dst add mul i d di f32 acc
+    end
+  end
+end
+
+fn ditopt_max_abs_err a view f32 * b view f32 * n ulong to f64
+  mx = f64 0.0
+  for i ulong n bound 65536
+    df = ditop_abs_f64 sub f64 get a i f64 get b i
+    if gt df mx
+      mx = df
+    end
+  end
+  ret mx
+end
+
+note Test 1: Non-causal FlashAttention-2 (N=37, D=16, Br=16, Bc=16 -> non-multiple of tile).
+fn test_flash_noncausal to int
+  n = ulong 37
+  d = ulong 16
+  nel = mul n d
+  q = new f32 592 0.0f32
+  k = new f32 592 0.0f32
+  v = new f32 592 0.0f32
+  out_flash = new f32 592 0.0f32
+  out_ref = new f32 592 0.0f32
+  ditopt_fill_det q nel 101
+  ditopt_fill_det k nel 202
+  ditopt_fill_det v nel 303
+  if ne ditop_flash_config long n long d 16 16 0 DITOP_OK
+    ret ditopt_fail 1
+  end
+  rc = ditop_flash_attn_f32 out_flash q k v
+  if ne rc DITOP_OK
+    ret ditopt_fail 1
+  end
+  put ditoptRefN 0 n
+  put ditoptRefD 0 d
+  put ditoptRefCausal 0 0
+  ditopt_naive_attn_f32 out_ref q k v
+  err = ditopt_max_abs_err out_flash out_ref nel
+  err_e9 = ulong mul err f64 1000000000.0
+  ign1 = write 1 t_do_nc 0 len t_do_nc
+  ditopt_write_u64 1 err_e9
+  ign2 = write 1 t_do_nl 0 len t_do_nl
+  if ge err f64 0.00001
+    ret ditopt_fail 2
+  end
+  ret 0
+end
+
+note Test 2: Causal FlashAttention-2 (N=33, D=16, Br=16, Bc=16 -> non-multiple of tile).
+fn test_flash_causal to int
+  n = ulong 33
+  d = ulong 16
+  nel = mul n d
+  q = new f32 528 0.0f32
+  k = new f32 528 0.0f32
+  v = new f32 528 0.0f32
+  out_flash = new f32 528 0.0f32
+  out_ref = new f32 528 0.0f32
+  ditopt_fill_det q nel 404
+  ditopt_fill_det k nel 505
+  ditopt_fill_det v nel 606
+  if ne ditop_flash_config long n long d 16 16 1 DITOP_OK
+    ret ditopt_fail 3
+  end
+  rc = ditop_flash_attn_f32 out_flash q k v
+  if ne rc DITOP_OK
+    ret ditopt_fail 3
+  end
+  put ditoptRefN 0 n
+  put ditoptRefD 0 d
+  put ditoptRefCausal 0 1
+  ditopt_naive_attn_f32 out_ref q k v
+  err = ditopt_max_abs_err out_flash out_ref nel
+  err_e9 = ulong mul err f64 1000000000.0
+  ign1 = write 1 t_do_ca 0 len t_do_ca
+  ditopt_write_u64 1 err_e9
+  ign2 = write 1 t_do_nl 0 len t_do_nl
+  if ge err f64 0.00001
+    ret ditopt_fail 4
+  end
+  ret 0
+end
+
+note Test 3: ditop_flash_plan O(N) vs O(N^2) memory savings on 4K and 16K sequences.
+fn test_flash_plan to int
+  note 4K sequence: N=4096, D=64, H=16, Br=16, Bc=16
+  rc4 = ditop_flash_plan 4096 64 16 16 16
+  if ne rc4 DITOP_OK
+    ret ditopt_fail 10
+  end
+  if not ditop_plan_valid
+    ret ditopt_fail 11
+  end
+  if ne ditop_plan_q_tiles 256
+    ret ditopt_fail 12
+  end
+  if ne ditop_plan_kv_tiles 256
+    ret ditopt_fail 13
+  end
+  note flash_bytes = 16 * (2*4096 + 256) * 4 = 540672
+  if ne ditop_plan_flash_bytes 540672
+    ret ditopt_fail 14
+  end
+  note naive_bytes = 16 * 4096 * 4096 * 4 = 1073741824 (1 GiB)
+  if ne ditop_plan_naive_bytes 1073741824
+    ret ditopt_fail 15
+  end
+  if lt ditop_plan_savings_ratio f64 1900.0
+    ret ditopt_fail 16
+  end
+
+  note 16K sequence: N=16384, D=64, H=16, Br=16, Bc=16
+  rc16 = ditop_flash_plan 16384 64 16 16 16
+  if ne rc16 DITOP_OK
+    ret ditopt_fail 17
+  end
+  if ne ditop_plan_q_tiles 1024
+    ret ditopt_fail 18
+  end
+  note flash_bytes = 16 * (2*16384 + 256) * 4 = 2113536 (~2 MiB)
+  if ne ditop_plan_flash_bytes 2113536
+    ret ditopt_fail 19
+  end
+  note naive_bytes = 16 * 16384 * 16384 * 4 = 17179869184 (16 GiB)
+  if ne ditop_plan_naive_bytes 17179869184
+    ret ditopt_fail 20
+  end
+  if lt ditop_plan_savings_ratio f64 8000.0
+    ret ditopt_fail 21
+  end
+  ret 0
+end
+
+note Test 4: RMSNorm exact numerical verification.
+fn test_rmsnorm to int
+  x = new f32 4 0.0f32
+  w = new f32 4 0.0f32
+  o = new f32 4 0.0f32
+  put x 0 1.0f32
+  put x 1 -2.0f32
+  put x 2 3.0f32
+  put x 3 -4.0f32
+  put w 0 1.0f32
+  put w 1 0.5f32
+  put w 2 2.0f32
+  put w 3 1.5f32
+  rc = ditop_rmsnorm_f32 o x w 4 0.000001f32
+  if ne rc DITOP_OK
+    ret ditopt_fail 30
+  end
+  note mean(x^2) = (1+4+9+16)/4 = 7.5, inv_rms = 1/sqrt(7.5 + 1e-6)
+  inv_r = div f64 1.0 ditop_sqrt_f64 f64 7.500001
+  e0 = ditop_abs_f64 sub f64 get o 0 mul mul f64 1.0 inv_r f64 1.0
+  e1 = ditop_abs_f64 sub f64 get o 1 mul mul f64 -2.0 inv_r f64 0.5
+  e2 = ditop_abs_f64 sub f64 get o 2 mul mul f64 3.0 inv_r f64 2.0
+  e3 = ditop_abs_f64 sub f64 get o 3 mul mul f64 -4.0 inv_r f64 1.5
+  if or ge e0 f64 0.00001 or ge e1 f64 0.00001 or ge e2 f64 0.00001 ge e3 f64 0.00001
+    ret ditopt_fail 31
+  end
+  ret 0
+end
+
+note Test 5: RoPE norm-preserving rotation & exact angle check.
+fn test_rope to int
+  n = ulong 8
+  d = ulong 16
+  nel = mul n d
+  x = new f32 128 0.0f32
+  orig = new f32 128 0.0f32
+  ditopt_fill_det x nel 707
+  for i ulong nel bound 256
+    put orig i get x i
+  end
+  rc = ditop_rope_apply_f32 x long n long d 10000.0f32
+  if ne rc DITOP_OK
+    ret ditopt_fail 40
+  end
+  note pos=0 must be exact identity (angle = 0)
+  for di ulong d bound 64
+    if ge ditop_abs_f64 sub f64 get x di f64 get orig di f64 0.00001
+      ret ditopt_fail 41
+    end
+  end
+  note Every token pos in 0..n-1 must preserve L2 norm strictly
+  for pos ulong n bound 64
+    n0 = f64 0.0
+    n1 = f64 0.0
+    row = mul pos d
+    for di ulong d bound 64
+      v0 = f64 get orig add row di
+      v1 = f64 get x add row di
+      n0 = add n0 mul v0 v0
+      n1 = add n1 mul v1 v1
+    end
+    if ge ditop_abs_f64 sub n0 n1 f64 0.0001
+      ret ditopt_fail 42
+    end
+  end
+  note Verify pos=1 pair 0 (inv_freq=1.0, angle=1.0 rad) matches cos(1), sin(1)
+  c1 = ditop_cos_f64 f64 1.0
+  s1 = ditop_sin_f64 f64 1.0
+  ox0 = f64 get orig d
+  ox1 = f64 get orig add d 1
+  exp0 = sub mul ox0 c1 mul ox1 s1
+  exp1 = add mul ox0 s1 mul ox1 c1
+  if or ge ditop_abs_f64 sub f64 get x d exp0 f64 0.00001 ge ditop_abs_f64 sub f64 get x add d 1 exp1 f64 0.00001
+    ret ditopt_fail 43
+  end
+  ret 0
+end
+
+note Test 6: SwiGLU exact numerical verification.
+fn test_swiglu to int
+  g = new f32 4 0.0f32
+  u = new f32 4 0.0f32
+  o = new f32 4 0.0f32
+  put g 0 0.0f32
+  put g 1 1.0f32
+  put g 2 -1.0f32
+  put g 3 2.0f32
+  put u 0 5.0f32
+  put u 1 2.0f32
+  put u 2 3.0f32
+  put u 3 -1.5f32
+  rc = ditop_swiglu_f32 o g u 4
+  if ne rc DITOP_OK
+    ret ditopt_fail 50
+  end
+  note silu(0)*5 = 0
+  if ge ditop_abs_f64 f64 get o 0 f64 0.00001
+    ret ditopt_fail 51
+  end
+  note silu(1)*2 = 1/(1+e^-1) * 2 = 1.462117157...
+  e1 = div f64 2.0 add f64 1.0 ditop_exp_f64 f64 -1.0
+  if ge ditop_abs_f64 sub f64 get o 1 e1 f64 0.00001
+    ret ditopt_fail 52
+  end
+  note silu(-1)*3 = -1/(1+e^1) * 3 = -0.80682426...
+  e2 = div f64 -3.0 add f64 1.0 ditop_exp_f64 f64 1.0
+  if ge ditop_abs_f64 sub f64 get o 2 e2 f64 0.00001
+    ret ditopt_fail 53
+  end
+  note silu(2)*(-1.5) = 2/(1+e^-2) * -1.5
+  e3 = div f64 -3.0 add f64 1.0 ditop_exp_f64 f64 -2.0
+  if ge ditop_abs_f64 sub f64 get o 3 e3 f64 0.00001
+    ret ditopt_fail 54
+  end
+  ret 0
+end
+
+note Test 7: AdaLN-Zero exact verification (zero-init + general modulation).
+fn test_adaln_zero to int
+  x = new f32 4 0.0f32
+  sh = new f32 4 0.0f32
+  sc = new f32 4 0.0f32
+  ga = new f32 4 0.0f32
+  md = new f32 12 0.0f32
+  o = new f32 4 0.0f32
+  put x 0 1.0f32
+  put x 1 2.0f32
+  put x 2 3.0f32
+  put x 3 4.0f32
+  note Case A: zero-init gate=0 => exact 0 output
+  if ne ditop_pack_adaln_mod md sh sc ga DITOP_OK
+    ret ditopt_fail 60
+  end
+  rc0 = ditop_adaln_zero_f32 o x md 4
+  if ne rc0 DITOP_OK
+    ret ditopt_fail 60
+  end
+  for i ulong 4
+    if ge ditop_abs_f64 f64 get o i f64 0.000001
+      ret ditopt_fail 61
+    end
+  end
+  note Case B: general shift/scale/gate; mean(x)=2.5, var(x)=1.25
+  for i ulong 4
+    put sh i 0.5f32
+    put sc i 0.25f32
+    put ga i 2.0f32
+  end
+  if ne ditop_pack_adaln_mod md sh sc ga DITOP_OK
+    ret ditopt_fail 62
+  end
+  rc1 = ditop_adaln_zero_f32 o x md 4
+  if ne rc1 DITOP_OK
+    ret ditopt_fail 62
+  end
+  inv_s = div f64 1.0 ditop_sqrt_f64 f64 1.250001
+  for i ulong 4
+    nx = mul sub f64 get x i f64 2.5 inv_s
+    exp_v = mul f64 2.0 add mul nx f64 1.25 f64 0.5
+    if ge ditop_abs_f64 sub f64 get o i exp_v f64 0.00001
+      ret ditopt_fail 63
+    end
+  end
+  ret 0
+end
+
+note Test 8: 10 Negative-Control Mutants (all must fail closed!).
+fn test_negative_mutants to int
+  q = new f32 64 0.5f32
+  k = new f32 64 0.5f32
+  v = new f32 64 0.5f32
+  o = new f32 64 0.0f32
+  nan_f32 = bitcast f32 uint 2143289344
+
+  md = new f32 192 0.5f32
+
+  note M1: seq_len <= 0
+  if ne ditop_flash_config 0 8 4 4 0 DITOP_ERR_DIM
+    ret ditopt_fail 101
+  end
+  if ne ditop_flash_attn_f32 o q k v DITOP_ERR_DIM
+    ret ditopt_fail 101
+  end
+  if ne ditop_flash_config -3 8 4 4 0 DITOP_ERR_DIM
+    ret ditopt_fail 102
+  end
+  if ne ditop_flash_plan 0 64 8 16 16 DITOP_ERR_DIM
+    ret ditopt_fail 103
+  end
+
+  note M2: head_dim <= 0
+  if ne ditop_flash_config 8 0 4 4 0 DITOP_ERR_DIM
+    ret ditopt_fail 104
+  end
+  if ne ditop_rope_apply_f32 o 4 0 10000.0f32 DITOP_ERR_DIM
+    ret ditopt_fail 105
+  end
+
+  note M3: odd head_dim in RoPE
+  if ne ditop_rope_apply_f32 o 4 15 10000.0f32 DITOP_ERR_ODD
+    ret ditopt_fail 106
+  end
+
+  note M4: eps <= 0 in RMSNorm
+  if ne ditop_rmsnorm_f32 o q k 8 0.0f32 DITOP_ERR_EPS
+    ret ditopt_fail 107
+  end
+  if ne ditop_rmsnorm_f32 o q k 8 -0.001f32 DITOP_ERR_EPS
+    ret ditopt_fail 108
+  end
+
+  note M5: NaN input rejection across all 5 operators
+  q_nan = new f32 64 0.5f32
+  put q_nan 7 nan_f32
+  if ne ditop_flash_config 8 8 4 4 0 DITOP_OK
+    ret ditopt_fail 109
+  end
+  if ne ditop_flash_attn_f32 o q_nan k v DITOP_ERR_NAN
+    ret ditopt_fail 109
+  end
+  if ne ditop_rmsnorm_f32 o q_nan k 8 0.000001f32 DITOP_ERR_NAN
+    ret ditopt_fail 110
+  end
+  if ne ditop_rope_apply_f32 q_nan 8 8 10000.0f32 DITOP_ERR_NAN
+    ret ditopt_fail 111
+  end
+  if ne ditop_swiglu_f32 o q_nan k 8 DITOP_ERR_NAN
+    ret ditopt_fail 112
+  end
+  if ne ditop_adaln_zero_f32 o q_nan md 8 DITOP_ERR_NAN
+    ret ditopt_fail 113
+  end
+
+  note M6: invalid tile size br=0 / bc=0
+  if ne ditop_flash_config 8 8 0 4 0 DITOP_ERR_TILE
+    ret ditopt_fail 114
+  end
+  if ne ditop_flash_config 8 8 4 0 0 DITOP_ERR_TILE
+    ret ditopt_fail 115
+  end
+  if ne ditop_flash_plan 128 64 8 0 16 DITOP_ERR_TILE
+    ret ditopt_fail 116
+  end
+
+  note M7: invalid causal flag
+  if ne ditop_flash_config 8 8 4 4 2 DITOP_ERR_FLAG
+    ret ditopt_fail 117
+  end
+  if ne ditop_flash_config 8 8 4 4 -1 DITOP_ERR_FLAG
+    ret ditopt_fail 118
+  end
+
+  note M8: 1-element output tamper must fail parity oracle (> 1e-5)
+  ref = new f32 64 0.0f32
+  ditopt_fill_det q 64 909
+  ditopt_fill_det k 64 910
+  ditopt_fill_det v 64 911
+  if ne ditop_flash_config 8 8 4 4 0 DITOP_OK
+    ret ditopt_fail 119
+  end
+  if ne ditop_flash_attn_f32 o q k v DITOP_OK
+    ret ditopt_fail 119
+  end
+  put ditoptRefN 0 8
+  put ditoptRefD 0 8
+  put ditoptRefCausal 0 0
+  ditopt_naive_attn_f32 ref q k v
+  if ge ditopt_max_abs_err o ref 64 f64 0.00001
+    ret ditopt_fail 120
+  end
+  put o 17 add get o 17 0.01f32
+  if lt ditopt_max_abs_err o ref 64 f64 0.00001
+    ret ditopt_fail 121
+  end
+
+  note M9: theta <= 0 in RoPE
+  if ne ditop_rope_apply_f32 q 8 8 0.0f32 DITOP_ERR_THETA
+    ret ditopt_fail 122
+  end
+  if ne ditop_rope_apply_f32 q 8 8 -10.0f32 DITOP_ERR_THETA
+    ret ditopt_fail 123
+  end
+
+  note M10: n <= 0 in RMSNorm, SwiGLU, AdaLN-Zero
+  if ne ditop_rmsnorm_f32 o q k 0 0.000001f32 DITOP_ERR_DIM
+    ret ditopt_fail 124
+  end
+  if ne ditop_swiglu_f32 o q k 0 DITOP_ERR_DIM
+    ret ditopt_fail 125
+  end
+  if ne ditop_adaln_zero_f32 o q md 0 DITOP_ERR_DIM
+    ret ditopt_fail 126
+  end
+  ret 0
+end
+
+fn main to int
+  if ne test_flash_noncausal 0
+    ret 1
+  end
+  if ne test_flash_causal 0
+    ret 1
+  end
+  if ne test_flash_plan 0
+    ret 1
+  end
+  if ne test_rmsnorm 0
+    ret 1
+  end
+  if ne test_rope 0
+    ret 1
+  end
+  if ne test_swiglu 0
+    ret 1
+  end
+  if ne test_adaln_zero 0
+    ret 1
+  end
+  if ne test_negative_mutants 0
+    ret 1
+  end
+  ign = write 1 t_do_pass 0 len t_do_pass
+  ret 0
+end
