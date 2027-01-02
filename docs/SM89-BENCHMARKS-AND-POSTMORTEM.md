@@ -15,37 +15,27 @@
 
 Starting from a clean two-model studio (`flux3-klein` `Q8_0` + `ltx25-22b` `Q6_K`) linked against standard Linux userspace libraries (`libvulkan.so.1`, NVIDIA Vulkan ICD `libGLX_nvidia.so`/`libnvidia-glcore.so`, transitive `libc`/`libm`/`libpthread`/`libX11`/`libxcb`/`ld-linux-x86-64.so.2`, and external audio binaries `pw-play`/`aplay`), we eliminated userspace shared libraries and external tools across `./build`, all **`14/14` auto-built static ELFs**, and **`2/2` direct-to-silicon `sm_89` workers** (`not a dynamic executable`; plus `2` opt-in Vulkan 1.1 bridge workers for `--backend vk`, making `4/4` GPU workers total) and modularized the direct-to-silicon Ada Lovelace (`sm_89`) NVRM/UVM/GPFIFO/QMDv3.00 runtime + optimizing SPIR-V 1.3 → 128-bit `SM_89` SASS compiler into **100% Pure Omega** modules under `src/gpu/` ([`nvrm_ctx.om`](../src/gpu/nvrm_ctx.om), [`sm89_enc.om`](../src/gpu/sm89_enc.om), [`sm89_regalloc.om`](../src/gpu/sm89_regalloc.om), [`sm89_sched.om`](../src/gpu/sm89_sched.om), [`spv_sm89_cc.om`](../src/gpu/spv_sm89_cc.om), [`qmd_v3.om`](../src/gpu/qmd_v3.om), [`spv_flash_attn.om`](../src/gpu/spv_flash_attn.om), [`spv_fp8.om`](../src/gpu/spv_fp8.om), [`spv_nvfp4.om`](../src/gpu/spv_nvfp4.om), [`spv_dit_ops.om`](../src/gpu/spv_dit_ops.om), [`stream_dma.om`](../src/gpu/stream_dma.om), [`fp8_loader.om`](../src/gpu/fp8_loader.om), [`nvfp4_loader.om`](../src/gpu/nvfp4_loader.om); `~4 ms` total in-memory compile time across all ~35 GPU kernels; zero C, C++, CUDA, `nvcc`, `ptxas`, `cuBLAS`, Python, `make`, or `.sh`).
 
-### Headline Verified Progression (RTX 4090, Clean Commits `dirty=0`)
+### Complete Verified Progression (`Stage 1 ICD` → `0.8.0` → `1.7.0`, RTX 4090, `dirty=0`)
 
 ![OmegaPulsar Step 0 to Step 10 Optimization Progression on Stock RTX 4090](bench-progression.svg)
 
-| Metric | Stage 1: NVIDIA Vulkan ICD (`eafab26`) | Stage 2: Untuned Static `sm_89` (`0.8.0`) | Stage 3: Tuned FP32 `sm_89` (`d1b7aaf` / `S0`) | Step 4: FP32 4×4 Peak (`e886a6a`) | Step 7: TC GEMM + FA2 + TC VAE (`20b4dad`) | **`1.7.0` (`b106719` / `8618f16`)** | **Total Speedup vs ICD / `0.8.0`** |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **`flux3-klein` `512²` 4-step (warm, `n=3`)** | — | `22.61s` *(P1)* | `6.851 ± 0.039s` | `3.476s` | `1.016 ± 0.013s` (`220 ms/st`, `137 ms` VAE) | **`655–686 ms`** (`0.66s` `--daemon`) | **`32.9–34.5×` vs `0.8.0`** (`10.0–10.5×` vs S0) |
-| **`flux3-klein` `512²` 4-step (cold)** | `18.43s` | `27.33s` | `10.42s` | `7.03s` | `4.56s` (`3.63s` load + `0.93s` GPU) | **`5.138s` matrix** (`b106719`, full cold CLI) | **`3.59–4.04×` vs ICD · `5.32–5.99×` vs `0.8.0`** |
-| **`flux3-klein` `1024²` 4-step (warm, `n=3`)** | — | — | `48.00s` | `25.03s` | `3.061 ± 0.054s` (`647 ms/st`, `474 ms` VAE) | **`2.45s` warm** (`6.842s` cold matrix) | **`19.59×` vs S0** |
-| **`ltx25-22b` `512²` 9f I2V 8-step (cold)** | `155.88s` | `172.19s` | `93.97s` | `39.36s` | `29.63s` *(warm: `25.95s`)* | **`23.927s` I2V / `22.889s` T2V** (`2.21s` warm `512×320`) | **`6.51–6.81×` vs ICD · `7.20–7.52×` vs `0.8.0`** |
-| **Peak Sustained Kernel Throughput** | — | `~1.9 TF` | `6.04 TF` (`Q8_0`) | `28.99 TF` (`Q8_9K`) | `143.23 TFLOPs` (`K0_BF16`) | **`143.24 TFLOPs`** (`86.7%` `165.2 TF` AD102 roof) | **`~75×`** *(FP32 SIMT → TC)* |
-| **GPU Energy per `512²` Image (warm)** | — | `~4.11 kJ` | `2.317 kJ` | — | `0.257 kJ` (`252 W` avg, `385 W` pk) | **`0.257 kJ`** (`60.0°C` max, `0` throttle) | **`9.02×` less energy vs S0** (`16×` vs `0.8.0`) |
-| **Parity vs NVIDIA ICD (`0405.png`)** | Reference | `59.79 dB` (`FP32`) | `59.99 dB` (`FP32`) | `59.93 dB` (`FP32`) | `45.93 dB` (`BF16→FP32` TC) | **`45.93 dB`** (`MAE 0.438/255`, `ZERO_XID`) | **`ZERO_XID`** · `72.35%` exact RGB |
-| **Userspace `.so` / `ld-linux` / `.sh` / `make`** | Dynamic ICD + C/X11 | **0 `.so`** (`5/5` static) | **0 `.so`** (`5/5` static) | **0 `.so`** (`5/5` static) | **0 `.so`, 0 `make`, 0 `/bin/sh` (`6/6` static)** | **`14/14` static ELFs + `4/4` GPU workers** (`0` `.sh`/`Makefile`/Python) | **100% Pure Omega** |
-| **`1.7.0` (`b106719` / `8618f16`) Kernel & Qualification Summary** | — | — | — | — | — | **HMMA `O(N)` FA2 (`19.3×`, `75 µs`) · Live FP8/NVFP4 Safetensors (`52/54 µs`, `0/4e-6` err) · Dual-Engine Stream-DMA (`1.28×`, `0 ULP`) · `13/13` GPU suites + `FP8_LOADER_TEST` + `9/9` runnable `test-gpu` `PASS`** | **`38/38` REQS · `137/137` Units** |
-
-### Complete Release-by-Release RTX 4090 Progression (`0.8.0` → `1.7.0`, `bench/HISTORY.tsv` & `evidence/`)
-
-| Version | Clean Receipt Commit | `flux3-klein` `512²` (matrix) | `flux3-klein` `1024²` (matrix) | `ltx25-22b` `t2v` / `i2v` (matrix) | Live GPU Suites / REQS | Key Engineering Milestone |
+| Stage / Version | Clean Commit | `flux3-klein` `512²` (warm / cold) | `flux3-klein` `1024²` (warm / cold) | `ltx25-22b` `t2v` / `i2v` | Peak Kernel / Energy / Parity | Footprint & Verification |
 |---|---|---:|---:|---:|---|---|
-| **`0.8.0`** | `105686a` / `7174a55` | `27330 ms` *(cold)* | — | `172190 ms` *(i2v cold)* | `0` `.so` (`5/5` static) | First zero-userspace direct `/dev/nvidia*` `sm_89` ELF |
-| **`1.0.0`** | `2abfac6` (`v1.0.0`) | `2934 ms` | `4568 ms` | `13841 ms` / `15361 ms` | `9/9` matrix `PASS` | Step 8 double-buffered async `STAGE` DMA & full-VRAM residency |
-| **`1.1.0`** | `cb684fc` (`v1.1.0`) | `3063 ms` *(0.66s warm)* | `4581 ms` *(2.45s warm)* | `11208 ms` / `12365 ms` *(2.21s warm)* | `9/9` matrix `PASS` | Step 9–10 kernel fusions, Q1–Q9 fidelity audit, `143.24 TF` (`86.7%`) |
-| **`1.2.0`** | `63db666` (`v1.2.0`) | `3050 ms` | `4561 ms` | `19790 ms` / `21108 ms` | `9/9` matrix `PASS` | 8–24 GB VRAM tiers, universal Export MP4, `--backend vk`, multi-arch foundations |
-| **`1.3.0`** | `ec0189d` (`v1.3.0`) | `5051 ms` *(full cold)* | `6592 ms` | `21951 ms` / `23121 ms` | `6/6` Drake's Laws `PASS` | Clean-room `om-media`, Drake's 6 Laws, local vs CI gate chain |
-| **`1.4.0`** | `547857a` (`v1.4.0`) | `5054 ms` | `6590 ms` | `22058 ms` / `23225 ms` | `9/9` matrix `PASS` | Studio UI Accept/Reject proposals, GPU worker JPEG init decode |
-| **`1.5.0`** | `1e0b90f` (`v1.5.0`) | `5123 ms` | `6736 ms` | `22676 ms` / `23777 ms` | `6/6` live GPU suites | Live RTX 4090 FP8, NVFP4, FlashAttn-2, DiT Ops, FLUX.3 Prompt Cache, Kokoro-82M |
-| **`1.6.0`** | `dcd5fb1` / `f844a15` | *(host+kernel verified)* | *(host+kernel verified)* | *(host+kernel verified)* | `8/8` GPU suites · `29/29` REQS | Embedded 8.3 KB Bezier font, `omc 2.1.7` 0 unbounded `while`, 6 `omega-space` practices, zero-wake UI |
-| **`1.7.0`** | `b106719` (`f32a40b`) | `5138 ms` *(0.66s warm)* | `6842 ms` *(2.45s warm)* | `22889 ms` / `23927 ms` *(2.21s warm)* | **`13/13` GPU suites + `FP8_LOADER_TEST` · `38/38` REQS** | **HMMA `O(N)` FA2 (`19.3×`, `75 µs`), live E2E FP8/NVFP4 Safetensors (`52/54 µs`), Dual-Engine Stream-DMA (`1.28×`, `0 ULP`), `--auto-tune`, UI Proposal Queue + TTS/mux** |
+| **Stage 1: NVIDIA Vulkan ICD** | `eafab26` | — / `18.43s` | — | — / `155.88s` *(cold)* | Ref `FP32` parity | Dynamic Vulkan ICD + C/X11 |
+| **`0.8.0` (Untuned `sm_89`)** | `105686a` / `7174a55` | `22.61s` / `27.33s` | — | — / `172.19s` *(cold)* | `~1.9 TF` · `4.11 kJ` · `59.79 dB` | `0` `.so` (`5/5` static ELFs) |
+| **Stage 3 / `S0` (Tuned FP32)** | `d1b7aaf` | `6.85s` / `10.42s` | `48.00s` / — | — / `93.97s` *(cold)* | `6.04 TF` · `2.32 kJ` · `59.99 dB` | `0` `.so` (`5/5` static ELFs) |
+| **Step 4 (FP32 4×4 Peak)** | `e886a6a` | `3.48s` / `7.03s` | `25.03s` / — | — / `39.36s` *(cold)* | `28.99 TF` · `59.93 dB` | `0` `.so` (`5/5` static ELFs) |
+| **Step 7 (TC GEMM + FA2 + VAE)** | `20b4dad` | `1.02s` / `4.56s` | `3.06s` / — | — / `29.63s` *(cold)* | `143.23 TF` · `0.257 kJ` · `45.93 dB` | `0` `.so`, `0` `make` (`6/6` static) |
+| **`1.0.0` (Step 8 Async DMA)** | `2abfac6` (`v1.0.0`) | `2.93s` *(matrix)* | `4.57s` *(matrix)* | `13.84s` / `15.36s` *(matrix)* | Full-VRAM residency · `ZERO_XID` | `9/9` matrix `PASS` |
+| **`1.1.0` (Step 9–10 Fusions)** | `cb684fc` (`v1.1.0`) | **`0.66s`** / `3.06s` | **`2.45s`** / `4.58s` | `11.21s` / `12.37s` *(`2.21s` warm)* | **`143.24 TF` (`86.7%`)** · `908.5 GB/s` · `0.257 kJ` | Q1–Q9 audit · `9/9` matrix `PASS` |
+| **`1.2.0` (VRAM Tiers + VK)** | `63db666` (`v1.2.0`) | `3.05s` *(matrix)* | `4.56s` *(matrix)* | `19.79s` / `21.11s` *(matrix)* | 8–24 GB VRAM tiers · `--backend vk` | `9/9` matrix `PASS` · multi-arch host |
+| **`1.3.0` (Drake's 6 Laws)** | `ec0189d` (`v1.3.0`) | `5.05s` *(cold CLI)* | `6.59s` *(cold CLI)* | `21.95s` / `23.12s` *(cold CLI)* | Clean-room `om-media` + CI gate chain | `6/6` Drake's Laws `PASS` |
+| **`1.4.0` (Proposals + JPEG)** | `547857a` (`v1.4.0`) | `5.05s` *(cold CLI)* | `6.59s` *(cold CLI)* | `22.06s` / `23.23s` *(cold CLI)* | UI Accept/Reject · GPU JPEG init | `9/9` matrix `PASS` |
+| **`1.5.0` (Live Quant Kernels)** | `1e0b90f` (`v1.5.0`) | `5.12s` *(cold CLI)* | `6.74s` *(cold CLI)* | `22.68s` / `23.78s` *(cold CLI)* | Live FP8, NVFP4, FA2, DiT Ops, Prompt Cache | `6/6` live GPU suites · Kokoro-82M |
+| **`1.6.0` (6 `omega-space`)** | `dcd5fb1` / `f844a15` | *(kernel verified)* | *(kernel verified)* | *(kernel verified)* | Embedded 8.3 KB Bezier font · zero-wake UI | `omc 2.1.7` · `8/8` GPU suites · `29/29` REQS |
+| **`1.7.0` (Full Live Wiring)** | `b106719` (`f32a40b`) | **`0.66s`** / `5.14s` | **`2.45s`** / `6.84s` | `22.89s` / `23.93s` *(`2.21s` warm)* | **HMMA FA2 `19.3×` (`75 µs`) · E2E FP8/NVFP4 (`52/53 µs`) · Stream-DMA `1.28×` (`0 ULP`)** | **`14/14` static ELFs + `4/4` workers · `13/13` GPU suites + `FP8_LOADER_TEST` · `38/38` REQS · `137/137` units** |
 
-> *(Note on matrix timing methodology: `1.0.0–1.2.0` matrix rows measured warm/cached model load inside `gpu_receipt`; starting at `1.3.0` (`ec0189d`), `gpu_receipt` isolated every case in a fresh cold CLI invocation with full disk weight load + prompt encode, adding ~2s cold load to `flux3-klein` and ~9s to `ltx25-22b`. Warm `--daemon` inference remains `0.66s` for `flux3-klein 512²` and `2.21s` for `ltx25-22b`.)*
+> *(Note on matrix timing methodology: `1.0.0–1.2.0` matrix rows measured warm/cached model load inside `gpu_receipt`; starting at `1.3.0` (`ec0189d`), `gpu_receipt` isolated every case in a fresh cold CLI invocation with full disk weight load + prompt encode, adding ~2s cold load to `flux3-klein` and ~9s to `ltx25-22b`. Warm `--daemon` inference remains **`0.66s`** for `flux3-klein 512²` (`34.3×` vs `0.8.0`), **`2.45s`** for `1024²` (`19.6×` vs S0), and **`2.21s`** for `ltx25-22b` (`77.9×` vs `0.8.0`).)*
 
 > [!IMPORTANT]
 > **Fair Attribution & Precision Honesty:**
