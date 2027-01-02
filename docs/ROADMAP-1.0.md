@@ -1,3 +1,5 @@
+> [!NOTE] Historical snapshot of the `0.6.0` → `1.0.0` release roadmap. See [PROJECT-PLAN.md](PROJECT-PLAN.md) for the current `1.2.0+` roadmap and active issue register.
+
 # OmegaPulsar Staged Roadmap (0.6.0 -> 0.7.0 -> 0.8.0 -> 0.8.1 -> 0.9.0 -> 1.0.0)
 
 Status: ACTIVE `1.0.0` release-prep contract on `omega-pulsar-dev` (governed by [ADR-0001](adr/0001-worker-ipc-and-gates.md), [ADR-0002](adr/0002-staged-release-and-hardware-contract.md), [ADR-0003](adr/0003-hardening-and-rc-milestones.md), [ADR-0005](adr/0005-video-scope-wan22-first.md), [ADR-0006](adr/0006-two-model-prompt-only-reset.md), and [ADR-0007](adr/0007-v1-schema-and-cli-contract-freeze.md)).

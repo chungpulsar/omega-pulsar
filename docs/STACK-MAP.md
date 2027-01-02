@@ -1,3 +1,5 @@
+> [!NOTE] Historical snapshot of the `0.8.0` stack map. See [ARCHITECTURE.md](ARCHITECTURE.md) for the current `1.2.0+` 4-layer architecture and contributor map.
+
 # OmegaPulsar Stack Map (App → Kernel Space → Silicon)
 
 Verified on `omega-pulsar` (`0.8.0`+) via `file` and `ldd` — **all 6 binaries (`./build`, `./omegapulsar`, `./omegapulsar-ui`, `./bin/spv2mp4`, `./bin/omega-flux3-worker`, `./bin/omega-ltx25-worker`) are 100% statically linked Pure-Omega ELFs (`not a dynamic executable`, 0 shared libraries, 0 `libc`, 0 `ld-linux`, 0 `make`, 0 non-Omega user space)**.

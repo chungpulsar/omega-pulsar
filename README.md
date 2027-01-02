@@ -281,8 +281,10 @@ We are actively porting and supporting the community across **NVIDIA RTX 3000 / 
 
 ## Guides & Contributing
 
-- [Architecture & Contributor Map](docs/ARCHITECTURE.md) — plain-English 4-layer diagram (`CLI`, `Studio UI`, `om-media`, pluggable GPU backends) and "Where do I make my change?" table.
+- [Docs Hub](docs/README.md) — complete 1-page index of guides, architecture docs, plans, ADRs, and historical snapshots.
 - [Getting Started (60-Second Setup)](docs/GETTING-STARTED.md) — exact local weight paths, `--check` preflight, `--vram`, `--backend`, 8–24 GB VRAM tiers, and `worker=` custom presets.
+- [Test Your GPU in 3 Minutes](docs/HARDWARE-TESTING.md) — copy-paste commands & Issue template for RTX 3000/4000/5000, AMD RX 7000/9000, and Intel Arc testers.
+- [Architecture & Contributor Map](docs/ARCHITECTURE.md) — plain-English 4-layer diagram (`CLI`, `Studio UI`, `om-media`, pluggable GPU backends) and "Where do I make my change?" table.
 - [Agent-Native Media Studio](docs/AGENT-STUDIO.md) — `--daemon` (`0.66 s`), `--agent`, `--pipe`, masked edits, and `bin/om-media` recipes for coding agents.
 - [Contributing](CONTRIBUTING.md) — Pure-Omega `2.1.7` rules, `0 Python`, `src/UNITS.tsv`, and verification gates.
 
