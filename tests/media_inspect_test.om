@@ -1,8 +1,8 @@
 note SPDX-License-Identifier: MIT
-note Pure-Omega Universal Media Inspector Test (6 positive formats + 10 negative-control mutants).
+note Pure-Omega Universal Media Inspector Test (7 positive formats + 11 negative-control mutants).
 note Composes after src/img/15_inspect.om (hdr om2).
 
-text t_mi_pass "MEDIA_INSPECT_TEST PASS formats=6 mutants=10\n"
+text t_mi_pass "MEDIA_INSPECT_TEST PASS formats=7 mutants=11\n"
 
 fn mi_put_u16_be buf edit uchar * off ulong v ulong to void
 put buf off uchar and shr v 8 255
@@ -159,6 +159,36 @@ mi_put_u32_be buf 64 1835295092
 ret 68
 end
 
+fn mi_make_bmff_v1 buf edit uchar * brand ulong ts ulong dur_hi ulong dur_lo ulong to ulong
+note 24-byte ftyp box
+mi_put_u32_be buf 0 24
+mi_put_u32_be buf 4 MINSP_BOX_FTYP
+mi_put_u32_be buf 8 brand
+mi_put_u32_be buf 12 0
+mi_put_u32_be buf 16 brand
+mi_put_u32_be buf 20 MINSP_BRAND_ISOM
+note 48-byte moov box containing 40-byte mvhd v1 (blen_box=32)
+mi_put_u32_be buf 24 48
+mi_put_u32_be buf 28 MINSP_BOX_MOOV
+mi_put_u32_be buf 32 40
+mi_put_u32_be buf 36 MINSP_BOX_MVHD
+put buf 40 1
+put buf 41 0
+put buf 42 0
+put buf 43 0
+mi_put_u32_be buf 44 0
+mi_put_u32_be buf 48 0
+mi_put_u32_be buf 52 0
+mi_put_u32_be buf 56 0
+mi_put_u32_be buf 60 ts
+mi_put_u32_be buf 64 dur_hi
+mi_put_u32_be buf 68 dur_lo
+note 8-byte mdat box
+mi_put_u32_be buf 72 8
+mi_put_u32_be buf 76 1835295092
+ret 80
+end
+
 fn main to int
 note === Positive 1: PNG ===
 png_b = new uchar 64 0
@@ -239,6 +269,17 @@ if or ne minsp_fmt MINSP_FMT_M4A ne minsp_duration_ms 2000
 ret 17
 end
 
+note === Positive 7: MP4 mvhd v1 large dur (> UINT64_MAX/1000, overflow-safe) ===
+mp4_v1 = new uchar 128 0
+v1_dur = ulong 20000000000500000
+mp4_v1_len = mi_make_bmff_v1 mp4_v1 MINSP_BRAND_ISOM 1000000 shr v1_dur 32 and v1_dur 4294967295
+if ne minsp_probe_bytes mp4_v1 mp4_v1_len MINSP_FMT_MP4
+ret 18
+end
+if or ne minsp_fmt MINSP_FMT_MP4 ne minsp_duration_ms 20000000000500
+ret 19
+end
+
 note === Mutant 1: Empty buffer ===
 if ne minsp_probe_bytes png_b 0 MINSP_FMT_INVALID
 ret 21
@@ -315,6 +356,16 @@ ret 31
 end
 if or ne minsp_fmt MINSP_FMT_INVALID ne minsp_width 0
 ret 32
+end
+
+note === Mutant 11: Adversarial MP4 mvhd v1 dur=0xFFFFFFFFFFFFFFFF ts=1 overflow ===
+mp4_ovf = new uchar 128 0
+mp4_ovf_len = mi_make_bmff_v1 mp4_ovf MINSP_BRAND_ISOM 1 4294967295 4294967295
+if ne minsp_probe_bytes mp4_ovf mp4_ovf_len MINSP_FMT_INVALID
+ret 33
+end
+if or ne minsp_fmt MINSP_FMT_INVALID ne minsp_duration_ms 0
+ret 34
 end
 
 ign = write 1 t_mi_pass 0 len t_mi_pass

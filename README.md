@@ -72,11 +72,11 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 | :--- | :--- | :--- |
 | **Generate** | `omega-flux3-worker`, `omega-ltx25-worker` | Python + PyTorch + CUDA + ComfyUI |
 | **Studio UI & Capture** | `omegapulsar-ui`, `omegapulsar-drm`, `omegapulsar-rec` | Electron + Browser + OBS |
-| **Media & Vector Engine** | `bin/om-media` (`src/img/01..17_*.om`) | FFmpeg + ImageMagick + `rsvg-convert` |
+| **Media & Vector Engine** | `bin/om-media` (`src/img/01..18_*.om`) | FFmpeg + ImageMagick + `rsvg-convert` |
 
 - **Direct `/dev/nvidia*` `SM_89` Compiler & Live RTX 4090 Kernels (`PASS`):** Compiles SPIR-V shaders in `~4 ms` to Ada Tensor-Core SASS — powering `flux3-klein` (`Q8_0`, `--refine-2x`, `.jpg`/`--ref`, prompt cache `-799 ms` cold HIT), `ltx25-22b` (`Q6_K` unified `HMMA` Tensor-Core GEMM, `--audio-only`, prompt cache `3.28x` faster text encode), live GPU `FP8` (`E4M3FN`, `max_abs_err=0.000000`), live GPU `NVFP4` (`spv_nvfp4.om`, `PURE_OMEGA_VK_NVFP4 PASS max_abs_err=0.000003`), live GPU `O(N)` Tiled `FlashAttention-2` (`max_abs_err=3e-8`), and live GPU shared `DiT Ops` (`spv_dit_ops.om`, `PURE_OMEGA_VK_DIT_OPS PASS 1.2e-7..3.6e-7`).
 - **Dual Zero-VRAM Studio UIs & Human-Gated Proposals:** Wayland (`omegapulsar-ui`) + **zero-socket** bare-metal Linux DRM/KMS + raw ALSA (`omegapulsar-drm`), with 4 built-in themes (`Lunar`, `Pulsar`, `Darkroom`, `Daylight`) and a Human-Gated Proposal Queue (`bin/propose-edit` + Studio UI `Accept`/`Reject` pills with pixel-exact outside-mask guard).
-- **Pure-Omega Media, Audio & Studio CLI Stack:** Clean-room H.264 + AAC-LC `.mp4` / lossless `.spv` recorder (`omegapulsar-rec`), all-in-one media CLI (`bin/om-media`: `encode`, `audio` `.m4a`, `master --sr 48000` DSP + 24→48 kHz upsampler, `mix`, `inspect`, `jpg`/`jpg2png`, `svg2png`, `drawtext`, `fit`, `overlay`, `png2spv`, `spv-edit`), studio utilities (`bin/pulsar-doctor`, `bin/gpu-bench`, `bin/tts-synth`, `bin/sbom-gen` SPDX 2.3), closed-loop quality analyzer (`bin/auto-tune`), and `oMGa` verifier (`bin/spv2mp4`).
+- **Pure-Omega Media, Audio & Studio CLI Stack:** Clean-room H.264 + AAC-LC `.mp4` / lossless `.spv` recorder (`omegapulsar-rec`), all-in-one media CLI (`bin/om-media`: `encode`, `audio` `.m4a`, `master --sr 48000` DSP + 24→48 kHz upsampler, `mix`, `inspect`, `diff`, `grid`, `grade`, `jpg`/`jpg2png`, `svg2png`, `drawtext`, `fit`, `overlay`, `png2spv`, `spv-edit`), studio utilities (`bin/pulsar-doctor`, `bin/gpu-bench`, `bin/tts-synth`, `bin/sbom-gen` SPDX 2.3), closed-loop quality analyzer (`bin/auto-tune`), and `oMGa` verifier (`bin/spv2mp4`).
 - **6/6 Drake's Laws `PASS`:** 100% offline, zero `make`, `127/127` fail-closed `UB_AUDIT_TEST`, `RELEASE_GATE` `18/18` checks + 2-build ELF byte-identity (`17/17` mutants), frozen `1.0.0` schemas ([ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). See [GPU & Architecture Status](#gpu--architecture-status) and [COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 | Binary | Size | Role |
@@ -85,7 +85,7 @@ $ ldd ./omegapulsar-drm ./bin/omega-flux3-worker ./bin/omega-ltx25-worker
 | `omegapulsar-ui` | `517 KB` | Desktop Wayland Studio UI (`wl_shm` + PipeWire/Pulse UNIX-socket WAV) |
 | `omegapulsar-drm` | `536 KB` | Zero-socket direct Linux DRM/KMS + `evdev` + raw ALSA PCM Studio UI |
 | `omegapulsar-rec` | `652 KB` | Scripted offscreen Studio UI + terminal H.264/AAC-LC `.mp4` & lossless `.spv` recorder |
-| `bin/om-media` | `467 KB` | Pure-Omega Media & Vector CLI (`encode`, `audio`, `master`, `mix`, `inspect`, `jpg`, `jpg2png`, `svg2png`, `drawtext`, `fit`, `overlay`, `png2spv`, `spv-edit`) |
+| `bin/om-media` | `~560 KB` | Pure-Omega Media & Vector CLI (`encode`, `audio`, `master`, `mix`, `inspect`, `diff`, `grid`, `grade`, `jpg`, `jpg2png`, `svg2png`, `drawtext`, `fit`, `overlay`, `png2spv`, `spv-edit`) |
 | `bin/spv2mp4` | `86 KB` | `SPV1` (+ `.wav`) → ISO BMFF H.264 + FLAC `.mp4` muxer & `oMGa` `--verify` |
 | `bin/omega-flux3-worker` | `603 KB` | Direct `sm_89` FLUX.3 Image Klein (`Q8_0` DiT + Qwen3-VL-4B + FLUX.2 VAE) worker |
 | `bin/omega-ltx25-worker` | `712 KB` | Direct `sm_89` LTX-2.5 22B Distilled (`Q6_K` DiT + Gemma-4 12B + Video/Audio VAEs) worker |

@@ -133,10 +133,10 @@ Two optional flags let you control memory and GPU backend explicitly:
 # Mix background + foreground stereo WAV tracks with custom gain and offset
 ./bin/om-media mix out/bg.wav out/voice.wav --out out/mix.wav --bg-gain 0.4 --fg-gain 1.0 --offset-ms 500
 
-# Offline studio doctor (verifies binaries, ELF static linkage, SHA-256 anchors & GPU nodes)
+# Offline studio doctor (verifies binaries, ELF magic, pinned SHA-256 anchors & GPU nodes)
 ./bin/pulsar-doctor
 
-# Live RTX 4090 SM_89 GPU kernel microbenchmarks (FP8, NVFP4, FlashAttention-2)
+# Live RTX 4090 SM_89 GPU kernel microbenchmarks (8 kernels: FP8, NVFP4, FlashAttention-2, DiT Ops)
 ./bin/gpu-bench --run
 ```
 
