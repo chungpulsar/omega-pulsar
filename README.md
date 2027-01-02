@@ -12,7 +12,7 @@
 
 <br/>
 
-**[Download `v1.2.0` (`1.2 MB`)](https://github.com/chungpulsar/omega-pulsar/releases/tag/v1.2.0)** · **[60-Second Setup](docs/GETTING-STARTED.md)** · **[Test Your GPU (3 min)](docs/HARDWARE-TESTING.md)** · **[Architecture](docs/ARCHITECTURE.md)** · **[Docs Hub](docs/README.md)**
+**[Download `v1.3.0` (`1.2 MB`)](https://github.com/chungpulsar/omega-pulsar/releases/tag/v1.3.0)** · **[60-Second Setup](docs/GETTING-STARTED.md)** · **[Test Your GPU (3 min)](docs/HARDWARE-TESTING.md)** · **[Architecture](docs/ARCHITECTURE.md)** · **[Docs Hub](docs/README.md)**
 
 <br/>
 
@@ -24,7 +24,7 @@
 
 ```text
 Typical AI Stack : Browser → Electron → Python → PyTorch → CUDA → cuDNN → Vulkan → FFmpeg   (~12 GB)
-OmegaPulsar 1.2  : Pure-Omega Static ELFs ──▶ Linux Kernel (/dev/nvidia*, /dev/dri, /dev/snd) (~1.8 MB)
+OmegaPulsar 1.3  : Pure-Omega Static ELFs ──▶ Linux Kernel (/dev/nvidia*, /dev/dri, /dev/snd) (~1.8 MB)
 ```
 
 ```bash
@@ -257,7 +257,7 @@ With a prompt, OmegaPulsar runs one generation, prints `out/NNNN.png (X.XXs)` (o
 | `--agent` | Emit plain-text key-value blocks for agent tooling (see `AGENTS.md` & [ADR-0007](docs/adr/0007-v1-schema-and-cli-contract-freeze.md)). |
 | `--pipe` | Line-delimited warm-VRAM `stdin`/`stdout` protocol used by `omegapulsar-ui` / `omegapulsar-drm`. |
 | `--daemon` / `--daemon-stop` | Start or stop a persistent warm-VRAM CLI daemon (`0.66s` one-shot `flux3-klein`). |
-| `--version` / `-V` | Print version (`omegapulsar 1.2.0`) and exit `0`. |
+| `--version` / `-V` | Print version (`omegapulsar 1.3.0`) and exit `0`. |
 
 Interactive commands: `:size WxH`, `:steps N`, `:cfg F`, `:seed N|random`, `:n N`, `:model <preset>`, `:neg [text]`, `:lora [spec]`, `:ref [png]`, `:init [png]`, `:mask [spec]`, `:strength [F]`, `:replay <id>`, `:history`, `:open`, `:help`, `:quit`.
 
