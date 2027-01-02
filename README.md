@@ -4,7 +4,7 @@
 
 <br/>
 
-### **0 Python. 0 PyTorch. 0 C/C++. 0 Rust. 0 CUDA. 0 Vulkan. 0 libc. 0 FFmpeg. 0 `.sh`. 0 `Makefile`.**
+### **0 Python. 0 PyTorch. 0 C/C++. 0 Rust. 0 CUDA. 0 Vulkan. 0 libc. 0 FFmpeg.**
 
 *A local AI image, video, audio studio in `1.6 MB` of static Pure-Omega binaries (`not a dynamic executable`) — talking straight to `/dev/nvidia*`, `/dev/dri/card*`, and `/dev/snd/pcm*`.*
 
